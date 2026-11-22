@@ -38,6 +38,7 @@
 #include "Platform/IServiceProbe.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/ImageSignature.h"
+#include "Platform/IoPriorityTypes.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/SchedPolicy.h"
 #include "UI/Format.h"
@@ -356,9 +357,11 @@ TEST(ProcessOverviewCardTest, CardTextIsTheTitleAndALabelValueLinePerRow)
         std::string_view label;
         std::string_view value;
     };
-    const std::array rows{Row{.label = "Name", .value = "server"},
-                          Row{.label = "Affinity", .value = "0-3, 8-11, 16-19, 24-27, 32-35, 40-43"},
-                          Row{.label = "Empty", .value = ""}};
+    const std::array rows{
+        Row{.label = "Name", .value = "server"},
+        Row{.label = "Affinity", .value = "0-3, 8-11, 16-19, 24-27, 32-35, 40-43"},
+        Row{.label = "Empty", .value = ""},
+    };
     EXPECT_EQ(ProcessOverviewCard::cardText("Identity", rows),
               "Identity\nName: server\nAffinity: 0-3, 8-11, 16-19, 24-27, 32-35, 40-43\nEmpty: \n");
     EXPECT_EQ(ProcessOverviewCard::cardText("Runtime", std::array<Row, 0>{}), "Runtime\n");

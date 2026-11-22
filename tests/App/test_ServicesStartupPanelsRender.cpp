@@ -12,6 +12,7 @@
 #include "App/ActiveTabChangedEvent.h"
 #include "App/MainTabId.h"
 #include "App/Panel.h"
+#include "App/PanelPlatformTypes.h"
 #include "App/Panels/ServicesPanel.h"
 #include "App/Panels/StartupPanel.h"
 #include "Core/ApplicationEvents.h"

@@ -34,14 +34,16 @@ TEST(KeyboardShortcutsTest, EachFunctionKeyMapsToItsAction)
 TEST(KeyboardShortcutsTest, NoKeyFiresWhileBlocked)
 {
     // One blocking condition at a time: typing, a popup or modal, each modifier.
-    const std::array<InputState, 6> blocked{{
-        {.textInputActive = true},
-        {.popupOpen = true},
-        {.ctrl = true},
-        {.shift = true},
-        {.alt = true},
-        {.super = true},
-    }};
+    const std::array<InputState, 6> blocked{
+        {
+            {.textInputActive = true},
+            {.popupOpen = true},
+            {.ctrl = true},
+            {.shift = true},
+            {.alt = true},
+            {.super = true},
+        },
+    };
     for (std::size_t i = 0; i < blocked.size(); ++i)
     {
         SCOPED_TRACE("blocking state " + std::to_string(i));

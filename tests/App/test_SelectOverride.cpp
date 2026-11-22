@@ -383,9 +383,11 @@ TEST(SelectOverrideTest, MatchesNonAsciiAndHashTextAsIs)
     using App::SelectOverride::findTab;
     using App::SelectOverride::TabInfo;
     const std::vector<TabInfo> tabs{
-        {.id = App::MainTab::SystemOverview,
-         .text = "\xC3\x89"
-                 "clair"}, // "Éclair"
+        {
+            .id = App::MainTab::SystemOverview,
+            .text = "\xC3\x89"
+                    "clair",
+        }, // "Éclair"
         {.id = App::MainTab::ProcessDetails, .text = "a##b"},
     };
     EXPECT_EQ(findTab("\xC3\x89"
