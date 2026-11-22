@@ -946,6 +946,7 @@ set(COMMON_TEST_SOURCES
     App/test_LinuxHeldFolder.cpp  # root for a user's held config folder (#4167, #4257); Linux only, guarded
     App/test_DebugLogFile.cpp
     App/test_PanelTabs.cpp
+    App/test_MainTabId.cpp  # the main tabs' ids, their parse and ActiveTabChangedEvent (#4413)
     App/test_MainTabBarViewRender.cpp
     App/test_TabLabel.cpp
     App/test_PriorityHelpers.cpp

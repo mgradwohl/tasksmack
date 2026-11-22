@@ -3,6 +3,7 @@
 /// popup or modal is open, or with a modifier held, and the Help window's list matching the map.
 
 #include "App/KeyboardShortcuts.h"
+#include "App/MainTabId.h"
 
 #include <gtest/gtest.h>
 
@@ -117,26 +118,26 @@ TEST(KeyboardShortcutsTest, HelpListStartsWithTheFunctionKeys)
 
 TEST(KeyboardShortcutsTest, TabShortcutsGoToTheTabOnShow)
 {
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::ToggleTreeView, "Processes"), ShortcutTarget::Processes);
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::ToggleTreeView, "ProcessDetails"), ShortcutTarget::None);
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::ToggleTreeView, "SystemOverview"), ShortcutTarget::None);
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::SortMenu, "Processes"), ShortcutTarget::Processes); // F6 (#3097)
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::SortMenu, "ProcessDetails"), ShortcutTarget::None);
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::RaisePriority, "Processes"), ShortcutTarget::Processes); // F7/F8 (#3097)
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::LowerPriority, "ProcessDetails"), ShortcutTarget::None);
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::KillSelected, "Processes"), ShortcutTarget::Processes);
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::KillSelected, "ProcessDetails"), ShortcutTarget::ProcessDetails);
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::KillSelected, "SystemOverview"), ShortcutTarget::None); // No selection
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::ShowHelp, "Processes"), ShortcutTarget::None);
-    EXPECT_EQ(tabShortcutTarget(ShortcutAction::Quit, "ProcessDetails"), ShortcutTarget::None);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::ToggleTreeView, MainTab::Processes), ShortcutTarget::Processes);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::ToggleTreeView, MainTab::ProcessDetails), ShortcutTarget::None);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::ToggleTreeView, MainTab::SystemOverview), ShortcutTarget::None);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::SortMenu, MainTab::Processes), ShortcutTarget::Processes); // F6 (#3097)
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::SortMenu, MainTab::ProcessDetails), ShortcutTarget::None);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::RaisePriority, MainTab::Processes), ShortcutTarget::Processes); // F7/F8 (#3097)
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::LowerPriority, MainTab::ProcessDetails), ShortcutTarget::None);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::KillSelected, MainTab::Processes), ShortcutTarget::Processes);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::KillSelected, MainTab::ProcessDetails), ShortcutTarget::ProcessDetails);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::KillSelected, MainTab::SystemOverview), ShortcutTarget::None); // No selection
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::ShowHelp, MainTab::Processes), ShortcutTarget::None);
+    EXPECT_EQ(tabShortcutTarget(ShortcutAction::Quit, MainTab::ProcessDetails), ShortcutTarget::None);
 }
 
 // Only F5, F6 and F9 depend on the tab: every other action goes to no panel, on any tab.
 TEST(KeyboardShortcutsTest, OnlyF5AndF9DependOnTheTab)
 {
-    for (const std::string_view tab : {"Processes", "ProcessDetails", "SystemOverview"})
+    for (const MainTab tab : {MainTab::Processes, MainTab::ProcessDetails, MainTab::SystemOverview})
     {
-        SCOPED_TRACE(std::string(tab));
+        SCOPED_TRACE(std::string(mainTabName(tab)));
         EXPECT_EQ(tabShortcutTarget(ShortcutAction::ShowHelp, tab), ShortcutTarget::None);
         EXPECT_EQ(tabShortcutTarget(ShortcutAction::OpenSettings, tab), ShortcutTarget::None);
         EXPECT_EQ(tabShortcutTarget(ShortcutAction::Quit, tab), ShortcutTarget::None);

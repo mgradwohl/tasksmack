@@ -3,6 +3,7 @@
 /// the pending selection that fires exactly once, when the process first appears in a snapshot, and the
 /// TASKSMACK_TAB and TASKSMACK_MACHINE_TAB (#2869) requests that wait until their tab shows.
 
+#include "App/MainTabId.h"
 #include "App/SelectOverride.h"
 #include "Domain/ProcessSnapshot.h"
 
@@ -263,11 +264,11 @@ TEST(SelectOverrideTest, NoTargetIsNeverPending)
 const std::vector<App::SelectOverride::TabInfo>& registeredTabs()
 {
     static const std::vector<App::SelectOverride::TabInfo> tabs{
-        {.id = "SystemOverview", .text = "MYHOST"},
-        {.id = "Processes", .text = "Processes"},
-        {.id = "ProcessDetails", .text = "explorer.exe"},
-        {.id = "Services", .text = "Services"},
-        {.id = "SystemInfo", .text = "System"},
+        {.id = App::MainTab::SystemOverview, .text = "MYHOST"},
+        {.id = App::MainTab::Processes, .text = "Processes"},
+        {.id = App::MainTab::ProcessDetails, .text = "explorer.exe"},
+        {.id = App::MainTab::Services, .text = "Services"},
+        {.id = App::MainTab::SystemInfo, .text = "System"},
     };
     return tabs;
 }
@@ -287,20 +288,30 @@ TEST(SelectOverrideTest, FindsTopLevelTabsByIdOrTextIgnoringCase)
     EXPECT_EQ(findTab("services", tabs), std::optional<std::size_t>{3});
 }
 
-TEST(SelectOverrideTest, ExactIdsWinAndThereIsNoPrefixOrSuffixMatching)
+// No registered id (App::MAIN_TAB_NAMES) equals an alias, so an id and an alias never compete for a name (#4413).
+TEST(SelectOverrideTest, ThereIsNoPrefixOrSuffixMatching)
 {
     using App::SelectOverride::findTab;
     using App::SelectOverride::TabInfo;
     const std::vector<TabInfo> tabs{
-        {.id = "SystemOverview", .text = "MYHOST"},
-        {.id = "Overview", .text = "Summary"},
-        {.id = "ProcessDetails", .text = "explorer.exe"},
+        {.id = App::MainTab::SystemOverview, .text = "MYHOST"},
+        {.id = App::MainTab::Processes, .text = "Summary"},
+        {.id = App::MainTab::ProcessDetails, .text = "explorer.exe"},
     };
-    EXPECT_EQ(findTab("overview", tabs), std::optional<std::size_t>{1}); // not SystemOverview's suffix
+    EXPECT_EQ(findTab("overview", tabs), std::optional<std::size_t>{0}); // a documented alias, not a suffix
     EXPECT_EQ(findTab("machine", tabs), std::optional<std::size_t>{0});  // a documented alias
     EXPECT_FALSE(findTab("process", tabs).has_value());
     EXPECT_FALSE(findTab("systemover", tabs).has_value());
     EXPECT_FALSE(findTab("view", tabs).has_value());
+    EXPECT_FALSE(findTab("cesses", tabs).has_value());
+    EXPECT_FALSE(findTab("summ", tabs).has_value());
+    for (const App::MainTabName& entry : App::MAIN_TAB_NAMES)
+    {
+        for (const auto& alias : App::SelectOverride::TAB_ALIASES)
+        {
+            EXPECT_FALSE(App::SelectOverride::tabNamesEqual(entry.name, alias.first)) << entry.name;
+        }
+    }
 }
 
 // #2886: a registered id is matched across all tabs before any tab's text, so a tab whose text happens
@@ -310,8 +321,8 @@ TEST(SelectOverrideTest, AnIdBeatsAnEarlierTabsTextAcrossAllTabs)
     using App::SelectOverride::findTab;
     using App::SelectOverride::TabInfo;
     const std::vector<TabInfo> tabs{
-        {.id = "Services", .text = "Startup"},
-        {.id = "Startup", .text = "Services"},
+        {.id = App::MainTab::Services, .text = "Startup"},
+        {.id = App::MainTab::Startup, .text = "Services"},
     };
     EXPECT_EQ(findTab("startup", tabs), std::optional<std::size_t>{1});
     EXPECT_EQ(findTab("SERVICES", tabs), std::optional<std::size_t>{0});
@@ -327,28 +338,28 @@ TEST(SelectOverrideTest, SystemPicksSystemInfoWhileTheMachineTabStillReadsSystem
     using App::SelectOverride::resolveMainTab;
     using App::SelectOverride::TabInfo;
     const std::vector<TabInfo> beforeTheHostname{
-        {.id = "SystemOverview", .text = "System"},
-        {.id = "Processes", .text = "Processes"},
-        {.id = "SystemInfo", .text = "System"},
+        {.id = App::MainTab::SystemOverview, .text = "System"},
+        {.id = App::MainTab::Processes, .text = "Processes"},
+        {.id = App::MainTab::SystemInfo, .text = "System"},
     };
     EXPECT_EQ(findTab("System", beforeTheHostname), std::optional<std::size_t>{2});
     EXPECT_EQ(findTab("system", beforeTheHostname), std::optional<std::size_t>{2});
     EXPECT_EQ(findTab("SystemInfo", beforeTheHostname), std::optional<std::size_t>{2});
-    EXPECT_EQ(resolveMainTab("System", beforeTheHostname).id, std::optional<std::string>{"SystemInfo"});
+    EXPECT_EQ(resolveMainTab("System", beforeTheHostname).id, std::optional<App::MainTab>{App::MainTab::SystemInfo});
     EXPECT_EQ(findTab("SystemOverview", beforeTheHostname), std::optional<std::size_t>{0});
     EXPECT_EQ(findTab("machine", beforeTheHostname), std::optional<std::size_t>{0});
     EXPECT_EQ(findTab("overview", beforeTheHostname), std::optional<std::size_t>{0});
 
     const std::vector<TabInfo> withTheHostname{
-        {.id = "SystemOverview", .text = "MYHOST"},
-        {.id = "Processes", .text = "Processes"},
-        {.id = "SystemInfo", .text = "System"},
+        {.id = App::MainTab::SystemOverview, .text = "MYHOST"},
+        {.id = App::MainTab::Processes, .text = "Processes"},
+        {.id = App::MainTab::SystemInfo, .text = "System"},
     };
     EXPECT_EQ(findTab("System", withTheHostname), std::optional<std::size_t>{2});
-    EXPECT_EQ(resolveMainTab("system", withTheHostname).id, std::optional<std::string>{"SystemInfo"});
+    EXPECT_EQ(resolveMainTab("system", withTheHostname).id, std::optional<App::MainTab>{App::MainTab::SystemInfo});
     EXPECT_EQ(findTab("myhost", withTheHostname), std::optional<std::size_t>{0});
     EXPECT_EQ(findTab("SystemOverview", withTheHostname), std::optional<std::size_t>{0});
-    EXPECT_EQ(resolveMainTab("MYHOST", withTheHostname).id, std::optional<std::string>{"SystemOverview"});
+    EXPECT_EQ(resolveMainTab("MYHOST", withTheHostname).id, std::optional<App::MainTab>{App::MainTab::SystemOverview});
 }
 
 // An alias whose tab is not registered still lets a tab be found by that text: the aliases only take
@@ -358,8 +369,8 @@ TEST(SelectOverrideTest, AnAliasWithoutItsTabFallsBackToText)
     using App::SelectOverride::findTab;
     using App::SelectOverride::TabInfo;
     const std::vector<TabInfo> tabs{
-        {.id = "Processes", .text = "Processes"},
-        {.id = "Facts", .text = "System"},
+        {.id = App::MainTab::Processes, .text = "Processes"},
+        {.id = App::MainTab::Connections, .text = "System"},
     };
     EXPECT_EQ(findTab("system", tabs), std::optional<std::size_t>{1});
     EXPECT_FALSE(findTab("machine", tabs).has_value());
@@ -372,10 +383,10 @@ TEST(SelectOverrideTest, MatchesNonAsciiAndHashTextAsIs)
     using App::SelectOverride::findTab;
     using App::SelectOverride::TabInfo;
     const std::vector<TabInfo> tabs{
-        {.id = "SystemOverview",
+        {.id = App::MainTab::SystemOverview,
          .text = "\xC3\x89"
                  "clair"}, // "Éclair"
-        {.id = "ProcessDetails", .text = "a##b"},
+        {.id = App::MainTab::ProcessDetails, .text = "a##b"},
     };
     EXPECT_EQ(findTab("\xC3\x89"
                       "clair",
@@ -406,7 +417,7 @@ TEST(SelectOverrideTest, UnknownMainTabWarnsOnceAndStillOpensDetails)
     EXPECT_TRUE(selectionShowsDetails(unknown)); // ignored: the selection still opens Process Details
 
     const auto known = resolveMainTab("processes", registeredTabs());
-    EXPECT_EQ(known.id, std::optional<std::string>{"Processes"});
+    EXPECT_EQ(known.id, std::optional<App::MainTab>{App::MainTab::Processes});
     EXPECT_TRUE(known.warning.empty());
     EXPECT_FALSE(selectionShowsDetails(known)); // TASKSMACK_TAB wins
 
@@ -532,42 +543,41 @@ TEST(SelectOverrideTest, MainTabResolvesToTheRegisteredIdNotAnIndex)
     using App::SelectOverride::resolveMainTab;
     using App::SelectOverride::TabInfo;
     const std::vector<TabInfo> tabs{
-        {.id = "SystemOverview", .text = "MYHOST"},
-        {.id = "Services", .text = "Services"},
-        {.id = "Startup", .text = "Startup"},
+        {.id = App::MainTab::SystemOverview, .text = "MYHOST"},
+        {.id = App::MainTab::Services, .text = "Services"},
+        {.id = App::MainTab::Startup, .text = "Startup"},
     };
-    EXPECT_EQ(resolveMainTab("startup", tabs).id, std::optional<std::string>{"Startup"});
-    EXPECT_EQ(resolveMainTab("SERVICES", tabs).id, std::optional<std::string>{"Services"});
-    EXPECT_EQ(resolveMainTab("myhost", tabs).id, std::optional<std::string>{"SystemOverview"});
-    EXPECT_EQ(resolveMainTab("machine", tabs).id, std::optional<std::string>{"SystemOverview"});
+    EXPECT_EQ(resolveMainTab("startup", tabs).id, std::optional<App::MainTab>{App::MainTab::Startup});
+    EXPECT_EQ(resolveMainTab("SERVICES", tabs).id, std::optional<App::MainTab>{App::MainTab::Services});
+    EXPECT_EQ(resolveMainTab("myhost", tabs).id, std::optional<App::MainTab>{App::MainTab::SystemOverview});
+    EXPECT_EQ(resolveMainTab("machine", tabs).id, std::optional<App::MainTab>{App::MainTab::SystemOverview});
 }
 
 // #1575: the request is asked for on every frame and stays until its own tab reports selected.
 TEST(SelectOverrideTest, PendingMainTabStaysUntilItsTabReportsSelected)
 {
     using App::SelectOverride::PendingMainTab;
-    PendingMainTab request(std::optional<std::string>{"Startup"});
+    PendingMainTab request(App::MainTab::Startup);
     ASSERT_TRUE(request.pending());
-    EXPECT_TRUE(request.wantsSelected("Startup"));
-    EXPECT_FALSE(request.wantsSelected("Services"));
-    EXPECT_FALSE(request.wantsSelected("startup")); // the registered id, exactly
+    EXPECT_TRUE(request.wantsSelected(App::MainTab::Startup));
+    EXPECT_FALSE(request.wantsSelected(App::MainTab::Services));
 
     // The first frame: ImGui shows another tab (the first one, as it does on a tab bar's first frame).
-    request.onTabSubmitted("SystemOverview", true);
-    request.onTabSubmitted("Services", false);
-    request.onTabSubmitted("Startup", false);
+    request.onTabSubmitted(App::MainTab::SystemOverview, true);
+    request.onTabSubmitted(App::MainTab::Services, false);
+    request.onTabSubmitted(App::MainTab::Startup, false);
     EXPECT_FALSE(request.onFrameEnd().has_value());
     EXPECT_TRUE(request.pending());
-    EXPECT_TRUE(request.wantsSelected("Startup"));
+    EXPECT_TRUE(request.wantsSelected(App::MainTab::Startup));
 
     // A neighbour reporting selected does not count.
-    request.onTabSubmitted("Services", true);
+    request.onTabSubmitted(App::MainTab::Services, true);
     EXPECT_TRUE(request.pending());
 
     // Its own tab does: the request is done and asks for nothing more.
-    request.onTabSubmitted("Startup", true);
+    request.onTabSubmitted(App::MainTab::Startup, true);
     EXPECT_FALSE(request.pending());
-    EXPECT_FALSE(request.wantsSelected("Startup"));
+    EXPECT_FALSE(request.wantsSelected(App::MainTab::Startup));
     EXPECT_FALSE(request.onFrameEnd().has_value());
 }
 
@@ -575,18 +585,18 @@ TEST(SelectOverrideTest, PendingMainTabIsDroppedOnceAfterTheFrameLimit)
 {
     using App::SelectOverride::MAX_MAIN_TAB_FRAMES;
     using App::SelectOverride::PendingMainTab;
-    PendingMainTab request(std::optional<std::string>{"Startup"});
+    PendingMainTab request(App::MainTab::Startup);
     for (int frame = 1; frame < MAX_MAIN_TAB_FRAMES; ++frame)
     {
         ASSERT_FALSE(request.onFrameEnd().has_value()) << frame;
     }
-    EXPECT_EQ(request.onFrameEnd(), std::optional<std::string>{"Startup"});
+    EXPECT_EQ(request.onFrameEnd(), std::optional<App::MainTab>{App::MainTab::Startup});
     EXPECT_FALSE(request.pending());
     EXPECT_FALSE(request.onFrameEnd().has_value()); // reported once
 
     PendingMainTab none;
     EXPECT_FALSE(none.pending());
-    EXPECT_FALSE(none.wantsSelected(""));
+    EXPECT_FALSE(none.wantsSelected(App::MainTab::SystemOverview));
     EXPECT_FALSE(none.onFrameEnd().has_value());
 }
 

@@ -3,6 +3,8 @@
 /// selection and the primary row, the filter, list and tree, column layout that survives a restart, and collapsed parents. Split from
 /// test_ProcessesPanelRender.cpp by feature (#3850); the fixture is in ProcessesPanelRenderFixture.h.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panels/AuthorizeWording.h"
 #include "App/Panels/ExitingProcessRows.h"
 #include "App/Panels/FindHandlesDialog.h"
@@ -141,7 +143,7 @@ TEST_F(ProcessesPanelRenderTest, TheTypeColumnShowsEachProcesssTypeOrTheDash)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::string text = renderAndCapture(*panel);
@@ -175,7 +177,7 @@ TEST_F(ProcessesPanelRenderTest, TheArchitectureColumnShowsEachProcesssArchitect
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::string text = renderAndCapture(*panel);
@@ -220,7 +222,7 @@ TEST_F(ProcessesPanelRenderTest, ThePolicyCellIsFormattedWhenDrawnFromTheStoredP
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::string text = renderAndCapture(*panel);
@@ -275,7 +277,7 @@ TEST_F(ProcessesPanelRenderTest, TheSignatureColumnShowsTheVerifiedSignerOrWhyNo
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::string text = renderAndCapture(*panel);
@@ -675,12 +677,13 @@ TEST_F(ProcessesPanelRenderTest, TheSamplerIntervalIsTheRefreshSettingInEveryUiS
     const auto expectThroughEveryUiState = [&panel](std::chrono::milliseconds expected)
     {
         // Each main tab shown in turn, with a frame on each: tabs with process data and tabs without.
-        for (const char* tab : {"Processes", "SystemInfo", "SystemOverview", "Services", "ProcessDetails", "Startup", "Processes"})
+        using enum App::MainTab;
+        for (const App::MainTab tab : {Processes, SystemInfo, SystemOverview, Services, ProcessDetails, Startup, Processes})
         {
-            Core::ActiveTabChangedEvent shown(tab);
+            App::ActiveTabChangedEvent shown(tab);
             panel->onEvent(shown);
             panel->onUpdate(1.0F / 60.0F);
-            EXPECT_EQ(panel->samplingInterval(), expected) << tab;
+            EXPECT_EQ(panel->samplingInterval(), expected) << App::mainTabName(tab);
         }
         // Frames at the display rate of a resize or move, at 60 Hz, at the 5 Hz of a minimized window,
         // and after the gap of a window left minimized or covered.

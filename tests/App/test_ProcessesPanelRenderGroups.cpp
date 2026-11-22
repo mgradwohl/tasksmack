@@ -3,6 +3,8 @@
 /// container, user and session, the sessions feed, and Find handles. Split from test_ProcessesPanelRender.cpp by feature (#3850); the
 /// fixture is in ProcessesPanelRenderFixture.h.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panels/AuthorizeWording.h"
 #include "App/Panels/ExitingProcessRows.h"
 #include "App/Panels/FindHandlesDialog.h"
@@ -153,7 +155,7 @@ TEST_F(ProcessesPanelRenderTest, TheFirstFrameDrawsWithoutASnapshot)
         },
         ignoreEvents());
     panel->onAttach();
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     panel->onUpdate(1.0F / 60.0F);
     static_cast<void>(renderAndCapture(*panel));
@@ -263,7 +265,7 @@ class ProcessesPanelExitingRowsTest : public ProcessesPanelRenderTest
             },
             ignoreEvents());
         attachAndSeed(*panel);
-        Core::ActiveTabChangedEvent shown("Processes");
+        App::ActiveTabChangedEvent shown(App::MainTab::Processes);
         panel->onEvent(shown);
         return panel;
     }
@@ -362,7 +364,7 @@ TEST_F(ProcessesPanelRenderTest, RunNewTaskStartsTheCommandAndRemembersIt)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < 1; ++frame)
     {
@@ -412,7 +414,7 @@ TEST_F(ProcessesPanelRenderTest, ACancelledRunNewTaskShowsInTheNormalTextColour)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < 1; ++frame)
     {
@@ -492,7 +494,7 @@ TEST_F(ProcessesPanelRenderTest, GroupByContainerShowsHeadersWithTotalsAndCollap
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
 
@@ -564,7 +566,7 @@ TEST_F(ProcessesPanelRenderTest, GroupHeadersAreFormattedOncePerRebuildNotEveryF
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     std::string text = renderAndCapture(*panel);
@@ -669,7 +671,7 @@ TEST_F(ProcessesPanelRenderTest, TheGroupControlOffersOnlyTheModesThisSystemHasD
         [](Core::Event& /*event*/) {});
     panel->setUserSessions(&feed);
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     return panel;
 }
@@ -770,7 +772,7 @@ TEST_F(ProcessesPanelUserGroupsTest, GroupByUserShowsEachSignedInAccountsSession
     EXPECT_EQ(panel->selectedPid(), 100);
 
     // Another tab shown: the table reads nothing.
-    Core::ActiveTabChangedEvent hidden("Services");
+    App::ActiveTabChangedEvent hidden(App::MainTab::Services);
     panel->onEvent(hidden);
     panel->onUpdate(1.0F / 60.0F);
     EXPECT_FALSE(feed.demanded());
@@ -1123,7 +1125,7 @@ TEST_F(ProcessesPanelRenderTest, AFindHandlesReaderThatThrowsEndsTheSearchAndSay
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
 
@@ -1189,7 +1191,7 @@ TEST_F(ProcessesPanelRenderTest, FindHandlesListsTheProcessesHoldingAFile)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
 

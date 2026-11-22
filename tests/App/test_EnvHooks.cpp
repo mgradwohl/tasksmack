@@ -4,6 +4,7 @@
 /// value alone. The table must have a row per listed hook, so a new hook gets one.
 
 #include "App/DemoOverride.h"
+#include "App/MainTabId.h"
 #include "App/RenderMetricsOverride.h"
 #include "App/ScreenshotOverride.h"
 #include "App/SelectOverride.h"
@@ -92,10 +93,11 @@ const std::array<HookParser, 15>& hookParsers()
                        [](const char* value)
                    {
                        static constexpr std::array<App::SelectOverride::TabInfo, 2> TABS{
-                           App::SelectOverride::TabInfo{.id = "processes", .text = "Processes"},
-                           App::SelectOverride::TabInfo{.id = "services", .text = "Services"}};
+                           App::SelectOverride::TabInfo{.id = App::MainTab::Processes, .text = "Processes"},
+                           App::SelectOverride::TabInfo{.id = App::MainTab::Services, .text = "Services"},
+                       };
                        const auto choice = App::SelectOverride::resolveMainTab(value, TABS);
-                       return choice.id.value_or("none") + "|" + choice.warning;
+                       return std::string(choice.id ? App::mainTabName(*choice.id) : "none") + "|" + choice.warning;
                    }},
         HookParser{.name = "TASKSMACK_MACHINE_TAB",
                    .value = "cores",

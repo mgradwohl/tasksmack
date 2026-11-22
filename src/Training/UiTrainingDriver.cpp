@@ -1,5 +1,7 @@
 #include "Training/UiTrainingDriver.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/Panels/ProcessDetailsPanel.h"
 #include "App/Panels/ProcessesPanel.h"
@@ -11,7 +13,6 @@
 #include "App/TabLabel.h"
 #include "App/UserConfig.h"
 #include "Core/Application.h"
-#include "Core/ApplicationEvents.h"
 #include "Core/ConfigDirOverride.h"
 #include "Core/Event.h"
 #include "Core/Layer.h"
@@ -213,8 +214,8 @@ class TrainingShell : public Core::Layer
         }
     }
 
-    /// The registered id of the tab drawn last frame (empty before the first).
-    [[nodiscard]] std::string_view activeTab() const noexcept
+    /// The tab drawn last frame (nullopt before the first).
+    [[nodiscard]] std::optional<Tab> activeTab() const noexcept
     {
         return m_ActiveTab;
     }
@@ -229,7 +230,7 @@ class TrainingShell : public Core::Layer
     /// Makes @p workload the one on show from the next frame.
     void begin(const Workload& workload)
     {
-        m_WantedTab = tabId(workload.tab);
+        m_WantedTab = workload.tab;
         if (workload.tab == Tab::Processes && workload.treeView != m_Processes.treeViewEnabled())
         {
             m_Processes.toggleTreeView();
@@ -325,18 +326,18 @@ class TrainingShell : public Core::Layer
                 m_DetailsTabLabel.get(m_ProcessDetails.tabLabel(),
                                       [](std::string_view text)
                                       { return App::TabLabel::make(ICON_FA_CIRCLE_INFO, text, App::TabLabel::PROCESS_DETAILS_TAB_ID); });
-            const std::array<std::pair<std::string_view, const char*>, 6> labels{
+            const std::array<std::pair<Tab, const char*>, 6> labels{
                 {
-                    {tabId(Tab::SystemOverview), m_SystemTabLabel.c_str()},
-                    {tabId(Tab::Processes), PROCESSES_TAB_LABEL},
-                    {tabId(Tab::ProcessDetails), detailsLabel.c_str()},
-                    {tabId(Tab::Services), SERVICES_TAB_LABEL},
-                    {tabId(Tab::Startup), STARTUP_TAB_LABEL},
-                    {tabId(Tab::SystemInfo), SYSTEM_INFO_TAB_LABEL},
+                    {Tab::SystemOverview, m_SystemTabLabel.c_str()},
+                    {Tab::Processes, PROCESSES_TAB_LABEL},
+                    {Tab::ProcessDetails, detailsLabel.c_str()},
+                    {Tab::Services, SERVICES_TAB_LABEL},
+                    {Tab::Startup, STARTUP_TAB_LABEL},
+                    {Tab::SystemInfo, SYSTEM_INFO_TAB_LABEL},
                 },
             };
             const auto all = panels();
-            std::string_view shownId;
+            std::optional<Tab> shownTab;
             for (std::size_t i = 0; i < labels.size(); ++i)
             {
                 ImGuiTabItemFlags flags = ImGuiTabItemFlags_NoCloseWithMiddleMouseButton;
@@ -349,15 +350,15 @@ class TrainingShell : public Core::Layer
                     // The training plan has no Connections workload: System Information, its last tab, is the
                     // shell's last panel, not the one at its index (#3066).
                     shown = (i + 1 == labels.size()) ? all.back() : all[i];
-                    shownId = labels[i].first;
+                    shownTab = labels[i].first;
                     ImGui::EndTabItem();
                 }
             }
             ImGui::EndTabBar();
-            if (!shownId.empty() && shownId != m_ActiveTab)
+            if (shownTab.has_value() && shownTab != m_ActiveTab)
             {
-                m_ActiveTab = shownId;
-                Core::ActiveTabChangedEvent event{std::string(shownId)};
+                m_ActiveTab = shownTab;
+                App::ActiveTabChangedEvent event{*shownTab};
                 Core::Application::get().raiseEvent(event);
             }
         }
@@ -414,8 +415,8 @@ class TrainingShell : public Core::Layer
     bool m_PendingStartupSettings = true;
     bool m_ShowRenderMetrics = false;           // ShellLayer's Ctrl+Shift+M overlay, off as it starts
     std::optional<std::int32_t> m_RequestedPid; // synthetic probes: the process last asked for
-    std::string_view m_WantedTab = tabId(Tab::SystemOverview);
-    std::string_view m_ActiveTab;
+    Tab m_WantedTab = Tab::SystemOverview;
+    std::optional<Tab> m_ActiveTab;
     std::string m_SystemTabLabel;
     App::TabLabel::CachedLabel m_DetailsTabLabel;
 };
@@ -522,7 +523,7 @@ int run(const Options& options)
             for (const Segment& segment : segments)
             {
                 shell.begin(*segment.workload);
-                const std::string_view wanted = tabId(segment.workload->tab);
+                const Tab wanted = segment.workload->tab;
                 const bool details = segment.workload->tab == Tab::ProcessDetails;
                 int shownFrames = 0;
                 int liveFrames = 0; // Details: frames that drew a running process, not a placeholder
@@ -554,14 +555,14 @@ int run(const Options& options)
                              segment.workload->name,
                              segment.frames,
                              shownFrames,
-                             wanted,
+                             App::mainTabName(wanted),
                              details ? std::format(" ({} of a running process)", liveFrames) : std::string(),
                              shownFrames > 0 ? vertices / shownFrames : 0);
                 // The tab bar brings a tab forward one frame after it is asked to, so a workload of
                 // two or more frames must have shown its tab at least once.
                 if (segment.frames >= 2 && shownFrames == 0)
                 {
-                    spdlog::error("UI training: workload {} never showed tab {}", segment.workload->name, wanted);
+                    spdlog::error("UI training: workload {} never showed tab {}", segment.workload->name, App::mainTabName(wanted));
                     exitCode = 1;
                 }
                 // A Details workload that only ever drew a placeholder ("Process exited", "not found")

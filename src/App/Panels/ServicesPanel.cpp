@@ -1,5 +1,7 @@
 #include "ServicesPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/ProcessIconView.h"
@@ -80,10 +82,10 @@ void ServicesPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
-            const bool shown = e.tabName() == "Services";
+            const bool shown = e.tab() == MainTab::Services;
             const bool showing = shown && !m_TabShown;
             m_TabShown = shown;
             updateSampling(showing); // current as soon as the tab shows again

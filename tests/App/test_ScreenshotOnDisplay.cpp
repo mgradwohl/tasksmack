@@ -14,11 +14,13 @@
 
 #include "App/AboutDialog.h"
 #include "App/AboutLayer.h"
+#include "App/ActiveTabChangedEvent.h"
 #include "App/DemoLayer.h"
 #include "App/DemoOverride.h"
 #include "App/ElevationNoticeLayer.h"
 #include "App/HelpLayer.h"
 #include "App/HelpWindow.h"
+#include "App/MainTabId.h"
 #include "App/Panels/ProcessDetailsPanel.h"
 #include "App/Panels/ProcessModulesView.h"
 #include "App/RenderMetricsOverride.h"
@@ -29,7 +31,6 @@
 #include "App/ShellLayer.h"
 #include "App/TitleBarLayer.h"
 #include "Core/Application.h"
-#include "Core/ApplicationEvents.h"
 #include "Core/ConfigDirOverride.h"
 #include "Core/EnvRead.h"
 #include "Core/Event.h"
@@ -212,9 +213,9 @@ struct ScreenshotObserved
     int closeRequests = 0;              ///< WindowCloseEvents seen: the normal close path
     std::pair<int, int> lastSize{0, 0}; ///< The drawable's size on the last frame
     bool timedOut = false;
-    std::string lastTab;      ///< The last ActiveTabChangedEvent's tab, by registered id; empty if none
-    std::string firstThemeId; ///< UI::Theme's theme after the first frame
-    std::string lastThemeId;  ///< ... and after the last
+    std::optional<App::MainTab> lastTab; ///< The last ActiveTabChangedEvent's tab; nullopt if none
+    std::string firstThemeId;            ///< UI::Theme's theme after the first frame
+    std::string lastThemeId;             ///< ... and after the last
     // The dialogs a frame drew (a demo's open= and close=, #3374): each seen at least once, and what the last
     // frame still showed.
     bool helpSeen = false;
@@ -302,10 +303,10 @@ class ObserverLayer : public Core::Layer
                 ++m_Observed.closeRequests;
                 return false; // observe, never veto
             });
-        dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-            [this](Core::ActiveTabChangedEvent& e)
+        dispatcher.dispatch<App::ActiveTabChangedEvent>(
+            [this](App::ActiveTabChangedEvent& e)
             {
-                m_Observed.lastTab = e.tabName();
+                m_Observed.lastTab = e.tab();
                 return false;
             });
     }
@@ -581,7 +582,7 @@ TEST_F(ScreenshotOnDisplayTest, ADemoScriptPlaysWhileTheSequenceIsCaptured)
     EXPECT_EQ(run.observed.closeRequests, 1);
     EXPECT_TRUE(demoStarted) << "the script's clock never started";
     EXPECT_EQ(stepsIssued, 4U) << "every step was due before the last capture";
-    EXPECT_EQ(run.observed.lastTab, "Processes") << "tab=processes selected the Processes tab";
+    EXPECT_EQ(run.observed.lastTab, App::MainTab::Processes) << "tab=processes selected the Processes tab";
     EXPECT_NE(run.observed.firstThemeId, "dracula") << "the startup theme is another";
     EXPECT_EQ(run.observed.lastThemeId, "dracula") << "theme=dracula applied";
     EXPECT_TRUE(renderMetricsShown) << "metrics=on showed the Render Metrics overlay";
@@ -714,7 +715,7 @@ TEST_F(ScreenshotOnDisplayTest, ADemoScriptPlaysEveryKindOfStep)
     EXPECT_EQ(stepsIssued, 15U) << "every step was issued, the skipped ones included";
     EXPECT_FALSE(sectionStillPending) << "section=modules was taken while the Overview was drawn";
     EXPECT_TRUE(modulesRead) << "the Modules section was drawn open, so its read ran";
-    EXPECT_EQ(run.observed.lastTab, "SystemOverview") << "machine=cores selected the machine tab (ShellLayer's id)";
+    EXPECT_EQ(run.observed.lastTab, App::MainTab::SystemOverview) << "machine=cores selected the machine tab (ShellLayer's id)";
     EXPECT_TRUE(run.observed.helpSeen) << "open=help drew the Help window";
     EXPECT_TRUE(run.observed.aboutSeen) << "open=about opened the About dialog";
     EXPECT_TRUE(run.observed.settingsSeen) << "open=settings opened the Settings dialog";

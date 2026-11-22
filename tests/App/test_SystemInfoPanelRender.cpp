@@ -6,6 +6,8 @@
 /// details" (#1782): only where the platform gates them, the first read leaves the Wi-Fi details out, the
 /// click reads them, and every read after (Refresh) keeps reading them.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panels/SystemInfoPanel.h"
 #include "App/Panels/SystemInfoSections.h"
 #include "Core/Application.h"
@@ -298,9 +300,9 @@ class SystemInfoPanelRenderTest : public ::testing::Test
         m_Panel->onAttach();
     }
 
-    void showTab(const std::string& name = "SystemInfo")
+    void showTab(const App::MainTab tab = App::MainTab::SystemInfo)
     {
-        Core::ActiveTabChangedEvent event(name);
+        App::ActiveTabChangedEvent event(tab);
         m_Panel->onEvent(event);
     }
 
@@ -389,7 +391,7 @@ TEST_F(SystemInfoPanelRenderTest, ReadsOnlyOnceTheTabShowsAndDrawsTheFacts)
 {
     makePanel(true);
     static_cast<void>(frame());
-    showTab("Processes"); // another tab: still nothing read
+    showTab(App::MainTab::Processes); // another tab: still nothing read
     static_cast<void>(frame());
     EXPECT_EQ(m_Log.reads.load(), 0);
 

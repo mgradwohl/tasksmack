@@ -7,6 +7,8 @@
 /// samplers (system, storage, GPU) run at the refresh setting in every UI state, each on its own named
 /// thread, and a stalled one never delays another (#2731).
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panels/SystemMetricsPanel.h"
 #include "App/SelectOverride.h"
 #include "Core/ApplicationEvents.h"
@@ -567,11 +569,11 @@ TEST_F(SystemMetricsPanelRenderTest, TheNpuTabDrawsTheAccelerator)
 TEST_F(SystemMetricsPanelRenderTest, AnInactivePanelDrawsNothingAndADetachedOneSaysSo)
 {
     const auto panel = attachedPanel();
-    Core::ActiveTabChangedEvent away("Processes");
+    App::ActiveTabChangedEvent away(App::MainTab::Processes);
     panel->onEvent(away);
     EXPECT_TRUE(renderAndCapture(*panel).empty());
 
-    Core::ActiveTabChangedEvent back("SystemOverview");
+    App::ActiveTabChangedEvent back(App::MainTab::SystemOverview);
     panel->onEvent(back);
     EXPECT_TRUE(renderAndCapture(*panel).contains("CPU Usage"));
 
@@ -1465,12 +1467,13 @@ TEST_F(SystemMetricsPanelRenderTest, TheSamplerIntervalIsTheRefreshSettingInEver
     const auto expectThroughEveryUiState = [&panel, &expectEverySampler](std::chrono::milliseconds expected)
     {
         // Each main tab shown in turn, with a frame on each: this panel's tab, and the others.
-        for (const char* tab : {"SystemOverview", "Processes", "ProcessDetails", "Services", "Startup", "SystemInfo", "SystemOverview"})
+        using enum App::MainTab;
+        for (const App::MainTab tab : {SystemOverview, Processes, ProcessDetails, Services, Startup, SystemInfo, SystemOverview})
         {
-            Core::ActiveTabChangedEvent shown(tab);
+            App::ActiveTabChangedEvent shown(tab);
             panel->onEvent(shown);
             panel->onUpdate(1.0F / 60.0F);
-            expectEverySampler(expected, tab);
+            expectEverySampler(expected, App::mainTabName(tab));
         }
         // Frames at the display rate of a resize or move, at 60 Hz, at the 5 Hz of a minimized window,
         // and after the gap of a window left minimized or covered.

@@ -9,6 +9,8 @@
 /// Deterministic: the fakes signal each call through a condition variable (TestMocks::CallSignal), and
 /// a frame loop only yields while the sampler thread commits what the fake already returned. No sleeps.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/Panels/ServicesPanel.h"
 #include "App/Panels/StartupPanel.h"
@@ -169,10 +171,10 @@ class ServicesStartupPanelsRenderTest : public ::testing::Test
         return panel;
     }
 
-    /// Tells @p panel the main tab changed to @p tabName, as ShellLayer does.
-    static void showTab(Panel& panel, std::string tabName)
+    /// Tells @p panel the main tab changed to @p tab, as ShellLayer does.
+    static void showTab(Panel& panel, const App::MainTab tab)
     {
-        Core::ActiveTabChangedEvent event(std::move(tabName));
+        App::ActiveTabChangedEvent event(tab);
         panel.onEvent(event);
     }
 
@@ -252,7 +254,7 @@ class ServicesStartupPanelsRenderTest : public ::testing::Test
 TEST_F(ServicesStartupPanelsRenderTest, ServicesPanelDoesNothingBeforeAttachOrAfterDetach)
 {
     ServicesPanel panel([] { return ServicesPanelPlatform{}; }); // never called: not attached
-    showTab(panel, "Services");                                  // no gate yet: ignored
+    showTab(panel, App::MainTab::Services);                      // no gate yet: ignored
     EXPECT_TRUE(renderFrame(panel).empty());
     panel.onDetach(); // nothing to stop
     EXPECT_TRUE(renderFrame(panel).empty());
@@ -268,7 +270,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesSamplingStartsOnFirstShowAndRefr
     EXPECT_TRUE(renderFrame(*panel).contains("Reading services..."));
     EXPECT_EQ(fakes.probe->enumerations.count(), 0);
 
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     const std::string table = renderUntil(*panel, "Spooler service");
     EXPECT_TRUE(table.contains("1 of 1 services"));
@@ -276,9 +278,9 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesSamplingStartsOnFirstShowAndRefr
 
     // Another tab closes the gate at once, without joining the sampler; showing it again asks for a
     // fresh read straight away rather than at the next interval.
-    showTab(*panel, "Processes");
+    showTab(*panel, App::MainTab::Processes);
     const int before = fakes.probe->enumerations.count();
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     EXPECT_TRUE(fakes.probe->enumerations.waitFor(before + 1));
 
     panel->onDetach();
@@ -291,12 +293,12 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesUnsupportedProbeShowsItsReasonAn
     ServiceFakes fakes;
     const auto panel = attachedServices(
         fakes, Platform::ServiceEnumeration::failed("unsupported"), std::move(unsupported), Platform::ServiceActionCapabilities{});
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     const std::string text = renderFrame(*panel);
     EXPECT_TRUE(text.contains("Services aren't available on this platform yet"));
     EXPECT_FALSE(text.contains("Select a service")); // no action bar either
-    showTab(*panel, "Processes");
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Processes);
+    showTab(*panel, App::MainTab::Services);
     EXPECT_EQ(fakes.probe->enumerations.count(), 0) << "no sampler is started for a probe that cannot list";
 }
 
@@ -318,12 +320,12 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesBackgroundDemandSamplesWithTheTa
     EXPECT_FALSE(panel->isSampling());
 
     // The tab alone keeps it sampled; the demand going away does not stop that, the tab hiding does.
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     EXPECT_TRUE(panel->isSampling());
     panel->setBackgroundDemand(true);
     panel->setBackgroundDemand(false);
     EXPECT_TRUE(panel->isSampling());
-    showTab(*panel, "Processes");
+    showTab(*panel, App::MainTab::Processes);
     EXPECT_FALSE(panel->isSampling());
 
     // Wanted again later: a read straight away rather than at the next interval.
@@ -360,7 +362,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesShowServiceEventSelectsAndScroll
     }
     ServiceFakes fakes;
     const auto panel = attachedServices(fakes, Platform::ServiceEnumeration::succeeded(std::move(many)));
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     static_cast<void>(renderUntil(*panel, "svc1000 service"));
     // The table's own scroll: the text log can't tell, as ImGui draws every row while it logs.
@@ -386,7 +388,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesEmptyListShowsAnEmptyTable)
 {
     ServiceFakes fakes;
     const auto panel = attachedServices(fakes, Platform::ServiceEnumeration::succeeded({}));
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     EXPECT_TRUE(renderUntil(*panel, "0 of 0 services").contains("0 of 0 services"));
 }
@@ -395,7 +397,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesFailedReadsShowTheReason)
 {
     ServiceFakes fakes;
     const auto panel = attachedServices(fakes, Platform::ServiceEnumeration::failed("Access to the Service Control Manager was denied"));
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     // Never read: the reason instead of an empty table.
     const std::string never = renderUntil(*panel, "Couldn't read the services");
@@ -404,10 +406,10 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesFailedReadsShowTheReason)
 
     // Read once, then failed: the last rows stay, marked out of date.
     fakes.probe->setEnumeration(Platform::ServiceEnumeration::succeeded({service("Spooler", ServiceState::Running)}));
-    showTab(*panel, "Services"); // a re-show refreshes
+    showTab(*panel, App::MainTab::Services); // a re-show refreshes
     EXPECT_TRUE(renderUntil(*panel, "Spooler service").contains("Spooler service"));
     fakes.probe->setEnumeration(Platform::ServiceEnumeration::failed("The RPC server is unavailable"));
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     const std::string stale = renderUntil(*panel, "Out of date");
     EXPECT_TRUE(stale.contains("Out of date: The RPC server is unavailable"));
     EXPECT_TRUE(stale.contains("Spooler service"));
@@ -423,7 +425,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesDefaultSortPutsRunningFirst)
                                             service("svcBravo", ServiceState::Running),
                                             service("svcCharlie", ServiceState::Stopped),
                                         }));
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     static_cast<void>(renderUntil(*panel, "svcCharlie"));
     const std::string text = renderFrame(*panel); // the sort specs settled
@@ -439,7 +441,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesSelectedRowStartsThroughTheFakeA
 {
     ServiceFakes fakes;
     const auto panel = attachedServices(fakes, Platform::ServiceEnumeration::succeeded({service("Spooler", ServiceState::Stopped)}));
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     ASSERT_TRUE(renderUntil(*panel, "Spooler service").contains("Select a service"));
 
@@ -462,7 +464,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesFailedActionShowsItsReason)
     ServiceFakes fakes;
     const auto panel = attachedServices(fakes, Platform::ServiceEnumeration::succeeded({service("Spooler", ServiceState::Stopped)}));
     fakes.actions->setResult(Platform::ServiceActionResult::failed("Requires administrator"));
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     static_cast<void>(renderUntil(*panel, "Spooler service"));
     clickFirstRow(*panel, "##ServicesTable");
@@ -476,7 +478,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesDetachCancelsARunningActionPromp
     ServiceFakes fakes;
     const auto panel = attachedServices(fakes, Platform::ServiceEnumeration::succeeded({service("Spooler", ServiceState::Stopped)}));
     fakes.actions->blockUntilCancelled();
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     static_cast<void>(renderUntil(*panel, "Spooler service"));
     clickFirstRow(*panel, "##ServicesTable");
@@ -496,7 +498,7 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesDetachCancelsARunningActionPromp
 TEST_F(ServicesStartupPanelsRenderTest, StartupPanelDoesNothingBeforeAttachOrAfterDetach)
 {
     StartupPanel panel([] { return StartupPanelPlatform{}; }); // never called: not attached
-    showTab(panel, "Startup");
+    showTab(panel, App::MainTab::Startup);
     EXPECT_TRUE(renderFrame(panel).empty());
     panel.onDetach();
     EXPECT_TRUE(renderFrame(panel).empty());
@@ -510,13 +512,13 @@ TEST_F(ServicesStartupPanelsRenderTest, StartupSamplingStartsOnFirstShowAndRefre
     EXPECT_TRUE(renderFrame(*panel).contains("Reading startup apps..."));
     EXPECT_EQ(fakes.probe->enumerations.count(), 0);
 
-    showTab(*panel, "Startup");
+    showTab(*panel, App::MainTab::Startup);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     EXPECT_TRUE(renderUntil(*panel, "OneDrive").contains(R"(C:\Apps\OneDrive.exe)"));
 
-    showTab(*panel, "Services");
+    showTab(*panel, App::MainTab::Services);
     const int before = fakes.probe->enumerations.count();
-    showTab(*panel, "Startup");
+    showTab(*panel, App::MainTab::Startup);
     EXPECT_TRUE(fakes.probe->enumerations.waitFor(before + 1));
 
     panel->onDetach();
@@ -528,7 +530,7 @@ TEST_F(ServicesStartupPanelsRenderTest, StartupUnsupportedProbeShowsItsReasonAnd
     StartupFakes fakes;
     const auto panel = attachedStartup(
         fakes, {}, Platform::UnsupportedStartupProbe{}.capabilities(), Platform::UnsupportedStartupActions{}.capabilities());
-    showTab(*panel, "Startup");
+    showTab(*panel, App::MainTab::Startup);
     const std::string text = renderFrame(*panel);
     EXPECT_TRUE(text.contains("Startup apps aren't available on this platform yet"));
     EXPECT_FALSE(text.contains("Select a startup app"));
@@ -539,7 +541,7 @@ TEST_F(ServicesStartupPanelsRenderTest, StartupEmptyListShowsAnEmptyTable)
 {
     StartupFakes fakes;
     const auto panel = attachedStartup(fakes, {});
-    showTab(*panel, "Startup");
+    showTab(*panel, App::MainTab::Startup);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     EXPECT_TRUE(renderUntil(*panel, "0 of 0").contains("0 of 0"));
 }
@@ -550,7 +552,7 @@ TEST_F(ServicesStartupPanelsRenderTest, StartupDefaultSortPutsEnabledFirst)
     StartupFakes fakes;
     const auto panel =
         attachedStartup(fakes, {startupEntry("appAlpha", false), startupEntry("appBravo", true), startupEntry("appCharlie", false)});
-    showTab(*panel, "Startup");
+    showTab(*panel, App::MainTab::Startup);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     static_cast<void>(renderUntil(*panel, "appCharlie"));
     const std::string text = renderFrame(*panel);
@@ -566,7 +568,7 @@ TEST_F(ServicesStartupPanelsRenderTest, StartupSelectedRowEnablesThroughTheFakeA
 {
     StartupFakes fakes;
     const auto panel = attachedStartup(fakes, {startupEntry("OneDrive", false)});
-    showTab(*panel, "Startup");
+    showTab(*panel, App::MainTab::Startup);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     ASSERT_TRUE(renderUntil(*panel, "OneDrive").contains("Select a startup app"));
 
@@ -589,7 +591,7 @@ TEST_F(ServicesStartupPanelsRenderTest, StartupFailedActionShowsItsReason)
     StartupFakes fakes;
     const auto panel = attachedStartup(fakes, {startupEntry("OneDrive", false)});
     fakes.actions->setResult(Platform::StartupActionResult::failed("Access is denied"));
-    showTab(*panel, "Startup");
+    showTab(*panel, App::MainTab::Startup);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     static_cast<void>(renderUntil(*panel, "OneDrive"));
     clickFirstRow(*panel, "##StartupTable");
@@ -603,7 +605,7 @@ TEST_F(ServicesStartupPanelsRenderTest, StartupDetachWaitsForAWriteInFlight)
     StartupFakes fakes;
     const auto panel = attachedStartup(fakes, {startupEntry("OneDrive", false)});
     fakes.actions->holdUntilReleased();
-    showTab(*panel, "Startup");
+    showTab(*panel, App::MainTab::Startup);
     ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
     static_cast<void>(renderUntil(*panel, "OneDrive"));
     clickFirstRow(*panel, "##StartupTable");

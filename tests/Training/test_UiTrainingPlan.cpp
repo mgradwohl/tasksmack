@@ -3,6 +3,7 @@
 /// them, the driver's command line, and which synthetic process Process Details trains on (#2343). The
 /// driver itself is run by the UiTrainingSmoke* ctest tests.
 
+#include "App/MainTabId.h"
 #include "Domain/ProcessSnapshot.h"
 #include "Training/UiTrainingPlan.h"
 
@@ -80,23 +81,15 @@ TEST(UiTrainingPlanTest, WeightsArePercentages)
     EXPECT_EQ(sum, 100);
 }
 
-TEST(UiTrainingPlanTest, EveryMainTabIsTrained)
+// The plan's tabs are the shell's own (App::MainTab, #4413), so a renamed or added tab can't drift from it. Every one is
+// trained but Connections, which the plan has no workload for (#3066).
+TEST(UiTrainingPlanTest, EveryMainTabButConnectionsIsTrained)
 {
-    constexpr std::array ALL_TABS{Tab::SystemOverview, Tab::Processes, Tab::ProcessDetails, Tab::Services, Tab::Startup, Tab::SystemInfo};
-    for (const Tab tab : ALL_TABS)
+    for (const App::MainTabName& entry : App::MAIN_TAB_NAMES)
     {
-        EXPECT_TRUE(std::ranges::any_of(WORKLOADS, [tab](const TrainingWorkload& w) { return w.tab == tab; })) << Training::tabId(tab);
+        const Tab tab = entry.tab;
+        EXPECT_EQ(std::ranges::any_of(WORKLOADS, [tab](const TrainingWorkload& w) { return w.tab == tab; }), tab != Tab::Connections) << entry.name;
     }
-}
-
-TEST(UiTrainingPlanTest, TabIdsAreTheShellsRegisteredIds)
-{
-    EXPECT_EQ(Training::tabId(Tab::SystemOverview), "SystemOverview");
-    EXPECT_EQ(Training::tabId(Tab::Processes), "Processes");
-    EXPECT_EQ(Training::tabId(Tab::ProcessDetails), "ProcessDetails");
-    EXPECT_EQ(Training::tabId(Tab::Services), "Services");
-    EXPECT_EQ(Training::tabId(Tab::Startup), "Startup");
-    EXPECT_EQ(Training::tabId(Tab::SystemInfo), "SystemInfo");
 }
 
 TEST(UiTrainingPlanTest, ByWeightWhenTheTotalDividesEvenly)
