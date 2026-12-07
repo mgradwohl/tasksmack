@@ -660,6 +660,7 @@ if(UNIX AND NOT APPLE)
         src/Platform/Linux/LinuxNuma.h
         src/Platform/Linux/LinuxDiskSmart.h
         src/Platform/Linux/LinuxStorage.h
+        src/Platform/Linux/GpuNames.h
         src/Platform/Linux/LinuxGraphics.h
         src/Platform/Linux/LinuxDevices.h
         src/Platform/Linux/LinuxKernelModules.h

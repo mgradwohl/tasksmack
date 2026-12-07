@@ -2,11 +2,13 @@
 /// @brief The Graphics & displays readers' pure parts (#1519): the EDID parser (Platform/EdidParser.h) on
 /// real-looking blocks, checksum and header failures and missing descriptors; and the Linux reader
 /// (Platform/Linux/LinuxGraphics.h): the display server choice, uevent and NVIDIA model parsing, and the
-/// adapters and monitors under a fixture /sys/class/drm. Standard library only, so it runs everywhere.
+/// adapters and monitors under a fixture /sys/class/drm; and the GPU names both GPU readers share
+/// (Platform/Linux/GpuNames.h, #4395). Standard library only, so it runs everywhere.
 
 #include "EdidTestData.h"
 #include "Platform/EdidParser.h"
 #include "Platform/ISystemInfoProbe.h"
+#include "Platform/Linux/GpuNames.h"
 #include "Platform/Linux/LinuxGraphics.h"
 
 #include <gtest/gtest.h>
@@ -18,6 +20,7 @@
 #include <format>
 #include <fstream>
 #include <ios>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -193,6 +196,85 @@ TEST_F(DrmFixture, ReadsAdaptersAndConnectedMonitors)
     EXPECT_FALSE(info.monitors[0].hasDesktopRect);
     EXPECT_EQ(info.monitors[1].connector, "eDP-1");
     EXPECT_TRUE(info.monitors[1].name.empty());
+}
+
+// #4395: a card its driver doesn't name gets the GPU tab's name (Platform/Linux/GpuNames.h): an AMD APU
+// from amdgpu.ids by its revision, an Intel card from pci.ids' marketing name.
+TEST_F(DrmFixture, NamesCardsTheDriverDoesNotFromTheIdsFiles)
+{
+    write("sys/class/drm/card0/device/uevent", "DRIVER=amdgpu\nPCI_ID=1002:15D8\nPCI_SLOT_NAME=0000:04:00.0\n");
+    write("sys/class/drm/card0/device/revision", "0xc2\n");
+    write("sys/class/drm/card1/device/uevent", "DRIVER=i915\nPCI_ID=8086:9A49\nPCI_SLOT_NAME=0000:00:02.0\n");
+    write("sys/class/drm/card1/device/revision", "0x01\n");
+    write("usr/share/libdrm/amdgpu.ids", "1.0.0\n15D8,\tC2,\tAMD Radeon Vega 8 Graphics\n");
+    write("usr/share/misc/pci.ids", "8086  Intel Corporation\n\t9a49  TigerLake-LP GT2 [Iris Xe Graphics]\n");
+
+    GraphicsInfo info;
+    LinuxGraphics::readGraphicsFacts(root(), info);
+    ASSERT_EQ(info.adapters.size(), 2U);
+    EXPECT_EQ(info.adapters[0].name, "AMD Radeon Vega 8 Graphics");
+    EXPECT_EQ(info.adapters[1].name, "Intel Iris Xe Graphics");
+}
+
+TEST(GpuNamesTest, AmdgpuIdsMatchesTheDeviceAndRevision)
+{
+    constexpr std::string_view IDS = "# List of AMDGPU IDs\n#\n# device_id,\trevision_id,\tproduct_name\n\n1.0.0\n"
+                                     "15D8,\t93,\tAMD Radeon Vega 1 Graphics\r\n"
+                                     "15d8,\tc2,\tAMD Radeon Vega 8 Graphics\n"
+                                     "15D8,\tC2,\tA later duplicate\n"
+                                     "73BF,\tC1,\tAMD Radeon RX 6900 XT\n"
+                                     "broken line\n"
+                                     "ZZZZ,\t00,\tNot hex\n"
+                                     "1309,\t00,\t\n";
+    EXPECT_EQ(GpuNames::amdgpuIdsName(IDS, 0x15D8, 0xC2), "AMD Radeon Vega 8 Graphics") << "case-insensitive hex; the first match wins";
+    EXPECT_EQ(GpuNames::amdgpuIdsName(IDS, 0x15D8, 0x93), "AMD Radeon Vega 1 Graphics") << "a CRLF line ending is trimmed";
+    EXPECT_EQ(GpuNames::amdgpuIdsName(IDS, 0x73BF, 0xC1), "AMD Radeon RX 6900 XT");
+    EXPECT_EQ(GpuNames::amdgpuIdsName(IDS, 0x15D8, 0xD1), std::nullopt) << "another revision of a listed device";
+    EXPECT_EQ(GpuNames::amdgpuIdsName(IDS, 0x1309, 0x00), std::nullopt) << "a line with no name";
+    EXPECT_EQ(GpuNames::amdgpuIdsName("", 0x15D8, 0xC2), std::nullopt);
+}
+
+TEST(GpuNamesTest, PciIdsNamesUseTheMarketingPartAfterTheVendor)
+{
+    EXPECT_EQ(GpuNames::pciIdsModelName("Intel", "TigerLake-LP GT2 [Iris Xe Graphics]"), "Intel Iris Xe Graphics");
+    EXPECT_EQ(GpuNames::pciIdsModelName("NVIDIA", "AD102 [GeForce RTX 4090]"), "NVIDIA GeForce RTX 4090");
+    EXPECT_EQ(GpuNames::pciIdsModelName("Intel", "HD Graphics 620"), "Intel HD Graphics 620") << "no brackets: the whole name";
+    EXPECT_EQ(GpuNames::pciIdsModelName("AMD", "AMD Custom GPU"), "AMD Custom GPU") << "the vendor isn't repeated";
+    EXPECT_EQ(GpuNames::pciIdsModelName("", "Some GPU"), "Some GPU");
+    EXPECT_EQ(GpuNames::pciIdsModelName("Intel", "Odd []"), "Intel Odd []") << "empty brackets: the whole name";
+    EXPECT_EQ(GpuNames::pciIdsModelName("Intel", ""), std::nullopt);
+}
+
+TEST(GpuNamesTest, PciIdNameIsTheFallback)
+{
+    EXPECT_EQ(GpuNames::pciIdName(0x8086, 0x9A49), "Intel GPU (8086:9A49)");
+    EXPECT_EQ(GpuNames::pciIdName(0x1002, 0x15D8), "AMD GPU (1002:15D8)");
+    EXPECT_EQ(GpuNames::pciIdName(0x1234, 0x00AB), "GPU (1234:00AB)");
+}
+
+// A vendor TaskSmack has no short name for keeps pci.ids' own, so the name still says whose card it is.
+TEST_F(DrmFixture, AnotherVendorKeepsItsPciIdsVendorName)
+{
+    write("usr/share/hwdata/pci.ids",
+          "15ad  VMware\n\t0405  SVGA II Adapter\n1a03  ASPEED Technology, Inc.\n\t2000  ASPEED Graphics Family\n");
+    GpuNames::IdsFiles ids(root());
+    EXPECT_EQ(ids.name(0x15AD, 0x0405, 0x00), "VMware SVGA II Adapter");
+    EXPECT_EQ(ids.name(0x1A03, 0x2000, 0x41), "ASPEED Graphics Family") << "the vendor isn't repeated";
+    EXPECT_EQ(ids.name(0x1A03, 0x9999, 0x00), "GPU (1A03:9999)") << "a device pci.ids doesn't list";
+}
+
+TEST_F(DrmFixture, IdsFilesFallBackInOrderAndReadEachFileOnce)
+{
+    write("usr/share/libdrm/amdgpu.ids", "15D8,\tC2,\tAMD Radeon Vega 8 Graphics\n");
+    write("usr/share/hwdata/pci.ids",
+          "1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t15d8  Picasso/Raven 2 [Radeon Vega Series / Radeon Vega Mobile Series]\n");
+    GpuNames::IdsFiles ids(root());
+    EXPECT_EQ(ids.name(0x1002, 0x15D8, 0xC2), "AMD Radeon Vega 8 Graphics");
+    EXPECT_EQ(ids.name(0x1002, 0x15D8, 0xD1), "AMD Radeon Vega Series / Radeon Vega Mobile Series") << "pci.ids next";
+    EXPECT_EQ(ids.name(0x1002, 0x73BF, 0xC1), "AMD GPU (1002:73BF)") << "in neither file";
+
+    std::filesystem::remove_all(root() / "usr");
+    EXPECT_EQ(ids.name(0x1002, 0x15D8, 0xC2), "AMD Radeon Vega 8 Graphics") << "the files were read once and kept";
 }
 
 TEST_F(DrmFixture, MissingDrmIsUnread)
