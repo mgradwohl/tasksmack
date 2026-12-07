@@ -36,22 +36,6 @@
 namespace Platform::LinuxDevices
 {
 
-/// A sysfs hex id ("0x8086", "046d", "0x030000"); 0 when unparsable.
-[[nodiscard]] inline std::uint32_t hexValue(std::string_view text) noexcept
-{
-    while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
-    {
-        text.remove_prefix(1);
-    }
-    if (text.starts_with("0x") || text.starts_with("0X"))
-    {
-        text.remove_prefix(2);
-    }
-    std::uint32_t value = 0;
-    static_cast<void>(std::from_chars(text.data(), text.data() + text.size(), value, 16)); // stops at the newline
-    return value;
-}
-
 /// A USB device's speed file in Mbps ("1.5", "12", "480", "5000"); 0 when unparsable. Parsed as an integer and
 /// an optional fraction; the floating-point from_chars would do too (libc++ 23 has it, probed for #4434), and this
 /// keeps the result the same on every standard library.
@@ -66,21 +50,6 @@ namespace Platform::LinuxDevices
     const std::string_view rest(end, text.data() + text.size());
     const bool tenth = rest.size() >= 2 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9';
     return static_cast<double>(whole) + (tenth ? (rest[1] - '0') / 10.0 : 0.0);
-}
-
-/// The first of /usr/share/hwdata, /usr/share/misc and /usr/share that has @p fileName ("pci.ids");
-/// empty when none does.
-[[nodiscard]] inline std::string readIdsFile(const std::filesystem::path& root, std::string_view fileName)
-{
-    for (const char* dir : {"usr/share/hwdata", "usr/share/misc", "usr/share"})
-    {
-        std::string text = LinuxOsInfo::readFile(root / dir / fileName);
-        if (!text.empty())
-        {
-            return text;
-        }
-    }
-    return {};
 }
 
 /// A directory's entry names, sorted; ok false when it can't be listed.
@@ -144,15 +113,15 @@ inline HwIds::IdNames nameDevices(std::vector<Device>& devices, std::string_view
         const std::filesystem::path path = dir / entry;
         const std::string uevent = LinuxOsInfo::readFile(path / "uevent");
         Device device;
-        device.vendorId = static_cast<std::uint16_t>(hexValue(LinuxOsInfo::readLine(path / "vendor")));
-        device.productId = static_cast<std::uint16_t>(hexValue(LinuxOsInfo::readLine(path / "device")));
+        device.vendorId = static_cast<std::uint16_t>(LinuxOsInfo::hexValue(LinuxOsInfo::readLine(path / "vendor")));
+        device.productId = static_cast<std::uint16_t>(LinuxOsInfo::hexValue(LinuxOsInfo::readLine(path / "device")));
         device.driver = LinuxGraphics::ueventValue(uevent, "DRIVER");
         device.location = LinuxGraphics::ueventValue(uevent, "PCI_SLOT_NAME");
         device.location = device.location.empty() ? entry : device.location;
-        classCodes.push_back(hexValue(LinuxOsInfo::readLine(path / "class")));
+        classCodes.push_back(LinuxOsInfo::hexValue(LinuxOsInfo::readLine(path / "class")));
         devices.push_back(std::move(device));
     }
-    const HwIds::IdNames names = nameDevices(devices, readIdsFile(root, "pci.ids"));
+    const HwIds::IdNames names = nameDevices(devices, LinuxOsInfo::readIdsFile(root, "pci.ids"));
     for (std::size_t i = 0; i < devices.size(); ++i)
     {
         const auto base = static_cast<std::uint8_t>(classCodes[i] >> 16U);
@@ -185,8 +154,8 @@ inline HwIds::IdNames nameDevices(std::vector<Device>& devices, std::string_view
         const std::filesystem::path path = dir / entry;
         Device device;
         device.location = entry;
-        device.vendorId = static_cast<std::uint16_t>(hexValue(LinuxOsInfo::readLine(path / "idVendor")));
-        device.productId = static_cast<std::uint16_t>(hexValue(LinuxOsInfo::readLine(path / "idProduct")));
+        device.vendorId = static_cast<std::uint16_t>(LinuxOsInfo::hexValue(LinuxOsInfo::readLine(path / "idVendor")));
+        device.productId = static_cast<std::uint16_t>(LinuxOsInfo::hexValue(LinuxOsInfo::readLine(path / "idProduct")));
         device.vendor = LinuxStorage::trimmed(LinuxOsInfo::readLine(path / "manufacturer"));
         device.name = LinuxStorage::trimmed(LinuxOsInfo::readLine(path / "product"));
         device.serial = LinuxStorage::trimmed(LinuxOsInfo::readLine(path / "serial"));
@@ -201,7 +170,7 @@ inline HwIds::IdNames nameDevices(std::vector<Device>& devices, std::string_view
         }
         devices.push_back(std::move(device));
     }
-    static_cast<void>(nameDevices(devices, readIdsFile(root, "usb.ids")));
+    static_cast<void>(nameDevices(devices, LinuxOsInfo::readIdsFile(root, "usb.ids")));
     return devices;
 }
 

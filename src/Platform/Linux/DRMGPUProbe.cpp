@@ -1,6 +1,8 @@
 #include "DRMGPUProbe.h"
 
 #include "AmdApu.h"
+#include "GpuNames.h"
+#include "LinuxOsInfo.h"
 #include "PciDisplayDevices.h"
 #include "PciRuntimePm.h"
 #include "Platform/AsciiTrim.h"
@@ -52,6 +54,24 @@ namespace Fs = std::filesystem;
 
 namespace
 {
+
+/// The root the ids files are under (#4395): the one @p drmBasePath's sys/class/drm hangs from ("/" in
+/// the app, a fixture tree's root in tests). A DRM path of another shape has none, and its cards are
+/// named by their PCI ids, so a test's fake cards are never named from the machine's own ids files.
+[[nodiscard]] std::optional<Fs::path> idsRoot(const std::string& drmBasePath)
+{
+    Fs::path base(drmBasePath);
+    if (!base.has_filename())
+    {
+        base = base.parent_path(); // a trailing '/'
+    }
+    if (base.filename() != "drm" || base.parent_path().filename() != "class" || base.parent_path().parent_path().filename() != "sys")
+    {
+        return std::nullopt;
+    }
+    return base.parent_path().parent_path().parent_path();
+}
+
 // PCI class codes: full 24-bit value (class | subclass | prog-if), mask off prog-if with 0xFFFF00
 // to get the class+subclass pair for comparison.
 constexpr uint32_t PCI_CLASS_SUBCLASS_MASK = 0xFFFF00U;
@@ -1318,6 +1338,32 @@ bool DRMGPUProbe::detectIsIntegrated(
     return vramTotal == 0;
 }
 
+std::string DRMGPUProbe::nameCard(const DRMCard& card, std::optional<GpuNames::IdsFiles>& ids) const
+{
+    // amdgpu publishes the board's product name on cards whose VBIOS carries one (#4886); an APU has none.
+    if (card.driver == "amdgpu")
+    {
+        if (std::string productName = readSysfsString(card.devicePath + "/product_name"); !productName.empty())
+        {
+            return productName;
+        }
+    }
+    // PCI ids are 16 bits and the revision 8: the casts keep what sysfs holds.
+    const auto vendorId = static_cast<std::uint16_t>(LinuxOsInfo::hexValue(readSysfsString(card.devicePath + "/vendor")));
+    const auto deviceId = static_cast<std::uint16_t>(LinuxOsInfo::hexValue(readSysfsString(card.devicePath + "/device")));
+    const auto revision = static_cast<std::uint8_t>(LinuxOsInfo::hexValue(readSysfsString(card.devicePath + "/revision")));
+    const std::optional<Fs::path> root = idsRoot(m_DrmBasePath);
+    if (!root)
+    {
+        return GpuNames::pciIdName(vendorId, deviceId);
+    }
+    if (!ids)
+    {
+        ids.emplace(*root);
+    }
+    return ids->name(vendorId, deviceId, revision);
+}
+
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 GPUInfo DRMGPUProbe::cardToGPUInfo(const DRMCard& card) const
 {
@@ -1329,34 +1375,7 @@ GPUInfo DRMGPUProbe::cardToGPUInfo(const DRMCard& card) const
     const std::string vendorId = readSysfsString(vendorPath);
     info.vendor = getVendorName(vendorId);
 
-    // Read device name from sysfs (PCI device string)
-    const std::string devicePath = card.devicePath + "/device";
-    const std::string deviceId = readSysfsString(devicePath);
-
-    // Try to read a human-readable name from uevent
-    const std::string ueventPath = card.devicePath + "/uevent";
-    std::string deviceName = readSysfsString(ueventPath);
-
-    // If uevent doesn't give us a good name, use PCI IDs
-    if (deviceName.empty() || !deviceName.contains("PCI_ID"))
-    {
-        deviceName = info.vendor + " GPU (" + vendorId + ":" + deviceId + ")";
-    }
-    else
-    {
-        // Extract device name from uevent if available
-        // Format: PCI_ID=8086:XXXX
-        const auto pciIdPos = deviceName.find("PCI_ID=");
-        if (pciIdPos != std::string::npos)
-        {
-            const auto idStr = deviceName.substr(pciIdPos + 7, 9); // 8086:XXXX
-            deviceName = info.vendor + " GPU (" + idStr + ")";
-        }
-    }
-
-    // amdgpu publishes the board's product name on cards whose VBIOS carries one (#4886); an APU has none.
-    const std::string productName = card.driver == "amdgpu" ? readSysfsString(card.devicePath + "/product_name") : "";
-    info.name = productName.empty() ? deviceName : productName;
+    info.name = card.name; // named by enumerateGPUs()
 
     // Dedicated memory, if the driver reports it (see readVramTotal(); the ioctl's total once queried).
     const uint64_t vramTotal = readVramTotal(card);
@@ -1401,8 +1420,13 @@ std::vector<GPUInfo> DRMGPUProbe::enumerateGPUs()
     std::vector<GPUInfo> gpus;
     gpus.reserve(m_Cards.size());
 
-    for (const auto& card : m_Cards)
+    std::optional<GpuNames::IdsFiles> ids; // read only if a card needs them
+    for (auto& card : m_Cards)
     {
+        if (card.name.empty())
+        {
+            card.name = nameCard(card, ids);
+        }
         gpus.push_back(cardToGPUInfo(card));
     }
 

@@ -16,6 +16,11 @@
 namespace Platform
 {
 
+namespace GpuNames
+{
+class IdsFiles;
+} // namespace GpuNames
+
 /// Linux DRM (Direct Rendering Manager) GPU probe for Intel GPUs, and for AMD GPUs without ROCm SMI.
 /// Uses sysfs (/sys/class/drm) for GPU enumeration and basic metrics.
 /// Supports Intel integrated and discrete GPUs via i915/xe drivers, and amdgpu cards (CardKind::Amd).
@@ -163,6 +168,9 @@ class DRMGPUProbe : public IGPUProbe
         // amdgpu's hwmon fan duty, pwm1 against pwm1_max (ROCm SMI's raw fan units, #734), where the
         // card has a fan. Empty otherwise: an APU or a passively cooled card.
         std::string fanPath;
+        // The card's model name (#4395, Platform/Linux/GpuNames.h), found the first time it is listed
+        // and kept until a rescan changes the cards: the ids files are read once, never per sample.
+        std::string name;
         // The DRM query ioctl's VRAM figures (#1283): the total is cached, as it doesn't change;
         // the query is repeated each awake sample only while the kernel reports used memory.
         bool vramQueried{false};
@@ -226,6 +234,9 @@ class DRMGPUProbe : public IGPUProbe
     /// Dedicated (device-local) memory, in bytes, from whichever driver file the card has; 0 if none.
     [[nodiscard]] static uint64_t readVramTotal(const DRMCard& card);
     [[nodiscard]] GPUInfo cardToGPUInfo(const DRMCard& card) const;
+    // The card's model name (Platform/Linux/GpuNames.h): its driver's, else from the ids files under the
+    // root its DRM tree hangs from, read into @p ids the first time a card needs them.
+    [[nodiscard]] std::string nameCard(const DRMCard& card, std::optional<GpuNames::IdsFiles>& ids) const;
     /// Issues the VRAM query for an awake card when its total isn't cached yet, or to refresh used (#1283).
     /// A total that changes (first becomes known) marks the enumeration stale: it classifies the card.
     void refreshQueriedVram(DRMCard& card);

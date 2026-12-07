@@ -6,6 +6,7 @@
 #include "Platform/HwIdsParser.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/Linux/LinuxDevices.h"
+#include "Platform/Linux/LinuxOsInfo.h"
 
 #include <gtest/gtest.h>
 
@@ -107,10 +108,10 @@ TEST(LinuxDevicesTest, ParsesAlsaCardsAndPcms)
 
 TEST(LinuxDevicesTest, ParsesIdsAndSpeeds)
 {
-    EXPECT_EQ(LinuxDevices::hexValue("0x8086\n"), 0x8086U);
-    EXPECT_EQ(LinuxDevices::hexValue("046d"), 0x046DU);
-    EXPECT_EQ(LinuxDevices::hexValue("0x030000"), 0x030000U);
-    EXPECT_EQ(LinuxDevices::hexValue("nope"), 0U);
+    EXPECT_EQ(LinuxOsInfo::hexValue("0x8086\n"), 0x8086U);
+    EXPECT_EQ(LinuxOsInfo::hexValue("046d"), 0x046DU);
+    EXPECT_EQ(LinuxOsInfo::hexValue("0x030000"), 0x030000U);
+    EXPECT_EQ(LinuxOsInfo::hexValue("nope"), 0U);
     EXPECT_DOUBLE_EQ(LinuxDevices::usbSpeedMbps("1.5"), 1.5);
     EXPECT_DOUBLE_EQ(LinuxDevices::usbSpeedMbps("480"), 480.0);
     EXPECT_DOUBLE_EQ(LinuxDevices::usbSpeedMbps("5000"), 5000.0);

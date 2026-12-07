@@ -948,38 +948,155 @@ TEST_F(DRMGPUProbeUnitTest, ReadGPUCounters_MultipleGPUs_EachGetsOwnCounters)
 // uevent device name parsing tests
 // =============================================================================
 
-TEST_F(DRMGPUProbeUnitTest, EnumerateGPUs_UeventWithPciId_ParsedCorrectly)
+// #4395: uevent holds no model name, and its first line is DRIVER=, so it names nothing. A card the
+// driver doesn't name, outside a /sys/class/drm tree (no ids files to look in), is named by its PCI ids.
+TEST_F(DRMGPUProbeUnitTest, EnumerateGPUs_ACardWithoutIdsFilesIsNamedByItsPciIds)
 {
     const auto deviceDir = makeCard("card0", "i915");
     writeFile(deviceDir / "vendor", "0x8086");
+    writeFile(deviceDir / "device", "0x9a49");
+    writeFile(deviceDir / "revision", "0x01");
     writeFile(deviceDir / "class", "0x030000");
-    // uevent with PCI_ID entry → probe should extract "8086:9A49" as the id
-    writeFile(deviceDir / "uevent", "PCI_ID=8086:9A49\nDRIVER=i915\n");
+    writeFile(deviceDir / "uevent", "DRIVER=i915\nPCI_CLASS=30000\nPCI_ID=8086:9A49\nPCI_SUBSYS_ID=1028:0A20\nPCI_SLOT_NAME=0000:00:02.0");
 
     DRMGPUProbe probe(m_SysRoot.string());
     ASSERT_TRUE(probe.isAvailable());
 
     const auto gpus = probe.enumerateGPUs();
     ASSERT_EQ(gpus.size(), 1U);
-    EXPECT_TRUE(gpus[0].name.contains("Intel"));
-    EXPECT_TRUE(gpus[0].name.contains("8086"));
+    EXPECT_EQ(gpus[0].name, "Intel GPU (8086:9A49)");
 }
 
-TEST_F(DRMGPUProbeUnitTest, EnumerateGPUs_UeventWithoutPciId_FallbackToIds)
+TEST_F(DRMGPUProbeUnitTest, EnumerateGPUs_AVendorTaskSmackDoesNotKnowIsNamedByIdsAlone)
 {
     const auto deviceDir = makeCard("card0", "i915");
-    writeFile(deviceDir / "vendor", "0x8086");
+    writeFile(deviceDir / "vendor", "0x1234");
+    writeFile(deviceDir / "device", "0x5678");
     writeFile(deviceDir / "class", "0x030000");
-    writeFile(deviceDir / "device", "0x9A49"); // PCI device ID
-    // uevent without PCI_ID → probe falls back to vendor:device string
-    writeFile(deviceDir / "uevent", "DRIVER=i915\nPCI_SLOT_NAME=0000:00:02.0\n");
 
     DRMGPUProbe probe(m_SysRoot.string());
     ASSERT_TRUE(probe.isAvailable());
 
     const auto gpus = probe.enumerateGPUs();
     ASSERT_EQ(gpus.size(), 1U);
-    EXPECT_FALSE(gpus[0].name.empty());
+    EXPECT_EQ(gpus[0].name, "GPU (1234:5678)");
+}
+
+/// A fixture system root for #4395: /sys/class/drm with an Intel card (card0) and an AMD APU (card1),
+/// and the ids files under /usr/share, as on a real machine.
+class DRMGPUProbeNamesTest : public DRMGPUProbeUnitTest
+{
+  protected:
+    [[nodiscard]] std::filesystem::path drm() const
+    {
+        return m_SysRoot / "sys" / "class" / "drm";
+    }
+
+    /// @returns the device directory, for files a test adds
+    [[nodiscard]] std::filesystem::path addCard(const std::string& cardName,
+                                                const std::string& driver,
+                                                const std::string& vendor,
+                                                const std::string& device,
+                                                const std::string& revision) const
+    {
+        const auto deviceDir = drm() / cardName / "device";
+        std::filesystem::create_directories(deviceDir);
+        std::filesystem::create_symlink("/nonexistent/drivers/" + driver, deviceDir / "driver");
+        writeFile(deviceDir / "vendor", vendor);
+        writeFile(deviceDir / "device", device);
+        writeFile(deviceDir / "revision", revision);
+        writeFile(deviceDir / "class", "0x030000");
+        return deviceDir;
+    }
+
+    void writeIds() const
+    {
+        std::filesystem::create_directories(m_SysRoot / "usr/share/libdrm");
+        writeFile(m_SysRoot / "usr/share/libdrm/amdgpu.ids",
+                  "# List of AMDGPU IDs\n#\n# Syntax:\n# device_id,\trevision_id,\tproduct_name\n\n1.0.0\n"
+                  "15D8,\t93,\tAMD Radeon Vega 1 Graphics\n15D8,\tC2,\tAMD Radeon Vega 8 Graphics\n"
+                  "15D8,\tC8,\tAMD Radeon Vega 11 Graphics");
+        std::filesystem::create_directories(m_SysRoot / "usr/share/hwdata");
+        writeFile(m_SysRoot / "usr/share/hwdata/pci.ids",
+                  "1002  Advanced Micro Devices, Inc. [AMD/ATI]\n"
+                  "\t15d8  Picasso/Raven 2 [Radeon Vega Series / Radeon Vega Mobile Series]\n"
+                  "8086  Intel Corporation\n"
+                  "\t9a49  TigerLake-LP GT2 [Iris Xe Graphics]\n"
+                  "\t\t1028 0a20  Iris Xe Graphics (Dell)");
+    }
+
+    [[nodiscard]] std::vector<GPUInfo> amdGpus() const
+    {
+        DRMGPUProbe probe(drm().string(), {}, (m_SysRoot / "proc").string(), {}, DRMGPUProbe::CardKind::Amd);
+        probe.setRocmListsCards(false);
+        return probe.enumerateGPUs();
+    }
+};
+
+// The machine #4886 and #4395 met: a Ryzen APU's Vega 8 has no product_name, and its device id (15D8)
+// covers Vega 1 to 11, so amdgpu.ids is read by device and revision (C2), as Mesa does.
+TEST_F(DRMGPUProbeNamesTest, AnAmdApuIsNamedFromAmdgpuIdsByItsRevision)
+{
+    std::ignore = addCard("card1", "amdgpu", "0x1002", "0x15d8", "0xc2");
+    writeIds();
+
+    const std::vector<GPUInfo> gpus = amdGpus();
+    ASSERT_EQ(gpus.size(), 1U);
+    EXPECT_EQ(gpus[0].name, "AMD Radeon Vega 8 Graphics");
+}
+
+TEST_F(DRMGPUProbeNamesTest, AnAmdCardMissingFromAmdgpuIdsIsNamedFromPciIds)
+{
+    std::ignore = addCard("card1", "amdgpu", "0x1002", "0x15d8", "0xd1"); // not in the fixture's amdgpu.ids
+    writeIds();
+
+    const std::vector<GPUInfo> gpus = amdGpus();
+    ASSERT_EQ(gpus.size(), 1U);
+    EXPECT_EQ(gpus[0].name, "AMD Radeon Vega Series / Radeon Vega Mobile Series");
+}
+
+TEST_F(DRMGPUProbeNamesTest, AnAmdgpuProductNameComesFirst)
+{
+    const auto deviceDir = addCard("card1", "amdgpu", "0x1002", "0x15d8", "0xc2");
+    writeFile(deviceDir / "product_name", "Custom Board Name");
+    writeIds();
+
+    const std::vector<GPUInfo> gpus = amdGpus();
+    ASSERT_EQ(gpus.size(), 1U);
+    EXPECT_EQ(gpus[0].name, "Custom Board Name");
+}
+
+TEST_F(DRMGPUProbeNamesTest, AnIntelCardIsNamedFromPciIdsMarketingName)
+{
+    std::ignore = addCard("card0", "i915", "0x8086", "0x9a49", "0x01");
+    writeIds();
+
+    DRMGPUProbe probe(drm().string());
+    const auto gpus = probe.enumerateGPUs();
+    ASSERT_EQ(gpus.size(), 1U);
+    EXPECT_EQ(gpus[0].name, "Intel Iris Xe Graphics");
+}
+
+TEST_F(DRMGPUProbeNamesTest, WithoutIdsFilesTheCardIsNamedByItsPciIds)
+{
+    std::ignore = addCard("card0", "i915", "0x8086", "0x9a49", "0x01");
+
+    DRMGPUProbe probe(drm().string());
+    const auto gpus = probe.enumerateGPUs();
+    ASSERT_EQ(gpus.size(), 1U);
+    EXPECT_EQ(gpus[0].name, "Intel GPU (8086:9A49)");
+}
+
+// The ids files are read when a card is first listed, not on every enumeration: a later list keeps the name.
+TEST_F(DRMGPUProbeNamesTest, TheNameIsFoundOnceAndKept)
+{
+    std::ignore = addCard("card0", "i915", "0x8086", "0x9a49", "0x01");
+    writeIds();
+
+    DRMGPUProbe probe(drm().string());
+    ASSERT_EQ(probe.enumerateGPUs().at(0).name, "Intel Iris Xe Graphics");
+    std::filesystem::remove(m_SysRoot / "usr/share/hwdata/pci.ids");
+    EXPECT_EQ(probe.enumerateGPUs().at(0).name, "Intel Iris Xe Graphics");
 }
 
 // =============================================================================
@@ -2782,7 +2899,8 @@ TEST_F(DRMGPUProbeEngineTest, WithoutRocmTheAmdProbeListsADiscreteCardAndReadsIt
 }
 
 // #4886's machine: a Ryzen APU's Vega 8 (1002:15D8), with no product name, power reading or fan. It is
-// integrated (#1344), named by its PCI ids, and has no power or fan series rather than zeros.
+// integrated (#1344), named by its PCI ids (DRMGPUProbeNamesTest has the ids files), and has no power or
+// fan series rather than zeros.
 TEST_F(DRMGPUProbeEngineTest, WithoutRocmAnAmdApuIsIntegratedWithNoPowerOrFan)
 {
     addAmdgpuCard();
@@ -2791,7 +2909,7 @@ TEST_F(DRMGPUProbeEngineTest, WithoutRocmAnAmdApuIsIntegratedWithNoPowerOrFan)
 
     const std::vector<GPUInfo> gpus = probe->enumerateGPUs();
     ASSERT_EQ(gpus.size(), 1U);
-    EXPECT_EQ(gpus[0].name, "AMD GPU (0x1002:0x15d8)") << "its PCI ids: uevent's first line has none";
+    EXPECT_EQ(gpus[0].name, "AMD GPU (1002:15D8)") << "its PCI ids: the fixture has no ids files";
     EXPECT_TRUE(gpus[0].isIntegrated);
     const GPUCapabilities sensors = gpus[0].sensorCapabilities.value_or(GPUCapabilities{});
     EXPECT_TRUE(sensors.hasTemperature);
