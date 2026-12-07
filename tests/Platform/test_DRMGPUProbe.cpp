@@ -2015,12 +2015,13 @@ class DRMGPUProbeEngineTest : public DRMGPUProbeUnitTest
         return std::make_unique<DRMGPUProbe>(m_SysRoot.string(), query.fn(), m_ProcRoot.string(), std::move(clock));
     }
 
-    /// The probe reading amdgpu cards' clients for ROCm's GPUs (#2589).
-    [[nodiscard]] std::unique_ptr<DRMGPUProbe> makeAmdClientsProbe(DRMGPUProbe::MonotonicClock clock = {}) const
+    /// The amdgpu probe: it reads the cards' clients for ROCm's GPUs (#2589) until told ROCm SMI doesn't list
+    /// them, and then lists and reads the cards itself (#4886).
+    [[nodiscard]] std::unique_ptr<DRMGPUProbe> makeAmdProbe(DRMGPUProbe::MonotonicClock clock = {}) const
     {
         const ScriptedVramQuery query;
         return std::make_unique<DRMGPUProbe>(
-            m_SysRoot.string(), query.fn(), m_ProcRoot.string(), std::move(clock), DRMGPUProbe::CardKind::AmdClients);
+            m_SysRoot.string(), query.fn(), m_ProcRoot.string(), std::move(clock), DRMGPUProbe::CardKind::Amd);
     }
 
     /// A Radeon on amdgpu beside the Arc: card2, render node renderD130, awake.
@@ -2030,6 +2031,43 @@ class DRMGPUProbeEngineTest : public DRMGPUProbeUnitTest
         std::filesystem::create_directories(pci / "drm" / "renderD130");
         std::filesystem::create_directories(pci / "power");
         writeFile(pci / "power" / "runtime_status", "active");
+    }
+
+    /// The sysfs files amdgpu gives card2 (#4886): PCI ids, busy percent, VRAM and an hwmon with the edge
+    /// temperature and shader clock. A discrete card (`withPowerAndFan`) adds power, its cap and a fan;
+    /// an APU has only power1_label, as the Vega 8 in #4886 does.
+    [[nodiscard]] std::filesystem::path addAmdgpuSensors(const std::string& deviceId, bool withPowerAndFan) const
+    {
+        const auto pci = m_SysRoot / "pci" / AMDGPU_PCI;
+        writeFile(pci / "vendor", "0x1002");
+        writeFile(pci / "device", deviceId);
+        writeFile(pci / "uevent", "DRIVER=amdgpu\nPCI_ID=1002:" + deviceId.substr(2) + "\nPCI_SLOT_NAME=" + AMDGPU_PCI);
+        writeFile(pci / "gpu_busy_percent", "37");
+        writeFile(pci / "mem_info_vram_used", "536870912");
+        writeFile(pci / "mem_info_vram_total", "2147483648");
+        const auto hwmon = pci / "hwmon" / "hwmon6";
+        std::filesystem::create_directories(hwmon);
+        writeFile(hwmon / "temp1_input", "54000");
+        writeFile(hwmon / "temp1_label", "edge");
+        writeFile(hwmon / "freq1_input", "1850000000");
+        writeFile(hwmon / "freq1_label", "sclk");
+        writeFile(hwmon / "power1_label", "PPT");
+        if (withPowerAndFan)
+        {
+            writeFile(hwmon / "power1_average", "123000000");
+            writeFile(hwmon / "power1_cap", "250000000");
+            writeFile(hwmon / "pwm1", "102");
+            writeFile(hwmon / "pwm1_max", "255");
+        }
+        return pci;
+    }
+
+    /// makeAmdProbe(), told ROCm SMI isn't running.
+    [[nodiscard]] std::unique_ptr<DRMGPUProbe> makeAmdSysfsProbe(DRMGPUProbe::MonotonicClock clock = {}) const
+    {
+        auto probe = makeAmdProbe(std::move(clock));
+        probe->setRocmListsCards(false);
+        return probe;
     }
 
     static constexpr const char* AMDGPU_PCI = "0000:05:00.0";
@@ -2267,7 +2305,7 @@ TEST_F(DRMGPUProbeEngineTest, GPUModelDerivesUtilizationFromTwoSamples)
 TEST_F(DRMGPUProbeEngineTest, TheLinuxCompositePassesTheDrmProcessesOn)
 {
     makeFd(m_ProcRoot, 100, 4, "/dev/dri/renderD129", xeFdinfo(7, 1'000, 10'000) + "drm-resident-vram0:\t2048 KiB\n");
-    LinuxGPUProbe composite(makeProbe(), makeAmdClientsProbe(), (m_SysRoot / "no-pci").string(), (m_SysRoot / "no-accel").string());
+    LinuxGPUProbe composite(makeProbe(), makeAmdProbe(), (m_SysRoot / "no-pci").string(), (m_SysRoot / "no-accel").string());
     (void) composite.readGPUCounters();
     const std::vector<ProcessGPUCounters> processes = composite.readProcessGPUCounters();
     const auto process = std::ranges::find(processes, 100, &ProcessGPUCounters::pid);
@@ -2288,7 +2326,7 @@ TEST_F(DRMGPUProbeEngineTest, TheAmdClientsProbeLabelsItsProcessesWithRocmsIds)
            amdgpuFdinfo(21, 1'000, 0, 0, "drm-memory-vram:\t4096 KiB\ndrm-memory-gtt:\t1024 KiB\n"));
     makeFd(m_ProcRoot, 200, 4, "/dev/dri/renderD129", xeFdinfo(7, 10, 100)); // the Arc's, not this probe's
     std::uint64_t now = 10'000;
-    const auto probe = makeAmdClientsProbe([&now] { return now; });
+    const auto probe = makeAmdProbe([&now] { return now; });
     ASSERT_TRUE(probe->isAvailable());
     EXPECT_TRUE(probe->enumerateGPUs().empty()) << "ROCm lists the card";
     EXPECT_TRUE(probe->readGPUCounters().empty()) << "and reads its sensors";
@@ -2326,7 +2364,7 @@ TEST_F(DRMGPUProbeEngineTest, GPUModelDerivesTheAmdClientsProbesProcessesBusySha
     addAmdgpuCard();
     makeFd(m_ProcRoot, 100, 4, "/dev/dri/renderD130", amdgpuFdinfo(21, 1'000, 0, 0, ""));
     const auto now = std::make_shared<std::uint64_t>(10'000);
-    auto probe = makeAmdClientsProbe([now] { return *now; });
+    auto probe = makeAmdProbe([now] { return *now; });
     probe->setClientGpuIds({{AMDGPU_PCI, "amd-rocm-1"}});
     Domain::GPUModel model(std::move(probe));
     const auto start = std::chrono::steady_clock::now();
@@ -2499,7 +2537,7 @@ TEST_F(DRMGPUProbeEngineTest, TheCompositeWithRocmAndAnIntelCardTakesRocmsSensor
     const auto nvml = failNvmlInit();
     ASSERT_TRUE(nvml.armed());
 
-    LinuxGPUProbe composite(makeProbe(), makeAmdClientsProbe(), (m_SysRoot / "no-pci").string(), (m_SysRoot / "no-accel").string());
+    LinuxGPUProbe composite(makeProbe(), makeAmdProbe(), (m_SysRoot / "no-pci").string(), (m_SysRoot / "no-accel").string());
     const GPUCapabilities caps = composite.capabilities();
     EXPECT_TRUE(caps.hasTemperature);
     EXPECT_TRUE(caps.hasPowerMetrics) << "ROCm's";
@@ -2511,8 +2549,209 @@ TEST_F(DRMGPUProbeEngineTest, TheCompositeWithRocmAndAnIntelCardTakesRocmsSensor
 
     const std::vector<GPUCounters> counters = composite.readGPUCounters();
     EXPECT_TRUE(std::ranges::any_of(counters, [](const GPUCounters& counter) { return counter.gpuId == "0000:03:00.0"; }));
+    // #4886: with ROCm SMI running, the amdgpu card is ROCm's to list, not listed again from sysfs.
+    EXPECT_FALSE(std::ranges::any_of(counters, [](const GPUCounters& counter) { return counter.gpuId == AMDGPU_PCI; }));
+    EXPECT_FALSE(std::ranges::any_of(composite.enumerateGPUs(), [](const GPUInfo& gpu) { return gpu.id == AMDGPU_PCI; }));
     EXPECT_NO_THROW(static_cast<void>(composite.readProcessGPUCounters()));
     EXPECT_NO_THROW(static_cast<void>(composite.rescanGPUs(GPURescan::Full)));
+}
+
+// #4886: an AMD GPU with no ROCm SMI installed was on the System tab but not on the GPU tab. Without
+// NVML or ROCm, the composite lists the amdgpu card beside the Intel one, with its sysfs sensors and
+// its processes under the card's own id.
+TEST_F(DRMGPUProbeEngineTest, TheCompositeWithoutRocmListsTheAmdgpuCardFromSysfs)
+{
+    const auto envGuard = TestSupport::checkMockGpuLibrariesPreloaded();
+    if (!envGuard.mocksPreloaded())
+    {
+        GTEST_SKIP() << "Mock GPU libraries not preloaded; run via CTest or set LD_LIBRARY_PATH=" TASKSMACK_TEST_GPU_MOCK_DIR;
+    }
+    addAmdgpuCard();
+    std::ignore = addAmdgpuSensors("0x73bf", true);
+    makeFd(m_ProcRoot, 100, 4, "/dev/dri/renderD130", amdgpuFdinfo(21, 1'000, 0, 0, "drm-memory-vram:\t4096 KiB\n"));
+    const auto nvml = failNvmlInit();
+    const auto rocm = failRocmInit();
+    ASSERT_TRUE(nvml.armed());
+    ASSERT_TRUE(rocm.armed());
+
+    LinuxGPUProbe composite(makeProbe(), makeAmdProbe(), (m_SysRoot / "no-pci").string(), (m_SysRoot / "no-accel").string());
+    const std::vector<GPUInfo> gpus = composite.enumerateGPUs();
+    ASSERT_EQ(gpus.size(), 2U) << "the Arc and the Radeon";
+    const auto radeon = std::ranges::find(gpus, std::string(AMDGPU_PCI), &GPUInfo::id);
+    ASSERT_NE(radeon, gpus.end());
+    EXPECT_EQ(radeon->vendor, "AMD");
+    EXPECT_FALSE(radeon->isIntegrated);
+
+    const GPUCapabilities caps = composite.capabilities();
+    EXPECT_TRUE(caps.hasTemperature);
+    EXPECT_TRUE(caps.hasPowerMetrics) << "the Radeon's";
+    EXPECT_TRUE(caps.hasFanSpeed) << "the Radeon's";
+    EXPECT_TRUE(caps.hasPerProcessMetrics);
+
+    const std::vector<GPUCounters> counters = composite.readGPUCounters();
+    const auto counter = std::ranges::find(counters, std::string(AMDGPU_PCI), &GPUCounters::gpuId);
+    ASSERT_NE(counter, counters.end());
+    EXPECT_TRUE(counter->utilizationAvailable);
+    EXPECT_DOUBLE_EQ(counter->utilizationPercent, 37.0);
+    const std::vector<ProcessGPUCounters> processes = composite.readProcessGPUCounters();
+    const auto process = std::ranges::find(processes, 100, &ProcessGPUCounters::pid);
+    ASSERT_NE(process, processes.end());
+    EXPECT_EQ(process->gpuId, AMDGPU_PCI);
+    EXPECT_EQ(process->gpuMemoryBytes, 4096U * 1024U);
+    EXPECT_FALSE(composite.rescanGPUs(GPURescan::Full)) << "the same cards";
+}
+
+// #4886: told ROCm SMI isn't running, the amdgpu probe lists a discrete card under its PCI address and
+// product name, and reads what ROCm SMI would: busy percent, VRAM, edge temperature, shader clock,
+// power and its cap, and the fan's PWM duty. Its clients give the per-process figures, not the card's
+// utilization, which is the driver's own percent.
+TEST_F(DRMGPUProbeEngineTest, WithoutRocmTheAmdProbeListsADiscreteCardAndReadsItsSensors)
+{
+    addAmdgpuCard();
+    const auto pci = addAmdgpuSensors("0x73bf", true);
+    writeFile(pci / "product_name", "AMD Radeon RX 6900 XT");
+    makeFd(m_ProcRoot, 100, 4, "/dev/dri/renderD130", amdgpuFdinfo(21, 1'000, 0, 0, "drm-memory-vram:\t4096 KiB\n"));
+    makeFd(m_ProcRoot, 200, 4, "/dev/dri/renderD129", xeFdinfo(7, 10, 100)); // the Arc's, not this probe's
+    const auto probe = makeAmdSysfsProbe([] { return std::uint64_t{10'000}; });
+    ASSERT_TRUE(probe->isAvailable());
+
+    const std::vector<GPUInfo> gpus = probe->enumerateGPUs();
+    ASSERT_EQ(gpus.size(), 1U) << "the Radeon only";
+    EXPECT_EQ(gpus[0].id, AMDGPU_PCI);
+    EXPECT_EQ(gpus[0].name, "AMD Radeon RX 6900 XT");
+    EXPECT_EQ(gpus[0].vendor, "AMD");
+    EXPECT_FALSE(gpus[0].isIntegrated);
+    EXPECT_FALSE(gpus[0].memoryIsShared);
+    ASSERT_TRUE(gpus[0].sensorCapabilities.has_value());
+    const GPUCapabilities sensors = gpus[0].sensorCapabilities.value_or(GPUCapabilities{});
+    EXPECT_TRUE(sensors.hasTemperature);
+    EXPECT_TRUE(sensors.hasClockSpeeds);
+    EXPECT_TRUE(sensors.hasPowerMetrics);
+    EXPECT_TRUE(sensors.hasFanSpeed);
+
+    const std::vector<GPUCounters> counters = probe->readGPUCounters();
+    ASSERT_EQ(counters.size(), 1U);
+    const GPUCounters& counter = counters[0];
+    EXPECT_EQ(counter.gpuId, AMDGPU_PCI);
+    EXPECT_FALSE(counter.suspended);
+    EXPECT_TRUE(counter.utilizationAvailable);
+    EXPECT_DOUBLE_EQ(counter.utilizationPercent, 37.0);
+    EXPECT_FALSE(counter.engineBusyAvailable) << "the driver's own percent, not one derived from the clients";
+    EXPECT_TRUE(counter.engineClients.empty());
+    EXPECT_TRUE(counter.memoryAvailable);
+    EXPECT_EQ(counter.memoryUsedBytes, 536870912U);
+    EXPECT_EQ(counter.memoryTotalBytes, 2147483648U);
+    EXPECT_TRUE(counter.temperatureAvailable);
+    EXPECT_EQ(counter.temperatureC, 54);
+    EXPECT_TRUE(counter.gpuClockAvailable);
+    EXPECT_EQ(counter.gpuClockMHz, 1850U);
+    EXPECT_TRUE(counter.powerAvailable);
+    EXPECT_FALSE(counter.energyAvailable);
+    EXPECT_DOUBLE_EQ(counter.powerDrawWatts, 123.0);
+    EXPECT_DOUBLE_EQ(counter.powerLimitWatts, 250.0);
+    EXPECT_EQ(counter.fanSpeedRaw, 102U);
+    EXPECT_EQ(counter.fanSpeedMaxRaw, 255U);
+
+    const std::vector<ProcessGPUCounters> processes = probe->readProcessGPUCounters();
+    ASSERT_EQ(processes.size(), 1U);
+    EXPECT_EQ(processes[0].pid, 100);
+    EXPECT_EQ(processes[0].gpuId, AMDGPU_PCI);
+    EXPECT_EQ(processes[0].gpuMemoryBytes, 4096U * 1024U);
+    ASSERT_EQ(processes[0].engineClients.size(), 1U);
+    EXPECT_EQ(processes[0].engineClients[0].engines.at(RENDER).busy, 1'000U);
+
+    const GPUCapabilities caps = probe->capabilities();
+    EXPECT_TRUE(caps.hasTemperature);
+    EXPECT_TRUE(caps.hasClockSpeeds);
+    EXPECT_TRUE(caps.hasPowerMetrics);
+    EXPECT_TRUE(caps.hasFanSpeed);
+    EXPECT_TRUE(caps.hasPerProcessMetrics);
+    EXPECT_TRUE(caps.hasPerProcessUtilization);
+}
+
+// #4886's machine: a Ryzen APU's Vega 8 (1002:15D8), with no product name, power reading or fan. It is
+// integrated (#1344), named by its PCI ids, and has no power or fan series rather than zeros.
+TEST_F(DRMGPUProbeEngineTest, WithoutRocmAnAmdApuIsIntegratedWithNoPowerOrFan)
+{
+    addAmdgpuCard();
+    std::ignore = addAmdgpuSensors("0x15d8", false);
+    const auto probe = makeAmdSysfsProbe();
+
+    const std::vector<GPUInfo> gpus = probe->enumerateGPUs();
+    ASSERT_EQ(gpus.size(), 1U);
+    EXPECT_EQ(gpus[0].name, "AMD GPU (0x1002:0x15d8)") << "its PCI ids: uevent's first line has none";
+    EXPECT_TRUE(gpus[0].isIntegrated);
+    const GPUCapabilities sensors = gpus[0].sensorCapabilities.value_or(GPUCapabilities{});
+    EXPECT_TRUE(sensors.hasTemperature);
+    EXPECT_TRUE(sensors.hasClockSpeeds);
+    EXPECT_FALSE(sensors.hasPowerMetrics) << "power1_label alone is no reading";
+    EXPECT_FALSE(sensors.hasFanSpeed);
+    EXPECT_FALSE(probe->capabilities().hasPowerMetrics);
+    EXPECT_FALSE(probe->capabilities().hasFanSpeed);
+
+    const std::vector<GPUCounters> counters = probe->readGPUCounters();
+    ASSERT_EQ(counters.size(), 1U);
+    EXPECT_TRUE(counters[0].utilizationAvailable);
+    EXPECT_FALSE(counters[0].powerAvailable);
+    EXPECT_EQ(counters[0].fanSpeedMaxRaw, 0U) << "no fan: Domain draws none";
+    EXPECT_EQ(counters[0].gpuClockMHz, 1850U);
+}
+
+// #4886, #1111: a sensor that can't be read this sample is unread, not a real 0; an out-of-range busy
+// percent too.
+TEST_F(DRMGPUProbeEngineTest, WithoutRocmAnUnreadableAmdgpuSensorIsUnreadNotZero)
+{
+    addAmdgpuCard();
+    const auto pci = addAmdgpuSensors("0x73bf", true);
+    writeFile(pci / "gpu_busy_percent", "250");
+    std::filesystem::remove(pci / "mem_info_vram_used");
+    writeFile(pci / "hwmon" / "hwmon6" / "freq1_input", "fast");
+    writeFile(pci / "hwmon" / "hwmon6" / "power1_average", "");
+    writeFile(pci / "hwmon" / "hwmon6" / "pwm1_max", "0");
+    const auto probe = makeAmdSysfsProbe();
+
+    const std::vector<GPUCounters> counters = probe->readGPUCounters();
+    ASSERT_EQ(counters.size(), 1U);
+    EXPECT_FALSE(counters[0].utilizationAvailable);
+    EXPECT_FALSE(counters[0].memoryAvailable);
+    EXPECT_FALSE(counters[0].gpuClockAvailable);
+    EXPECT_FALSE(counters[0].powerAvailable);
+    EXPECT_EQ(counters[0].fanSpeedMaxRaw, 0U);
+    EXPECT_TRUE(counters[0].temperatureAvailable);
+}
+
+// #4886, #2464: a power1_average that can't be read falls back to power1_input that sample, as ROCm SMI's does.
+TEST_F(DRMGPUProbeEngineTest, WithoutRocmAnUnreadablePowerAverageFallsBackToPowerInput)
+{
+    addAmdgpuCard();
+    const auto pci = addAmdgpuSensors("0x73bf", true);
+    writeFile(pci / "hwmon" / "hwmon6" / "power1_average", "");
+    writeFile(pci / "hwmon" / "hwmon6" / "power1_input", "45000000");
+    const auto probe = makeAmdSysfsProbe();
+
+    const std::vector<GPUCounters> counters = probe->readGPUCounters();
+    ASSERT_EQ(counters.size(), 1U);
+    EXPECT_TRUE(counters[0].powerAvailable);
+    EXPECT_DOUBLE_EQ(counters[0].powerDrawWatts, 45.0);
+}
+
+// #4886, #1117: a runtime-suspended amdgpu card isn't read, which would wake it; its VRAM total is the
+// last one read awake.
+TEST_F(DRMGPUProbeEngineTest, WithoutRocmASleepingAmdgpuCardIsLeftAloneAndKeepsItsVramTotal)
+{
+    addAmdgpuCard();
+    const auto pci = addAmdgpuSensors("0x73bf", true);
+    const auto probe = makeAmdSysfsProbe();
+    ASSERT_EQ(probe->readGPUCounters().size(), 1U);
+
+    writeFile(pci / "power" / "runtime_status", "suspended");
+    const std::vector<GPUCounters> counters = probe->readGPUCounters();
+    ASSERT_EQ(counters.size(), 1U);
+    EXPECT_TRUE(counters[0].suspended);
+    EXPECT_FALSE(counters[0].utilizationAvailable);
+    EXPECT_FALSE(counters[0].memoryAvailable);
+    EXPECT_FALSE(counters[0].powerAvailable);
+    EXPECT_EQ(counters[0].memoryTotalBytes, 2147483648U);
 }
 
 TEST_F(DRMGPUProbeEngineTest, TheIntelProbeLeavesAmdgpuCardsAlone)
