@@ -16,9 +16,9 @@
 namespace Platform
 {
 
-/// Linux DRM (Direct Rendering Manager) GPU probe for Intel GPUs.
+/// Linux DRM (Direct Rendering Manager) GPU probe for Intel GPUs, and for AMD GPUs without ROCm SMI.
 /// Uses sysfs (/sys/class/drm) for GPU enumeration and basic metrics.
-/// Supports Intel integrated and discrete GPUs via i915/xe drivers.
+/// Supports Intel integrated and discrete GPUs via i915/xe drivers, and amdgpu cards (CardKind::Amd).
 /// An optional custom DRM base path can be provided for unit-testing with
 /// a synthetic sysfs directory tree instead of the real /sys filesystem.
 /// Filesystem errors (a sandbox's unreadable /sys) leave a card or a sensor out; they never throw (#1165).
@@ -38,14 +38,15 @@ class DRMGPUProbe : public IGPUProbe
     /// CLOCK_MONOTONIC in nanoseconds, the time base i915's busy nanoseconds are measured against (#1267).
     using MonotonicClock = std::function<std::uint64_t()>;
 
-    /// Which cards a probe covers (#2589). Intel: i915 and xe cards, everything this probe reads. AmdClients:
-    /// amdgpu cards, for their DRM clients only: ROCm SMI lists them and reads their sensors, so this
-    /// lists no GPU and reads no sensor, and its per-process figures carry the ids ROCm gave the cards
-    /// (setClientGpuIds()).
+    /// Which cards a probe covers (#2589). Intel: i915 and xe cards, everything this probe reads. Amd:
+    /// amdgpu cards. While ROCm SMI lists them and reads their sensors (setRocmListsCards(true), the
+    /// default), this reads their DRM clients only: it lists no GPU and reads no sensor, and its
+    /// per-process figures carry the ids ROCm gave the cards (setClientGpuIds()). Without ROCm SMI it
+    /// lists the cards and reads their sensors itself, from amdgpu's sysfs and hwmon files (#4886).
     enum class CardKind : std::uint8_t
     {
         Intel,
-        AmdClients,
+        Amd,
     };
 
     /// One DRM client's fdinfo, as parseFdinfo() reads it (#1267).
@@ -84,7 +85,15 @@ class DRMGPUProbe : public IGPUProbe
         return m_Available;
     }
 
-    /// AmdClients: the GPU id another probe gave each card, by the card's PCI address ("0000:03:00.0"),
+    /// Amd: whether ROCm SMI lists the amdgpu cards and reads their sensors (#4886). True (the default):
+    /// this probe reads only their clients, under ROCm's ids. False: it lists and reads the cards itself,
+    /// under their PCI addresses. LinuxGPUProbe sets it from ROCm SMI's availability before each use.
+    void setRocmListsCards(bool listed)
+    {
+        m_RocmListsCards = listed;
+    }
+
+    /// Amd: the GPU id another probe gave each card, by the card's PCI address ("0000:03:00.0"),
     /// which is this probe's own id for it. A card with none is read for nothing: there is no GPU of
     /// its in the list to hang its processes on. Replaces the previous ids.
     void setClientGpuIds(std::vector<std::pair<std::string, std::string>> idsByPciAddress);
@@ -148,6 +157,12 @@ class DRMGPUProbe : public IGPUProbe
         // temp*_input labelled "pkg" (xe: temp2_input; its temp1 has a label but no input), else the
         // lowest-numbered temp*_input (i915: temp1_input, unlabelled). Empty if the hwmon has none.
         std::string temperaturePath;
+        // amdgpu's hwmon power in microwatts (#4886): power1_average, else power1_input (as ROCm SMI's
+        // fallback, #2464). Empty for i915/xe, which report energy instead, and for a card with neither.
+        std::string powerPath;
+        // amdgpu's hwmon fan duty, pwm1 against pwm1_max (ROCm SMI's raw fan units, #734), where the
+        // card has a fan. Empty otherwise: an APU or a passively cooled card.
+        std::string fanPath;
         // The DRM query ioctl's VRAM figures (#1283): the total is cached, as it doesn't change;
         // the query is repeated each awake sample only while the kernel reports used memory.
         bool vramQueried{false};
@@ -164,8 +179,17 @@ class DRMGPUProbe : public IGPUProbe
     [[nodiscard]] std::vector<DRMCard> discoverDRMCards() const;
     /// discoverDRMCards() filtered to Intel (i915/xe) cards, sorted by card path.
     [[nodiscard]] std::vector<DRMCard> discoverIntelCards() const;
-    /// AmdClients: reads @p card's clients into m_LastClients under the id ROCm gave it (#2589).
+    /// Amd while ROCm SMI lists the cards: reads @p card's clients into m_LastClients under the id ROCm gave it (#2589).
     void readClientsOnly(DRMCard& card);
+    /// Whether this probe reads only its cards' clients, for ROCm SMI's GPUs (see CardKind).
+    [[nodiscard]] bool clientsOnly() const
+    {
+        return m_Kind == CardKind::Amd && m_RocmListsCards;
+    }
+    /// Reads an awake amdgpu card's sensors from sysfs into @p counter, for a probe that lists the cards
+    /// itself (#4886): gpu_busy_percent, mem_info_vram_used/_total, and hwmon's sclk, power and fan.
+    /// The card's VRAM total is remembered for while it sleeps, as the Intel cards' is.
+    static void readAmdgpuSensors(DRMCard& card, GPUCounters& counter);
     [[nodiscard]] static bool isIntelGPU(const DRMCard& card);
     [[nodiscard]] static std::string readSysfsString(const std::string& path);
     [[nodiscard]] static uint64_t readSysfsUint64(const std::string& path);
@@ -178,10 +202,13 @@ class DRMGPUProbe : public IGPUProbe
     [[nodiscard]] static std::string findRenderNodePath(const std::string& devicePath);
     /// The hwmon energy counter file the power draw is derived from, or "" (see DRMCard::energyPath).
     [[nodiscard]] static std::string findEnergyPath(const std::string& hwmonPath);
+    /// amdgpu's hwmon power file, or "" (see DRMCard::powerPath).
+    [[nodiscard]] static std::string findPowerPath(const std::string& hwmonPath);
     /// The hwmon temperature input the card's temperature is read from, or "" (see DRMCard::temperaturePath).
     [[nodiscard]] static std::string findTemperaturePath(const std::string& hwmonPath);
-    /// The current-frequency file (MHz) for the card's driver: i915's cardN/gt_cur_freq_mhz, or xe's
-    /// device/tile0/gt0/freq0/cur_freq (xe_gt_freq.c; GT0 of the root tile is the primary GT) (#1268).
+    /// The current-frequency file for the card's driver: i915's cardN/gt_cur_freq_mhz or xe's
+    /// device/tile0/gt0/freq0/cur_freq (xe_gt_freq.c; GT0 of the root tile is the primary GT), in MHz
+    /// (#1268); or amdgpu's hwmon freq1_input (sclk), in Hz (#4886).
     [[nodiscard]] static std::string clockPath(const DRMCard& card);
     [[nodiscard]] static std::string getVendorName(const std::string& vendorId);
     [[nodiscard]] static uint32_t parseHexUint32(const std::string& hexStr);
@@ -263,7 +290,9 @@ class DRMGPUProbe : public IGPUProbe
     };
     std::vector<CardClients> m_LastClients;
     CardKind m_Kind{CardKind::Intel};
-    /// AmdClients: setClientGpuIds()'s (PCI address, GPU id) pairs.
+    /// Amd: whether ROCm SMI lists the cards (setRocmListsCards()).
+    bool m_RocmListsCards{true};
+    /// Amd: setClientGpuIds()'s (PCI address, GPU id) pairs.
     std::vector<std::pair<std::string, std::string>> m_ClientGpuIds;
 };
 

@@ -204,7 +204,7 @@ Capability absence is not an error. A supported platform may still omit metrics 
 | Network | `/proc/net/dev`, Netlink `INET_DIAG`, `/proc/[pid]/fd` ownership mapping |
 | Storage | Linux block-device and filesystem interfaces |
 | Power | `/sys/class/power_supply` |
-| GPU | NVML for NVIDIA, ROCm SMI for AMD, DRM/sysfs for Intel and generic discovery |
+| GPU | NVML for NVIDIA, ROCm SMI for AMD (DRM/sysfs where it isn't installed), DRM/sysfs for Intel and generic discovery |
 | NPU | The kernel's accel subsystem (`AccelNpuProbe`) |
 | Process actions | POSIX signals, `setpriority`, `ioprio_set`/`ioprio_get` (read on demand for the selected process), affinity APIs; system call tracing by starting `strace -p` in a terminal emulator (double fork, no shell) |
 

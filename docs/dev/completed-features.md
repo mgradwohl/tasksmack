@@ -82,7 +82,7 @@ This is the canonical inventory of user-visible and engineering features current
 | Process I/O | `/proc/[pid]/io`, permission-dependent | `SystemProcessInformation` snapshot |
 | Per-process network | Netlink `INET_DIAG`, Linux 4.2+ | TCP EStats, administrator privileges required |
 | NVIDIA GPU | NVML | NVML |
-| AMD GPU | ROCm SMI | DXGI/PDH capability-dependent data |
+| AMD GPU | ROCm SMI, else amdgpu sysfs (#4886) | DXGI/PDH capability-dependent data |
 | Intel/generic GPU | DRM/sysfs | DXGI/PDH |
 | Stop/resume | `SIGSTOP` / `SIGCONT` | `NtSuspendProcess` / `NtResumeProcess` on a start-time-checked handle; critical and protected processes, PID 4 and TaskSmack itself are never suspended (#2582) |
 | Process environment variables | `/proc/[pid]/environ`, on demand for the selected process; secret-looking values masked until revealed | The environment block out of the process's PEB (`NtQueryInformationProcess(ProcessBasicInformation)`, `ReadProcessMemory`) on a start-time-checked handle, on demand for the selected process, capped at 1 MiB and 4096 variables; the same masking; 32-bit (WOW64) processes through their PEB32 (`ProcessWow64Information`, #3364) (#2569) |
