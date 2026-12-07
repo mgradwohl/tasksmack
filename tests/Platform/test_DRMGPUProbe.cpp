@@ -2601,6 +2601,118 @@ TEST_F(DRMGPUProbeEngineTest, TheCompositeWithoutRocmListsTheAmdgpuCardFromSysfs
     EXPECT_FALSE(composite.rescanGPUs(GPURescan::Full)) << "the same cards";
 }
 
+/// The ROCm mock's restart controls (#1116): its utilization reads fail with RSMI_STATUS_INIT_ERROR, so
+/// ROCm SMI asks for a re-init, and the next `count` rsmi_init calls fail. Both are cleared on destruction.
+class RocmRestartControls
+{
+  public:
+    RocmRestartControls() : m_Library(dlopen("librocm_smi64.so.6", RTLD_NOW))
+    {
+        if (m_Library != nullptr)
+        {
+            // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+            m_InitErrorReads = reinterpret_cast<void (*)(int)>(dlsym(m_Library, "tasksmackRocmMockInitErrorReads"));
+            m_FailInits = reinterpret_cast<void (*)(unsigned int)>(dlsym(m_Library, "tasksmackRocmMockFailInits"));
+            // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+        }
+    }
+    ~RocmRestartControls()
+    {
+        if (armed())
+        {
+            m_InitErrorReads(0);
+            m_FailInits(0);
+        }
+        if (m_Library != nullptr)
+        {
+            dlclose(m_Library);
+        }
+    }
+    RocmRestartControls(const RocmRestartControls&) = delete;
+    RocmRestartControls& operator=(const RocmRestartControls&) = delete;
+    RocmRestartControls(RocmRestartControls&&) = delete;
+    RocmRestartControls& operator=(RocmRestartControls&&) = delete;
+
+    [[nodiscard]] bool armed() const noexcept
+    {
+        return m_InitErrorReads != nullptr && m_FailInits != nullptr;
+    }
+    void initErrorReads(bool fail) const
+    {
+        m_InitErrorReads(fail ? 1 : 0);
+    }
+    void failInits(unsigned int count) const
+    {
+        m_FailInits(count);
+    }
+
+  private:
+    void* m_Library = nullptr;
+    void (*m_InitErrorReads)(int) = nullptr;
+    void (*m_FailInits)(unsigned int) = nullptr;
+};
+
+// #4886: ROCm SMI stopping mid-session hands the amdgpu card to the sysfs probe, and starting again hands
+// it back, each a change the rescan reports, so GPUModel re-enumerates. The stop here is a restart that
+// fails while the card is still bound to amdgpu, which ROCm's own rescan reports as no change. Each
+// enumeration, counter and process carries one owner's ids, never both.
+TEST_F(DRMGPUProbeEngineTest, TheCompositeMovesTheAmdgpuCardBetweenRocmAndSysfsAsRocmStopsAndStarts)
+{
+    const auto envGuard = TestSupport::checkMockGpuLibrariesPreloaded();
+    if (!envGuard.mocksPreloaded())
+    {
+        GTEST_SKIP() << "Mock GPU libraries not preloaded; run via CTest or set LD_LIBRARY_PATH=" TASKSMACK_TEST_GPU_MOCK_DIR;
+    }
+    addAmdgpuCard();
+    const auto pci = addAmdgpuSensors("0x73bf", true);
+    writeFile(pci / "class", "0x030000");
+    makeFd(m_ProcRoot, 100, 4, "/dev/dri/renderD130", amdgpuFdinfo(21, 1'000, 0, 0, "drm-memory-vram:\t4096 KiB\n"));
+    const auto nvml = failNvmlInit();
+    ASSERT_TRUE(nvml.armed());
+    const RocmRestartControls rocm;
+    ASSERT_TRUE(rocm.armed());
+
+    // The amdgpu card's PCI device, bound to amdgpu, is in the PCI root ROCm watches.
+    LinuxGPUProbe composite(makeProbe(), makeAmdProbe(), (m_SysRoot / "pci").string(), (m_SysRoot / "no-accel").string());
+    const auto listsTheCard = [](const std::vector<GPUInfo>& gpus)
+    {
+        return std::ranges::any_of(gpus, [](const GPUInfo& gpu) { return gpu.id == AMDGPU_PCI; });
+    };
+    const auto readsTheCard = [](const std::vector<GPUCounters>& counters)
+    {
+        return std::ranges::any_of(counters, [](const GPUCounters& counter) { return counter.gpuId == AMDGPU_PCI; });
+    };
+    const std::vector<GPUInfo> withRocm = composite.enumerateGPUs();
+    ASSERT_GT(withRocm.size(), 1U) << "the Arc and ROCm's GPUs";
+    EXPECT_FALSE(listsTheCard(withRocm)) << "ROCm lists the card";
+    EXPECT_FALSE(readsTheCard(composite.readGPUCounters()));
+
+    // ROCm SMI's reads fail as in a driver reload, and its restart fails: the card is the sysfs probe's.
+    rocm.initErrorReads(true);
+    (void) composite.readGPUCounters();
+    rocm.failInits(1);
+    EXPECT_TRUE(composite.rescanGPUs(GPURescan::Full)) << "the card changed hands";
+    const std::vector<GPUInfo> withoutRocm = composite.enumerateGPUs();
+    EXPECT_EQ(withoutRocm.size(), 2U) << "the Arc and the Radeon, no ROCm GPU left";
+    EXPECT_TRUE(listsTheCard(withoutRocm));
+    EXPECT_TRUE(readsTheCard(composite.readGPUCounters()));
+    const std::vector<ProcessGPUCounters> sysfsProcesses = composite.readProcessGPUCounters();
+    const auto sysfsProcess = std::ranges::find(sysfsProcesses, 100, &ProcessGPUCounters::pid);
+    ASSERT_NE(sysfsProcess, sysfsProcesses.end());
+    EXPECT_EQ(sysfsProcess->gpuId, AMDGPU_PCI);
+    EXPECT_FALSE(composite.rescanGPUs(GPURescan::Quick)) << "nothing changed since";
+
+    // ROCm SMI starts again at the next full rescan: the card is ROCm's once more.
+    rocm.initErrorReads(false);
+    EXPECT_TRUE(composite.rescanGPUs(GPURescan::Full));
+    const std::vector<GPUInfo> rocmAgain = composite.enumerateGPUs();
+    EXPECT_EQ(rocmAgain.size(), withRocm.size());
+    EXPECT_FALSE(listsTheCard(rocmAgain));
+    EXPECT_FALSE(readsTheCard(composite.readGPUCounters()));
+    const std::vector<ProcessGPUCounters> rocmProcesses = composite.readProcessGPUCounters();
+    EXPECT_FALSE(std::ranges::any_of(rocmProcesses, [](const ProcessGPUCounters& process) { return process.gpuId == AMDGPU_PCI; }));
+}
+
 // #4886: told ROCm SMI isn't running, the amdgpu probe lists a discrete card under its PCI address and
 // product name, and reads what ROCm SMI would: busy percent, VRAM, edge temperature, shader clock,
 // power and its cap, and the fan's PWM duty. Its clients give the per-process figures, not the card's
@@ -2714,6 +2826,7 @@ TEST_F(DRMGPUProbeEngineTest, WithoutRocmAnUnreadableAmdgpuSensorIsUnreadNotZero
     ASSERT_EQ(counters.size(), 1U);
     EXPECT_FALSE(counters[0].utilizationAvailable);
     EXPECT_FALSE(counters[0].memoryAvailable);
+    EXPECT_EQ(counters[0].memoryTotalBytes, 2147483648U) << "a failed used read keeps the capacity";
     EXPECT_FALSE(counters[0].gpuClockAvailable);
     EXPECT_FALSE(counters[0].powerAvailable);
     EXPECT_EQ(counters[0].fanSpeedMaxRaw, 0U);

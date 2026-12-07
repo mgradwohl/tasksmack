@@ -1556,16 +1556,20 @@ void DRMGPUProbe::readAmdgpuSensors(DRMCard& card, GPUCounters& counter)
     // classed integrated (#1344), and its memory counted as ROCm SMI counts it (GPUInfo::memoryIsShared).
     const std::optional<uint64_t> usedBytes = readSysfsOptionalUint64(card.devicePath + "/mem_info_vram_used");
     const std::optional<uint64_t> totalBytes = readSysfsOptionalUint64(card.devicePath + "/mem_info_vram_total");
+    // The total is kept and published apart from the used figure: a failed used read is no reason to
+    // forget the capacity, which the GPU tab shows and a sleeping card reports.
+    if (totalBytes.has_value() && *totalBytes > 0)
+    {
+        card.lastMemoryTotalBytes = *totalBytes;
+    }
+    counter.memoryTotalBytes = card.lastMemoryTotalBytes;
     if (usedBytes.has_value() && totalBytes.has_value() && *totalBytes > 0)
     {
         counter.memoryUsedBytes = *usedBytes;
-        counter.memoryTotalBytes = *totalBytes;
-        card.lastMemoryTotalBytes = *totalBytes;
     }
     else
     {
         counter.memoryAvailable = false;
-        counter.memoryTotalBytes = card.lastMemoryTotalBytes;
     }
 
     // The shader clock, hwmon's freq1_input in Hz. A missing or malformed file is unread this sample.
