@@ -4,7 +4,8 @@
 // which is used for per-process network monitoring. This was identified as a
 // hot path consuming ~10% CPU (see issue #362).
 
-#if defined(__linux__) && __has_include(<linux/inet_diag.h>) && __has_include(<linux/sock_diag.h>)
+// Linux only: benchmarks/CMakeLists.txt builds it on every non-Windows host.
+#if defined(__linux__)
 
 #include "Domain/SocketTrafficAccumulator.h"
 #include "Platform/Linux/NetlinkSocketStats.h"
@@ -130,4 +131,4 @@ BENCHMARK(BM_NetlinkSocketStats_FullPipeline)->Unit(benchmark::kMillisecond);
 
 } // namespace
 
-#endif // __linux__ && headers available
+#endif // __linux__

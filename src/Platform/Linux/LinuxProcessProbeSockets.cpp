@@ -8,7 +8,6 @@
 #include "LinuxProcessProbe.h"
 #include "NetlinkSocketStats.h"
 #include "Platform/IUdpTrafficCollector.h"
-#include "Platform/PlatformConfig.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/UdpTrafficSamples.h"
 
@@ -30,7 +29,6 @@
 namespace Platform
 {
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 SocketTrafficReading LinuxProcessProbe::readSocketTraffic() const
 {
     if (!m_HasNetworkCounters)
@@ -249,8 +247,6 @@ LinuxProcessProbe::InodeToPidSnapshot LinuxProcessProbe::currentInodeToPidMap(st
     }
     return publishInodeToPidMap(buildInodeToPidMap(m_ProcRoot), scanStart);
 }
-
-#endif // TASKSMACK_HAS_NETLINK_SOCKET_STATS
 
 } // namespace Platform
 

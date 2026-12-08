@@ -2,13 +2,9 @@
 
 #include "Domain/SingleLineText.h"
 #include "InetSocketTable.h"
-#include "Platform/ISystemConnections.h"
-#include "Platform/PlatformConfig.h"
-#include "ProcParsing.h"
-
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 #include "NetlinkSocketStats.h"
-#endif
+#include "Platform/ISystemConnections.h"
+#include "ProcParsing.h"
 
 #include <cerrno>
 #include <cstddef>
@@ -30,7 +26,6 @@ namespace Platform
 
 LinuxSystemConnectionsReader::LinuxSystemConnectionsReader() = default;
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 // Never netlink (opened, and null): a synthetic tree's sockets are not the kernel's.
 LinuxSystemConnectionsReader::LinuxSystemConnectionsReader(std::string procRoot) : m_ProcRoot(std::move(procRoot)), m_TransportOpened(true)
 {}
@@ -44,10 +39,6 @@ INetlinkTransport* LinuxSystemConnectionsReader::transport()
     }
     return m_Transport.get();
 }
-#else
-LinuxSystemConnectionsReader::LinuxSystemConnectionsReader(std::string procRoot) : m_ProcRoot(std::move(procRoot))
-{}
-#endif
 
 LinuxSystemConnectionsReader::~LinuxSystemConnectionsReader() = default;
 
@@ -61,12 +52,9 @@ SystemConnectionsRead LinuxSystemConnectionsReader::read()
     std::vector<InetSockets::RawInetSocket> sockets;
     std::size_t tablesRead = 0;
     int lastError = 0;
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     INetlinkTransport* netlink = transport();
-#endif
     for (const InetSockets::SocketTable& table : InetSockets::SOCKET_TABLES)
     {
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
         if (netlink != nullptr)
         {
             const std::size_t before = sockets.size();
@@ -87,7 +75,6 @@ SystemConnectionsRead LinuxSystemConnectionsReader::read()
                 netlink = nullptr; // a stalled kernel costs this read one timeout, not four
             }
         }
-#endif
         // /proc/net/<table> is this process's network namespace, as the netlink dump is.
         const std::string path = m_ProcRoot + "/" + table.procFile;
         const std::expected<std::string, int> contents = ProcParsing::readWholeFileAt(AT_FDCWD, path.c_str());
@@ -117,9 +104,7 @@ SystemConnectionsRead LinuxSystemConnectionsReader::read()
     }
 
     // Who holds each socket: every process's descriptors, walked once per read.
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     const std::unordered_map<std::uint64_t, SocketOwner> owners = buildInodeToPidMap(m_ProcRoot);
-#endif
     SystemConnectionsRead result{.status = SystemConnectionsStatus::Ok, .connections = {}, .detail = {}, .ratesUnavailable = {}};
     result.connections.reserve(sockets.size());
     for (const InetSockets::RawInetSocket& socket : sockets)
@@ -134,7 +119,6 @@ SystemConnectionsRead LinuxSystemConnectionsReader::read()
             .hasByteCounters = socket.hasByteCounters,
             .socketInode = socket.inode,
         };
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
         // Inode 0 is a socket no file holds (TIME_WAIT): nobody's.
         if (const auto owner = socket.inode != 0 ? owners.find(socket.inode) : owners.end(); owner != owners.end())
         {
@@ -144,7 +128,6 @@ SystemConnectionsRead LinuxSystemConnectionsReader::read()
             // (#4322: shown, filtered and sorted only; actions go by PID and start time).
             row.processName = Domain::toSingleLine(owner->second.name);
         }
-#endif
         result.connections.push_back(std::move(row));
     }
     return result;

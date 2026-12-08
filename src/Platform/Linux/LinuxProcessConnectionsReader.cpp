@@ -1,16 +1,12 @@
 #include "LinuxProcessConnectionsReader.h"
 
 #include "InetSocketTable.h"
+#include "NetlinkSocketStats.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/IProcessConnections.h"
-#include "Platform/PlatformConfig.h"
 #include "PosixGuards.h"
 #include "ProcFdScan.h"
 #include "ProcParsing.h"
-
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
-#include "NetlinkSocketStats.h"
-#endif
 
 #include <algorithm>
 #include <array>
@@ -63,7 +59,6 @@ using InetSockets::SocketTable;
     return {.status = status, .connections = {}, .detail = std::move(detail)};
 }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 /// The target of the symlink @p name in the directory @p dirFd ("net:[4026531840]" for ns/net), or
 /// empty if it can't be read.
 [[nodiscard]] std::string readLinkAt(int dirFd, const char* name)
@@ -86,7 +81,6 @@ using InetSockets::SocketTable;
     const std::string ours = readLinkAt(AT_FDCWD, "/proc/self/ns/net");
     return !theirs.empty() && theirs == ours;
 }
-#endif
 
 /// Every socket of @p table from the process's own /proc/[pid]/net file, appended to @p sockets.
 /// Returns 0 when the table was read whole or is absent (ENOENT: its family is disabled, e.g. no
@@ -106,18 +100,11 @@ using InetSockets::SocketTable;
 
 LinuxProcessConnectionsReader::LinuxProcessConnectionsReader() = default;
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 // Never netlink (opened, and null): a synthetic tree's sockets are not the kernel's.
 LinuxProcessConnectionsReader::LinuxProcessConnectionsReader(ProcRoot root)
     : m_ProcRoot(std::move(root.path)), m_AfterFdScan(std::move(root.afterFdScan)), m_TransportOpened(true)
 {}
-#else
-LinuxProcessConnectionsReader::LinuxProcessConnectionsReader(ProcRoot root)
-    : m_ProcRoot(std::move(root.path)), m_AfterFdScan(std::move(root.afterFdScan))
-{}
-#endif
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 LinuxProcessConnectionsReader::LinuxProcessConnectionsReader(std::unique_ptr<INetlinkTransport> transport)
     : m_Transport(std::move(transport)), m_TransportOpened(true)
 {}
@@ -131,7 +118,6 @@ INetlinkTransport* LinuxProcessConnectionsReader::transport()
     }
     return m_Transport.get();
 }
-#endif
 
 LinuxProcessConnectionsReader::~LinuxProcessConnectionsReader() = default;
 
@@ -215,12 +201,9 @@ ConnectionsReadResult LinuxProcessConnectionsReader::readConnections(const Proce
     }
 
     std::vector<InetSockets::RawInetSocket> sockets;
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     INetlinkTransport* netlink = sharesOurNetworkNamespace(dir.get()) ? transport() : nullptr;
-#endif
     for (const SocketTable& table : SOCKET_TABLES)
     {
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
         if (netlink != nullptr)
         {
             const std::size_t before = sockets.size();
@@ -242,7 +225,6 @@ ConnectionsReadResult LinuxProcessConnectionsReader::readConnections(const Proce
                 netlink = nullptr;
             }
         }
-#endif
         if (const int error = readProcNetTable(dir.get(), table, sockets); error != 0)
         {
             // Never an Ok with this table's sockets missing: the process exited mid-read (its /proc

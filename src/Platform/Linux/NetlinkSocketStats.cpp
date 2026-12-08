@@ -1,7 +1,7 @@
-// Only compile on Linux with required headers
-#if defined(__linux__) && __has_include(<linux/inet_diag.h>) && __has_include(<linux/sock_diag.h>)
-
 #include "NetlinkSocketStats.h"
+
+// Linux only: parseable elsewhere (Windows clangd), where it is empty.
+#if defined(__linux__)
 
 #include "InetSocketTable.h"
 #include "Platform/IProcessConnections.h"
@@ -816,4 +816,4 @@ void addSocketOwner(std::unordered_map<std::uint64_t, SocketOwner>& inodeToPid, 
 
 } // namespace Platform
 
-#endif // __linux__ && headers available
+#endif // __linux__

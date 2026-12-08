@@ -3,7 +3,8 @@
 /// @file NetlinkTestUtils.h
 /// @brief A scripted INetlinkTransport and netlink message builders for NetlinkSocketStats tests.
 
-#if defined(__linux__) && __has_include(<linux/inet_diag.h>) && __has_include(<linux/sock_diag.h>)
+// Linux only: parseable elsewhere (Windows clangd), where it is empty.
+#if defined(__linux__)
 
 #include "Platform/Linux/NetlinkSocketStats.h"
 
@@ -228,4 +229,4 @@ class ScriptedNetlinkTransport final : public INetlinkTransport
 
 } // namespace Platform::TestSupport
 
-#endif
+#endif // __linux__

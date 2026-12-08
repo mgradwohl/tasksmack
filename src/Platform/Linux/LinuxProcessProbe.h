@@ -3,14 +3,10 @@
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessProbe.h"
 #include "Platform/IUdpTrafficCollector.h"
-#include "Platform/PlatformConfig.h"
-#include "Platform/ProcessArchitecture.h"
-#include "Platform/ProcessTypes.h"
-
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 #include "Platform/Linux/NetlinkSocketStats.h"
 #include "Platform/Linux/ProcPrivileges.h"
-#endif
+#include "Platform/ProcessArchitecture.h"
+#include "Platform/ProcessTypes.h"
 
 #include <atomic>
 #include <chrono>
@@ -73,7 +69,6 @@ class LinuxProcessProbe : public IProcessProbe
     [[nodiscard]] std::optional<PackageEnergyReading> readPackageEnergy() const override;
     [[nodiscard]] MemoryRollupRead readMemoryRollup(std::int32_t pid, std::uint64_t startTimeTicks) const override;
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     /// Set the socket stats cache TTL (Linux only)
     /// @param ttlMs Time-to-live in milliseconds for cached socket stats
     /// Use this to override the default cache TTL at runtime (e.g., from user config)
@@ -114,7 +109,6 @@ class LinuxProcessProbe : public IProcessProbe
     {
         m_InodeMapTtl = ttl;
     }
-#endif
 
     /// Test seam: the longest a cached command line is reused before it is read again (#1425),
     /// normally Domain::Sampling::PROCESS_CMDLINE_CACHE_TTL_MS. Not thread-safe; call before
@@ -181,7 +175,6 @@ class LinuxProcessProbe : public IProcessProbe
     };
     std::vector<OtherPackageCounter> m_OtherPackages;
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     // Per-process network monitoring via Netlink INET_DIAG. m_SocketStatsMutex guards
     // m_SocketStats so setSocketStatsCacheTtl() can publish a new instance concurrently
     // with enumerate() running on the background sampler thread: socketStats() copies out
@@ -230,7 +223,6 @@ class LinuxProcessProbe : public IProcessProbe
     // first seen unowned in. Guarded by m_UnownedSocketsMutex.
     mutable std::mutex m_UnownedSocketsMutex;
     mutable std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point> m_UnownedSocketsFirstSeen;
-#endif
 
     // Command lines by PID (#1425). A command line is set at exec, so it is read once and reused by
     // the samples after it, until its entry expires (at most m_CmdlineCacheTtl): a process that
@@ -403,8 +395,6 @@ class LinuxProcessProbe : public IProcessProbe
     /// A RAPL counter file (energy_uj, max_energy_range_uj) as a number, or nullopt.
     [[nodiscard]] static std::optional<uint64_t> readEnergyFile(const std::string& path);
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
-
     using InodeToPidMap = std::unordered_map<std::uint64_t, SocketOwner>;
 
     /// The inode-to-PID map, and when the last completed scan started (m_InodeToPidBuiltAt).
@@ -438,7 +428,6 @@ class LinuxProcessProbe : public IProcessProbe
     [[nodiscard]] std::shared_ptr<IUdpTrafficCollector> udpCollector() const;
     /// Adds the UDP collector's counters to a complete @p reading, while it delivers (#3366).
     void appendUdpTraffic(SocketTrafficReading& reading) const;
-#endif
 };
 
 } // namespace Platform
