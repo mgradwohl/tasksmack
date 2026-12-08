@@ -235,9 +235,11 @@ jobs:
   # Linux packages build on ubuntu-24.04(-arm) on purpose, while CI tests on ubuntu-26.04 (#3395, maintainer
   # 2026-11-03): a binary built on an image can pick up symbol versions from that image's glibc (24.04 ships
   # 2.39), and the packages' dependencies come from those symbols (dpkg-shlibdeps, cmake/Packaging.cmake). The
-  # user guide promises a glibc 2.38 floor (Ubuntu 24.04, Debian 13, Fedora 39, RHEL 10) for the symbols the
-  # binary requires, which a newer image could raise. Move these runners only when 24.04 support is dropped on
-  # purpose, together with the guide's System Requirements.
+  # user guide promises a glibc 2.38 floor (tools/check-glibc-floor.sh's GLIBC_FLOOR) for the symbols the binary
+  # requires, which a newer image could raise; build-linux's "Check the glibc floor" step fails a release that does
+  # (#4443). Of the systems the guide lists, only Fedora 39 is exactly at 2.38: Ubuntu 24.04 and RHEL 10 ship 2.39.
+  # Move these runners only when 24.04 support is dropped on purpose, together with the guide's System
+  # Requirements.
   #
   # Every build, reproducibility and validation job runs once per architecture (#2214): x64, and
   # ARM64 natively on GitHub's arm64 runners (ubuntu-24.04-arm, windows-11-arm), as arm64.yml does
@@ -367,6 +369,13 @@ jobs:
             dist/*.tar.gz
           if-no-files-found: error
           retention-days: 90
+
+      - name: Check the glibc floor
+        # The packages need no newer glibc than the docs promise (#4443): each binary's highest GLIBC_x.y symbol and
+        # the .deb's libc6 dependency must be at most tools/check-glibc-floor.sh's GLIBC_FLOOR. This image's glibc
+        # is newer than the floor, so a code, dependency or image change can raise it silently. After the upload, so
+        # a package that fails here can be downloaded and inspected; the failed job still stops the release.
+        run: bash tools/check-glibc-floor.sh dist/*.deb dist/*.tar.gz
 
   verify-reproducibility:
     name: Verify Linux Build Reproducibility (${{ matrix.arch }})

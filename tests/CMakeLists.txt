@@ -284,6 +284,14 @@ if(TASKSMACK_BASH AND NOT WIN32)
     set_tests_properties(InstallLocalShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
 endif()
 
+# tools/check-glibc-floor.sh fails a Linux package that needs a newer glibc than the docs promise (#4443), with
+# objdump stubbed. release.yml runs it on Linux only, so the test is Linux-only too.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME CheckGlibcFloorShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_glibc_floor_sh.py)
+    set_tests_properties(CheckGlibcFloorShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
+endif()
+
 # The "TaskSmack (Administrator)" launcher runs pkexec on the path its polkit action names, with the display
 # (#3580). Linux-only files, so the test is too.
 if(NOT WIN32)
