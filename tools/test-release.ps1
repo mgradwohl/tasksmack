@@ -38,11 +38,43 @@ Assert-True ($commands -contains 'git push origin v0.11.1') "push command: $comm
 Assert-True ((Get-ExpectedSigner) -eq 'Matt Gradwohl') 'expected signer'
 
 # The bump pull request follows the template's headings and names the one changed line.
-$body = Get-BumpPullRequestBody -Value '0.11.1' -Branch 'release/0.11'
+$body = Get-BumpPullRequestBody -Value '0.11.1' -Branch 'release/0.11' -TrackerNumber 4851
 foreach ($heading in '## Description', '## PR Size', '## Type of Change', '## Checklist', '## Testing', '## Additional Notes') {
     Assert-True ($body.Contains($heading)) "bump body lacks '$heading'"
 }
 Assert-True ($body.Contains('project(TaskSmack VERSION 0.11.1 LANGUAGES C CXX)')) 'bump body names the line'
+# #4863: the tracker is named, with no placeholder for a person to fill in, and not as "Fixes": the bump doesn't close it.
+Assert-True ($body.Contains('Part of #4851')) "bump body doesn't name the tracker: $body"
+Assert-True (-not $body.Contains('Fixes #')) 'bump body still says Fixes'
+Assert-True (-not $body.Contains('<!--')) 'bump body still has a placeholder'
+
+# The tracker is the "[RELEASE ...] ... tracker" issue, as the release dashboard reads it; the lowest when two are.
+$issues = @(
+    [pscustomobject]@{ number = 4860; title = '[Testing] At v0.11.1''s release: an installed 0.11.0 notices 0.11.1' }
+    [pscustomobject]@{ number = 4851; title = '[RELEASE 0.11.1] v0.11.1 release tracker' }
+    [pscustomobject]@{ number = 4870; title = '[RELEASE 0.11.1] Code-review sweep' }
+)
+Assert-True ((Select-ReleaseTracker $issues) -eq 4851) 'the tracker among the milestone''s issues'
+Assert-True ((Select-ReleaseTracker @($issues + [pscustomobject]@{ number = 4900; title = '[release 0.11.1] second Tracker' })) -eq 4851) 'the lowest of two trackers'
+Assert-True ($null -eq (Select-ReleaseTracker @($issues[0], $issues[2]))) 'no tracker among issues without one'
+Assert-True ($null -eq (Select-ReleaseTracker @())) 'no tracker in an empty list'
+
+# Find-ReleaseTracker asks for the open issues on the vX.Y.Z milestone, and refuses with no tracker. gh is mocked.
+$saved = ${function:Invoke-GhJson}
+try {
+    $script:ghArguments = $null
+    function Invoke-GhJson { param([string[]]$Arguments) $script:ghArguments = $Arguments; return $issues }
+    Assert-True ((Find-ReleaseTracker '0.11.1') -eq 4851) 'Find-ReleaseTracker found the tracker'
+    $joined = $script:ghArguments -join ' '
+    Assert-True ($joined -match '--milestone v0\.11\.1' -and $joined -match '--state open') "tracker lookup's gh arguments: $joined"
+    function Invoke-GhJson { param([string[]]$Arguments) return @($issues[0]) }
+    $refused = $null
+    try { Find-ReleaseTracker '0.11.1' | Out-Null } catch { $refused = $_.Exception.Message }
+    Assert-True ($refused -match '-Tracker N' -and $refused -match 'v0\.11\.1') "no tracker should be refused, naming -Tracker: $refused"
+}
+finally {
+    Set-Item -Path function:Invoke-GhJson -Value $saved
+}
 
 # Argument checks, run as a real process so a throw is an exit code. Each is refused before gh is called.
 function Invoke-Release {
@@ -56,6 +88,7 @@ foreach ($case in @(
         @{ Args = @('-Step', 'Bump', '-Version', 'v0.11.1'); Expect = 'X\.Y\.Z' }
         @{ Args = @('-Step', 'Bump'); Expect = 'X\.Y\.Z' }
         @{ Args = @('-Step', 'Bump', '-Version', '0.11.0'); Expect = 'patch releases' }
+        @{ Args = @('-Step', 'Bump', '-Version', '0.11.1', '-Tracker', '0'); Expect = 'Tracker' }
         @{ Args = @('-Step', 'Tag', '-Version', '0.11.1'); Expect = '-Sha' }
         @{ Args = @('-Step', 'Tag', '-Version', '0.11.1', '-Sha', 'abc123'); Expect = '40-hex' }
         @{ Args = @('-Step', 'Tag', '-Version', '0.11', '-Sha', ('a' * 40)); Expect = 'X\.Y\.Z' }

@@ -34,6 +34,9 @@
     Bump, DryRun, Tag, Verify, Status or WinGet.
 .PARAMETER Version
     The release's version, X.Y.Z with no leading v (Bump needs a patch: Z of 1 or more).
+.PARAMETER Tracker
+    Bump: the release's tracker issue number. Without it, Bump finds the open "[RELEASE X.Y.Z] ... tracker" issue
+    on the vX.Y.Z milestone, as the release dashboard does, and refuses if there's none.
 .PARAMETER Ref
     DryRun: the branch to test (release/0.11 for a patch). A commit SHA can't be dispatched.
 .PARAMETER Sha
@@ -44,6 +47,8 @@
     WinGet: re-run publish-winget of the vX.Y.Z tag run when that is safe (see Steps); otherwise say why not.
 .EXAMPLE
     pwsh tools/release.ps1 -Step Bump -Version 0.11.1
+.EXAMPLE
+    pwsh tools/release.ps1 -Step Bump -Version 0.11.1 -Tracker 4851
 .EXAMPLE
     pwsh tools/release.ps1 -Step DryRun -Ref release/0.11
 .EXAMPLE
@@ -60,6 +65,8 @@ param(
     [ValidateSet('Bump', 'DryRun', 'Tag', 'Verify', 'Status', 'WinGet')]
     [string]$Step,
     [string]$Version,
+    [ValidateRange(1, [int]::MaxValue)]
+    [int]$Tracker,
     [string]$Ref,
     [string]$Sha,
     [switch]$NoWait,
@@ -120,15 +127,37 @@ function Get-ExpectedSigner {
     return 'Matt Gradwohl'
 }
 
+# The release tracker among an issue list: titled "[RELEASE ...] ... tracker", as tools/release-dashboard.py's
+# find_tracker reads it, the lowest number when there's more than one. $null when there's none.
+function Select-ReleaseTracker {
+    param([object[]]$Issues)
+    $numbers = @($Issues | Where-Object { $_ -and $_.title -match '^\[RELEASE\b[^\]]*\]' -and $_.title -match 'tracker' } |
+            ForEach-Object { [int]$_.number })
+    if ($numbers.Count -eq 0) { return $null }
+    return [int]($numbers | Measure-Object -Minimum).Minimum
+}
+
+# The open tracker issue on the vX.Y.Z milestone (#4863); throws when there's none.
+function Find-ReleaseTracker {
+    param([string]$Value)
+    $issues = Invoke-GhJson @('issue', 'list', '--repo', $Repo, '--milestone', "v$Value", '--state', 'open',
+        '--search', 'RELEASE in:title', '--limit', '100', '--json', 'number,title')
+    $number = Select-ReleaseTracker @($issues)
+    if ($null -eq $number) {
+        throw "No open '[RELEASE $Value] ... tracker' issue on the v$Value milestone. Open the tracker (docs/dev/release-process.md, `"Patch releases`"), or pass -Tracker N."
+    }
+    return [int]$number
+}
+
 function Get-BumpPullRequestBody {
-    param([string]$Value, [string]$Branch)
+    param([string]$Value, [string]$Branch, [int]$TrackerNumber)
     $line = "project(TaskSmack VERSION $Value LANGUAGES C CXX)"
     return @"
 ## Description
 
 The version bump for the v$Value patch release on ``$Branch``. It changes only ``$line`` in ``CMakeLists.txt`` (docs/dev/release-process.md, "Patch releases"). Opened by ``tools/release.ps1 -Step Bump``.
 
-Fixes #<!-- the patch's tracker issue number -->
+Part of #$TrackerNumber, the v$Value release tracker.
 
 ## PR Size
 
@@ -187,7 +216,7 @@ function Invoke-Git {
 }
 
 function Invoke-BumpStep {
-    param([string]$Value)
+    param([string]$Value, [int]$TrackerNumber)
     Assert-ReleaseVersion $Value
     $parts = $Value -split '\.'
     if ([int]$parts[2] -lt 1) { throw "-Step Bump is for patch releases (X.Y.1 and up); X.Y.0 is cut from main, not bumped. Got $Value." }
@@ -203,6 +232,8 @@ function Invoke-BumpStep {
         Write-Host "Next: merge it, then: pwsh tools/release.ps1 -Step DryRun -Ref $branchBase"
         return
     }
+    # Found before anything is pushed: a bump with no tracker is refused, not opened for a person to finish (#4863).
+    if ($TrackerNumber -lt 1) { $TrackerNumber = Find-ReleaseTracker $Value }
 
     $worktree = Join-Path ([System.IO.Path]::GetTempPath()) "tasksmack-bump-$Value-$PID"
     Invoke-Git @('worktree', 'add', '-B', $bumpBranch, $worktree, "origin/$branchBase", '--quiet') | Out-Null
@@ -223,11 +254,12 @@ function Invoke-BumpStep {
         Invoke-Git @('commit', '-a', '-m', "chore(release): VERSION $Value on $branchBase", '--quiet') $worktree | Out-Null
         Invoke-Git @('push', '-u', 'origin', $bumpBranch, '--quiet') $worktree | Out-Null
         $bodyFile = Join-Path $worktree '.bump-pr-body.md'
-        Set-Content -LiteralPath $bodyFile -Value (Get-BumpPullRequestBody -Value $Value -Branch $branchBase) -Encoding utf8
+        Set-Content -LiteralPath $bodyFile -Value (Get-BumpPullRequestBody -Value $Value -Branch $branchBase -TrackerNumber $TrackerNumber) -Encoding utf8
         $url = (Invoke-Gh @('pr', 'create', '--repo', $Repo, '--base', $branchBase, '--head', $bumpBranch,
-                '--title', "chore(release): VERSION $Value on $branchBase", '--body-file', $bodyFile)) -join ''
-        Write-Host "Opened: $url"
-        Write-Host "Next: fill in the tracker issue number, merge it when CI is green, then: pwsh tools/release.ps1 -Step DryRun -Ref $branchBase"
+                '--title', "chore(release): VERSION $Value on $branchBase", '--body-file', $bodyFile,
+                '--milestone', "v$Value")) -join ''
+        Write-Host "Opened: $url (part of #$TrackerNumber, on v$Value)"
+        Write-Host "Next: merge it when CI is green, then: pwsh tools/release.ps1 -Step DryRun -Ref $branchBase"
     }
     finally {
         & git -C $RepoRoot worktree remove --force $worktree 2>$null
@@ -624,7 +656,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 if (-not $Step) { throw 'Give -Step Bump, DryRun, Tag, Verify, Status or WinGet (Get-Help tools/release.ps1).' }
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'gh (GitHub CLI) is required.' }
 switch ($Step) {
-    'Bump' { Invoke-BumpStep -Value $Version }
+    'Bump' { Invoke-BumpStep -Value $Version -TrackerNumber $Tracker }
     'DryRun' { Invoke-DryRunStep -Branch $Ref -ExpectedSha $Sha -NoWait:$NoWait }
     'Tag' { Invoke-TagStep -Value $Version -CommitSha $Sha }
     'Verify' { Invoke-VerifyStep -Value $Version }

@@ -787,7 +787,7 @@ again, and prints what to do next. Its `-Step Tag` only prints the commands: age
 | 1 | Lane that owns the fix | Merge the fix to main and add the `backport:X.Y` label. `backport.yml` opens the cherry-pick PR against `release/X.Y`. If it conflicts, cherry-pick by hand (`git cherry-pick -x <squash SHA>`) and open that PR. | `/backport` comment on the merged PR, to retry |
 | 2 | Lane that owns the fix | Merge each backport PR when CI is green and its review threads are resolved. | |
 | 3 | Reviewer | Review the `vX.Y.(N-1)..release/X.Y` diff only. | `git diff vX.Y.(N-1)..origin/release/X.Y` |
-| 4 | Windows lane | Open the version bump PR against `release/X.Y`: one changed line, `project(TaskSmack VERSION X.Y.N ...)`. Merge it before the candidate. | `pwsh tools/release.ps1 -Step Bump -Version X.Y.N` |
+| 4 | Windows lane | Open the version bump PR against `release/X.Y`: one changed line, `project(TaskSmack VERSION X.Y.N ...)`. Merge it before the candidate. | `pwsh tools/release.ps1 -Step Bump -Version X.Y.N` (it names the patch's tracker, found on its milestone, or `-Tracker N`, and sets the milestone) |
 | 5 | Windows lane | Soak, then the signed dry run on the branch's head, with every job green. | `pwsh tools/release.ps1 -Step DryRun -Ref release/X.Y` |
 | 6 | Both lanes | Validate (stage 6): Windows runs the Sandbox install check, WSL installs the Linux packages. | `pwsh tools/sandbox-install-check.ps1 -Installer <path>` on the dry run's installer |
 | 7 | Maintainer | Approve the candidate on the tracker. | |
