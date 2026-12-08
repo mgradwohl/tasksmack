@@ -3589,10 +3589,17 @@ before `create-release`, once per architecture, so a failure here blocks signing
 Each first checks the package is for its architecture: the `.deb`'s `Architecture` field
 (`amd64`/`arm64`), and `TaskSmack.exe`'s COFF machine (`0x8664`/`0xAA64`), since an x64 exe would
 still run, emulated, on the ARM64 runner. Linux installs the
-`.deb` in a bare `ubuntu:24.04` container (no dev tools pre-installed) to exercise the runtime
-`Depends` (from `dpkg-shlibdeps` and `cmake/Packaging.cmake`), separately extracts the `.tar.gz`, and launches
-each installed/extracted binary with `SDL_VIDEODRIVER=offscreen` (a real Mesa/llvmpipe GL context,
-no X server needed). Windows extracts the `.zip` (requiring
+`.deb` with `--no-install-recommends` in a bare `ubuntu:24.04` container (no dev tools pre-installed), so only
+the runtime `Depends` (from `dpkg-shlibdeps` and `cmake/Packaging.cmake`) are there, adds only Mesa's software
+renderer, and launches the installed binary with `SDL_VIDEODRIVER=offscreen` (a real Mesa/llvmpipe GL context,
+no X server needed) (#4450). It also checks that the binary links `libsystemd.so.0` and `libcurl.so.4` and the
+`.deb` depends on their packages (#4458), that `desktop-file-validate` accepts both desktop entries (#4461), and
+that the user guide's apt line for the `.tar.gz` lists exactly the `.deb`'s `Depends`, less `libc6` and
+`libgcc-s1` (`tools/check-linux-guide-deps.sh`, #4450). `validate-linux-tarball` then gives a second clean
+`ubuntu:24.04` container exactly that apt line, read from the guide, plus Mesa, and launches the extracted
+`.tar.gz` there. `build-linux` runs the release build's tests with `TASKSMACK_REQUIRE_SDBUS=1`, so the sd-bus
+suites can't skip (#4458), and its root suites as root (`root_test_filter`, as CI's "Root tests (Linux)"), which
+loads the BPF object the release ships (#4462). Windows extracts the `.zip` (requiring
 `TaskSmack.exe` directly under the single top-level directory, matching the documented layout; a
 signed `.zip` must have `TaskSmackHelper.exe` beside it, and an unsigned `.zip` must not carry
 one), checks a signed `.zip`'s Authenticode signatures (see [Windows code signing](#windows-code-signing)) and
@@ -3601,7 +3608,8 @@ llvmpipe beside it (mesa-dist-win on x64, mmozeiko/build-mesa on ARM64; never in
 gets its own `TASKSMACK_CONFIG_DIR` and quits by itself rather than being killed (#2720):
 `TASKSMACK_SCREENSHOT=<png>;after=5` writes one frame 5 seconds after startup and closes the window through
 the normal close request, so `ShellLayer::onDetach()` saves `config.toml`. The launch must exit 0, log no
-`[error]` or `[critical]` line, and leave a `config.toml` with its `[theme]` table, which nothing writes before
+`[error]` or `[critical]` line, log exactly `TaskSmack v<version> (Release build)` for the version being released
+(`validate`'s `version` output, CMakeLists.txt's `PROJECT_VERSION`; no `-dev` suffix, #4456), and leave a `config.toml` with its `[theme]` table, which nothing writes before
 the shutdown's save in a run with no input. Each binary is launched twice (#2726): from an empty config dir,
 then from a copy of the `config.toml` v0.8.0 saved (`tests/App/fixtures/config-v0.8.0.toml`). The second
 launch must save the file in today's format (`config_version`, which v0.8.0 didn't write) and keep the
@@ -3633,10 +3641,20 @@ checks its SHA-256 against the pinned one and the release's asset digest. Then i
 and runs v0.8.0 for 5 seconds from the fixture `config.toml`, in `$HOME/.config/tasksmack`, where both
 versions read it. It installs this run's `.deb` over it, which must exit 0 with no dpkg file conflict
 and upgrade `tasksmack` in place. Every file the new `.deb` ships must be installed as it ships it (docs
-and man pages aside, which the image's dpkg doesn't unpack), the Administrator launcher and its polkit action checked by name, and no v0.8.0 file the new `.deb` dropped (v0.8.0's helper among them) may be left
-over. Last, it starts the upgraded `TaskSmack` with no `TASKSMACK_CONFIG_DIR`, so it finds v0.8.0's file
+and man pages aside, which the image's dpkg doesn't unpack), the Administrator launcher and its polkit action checked by name, and no v0.8.0 file the new `.deb` dropped (v0.8.0's
+`/usr/TaskSmack`) may be left over. Last, it starts the upgraded `TaskSmack` with no `TASKSMACK_CONFIG_DIR`, so it finds v0.8.0's file
 itself. That run gets the same checks as the second smoke launch: a clean quit, no `[error]` line, and
 the fixture's settings kept.
+
+`validate-linux-upgrade-previous` checks the upgrade most users take, from the last published release (#4459), on
+both architectures, in a clean `ubuntu:24.04` container. `fetch-previous-linux-release` picks that release as
+`fetch-previous-windows-release` does (below) and verifies its `.deb`s the same way
+(`tools/fetch-previous-linux-release.sh`); when there is none, the job is skipped, which `create-release` accepts.
+The job installs the previous `.deb`, runs it once so it saves `config.toml` in `$HOME/.config/tasksmack`, and
+installs this run's `.deb` over it, with the same in-place, every-file and no-file-left checks as
+`validate-linux-upgrade`. The only TaskSmack polkit action left must be the Administrator launcher's, so v0.10.0's
+helper action can't survive. Then the upgraded `TaskSmack` must start from that `config.toml`, quit by itself, log
+no `[error]` line and report exactly this release's version.
 
 `validate-linux-administrator` checks the "TaskSmack (Administrator)" launcher (#3905), x64, on a VM runner,
 since pkexec needs a running polkitd. It installs this run's `.deb` with `pkexec`, `polkitd` and Xvfb. `pkaction`
