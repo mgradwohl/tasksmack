@@ -1712,8 +1712,8 @@ esac
         self._tmp.cleanup()
 
     def verify(self, **extra_env: str) -> subprocess.CompletedProcess:
-        (self.tmp / "sizes.txt").write_text("".join(f"{n} {s}\n" for n, s in self.sizes.items()), encoding="utf-8")
-        (self.tmp / "digests.txt").write_text("".join(f"{n} {d}\n" for n, d in self.digests.items()), encoding="utf-8")
+        (self.tmp / "sizes.txt").write_text("".join(f"{n} {s}\n" for n, s in self.sizes.items()), encoding="utf-8", newline="\n")
+        (self.tmp / "digests.txt").write_text("".join(f"{n} {d}\n" for n, d in self.digests.items()), encoding="utf-8", newline="\n")
         return run_bash(self.script, self.tmp, {**self.env, **extra_env})
 
     def test_matching_digests_pass(self):
