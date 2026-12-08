@@ -70,8 +70,8 @@ that's no longer its head. Run it after a push, so the old commit's CI doesn't s
 **Security pull requests:** a pull request labelled `security` gets an independent review before it's gated: a
 review by a session or agent that didn't write the change, with its findings answered.
 
-`tools/agent/pr-gate.ps1` and `cancel-superseded.ps1` are the Windows lane's versions, with the same arguments,
-output and exit codes (#WIN_GATE).
+The Windows lane's PowerShell versions, `tools/agent/pr-gate.ps1`, `classify-failure.ps1` and
+`cancel-superseded.ps1`, come with #4905, with the same arguments, output and exit codes.
 
 ## Talking between lanes
 
@@ -123,4 +123,4 @@ These are bash only:
 | `wayland-matrix.sh` | Wayland compositors (sway, labwc), Linux only. |
 | `install-local.sh` | Installs the optimized build and registers its desktop entry and icon under `~/.local/share`, the Linux desktop's layout. Windows has the installer. |
 | `merge-profraw.sh` | `coverage.sh`'s merge step. `coverage.ps1` does the same merge inline: it skips an unreadable profile and names it (#4080). |
-| `time-trace.sh`, `ui-compare.sh` | Bash only for now: both would work on Windows, and #WIN_TWINS adds their `.ps1` twins. |
+| `time-trace.sh`, `ui-compare.sh` | Bash only for now: both would work on Windows, and #4907 adds their `.ps1` twins. |
