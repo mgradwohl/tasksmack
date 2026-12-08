@@ -48,6 +48,45 @@ def disabled_checks(clang_tidy: Path) -> set[str]:
     return names
 
 
+def comment_start(body: str) -> int | None:
+    """Where the line's `//` comment starts, past string and character literals; None if it has none.
+
+    A `// NOLINT(...)` inside "..." or R"(...)" is program data, never a comment to rewrite. A raw string or a
+    block comment that runs over several lines isn't tracked: a marker on such a line is reported, not rewritten.
+    """
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if body.startswith("//", i):
+            return i
+        if body.startswith("/*", i):
+            end = body.find("*/", i + 2)
+            if end < 0:
+                return None
+            i = end + 2
+            continue
+        if ch == "R" and i + 1 < len(body) and body[i + 1] == '"' and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] == "_") or body[i - 1] in "uU8L"):
+            open_paren = body.find("(", i + 2)
+            if open_paren < 0:
+                return None
+            delimiter = body[i + 2 : open_paren]
+            end = body.find(")" + delimiter + '"', open_paren + 1)
+            if end < 0:
+                return None
+            i = end + len(delimiter) + 2
+            continue
+        if ch in "\"'":
+            j = i + 1
+            while j < len(body) and body[j] != ch:
+                j += 2 if body[j] == "\\" else 1
+            if j >= len(body):
+                return None
+            i = j + 1
+            continue
+        i += 1
+    return None
+
+
 def _names(checks: str) -> list[str]:
     return [name.strip() for name in checks.split(",") if name.strip()]
 
@@ -59,17 +98,26 @@ def rewrite_line(line: str, disabled: set[str]) -> str | None:
     """
     newline = line[len(line.rstrip("\r\n")):]
     body = line[: len(line) - len(newline)]
-    match = _COMMENT.match(body)
-    if match is None:
-        marker = _ANY_MARKER.search(body)
-        if marker and any(name in disabled for name in _names(marker.group("checks"))):
-            raise ValueError("NOLINT not at the start of a // comment")
+    marker = _ANY_MARKER.search(body)
+    if marker is None or not any(name in disabled for name in _names(marker.group("checks"))):
         return line
+    start = comment_start(body)
+    if start is None or marker.start() < start:
+        # Before any // comment: in a string or character literal it's program data, left alone; anywhere else (a
+        # block comment, say) it's a marker this doesn't rewrite.
+        if any(quote in body[: marker.start()] for quote in "\"'"):
+            return line
+        raise ValueError("NOLINT not at the start of a // comment")
+    # The comment must begin with the marker: `code; // NOLINT(...)`, matched from where the comment starts.
+    match = _COMMENT.match(body[start:])
+    if match is None or match.group("code"):
+        raise ValueError("NOLINT not at the start of a // comment")
+    code_prefix = body[:start]
     names = _names(match.group("checks"))
     live = [name for name in names if name not in disabled]
     if len(live) == len(names):
         return line
-    code, rest = match.group("code"), match.group("rest")
+    code, rest = code_prefix, match.group("rest")
     if live:
         separator = ", " if ", " in match.group("checks") else ","
         return f"{code}{match.group('slashes')}{match.group('kind')}({separator.join(live)}){rest}{newline}"

@@ -127,6 +127,23 @@ class CheckDisabledNolintTests(unittest.TestCase):
         self.assertIn("file.cpp:1: NOLINT not at the start of a // comment", result.stdout)
         self.assertEqual(after, text)
 
+    def test_a_marker_inside_a_string_literal_is_data(self):
+        for text in (
+            'const char* s = "// NOLINT(cppcoreguidelines-pro-type-vararg)";\n',
+            'auto s = R"(// NOLINT(cppcoreguidelines-pro-type-vararg))";\n',
+            'auto s = R"x(a "quoted" // NOLINT(cppcoreguidelines-pro-type-vararg))x";\n',
+        ):
+            with self.subTest(text=text):
+                _, after = self.run_script(text, fix=True)
+                self.assertEqual(after, text)
+                result, _ = self.run_script(text)
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_a_comment_after_a_string_with_slashes_is_rewritten(self):
+        text = 'auto url = "http://example.com"; // NOLINT(cppcoreguidelines-pro-type-vararg) - why\n'
+        _, after = self.run_script(text, fix=True)
+        self.assertEqual(after, 'auto url = "http://example.com"; // why\n')
+
     def test_crlf_lines_keep_their_ending(self):
         _, after = self.run_script("a;\r\n// NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - why\r\nb;\r\n", fix=True)
         self.assertEqual(after, "a;\r\n// why\r\nb;\r\n")
