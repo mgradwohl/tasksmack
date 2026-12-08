@@ -293,7 +293,7 @@ if(NOT WIN32)
 endif()
 
 # tools/setup-dev.sh stops before rewriting a Windows .venv in a checkout shared with WSL (#2351).
-# Sourced with a stub python3.14, so it installs nothing and runs under Git for Windows' bash too.
+# Sourced with a stub python3.15, so it installs nothing and runs under Git for Windows' bash too.
 if(TASKSMACK_BASH)
     add_test(NAME SetupDevShScript
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_setup_dev_sh.py)

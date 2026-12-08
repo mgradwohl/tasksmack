@@ -37,7 +37,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Regenerate the PR's SRI hashes
         # main's tools/docs-sri.py on the PR's docs/index.html and docs/cdn-integrity.json, in a scratch root: --update

@@ -61,7 +61,7 @@ param(
     # (the winget --id, Resolve-Python's install-path probing, and Initialize-Venv's log text)
     # derives from it instead of hardcoding "3.14"/"314" a second time, so a version bump can't
     # desync the winget package ID from the paths this script searches for afterward.
-    [string]$PythonVersion = "3.14"
+    [string]$PythonVersion = "3.15"
 )
 
 $ErrorActionPreference = 'Stop'
