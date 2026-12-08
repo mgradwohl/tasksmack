@@ -42,8 +42,9 @@ local. Run the `conveyor` skill to start or resume a lane. The rules agents act 
   Both call the repo's own `tools/*.ps1` or `tools/*.sh` rather than redoing them inline. agent:Windows uses Git
   Bash only when a task needs it, and says why.
 - **A helper used twice goes in the repo:** in `tools/`, with both versions where it applies, not in a scratchpad.
-- **Gate every pull request you open** with `tools/agent/pr-gate.sh` (or `.ps1`); it holds the merge authority
-  below to its letter.
+- **Gate every pull request you open** with `tools/agent/pr-gate.sh` (or `.ps1`). It checks the merge authority's
+  mechanical part (CI, threads, conflicts, who opened it); the freeze and anything waiting for the maintainer's
+  OK are yours to check, and such a pull request is gated with `--no-merge`.
 
 ## Issues and labels (2026-11-03)
 

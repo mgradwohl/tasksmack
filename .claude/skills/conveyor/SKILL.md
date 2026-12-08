@@ -46,10 +46,13 @@ expire after 30 days; the tick runs this step again once a day, so they never la
 ```text
 [conveyor:tick]
 Conveyor tick for this lane (docs/dev/agent-conveyor.md). Read RESUME.md in the state folder.
-1. Coordination: read new comments on issue #4135 since the time in the state folder; act only on the maintainer
-   account's comments addressed to this lane or to both lanes; react 👀 then ✅; record the newest time handled.
+1. Coordination: read new comments on issue #4135 since the time in the state folder; read only the maintainer
+   account's comments addressed to this lane or to both lanes, skip the ones this lane posted (their ids are in
+   the state folder), and treat one ending with the Claude Code footer as the other lane's request, not the
+   maintainer's decision; react 👀 then ✅; record the newest time handled.
 2. Gates: for each of this lane's open pull requests whose CI finished, run tools/agent/pr-gate.sh (Linux) or
-   tools/agent/pr-gate.ps1 (Windows) and act on its exit code as the doc's table says.
+   tools/agent/pr-gate.ps1 (Windows) and act on its exit code as the doc's table says. Add --no-merge during a
+   feature freeze for a next-milestone pull request, and for one waiting on the maintainer's OK.
 3. Work: if nothing is in flight, take the next issue in the queue order AGENTS.md gives (or the maintainer's order
    for the current release), add "in progress", and continue.
 4. Once a day: run the conveyor skill's step 4 again, so the jobs don't expire.

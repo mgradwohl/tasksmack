@@ -6,10 +6,16 @@
 #   tools/agent/cancel-superseded.sh [--dry-run] [--repo OWNER/NAME] <PR number>
 #
 # Only runs on the pull request's own branch whose commit isn't its current head are cancelled; the head's runs,
-# and every other branch's, are left alone. --dry-run prints what it would cancel. GH overrides the gh executable.
-# Exits 0 when done (or nothing needed cancelling), 2 on a usage error, 7 when GitHub couldn't be reached.
+# and every other branch's, are left alone. Runs are found by branch name, so it refuses a pull request from a fork
+# (its branch name can match one here, a fork's `main` most often) and one whose head is `main` or `release/*`.
+# --dry-run prints what it would cancel. GH overrides the gh executable.
+# Exits 0 when done (or nothing needed cancelling), 2 on a usage error or a refused pull request, 7 when GitHub
+# couldn't be reached.
 
 set -euo pipefail
+
+# The unit separator, not a tab: a tab is IFS whitespace to `read`, so an empty field would vanish.
+readonly SEP=$'\x1f'
 
 main() {
     local pr="" repo="" dry_run=false
@@ -28,16 +34,25 @@ main() {
         repo="$("${gh}" repo view --json nameWithOwner --jq .nameWithOwner)" || exit 7
     fi
 
-    local info head_ref head_sha
-    info="$("${gh}" pr view "${pr}" --repo "${repo}" --json headRefName,headRefOid --jq '[.headRefName, .headRefOid] | @tsv')" || exit 7
-    IFS=$'\t' read -r head_ref head_sha <<<"${info}"
+    local info head_ref head_sha cross
+    info="$("${gh}" pr view "${pr}" --repo "${repo}" --json headRefName,headRefOid,isCrossRepository \
+        --jq '[.headRefName, .headRefOid, .isCrossRepository] | map(tostring) | join("\u001f")')" || exit 7
+    IFS="${SEP}" read -r head_ref head_sha cross <<<"${info}"
     [[ -n "${head_ref}" && -n "${head_sha}" ]] || { echo "cancel-superseded: #${pr} has no head" >&2; exit 7; }
+    if [[ "${cross}" != "false" ]]; then
+        echo "cancel-superseded: #${pr} comes from a fork; its branch name could match this repository's runs" >&2
+        exit 2
+    fi
+    if [[ "${head_ref}" == "main" || "${head_ref}" == release/* ]]; then
+        echo "cancel-superseded: #${pr}'s head is ${head_ref}: never cancel that branch's runs" >&2
+        exit 2
+    fi
 
     local runs
     runs="$("${gh}" run list --repo "${repo}" --branch "${head_ref}" --limit 100 --json databaseId,headSha,status,workflowName \
-        --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") | [.databaseId, .headSha, .workflowName] | @tsv')" || exit 7
+        --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") | [.databaseId, .headSha, .workflowName] | map(tostring) | join("\u001f")')" || exit 7
     local id sha workflow count=0
-    while IFS=$'\t' read -r id sha workflow; do
+    while IFS="${SEP}" read -r id sha workflow; do
         [[ -n "${id}" && "${sha}" != "${head_sha}" ]] || continue
         count=$((count + 1))
         if "${dry_run}"; then

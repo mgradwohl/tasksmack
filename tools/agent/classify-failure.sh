@@ -6,7 +6,9 @@
 #   gh run view <run> --job <job> --log-failed | tools/agent/classify-failure.sh
 #   tools/agent/classify-failure.sh <log file>
 #
-# Prints "infrastructure: <what matched>" and exits 0, or "real: <why>" and exits 1. 2 on a usage error.
+# Prints "infrastructure: <what matched>" and exits 0, "real: <why>" and exits 1, or "derived: <line>" and exits 3
+# for an aggregate job (ci.yml's CI Success, OSV's) whose log only says which other jobs failed: the gate then
+# judges those jobs instead. 2 on a usage error.
 #
 # A real failure wins: a log with a failed test, a compiler error or a failed build step is real whatever else it
 # holds, so a flaky network can't hide a broken test. Infrastructure is a short list of what the runner, the
@@ -66,6 +68,11 @@ main() {
             exit 0
         fi
     done
+    # An aggregate job's "<job> did not succeed: failure" lines, and nothing else it recognised.
+    if line="$(grep -m1 -E -- 'did not succeed: (failure|cancelled)' <<<"${text}")"; then
+        echo "derived: ${line:0:200}"
+        exit 3
+    fi
     echo "real: no infrastructure pattern matched"
     exit 1
 }
