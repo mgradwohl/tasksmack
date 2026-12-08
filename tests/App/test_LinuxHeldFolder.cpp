@@ -176,6 +176,10 @@ TEST_F(LinuxHeldFolderTest, TheInstanceLockIsTakenThroughTheFolderHeld)
     EXPECT_TRUE(std::filesystem::is_regular_file(in(".tasksmack.lock")));
     const InstanceLock second(*m_Held, ".tasksmack.lock");
     EXPECT_EQ(second.status(), InstanceLock::Status::HeldByAnotherInstance);
+    // #4756: with the file deleted, the folder's own lock still turns a second instance away.
+    ASSERT_TRUE(std::filesystem::remove(in(".tasksmack.lock")));
+    const InstanceLock afterDelete(*m_Held, ".tasksmack.lock");
+    EXPECT_EQ(afterDelete.status(), InstanceLock::Status::HeldByAnotherInstance) << afterDelete.error();
 
     std::filesystem::create_symlink(m_Dir.path / "elsewhere.lock", in("linked.lock"));
     const InstanceLock linked(*m_Held, "linked.lock");

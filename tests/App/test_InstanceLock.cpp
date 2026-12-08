@@ -105,6 +105,26 @@ TEST_F(InstanceLockTest, SecondInstanceIsToldTaskSmackIsAlreadyRunning)
     EXPECT_TRUE(second.error().empty());
 }
 
+// #4756: deleting the lock file while an instance holds it must not let a second one in. Windows refuses the delete (no
+// FILE_SHARE_DELETE); Linux allows it, and the folder's own lock still turns the second instance away.
+TEST_F(InstanceLockTest, DeletingTheHeldLockFileDoesntLetASecondInstanceIn)
+{
+    const auto path = m_Dir / "tasksmack.lock";
+    const InstanceLock first(path);
+    ASSERT_EQ(first.status(), InstanceLock::Status::Acquired) << first.error();
+
+    std::error_code ec;
+    const bool removed = std::filesystem::remove(path, ec);
+#ifdef _WIN32
+    EXPECT_FALSE(removed) << "the held lock file was deleted";
+#else
+    EXPECT_TRUE(removed) << ec.message();
+#endif
+
+    const InstanceLock second(path);
+    EXPECT_EQ(second.status(), InstanceLock::Status::HeldByAnotherInstance) << second.error();
+}
+
 TEST_F(InstanceLockTest, LockIsReleasedWhenTheInstanceEnds)
 {
     {

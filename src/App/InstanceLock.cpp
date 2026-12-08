@@ -81,12 +81,13 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
 #endif
 
 #ifdef _WIN32
-    // Shared access, so a backup tool or indexer opening the file can't make TaskSmack think it is
-    // already running; the byte-range lock below is what excludes a second instance. The handle
-    // isn't inheritable, so a process TaskSmack starts doesn't keep the lock after it exits.
+    // Read and write shared, so a backup tool or indexer opening the file can't make TaskSmack think it is
+    // already running; the byte-range lock below is what excludes a second instance. Delete isn't shared: a lock
+    // file deleted while held would let a second instance make a new one and run beside this one (#4756). The
+    // handle isn't inheritable, so a process TaskSmack starts doesn't keep the lock after it exits.
     HANDLE handle = ::CreateFileW(lockPath.c_str(),
                                   GENERIC_READ | GENERIC_WRITE,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE,
                                   nullptr,
                                   OPEN_ALWAYS,
                                   // A link planted where the lock goes is opened itself, never followed: an elevated
@@ -127,6 +128,11 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
         m_Error = lockPath.string() + " belongs to another account (uid " + std::to_string(lockInfo.st_uid) + "); not using it as the lock";
         return;
     }
+    if (!lockFolder(folder->fd.get()))
+    {
+        ::close(fd);
+        return;
+    }
     if (!lockFd(fd))
     {
         return;
@@ -143,6 +149,39 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
 }
 
 #ifndef _WIN32
+bool InstanceLock::lockFolder(int folderFd)
+{
+    if (folderFd < 0)
+    {
+        return true;
+    }
+    // A descriptor of its own: flock() belongs to the open file description, and the caller's may be O_PATH, which
+    // can't be locked.
+    const int fd = ::openat(folderFd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return true;
+    }
+    int result = ::flock(fd, LOCK_EX | LOCK_NB);
+    while (result != 0 && errno == EINTR)
+    {
+        result = ::flock(fd, LOCK_EX | LOCK_NB);
+    }
+    if (result != 0)
+    {
+        const int lockError = errno;
+        ::close(fd);
+        if (lockError == EWOULDBLOCK)
+        {
+            m_Status = Status::HeldByAnotherInstance;
+            return false;
+        }
+        return true;
+    }
+    m_FolderFd = fd;
+    return true;
+}
+
 bool InstanceLock::lockFd(int fd)
 {
     int result = ::flock(fd, LOCK_EX | LOCK_NB);
@@ -177,6 +216,12 @@ InstanceLock::InstanceLock(const Platform::IHandedOverFolder& folder, const std:
     if (!handle.has_value())
     {
         m_Error = std::move(handle.error());
+        return;
+    }
+    if (!lockFolder(folder.posixFolderFd()))
+    {
+        // The handle is the lock file's descriptor, as a void* (IHandedOverFolder's handle type).
+        ::close(static_cast<int>(reinterpret_cast<std::intptr_t>(*handle)));
         return;
     }
     // The handle is the descriptor, as a void* (IHandedOverFolder's handle type).
@@ -230,6 +275,10 @@ InstanceLock::~InstanceLock()
     if (m_Fd >= 0)
     {
         ::close(m_Fd); // releases the lock
+    }
+    if (m_FolderFd >= 0)
+    {
+        ::close(m_FolderFd); // and the folder's
     }
 #endif
 }
