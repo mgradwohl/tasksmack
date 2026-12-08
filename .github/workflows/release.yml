@@ -4190,11 +4190,13 @@ jobs:
           'submit=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Check out the manifest checker and templates
+        # release.yml too: tools/winget-manifest.ps1 reads WINGETCREATE_MANIFEST_VERSION from it, as in rehearse-winget.
         if: steps.token.outputs.present == 'true' && steps.package.outputs.submit == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
           sparse-checkout: |
+            .github/workflows/release.yml
             packaging/winget
             tools/check-winget-manifests.ps1
             tools/winget-manifest.ps1
@@ -4271,13 +4273,19 @@ jobs:
           if ($files.Count -lt 3 -or $dirs.Count -ne 1 -or (Split-Path -Leaf $dirs[0]) -ne $version) {
             Stop-Step "wingetcreate update wrote $($files.Count) manifests in [$($dirs -join ', ')], not one $version folder"
           }
-          # The templates' manifests for this release, for the drift comparison (#4453).
+          # The templates' manifests for this release, for the drift comparison (#4453). Drift is advice, so a template
+          # build that fails (a ManifestVersion the templates haven't caught up with, say) is a warning, and the
+          # manifests are checked without the comparison rather than not submitted.
           $templates = Join-Path $env:RUNNER_TEMP 'winget-templates'
+          $compare = @()
           & repo/tools/winget-manifest.ps1 -Version $version -ReleaseDir installers -ReleaseDate $env:RELEASE_DATE -OutDir $templates
-          if ($LASTEXITCODE -ne 0) { Stop-Step "tools/winget-manifest.ps1 exit $LASTEXITCODE; see the step log" }
+          if ($LASTEXITCODE -eq 0) {
+            $compare = @('-CompareDir', (Join-Path $templates "manifests/t/TaskSmack/TaskSmack/$version"))
+          } else {
+            Write-Host "::warning title=WinGet template drift::tools/winget-manifest.ps1 exit $LASTEXITCODE, so wingetcreate's manifests aren't compared with packaging/winget's templates; see the step log."
+          }
           & repo/tools/check-winget-manifests.ps1 -ManifestDir $dirs[0] -Version $version -Tag $env:TAG `
-            -Repository $env:GITHUB_REPOSITORY -ManifestVersion $env:WINGETCREATE_MANIFEST_VERSION -InstallerDir installers `
-            -CompareDir (Join-Path $templates "manifests/t/TaskSmack/TaskSmack/$version")
+            -Repository $env:GITHUB_REPOSITORY -ManifestVersion $env:WINGETCREATE_MANIFEST_VERSION -InstallerDir installers @compare
           if ($LASTEXITCODE -ne 0) { Stop-Step "wingetcreate's manifests failed tools/check-winget-manifests.ps1; see the step log" }
           & $env:WINGETCREATE submit --prtitle "Update: $env:WINGET_PACKAGE_ID to $version" --no-open $dirs[0]
           if ($LASTEXITCODE -ne 0) { Stop-Step "wingetcreate submit exit $LASTEXITCODE; see the step log" }

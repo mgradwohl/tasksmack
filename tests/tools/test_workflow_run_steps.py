@@ -1771,7 +1771,7 @@ class PublishWingetChecksBeforeSubmitTests(unittest.TestCase):
         self.assertLess(templates, check)
         self.assertLess(check, submit)
         self.assertIn("-InstallerDir installers", script[check:submit])
-        self.assertIn("-CompareDir", script[check:submit])
+        self.assertIn("@compare", script[check:submit])
         self.assertIn("Stop-Step", script[check:submit])
 
     def test_the_checked_installers_are_the_ones_create_release_published(self):
@@ -1782,6 +1782,34 @@ class PublishWingetChecksBeforeSubmitTests(unittest.TestCase):
         step = find_step(self.release, names[download], job="publish-winget")
         self.assertEqual(step.env.get("RELEASE_DIGESTS"), "${{ needs.create-release.outputs.sha256sums }}")
         self.assertIn("SHA256SUMS", step.run)
+
+    def sparse_checkout(self, job: str, step: str) -> set[str]:
+        """The paths a checkout step's sparse-checkout lists, read from the workflow's text."""
+        lines = self.release.read_text(encoding="utf-8").splitlines()
+        start = next(i for i, line in enumerate(lines) if line.strip() == f"{job}:")
+        at = next(i for i in range(start, len(lines)) if lines[i].strip() == f"- name: {step}")
+        block = next(i for i in range(at, len(lines)) if lines[i].strip() == "sparse-checkout: |")
+        indent = len(lines[block + 1]) - len(lines[block + 1].lstrip())
+        paths = set()
+        for line in lines[block + 1:]:
+            if not line.strip() or len(line) - len(line.lstrip()) < indent:
+                break
+            paths.add(line.strip())
+        return paths
+
+    def test_the_checkout_holds_what_the_scripts_read(self):
+        # winget-manifest.ps1 reads WINGETCREATE_MANIFEST_VERSION from release.yml; the rehearsal's checkout has it.
+        publish = self.sparse_checkout("publish-winget", "Check out the manifest checker and templates")
+        rehearse = self.sparse_checkout("rehearse-winget", "Check out the manifest tools and templates")
+        self.assertIn(".github/workflows/release.yml", publish)
+        self.assertLessEqual(rehearse, publish)
+
+    def test_a_failed_template_build_skips_the_comparison_not_the_submission(self):
+        script = find_step(self.release, "Submit the update to winget-pkgs", job="publish-winget").run
+        build = script.index("repo/tools/winget-manifest.ps1")
+        check = script.index("repo/tools/check-winget-manifests.ps1")
+        self.assertNotIn("Stop-Step", script[build:check])
+        self.assertIn("::warning", script[build:check])
 
     def test_the_rehearsal_compares_with_the_templates(self):
         script = find_step(self.release, "Build and check the manifests with wingetcreate update", job="rehearse-winget").run

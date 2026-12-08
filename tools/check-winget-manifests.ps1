@@ -383,12 +383,15 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($Tag -cne "v$Version") { Write-Error "-Tag must be v$Version, not '$Tag'."; exit 2 }
     if ($CompareDir) {
         $drift = @(Get-WingetManifestDrift $ManifestDir $CompareDir)
-        foreach ($difference in $drift) { Write-Host "::warning title=WinGet template drift::$difference" }
+        # A workflow command's message escapes %, CR and LF (a Description spans lines); the summary flattens them.
+        foreach ($difference in $drift) {
+            Write-Host "::warning title=WinGet template drift::$($difference.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A'))"
+        }
         if ($drift.Count -gt 0) {
             $note = "WinGet template drift: $($drift.Count) field(s) in winget-pkgs differ from packaging/winget/'s templates, and wingetcreate's update carries winget-pkgs' forward. Change them with a hand pull request to winget-pkgs (docs/dev/release-process.md, `"Publishing to WinGet`"), or the template back:"
             Write-Host $note
             if ($env:GITHUB_STEP_SUMMARY) {
-                (@("- $note") + @($drift | ForEach-Object { "  - $_" })) -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+                (@("- $note") + @($drift | ForEach-Object { "  - $($_ -replace '\s*\r?\n\s*', ' ')" })) -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             }
         } else {
             Write-Host "No template drift: the manifests in $ManifestDir and $CompareDir agree on every identity and behaviour field."

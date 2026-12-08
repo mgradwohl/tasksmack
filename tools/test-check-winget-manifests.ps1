@@ -184,6 +184,19 @@ try {
     Assert-True ($status -eq 0) "Drift failed the check (exit $status): $output"
     Assert-True ($output -match '::warning title=WinGet template drift::Scope \(x64\)') "Drift wasn't a warning: $output"
     Assert-True ((Get-Content -LiteralPath $summary -Raw) -match 'Scope \(arm64\)') 'Drift wasn''t added to the step summary'
+    # A Description that spans lines is one warning line, its line breaks escaped, and one summary line.
+    $multi = Copy-Good
+    Edit-File $multi 'TaskSmack.TaskSmack.locale.en-US.yaml' 'TaskSmack is an open-source system monitor' 'TaskSmack is an open-source monitor'
+    Remove-Item -LiteralPath $summary
+    $env:GITHUB_STEP_SUMMARY = $summary
+    try {
+        $output = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-winget-manifests.ps1') -ManifestDir $multi -Version 1.2.3 -Tag v1.2.3 `
+            -Repository $repository -ManifestVersion $manifestVersion -InstallerDir $installers -CompareDir $good 2>&1 | Out-String
+    } finally { $env:GITHUB_STEP_SUMMARY = $savedSummary }
+    $warnings = @(($output -split '\r?\n') | Where-Object { $_ -like '::warning*' })
+    Assert-True ($warnings.Count -eq 1 -and $warnings[0] -match 'Description \(en-US\).*%0A') "A multi-line Description wasn't one escaped warning: $output"
+    $bullets = @((Get-Content -LiteralPath $summary) | Where-Object { $_ -like '  - *' })
+    Assert-True ($bullets.Count -eq 1 -and $bullets[0] -match 'Description \(en-US\)') "A multi-line Description wasn't one summary line: $(Get-Content -LiteralPath $summary -Raw)"
 
     Write-Host 'check-winget-manifests tests passed'
 } finally {
