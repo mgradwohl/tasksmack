@@ -34,6 +34,8 @@ on:
       - Copilot Setup Steps
       # Saves nothing (#3825: setup-llvm with expect-release only restores), but the hook counts any setup-llvm call.
       - LLVM Cache Warm
+      # setup-windows-llvm saves its LLVM package cache (#4350's manual Windows benchmark build).
+      - Windows Benchmarks (manual)
     types: [completed]
     branches: [main]
   workflow_dispatch:
