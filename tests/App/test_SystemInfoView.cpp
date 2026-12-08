@@ -904,6 +904,7 @@ TEST(SystemInfoSectionsTest, SensorRows)
                         .critical = {},
                     },
                 },
+            .links = {},
         },
         {
             .name = "nvme #2",
@@ -919,6 +920,7 @@ TEST(SystemInfoSectionsTest, SensorRows)
                         .critical = {},
                     },
                 },
+            .links = {},
         },
     };
     const Section section = SystemInfo::buildSensorsSection(sensors);
@@ -970,6 +972,7 @@ TEST(SystemInfoSectionsTest, ValuesAndCopyTextUseTheDisplayLocale)
                         .critical = {},
                     },
                 },
+            .links = {},
         },
     };
     const std::vector<Section> sections{SystemInfo::buildSensorsSection(sensors)};
@@ -991,6 +994,77 @@ TEST(SystemInfoSectionsTest, NoSensorsIsOneMutedRow)
     const Section unread = SystemInfo::buildSensorsSection(none);
     ASSERT_EQ(unread.rows.size(), 1U);
     EXPECT_TRUE(unread.rows[0].unavailableReason.contains("couldn't be read")) << unread.rows[0].unavailableReason;
+}
+
+// #4876: a sensor with a home on a component tab is shown there, not in the Sensors section, which lists the rest
+// and then says where the others went.
+TEST(SystemInfoSectionsTest, SensorsWithAHomeAreLeftToTheirTabs)
+{
+    using Platform::SensorKind;
+    const auto reading = [](std::string label, std::string id, double value, SensorKind kind = SensorKind::Temperature)
+    {
+        return Platform::SensorReading{
+            .kind = kind, .label = std::move(label), .id = std::move(id), .value = value, .high = {}, .critical = {}};
+    };
+    Platform::SensorsInfo sensors;
+    sensors.available = true;
+    sensors.listed = true;
+    sensors.devices.push_back({.name = "coretemp",
+                               .id = "hwmon8",
+                               .readings = {reading("Package id 0", "temp1", 59.0), reading("Core 0", "temp2", 50.0)},
+                               .links = {.driver = "coretemp", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
+    sensors.devices.push_back({.name = "nvme",
+                               .id = "hwmon2",
+                               .readings = {reading("Composite", "temp1", 41.9)},
+                               .links = {.driver = "nvme", .pciAddress = {}, .pciClass = 0, .disks = {"nvme0n1"}, .battery = false}});
+    sensors.devices.push_back({.name = "dell_smm",
+                               .id = "hwmon6",
+                               .readings = {reading("fan1", "fan1", 1306.0, SensorKind::Fan)},
+                               .links = {.driver = "dell_smm", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
+    sensors.cpus = {{.cpu = 0, .package = 0, .core = 0}};
+
+    // The placed sensors stay in the section for Copy all and the saved report, but only the others are drawn.
+    const Section section = SystemInfo::buildSensorsSection(sensors);
+    const auto shownLabels = [](const Section& built)
+    {
+        std::vector<std::string> labels;
+        for (const auto& visible : SystemInfo::visibleSections(std::span(&built, 1), "", false))
+        {
+            for (const std::size_t index : visible.rows)
+            {
+                labels.push_back(built.rows[index].label);
+            }
+        }
+        return labels;
+    };
+    EXPECT_EQ(shownLabels(section), (std::vector<std::string>{"dell_smm: fan1", "Shown with their components"}));
+    const auto elsewhere = std::ranges::find(section.rows, std::string("Shown with their components"), &SystemInfoRow::label);
+    ASSERT_NE(elsewhere, section.rows.end());
+    EXPECT_EQ(elsewhere->value,
+              "Core temperatures on CPU Cores, the CPU's on CPU Cores and the Overview's CPU chart, and disk temperatures on "
+              "their cards on Network and I/O");
+    const std::string report = SystemInfo::allSectionsText(std::span(&section, 1), false);
+    EXPECT_TRUE(report.contains("coretemp: Package id 0: 59")) << report;
+    EXPECT_TRUE(report.contains("nvme: Composite: 41.9")) << report;
+    // Filtering for a placed sensor finds nothing on the System tab: it is drawn on its component's tab.
+    EXPECT_TRUE(SystemInfo::visibleSections(std::span(&section, 1), "Composite", false).empty());
+
+    // Every sensor with a home: one row saying there are none besides, then where they are.
+    sensors.devices.pop_back();
+    const Section allHomed = SystemInfo::buildSensorsSection(sensors);
+    EXPECT_EQ(shownLabels(allHomed), (std::vector<std::string>{"Sensors", "Shown with their components"}));
+    EXPECT_TRUE(allHomed.rows.front().available());
+
+    // A fan alone on the CPU (no temperature): the Overview's CPU chart isn't promised.
+    Platform::SensorsInfo fanOnly;
+    fanOnly.available = true;
+    fanOnly.listed = true;
+    fanOnly.devices.push_back({.name = "dell_ddv",
+                               .id = "hwmon5",
+                               .readings = {reading("CPU Fan", "fan1", 3600.0, SensorKind::Fan)},
+                               .links = {.driver = "dell_ddv", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
+    const Section fan = SystemInfo::buildSensorsSection(fanOnly);
+    EXPECT_EQ(fan.rows.back().value, "The CPU's on CPU Cores");
 }
 
 TEST(SystemInfoSectionsTest, NetworkAdapterRows)
@@ -1529,8 +1603,8 @@ TEST(SystemInfoSectionsTest, SensorRowsShowTheirRangeOnceItHasMoved)
     Platform::SensorsInfo sensors;
     sensors.available = true;
     sensors.listed = true;
-    sensors.devices.push_back({.name = "coretemp", .id = {}, .readings = {temperature}});
-    sensors.devices.push_back({.name = "it8792", .id = {}, .readings = {fan}});
+    sensors.devices.push_back({.name = "coretemp", .id = {}, .readings = {temperature}, .links = {}});
+    sensors.devices.push_back({.name = "it8792", .id = {}, .readings = {fan}, .links = {}});
     const std::map<std::string, Domain::SensorRange> ranges{
         {Domain::sensorKey(sensors.devices[0], temperature), {.min = 41.0, .max = 63.0, .samples = 5}},
         {Domain::sensorKey(sensors.devices[1], fan), {.min = 1200.0, .max = 1200.0, .samples = 5}},
@@ -2068,6 +2142,7 @@ TEST(SystemInfoSectionsTest, WindowsSensorsRowsAndVendorDriverNote)
                 {
                     {.kind = Platform::SensorKind::Temperature, .label = "TZ00", .id = {}, .value = 45.0, .high = {}, .critical = {}},
                 },
+            .links = {},
         },
     };
     const Section section = SystemInfo::buildSensorsSection(sensors);
@@ -3432,7 +3507,7 @@ TEST(SystemInfoSectionsTest, SparklineRangeFitsTheFiniteValues)
     snap.version = 1;
     snap.sensors.available = true;
     snap.sensors.listed = true;
-    snap.sensors.devices.push_back({.name = "coretemp", .id = {}, .readings = {}});
+    snap.sensors.devices.push_back({.name = "coretemp", .id = {}, .readings = {}, .links = {}});
     snap.sensors.devices[0].readings.push_back(
         {.kind = Platform::SensorKind::Temperature, .label = "Package id 0", .id = {}, .value = 55.0, .high = {}, .critical = {}});
     snap.sensors.devices[0].readings.push_back(
@@ -3477,7 +3552,7 @@ TEST(SystemInfoSectionsTest, SensorRowsSharingALabelShowTheirOwnRange)
     Platform::SensorsInfo sensors;
     sensors.available = true;
     sensors.listed = true;
-    sensors.devices.push_back({.name = "Thermal zones", .id = "thermal", .readings = {}});
+    sensors.devices.push_back({.name = "Thermal zones", .id = "thermal", .readings = {}, .links = {}});
     sensors.devices[0].readings.push_back(
         {.kind = Platform::SensorKind::Temperature, .label = "acpitz", .id = "thermal_zone0", .value = 40.0, .high = {}, .critical = {}});
     sensors.devices[0].readings.push_back(

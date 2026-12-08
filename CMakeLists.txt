@@ -295,6 +295,7 @@ set(TASKSMACK_SOURCES
     src/Domain/UsersModel.cpp # the signed-in sessions (#3076)
     src/Domain/HandleSearch.cpp # Find handles (#3067)
     src/Domain/ServiceModel.cpp
+    src/Domain/SensorHomes.cpp
     src/Domain/SensorModel.cpp
     src/Domain/SensorTracker.cpp
     src/Domain/SystemInfoModel.cpp

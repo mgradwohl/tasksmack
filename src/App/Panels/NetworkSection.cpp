@@ -101,6 +101,8 @@ void renderDiskIOSection(const RenderContext& ctx)
         .smoothedInitialized = ctx.smoothedDiskInitialized,
         .smoothedPerDisk = ctx.smoothedPerDisk,
         .fill = ctx.fill,
+        .sensorHomes = ctx.sensorHomes,
+        .sensorDataGeneration = ctx.sensorDataGeneration,
     };
     StorageSection::renderStorageSection(storageCtx);
 }

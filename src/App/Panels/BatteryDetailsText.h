@@ -1,15 +1,20 @@
 #pragma once
 
 // The Overview's battery details rows (#1523): design and full-charge capacity, wear, cycle count,
-// chemistry, manufacturer and model. Pure (no ImGui calls), so unit-tested; CpuDetailsBlock::renderRows()
-// draws them beneath the Battery chart. The serial number is an identifier and is never shown.
+// chemistry, manufacturer and model, then the battery's own sensors (#4876). Pure (no ImGui calls), so unit-tested;
+// CpuDetailsBlock::renderRows() draws them beneath the Battery chart. The serial number is an identifier and is never shown.
 
 #include "App/Panels/CpuDetailsText.h"
+#include "App/Panels/SensorText.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SystemSnapshot.h"
+#include "Platform/ISystemInfoProbe.h"
 #include "UI/Format.h"
 
 #include <algorithm>
+#include <format>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -72,6 +77,50 @@ inline constexpr std::string_view NOT_REPORTED_BY_BATTERY = "The battery did not
     rows.push_back(fact("Manufacturer", true, power.manufacturer));
     rows.push_back(fact("Model", true, power.model));
     return rows;
+}
+
+/// The row label for a battery sensor of @p kind (#4876): a constant, as Row::label is a view.
+[[nodiscard]] constexpr std::string_view sensorRowLabel(Platform::SensorKind kind) noexcept
+{
+    switch (kind) // LCOV_EXCL_LINE - covers every enum value
+    {
+    case Platform::SensorKind::Temperature:
+        return "Temperature";
+    case Platform::SensorKind::Fan:
+        return "Fan";
+    case Platform::SensorKind::Voltage:
+        return "Voltage";
+    case Platform::SensorKind::Current:
+        return "Current";
+    case Platform::SensorKind::Power:
+        return "Power";
+    }
+    return "Sensor"; // LCOV_EXCL_LINE - covers every enum value
+}
+
+/// The battery's own sensors (#4876, Domain::SensorHomes::battery) as rows after buildRows()' ("Temperature:
+/// 30.6 °C", "Voltage: 12.97 V", "Current: 0.40 A"), each with its range since TaskSmack started once it moved,
+/// and the driver's name for it as the tooltip.
+inline void appendSensorRows(std::span<const Domain::HomedSensor> sensors, std::vector<CpuDetailsText::Row>& rows)
+{
+    for (const Domain::HomedSensor& sensor : sensors)
+    {
+        std::string value = SensorOverlay::formatValue(sensor.reading);
+        if (sensor.range.has_value() && sensor.range->samples >= 2 && sensor.range->max > sensor.range->min)
+        {
+            Platform::SensorReading bound = sensor.reading;
+            bound.value = sensor.range->min;
+            const std::string min = SensorOverlay::formatValue(bound);
+            bound.value = sensor.range->max;
+            value += std::format(" (min {}, max {})", min, SensorOverlay::formatValue(bound));
+        }
+        rows.push_back({
+            .label = sensorRowLabel(sensor.reading.kind),
+            .value = std::move(value),
+            .available = true,
+            .tooltip = std::format("{}: {}", sensor.deviceName, sensor.reading.label),
+        });
+    }
 }
 
 } // namespace App::BatteryDetailsText

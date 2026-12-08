@@ -2,6 +2,7 @@
 
 #include "Domain/GPUModel.h"
 #include "Domain/GPUSnapshot.h"
+#include "Domain/SensorHomes.h"
 #include "Platform/GPUTypes.h"
 #include "UI/FillPlotLayout.h"
 #include "UI/Format.h"
@@ -571,7 +572,54 @@ struct RenderContext
     // The GPU tab's GPUs, or the NPU tab's NPUs and compute accelerators (#1799). Each tab keeps its own
     // smoothed values, fill state and cache.
     DeviceSet devices = DeviceSet::Gpus;
+
+    // A GPU's own hwmon sensors (#4876), listed under its charts. Null before the first sensor read.
+    const Domain::SensorHomes* sensorHomes = nullptr;
 };
+
+/// The sensors @p homes places on the GPU @p info (#4876, Domain::isGpuAt()), or nullptr.
+[[nodiscard]] inline const std::vector<Domain::HomedSensor>* gpuSensors(const Domain::SensorHomes* homes, const Platform::GPUInfo* info)
+{
+    if (homes == nullptr || info == nullptr)
+    {
+        return nullptr;
+    }
+    for (const auto& [pciAddress, sensors] : homes->gpus)
+    {
+        if (Domain::isGpuAt(*info, pciAddress))
+        {
+            return &sensors;
+        }
+    }
+    return nullptr;
+}
+
+/// Why a GPU has no temperature, power or fan reading at all (#4892), said after the GPU tab's "This system does
+/// not report GPU temperature, power draw or fan speed", where it can be said: for an integrated GPU, which shares
+/// the CPU's package. Empty otherwise. @p onLinux: the Linux build. @p cpuTemperatureCharted: the Overview's CPU
+/// chart draws the CPU package's temperature (Domain::cpuTemperature() found one, #4876), so the text points there.
+[[nodiscard]] inline std::string_view
+noThermalSensorsReason(const Platform::GPUInfo* info, bool onLinux, bool cpuTemperatureCharted) noexcept
+{
+    if (info == nullptr || !info->isIntegrated)
+    {
+        return {};
+    }
+    if (onLinux && info->vendor == "Intel")
+    {
+        return cpuTemperatureCharted ? "Linux's Intel drivers (i915, xe) expose no temperature, power or fan sensor for an integrated "
+                                       "GPU. It shares the CPU's package, whose temperature is on the Overview's CPU chart."
+                                     : "Linux's Intel drivers (i915, xe) expose no temperature, power or fan sensor for an integrated "
+                                       "GPU. It shares the CPU's package.";
+    }
+    if (onLinux)
+    {
+        return cpuTemperatureCharted ? "Its driver exposes no such sensor for this integrated GPU. It shares the CPU's package, "
+                                       "whose temperature is on the Overview's CPU chart."
+                                     : "Its driver exposes no such sensor for this integrated GPU. It shares the CPU's package.";
+    }
+    return "Windows reports none for this integrated GPU, as in Task Manager.";
+}
 
 /// Render the GPU section with utilization, memory, thermal, and power charts -- or, for
 /// DeviceSet::Accelerators, the NPU tab: each NPU or compute accelerator's kind, vendor and driver, and

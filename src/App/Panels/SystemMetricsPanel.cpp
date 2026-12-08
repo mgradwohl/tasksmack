@@ -23,12 +23,15 @@
 #include "Domain/Numeric.h"
 #include "Domain/ProcessModel.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorHomes.h"
+#include "Domain/SensorModel.h"
 #include "Domain/StorageModel.h"
 #include "Domain/SystemModel.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IGPUProbe.h"
 #include "Platform/ThreadName.h"
 #include "PowerStatusText.h"
+#include "SensorOverlay.h"
 #include "UI/Card.h"
 #include "UI/ChartWidgets.h"
 #include "UI/ChromeLayout.h"
@@ -105,6 +108,7 @@ constexpr const char* CPU_USER_LABEL = "User";
 constexpr const char* CPU_SYSTEM_LABEL = "System";
 constexpr const char* CPU_IOWAIT_LABEL = "I/O Wait";
 constexpr const char* CPU_IDLE_LABEL = "Idle";
+constexpr const char* CPU_TEMPERATURE_LABEL = "Temperature"; // The CPU package's (#4876)
 constexpr const char* POWER_LABEL = "Power";
 constexpr const char* BATTERY_LABEL = "Battery";
 // A series on a chart's right-hand axis ends in " →", pointing at it (setupSecondaryRateAxis(), #1206); in
@@ -119,7 +123,8 @@ void showCpuBreakdownTooltip(const UI::ColorScheme& scheme,
                              float userPercent,
                              float systemPercent,
                              std::optional<float> iowaitPercent,
-                             float idlePercent)
+                             float idlePercent,
+                             std::optional<double> temperatureC = std::nullopt)
 {
     std::vector<UI::Widgets::TooltipRow> rows{
         {.label = CPU_TOTAL_LABEL, .color = scheme.chartCpuTotal, .value = UI::Format::formatPercent(totalPercent)},
@@ -132,6 +137,11 @@ void showCpuBreakdownTooltip(const UI::ColorScheme& scheme,
         rows.push_back({.label = CPU_IOWAIT_LABEL, .color = scheme.cpuIowait, .value = UI::Format::formatPercent(*iowaitPercent)});
     }
     rows.push_back({.label = CPU_IDLE_LABEL, .color = scheme.cpuIdle, .value = UI::Format::formatPercent(idlePercent)});
+    // The CPU's temperature at the same moment (#4876), where a sensor reads it.
+    if (temperatureC.has_value())
+    {
+        rows.push_back({.label = CPU_TEMPERATURE_LABEL, .color = scheme.gpuTemperature, .value = UI::Format::formatCelsius(*temperatureC)});
+    }
     UI::Widgets::renderHistoryTooltip(ageSeconds, rows);
 }
 
@@ -229,7 +239,10 @@ SystemMetricsPanel::SystemMetricsPanel(std::function<SystemMetricsProbes()> make
 std::size_t SystemMetricsPanel::overviewNowBarColumns() const
 {
     const bool hasIoWait = (m_Model != nullptr) && m_Model->capabilities().hasIoWait;
-    return OVERVIEW_NOW_BAR_COLUMNS_WITHOUT_IOWAIT + (hasIoWait ? 1U : 0U);
+    // The CPU's temperature is a bar of the CPU chart too, where a sensor reads it (#4876).
+    const Domain::SensorHomes* const homes = sensorHomes();
+    const bool hasCpuTemperature = (homes != nullptr) && Domain::cpuTemperature(*homes) != nullptr;
+    return OVERVIEW_NOW_BAR_COLUMNS_WITHOUT_IOWAIT + (hasIoWait ? 1U : 0U) + (hasCpuTemperature ? 1U : 0U);
 }
 
 float SystemMetricsPanel::overviewNowBarColumnWidth() const
@@ -405,6 +418,25 @@ void SystemMetricsPanel::adoptPublications()
         m_GPUPublication = m_GPUModel->publication();
         m_ChartGenerations.gpuAdopted();
     }
+    // The sensors with a home on this panel's tabs (#4876), read from the System Information tab's sampler.
+    if (const std::shared_ptr<Domain::SensorModel> sensors = m_SensorModel.lock(); sensors != nullptr)
+    {
+        if (!m_SensorPublication || sensors->version() != m_SensorPublication->version)
+        {
+            m_SensorPublication = sensors->publication();
+            m_ChartGenerations.sensorsAdopted();
+        }
+    }
+    else if (m_SensorPublication)
+    {
+        m_SensorPublication.reset();
+        m_ChartGenerations.sensorsAdopted();
+    }
+}
+
+const Domain::SensorHomes* SystemMetricsPanel::sensorHomes() const noexcept
+{
+    return (m_SensorPublication && m_SensorPublication->version != 0) ? &m_SensorPublication->homes : nullptr;
 }
 
 void SystemMetricsPanel::adoptSystemPublication()
@@ -429,6 +461,8 @@ void SystemMetricsPanel::onDetach()
     m_SystemSampler.reset();
     m_Seeds.reset();
     m_ProcessModel.reset();
+    m_SensorModel.reset();
+    m_SensorPublication.reset();
     m_GPUPublication.reset();
     m_StoragePublication.reset();
     m_SystemPublication.reset();
@@ -649,6 +683,8 @@ void SystemMetricsPanel::renderContent()
                 .lastDeltaSeconds = m_LastDeltaSeconds,
                 .refreshInterval = m_RefreshInterval,
                 .smoothedPerCore = &m_SmoothedPerCore,
+                .sensorHomes = sensorHomes(),
+                .sensorDataGeneration = m_ChartGenerations.sensors(),
             };
             {
                 const UI::Widgets::TabContentScope content("##CpuCoresContent");
@@ -671,6 +707,7 @@ void SystemMetricsPanel::renderContent()
                     .refreshInterval = m_RefreshInterval,
                     .smoothedGPUs = &m_SmoothedGPUs,
                     .cache = &m_GpuFrameCache,
+                    .sensorHomes = sensorHomes(),
                 };
                 {
                     const UI::Widgets::TabContentScope content("##GpuContent");
@@ -734,6 +771,8 @@ void SystemMetricsPanel::renderContent()
                 .interfacesWithTraffic = &m_InterfacesWithTraffic,
                 .fillState = &m_NetworkFill,
                 .cache = &m_NetworkFrameCache,
+                .sensorHomes = sensorHomes(),
+                .sensorDataGeneration = m_ChartGenerations.sensors(),
             };
             {
                 const UI::Widgets::TabContentScope content("##NetworkContent");
@@ -887,6 +926,10 @@ void SystemMetricsPanel::renderOverview()
     // reports it. Windows does not, and showed a permanently empty series and bar (#1031).
     const bool showIowait = (m_Model != nullptr) && m_Model->capabilities().hasIoWait;
 
+    // The CPU package's temperature (#4876): a line on this chart as a percentage of 100°C, and a bar.
+    const Domain::SensorHomes* const homes = sensorHomes();
+    const Domain::HomedSensor* const cpuTemperature = (homes != nullptr) ? Domain::cpuTemperature(*homes) : nullptr;
+
     const auto cpuPlot = [&]
     {
         // The Total line is drawn from the adopted publication, so its reduction is kept until
@@ -894,7 +937,8 @@ void SystemMetricsPanel::renderOverview()
         const UI::Widgets::HistoryChart chart(UI::Widgets::withDataGeneration(
             UI::Widgets::withHeight(UI::Widgets::percentHistoryConfig("##OverviewCPUHistory", axisConfig.xMin, axisConfig.xMax),
                                     plotHeight),
-            m_ChartGenerations.system()));
+            cpuTemperature != nullptr ? ChartSourceGenerations::combined(m_ChartGenerations.system(), m_ChartGenerations.sensors())
+                                      : m_ChartGenerations.system()));
         if (chart.active())
         {
             UI::Widgets::drawCollectingHint(cpuData.size()); // The same "no data yet" state on every chart (#1013)
@@ -1018,6 +1062,15 @@ void SystemMetricsPanel::renderOverview()
                                      false);
                 }
 
+                SensorOverlay::PlotData temperature;
+                if (cpuTemperature != nullptr)
+                {
+                    temperature = SensorOverlay::plotData(cpuTemperature->history, nowSeconds);
+                    // After the bands' three secondaries, so its marker is a shape of its own.
+                    SensorOverlay::plotTemperature(
+                        SensorOverlay::temperatureLabel().c_str(), temperature, theme.scheme().gpuTemperature, 3);
+                }
+
                 if (ImPlot::IsPlotHovered())
                 {
                     const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
@@ -1025,14 +1078,15 @@ void SystemMetricsPanel::renderOverview()
                     {
                         // Total comes from its own series, looked up at the same moment.
                         const auto totalIdx = hoveredIndexFromPlotX(cpuTimeData, mouse.x);
-                        showCpuBreakdownTooltip(theme.scheme(),
-                                                static_cast<double>(breakdownTimeData[*si]),
-                                                totalIdx ? cpuData[*totalIdx]
-                                                         : (100.0F - cpuIdleData[*si] - (showIowait ? cpuIowaitData[*si] : 0.0F)),
-                                                cpuUserData[*si],
-                                                cpuSystemData[*si],
-                                                showIowait ? std::optional<float>(cpuIowaitData[*si]) : std::nullopt,
-                                                cpuIdleData[*si]);
+                        showCpuBreakdownTooltip(
+                            theme.scheme(),
+                            static_cast<double>(breakdownTimeData[*si]),
+                            totalIdx ? cpuData[*totalIdx] : (100.0F - cpuIdleData[*si] - (showIowait ? cpuIowaitData[*si] : 0.0F)),
+                            cpuUserData[*si],
+                            cpuSystemData[*si],
+                            showIowait ? std::optional<float>(cpuIowaitData[*si]) : std::nullopt,
+                            cpuIdleData[*si],
+                            cpuTemperature != nullptr ? std::optional<double>(SensorOverlay::valueAt(temperature, mouse.x)) : std::nullopt);
                     }
                 }
             }
@@ -1069,6 +1123,19 @@ void SystemMetricsPanel::renderOverview()
             .tooltipText = {},
             .value01 = UI::Format::percent01(m_SmoothedCpu.iowait),
             .color = theme.scheme().cpuIowait,
+        });
+    }
+
+    if (cpuTemperature != nullptr)
+    {
+        const double celsius = cpuTemperature->reading.value;
+        cpuBars.push_back({
+            .valueText = UI::Format::formatCelsius(celsius),
+            .label = SensorOverlay::temperatureLabel(),
+            .tooltipText = {},
+            .value01 = UI::Format::percent01(celsius / SensorOverlay::TEMPERATURE_SCALE_C * 100.0),
+            .color = theme.scheme().gpuTemperature,
+            .marker = seriesStyle(SeriesRole::Secondary, 3).marker,
         });
     }
 
@@ -1318,9 +1385,17 @@ void SystemMetricsPanel::renderOverview()
                 // Battery details beneath the chart, in its card (#1523): inside the fill scope, so the
                 // charts' shared height accounts for them.
                 const std::uint64_t version = m_SystemPublication->version;
-                if (m_BatteryDetails.generation == 0 || m_BatteryDetails.systemVersion != version)
+                const std::uint64_t sensorsVersion = m_SensorPublication ? m_SensorPublication->version : 0;
+                if (m_BatteryDetails.generation == 0 || m_BatteryDetails.systemVersion != version ||
+                    m_BatteryDetails.sensorsVersion != sensorsVersion)
                 {
                     std::vector<CpuDetailsText::Row> rows = BatteryDetailsText::buildRows(snap.power);
+                    // The battery's own sensors (#4876): its temperature, voltage and current, as the driver reads them.
+                    if (homes != nullptr)
+                    {
+                        BatteryDetailsText::appendSensorRows(homes->battery, rows);
+                    }
+                    m_BatteryDetails.sensorsVersion = sensorsVersion;
                     if (m_BatteryDetails.generation == 0 || rows != m_BatteryDetails.rows)
                     {
                         m_BatteryDetails.rows = std::move(rows);

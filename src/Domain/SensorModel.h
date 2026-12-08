@@ -7,6 +7,7 @@
 #include "Domain/ISamplable.h"
 #include "Domain/PublicationSlot.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SensorTracker.h"
 #include "Platform/ISystemInfoProbe.h"
 
@@ -31,6 +32,8 @@ struct SensorPublication
     std::map<std::string, SensorHistory> histories;
     /// The window the histories reach back (the Settings history duration, #2796): their charts' span.
     double historySeconds = Sampling::HISTORY_SECONDS_DEFAULT;
+    /// Each sensor's home tab (#4876): the component tabs draw these, and the System tab lists the rest.
+    SensorHomes homes;
 };
 
 /// Reads the sensors from a BackgroundSampler of its own, so a slow hwmon or thermal-zone read delays

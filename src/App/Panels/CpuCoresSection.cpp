@@ -1,9 +1,13 @@
 #include "CpuCoresSection.h"
 
+#include "App/Panels/ChartSourceGenerations.h"
 #include "App/Panels/CpuCoreGridIds.h"
 #include "App/Panels/CpuCoreKinds.h"
 #include "App/Panels/CpuSummaryText.h"
 #include "App/Panels/NumaNodesView.h"
+#include "App/Panels/SensorOverlay.h"
+#include "App/Panels/SensorText.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SharedHistory.h"
 #include "Domain/SystemSnapshot.h"
 #include "UI/ChartGrid.h"
@@ -129,6 +133,13 @@ void renderCpuCoresSection(RenderContext& ctx)
     ImGui::TextUnformatted(snap.cpuModel.c_str());
     ImGui::SameLine(0, 0);
     ImGui::TextUnformatted(coreInfo.c_str());
+    // The CPU's own sensors that aren't one core's (#4876): its package temperature ("Package id 0", k10temp's
+    // Tctl), and the kernel's CPU thermal zones.
+    if (ctx.sensorHomes != nullptr && !ctx.sensorHomes->cpu.empty())
+    {
+        const std::string sensors = SensorOverlay::summaryLine(ctx.sensorHomes->cpu);
+        ImGui::TextColored(theme.scheme().textMuted, ICON_FA_TEMPERATURE_HALF "  %s", sensors.c_str());
+    }
     ImGui::Spacing();
 
     // The NUMA nodes, on a machine with more than one (#3088): which CPUs below each node holds
@@ -270,6 +281,16 @@ void renderCpuCoresSection(RenderContext& ctx)
                 {
                     smoothed = snap.cpuPerCore[coreIdx].totalPercent;
                 }
+                // The core's temperature (#4876), drawn on its card as a percentage of 100°C; null without one.
+                const Domain::HomedSensor* coreTemperature = nullptr;
+                if (ctx.sensorHomes != nullptr)
+                {
+                    if (const auto found = ctx.sensorHomes->coreTemperatures.find(coreIdx);
+                        found != ctx.sensorHomes->coreTemperatures.end())
+                    {
+                        coreTemperature = &found->second;
+                    }
+                }
                 const NowBar bar{
                     .valueText = UI::Format::formatPercent(smoothed),
                     .label = coreName,
@@ -294,8 +315,10 @@ void renderCpuCoresSection(RenderContext& ctx)
                 const CoreKind kind = coreKindFor(coreKinds, coreIdx);
                 const char* const marker = coreKindMarker(kind);
                 const float markerWidth = (kind == CoreKind::None) ? 0.0F : ImGui::CalcTextSize(marker).x + valueGap;
-                const float labelWidth =
-                    markerWidth + ImGui::CalcTextSize(coreLabel.c_str()).x + valueGap + ImGui::CalcTextSize(bar.valueText.c_str()).x;
+                const std::string temperatureText =
+                    (coreTemperature != nullptr) ? std::string(" \u00B7 ") + SensorOverlay::currentCelsius(coreTemperature) : std::string();
+                const float labelWidth = markerWidth + ImGui::CalcTextSize(coreLabel.c_str()).x + valueGap +
+                                         ImGui::CalcTextSize(bar.valueText.c_str()).x + ImGui::CalcTextSize(temperatureText.c_str()).x;
                 const float labelOffset = std::max(0.0F, (availableWidth - labelWidth) * 0.5F);
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + labelOffset);
                 if (kind != CoreKind::None)
@@ -316,6 +339,12 @@ void renderCpuCoresSection(RenderContext& ctx)
                 }
                 ImGui::SameLine(0.0F, valueGap);
                 ImGui::TextUnformatted(bar.valueText.c_str());
+                if (coreTemperature != nullptr)
+                {
+                    ImGui::SameLine(0.0F, 0.0F);
+                    ImGui::TextColored(theme.scheme().gpuTemperature, "%s", temperatureText.c_str());
+                    ImGui::SetItemTooltip("%s: %s", coreTemperature->deviceName.c_str(), coreTemperature->reading.label.c_str());
+                }
                 ImGui::Spacing();
                 float measuredOverhead = 0.0F;
                 if (const auto cached = overheadCache.get(styleMetrics))
@@ -357,9 +386,11 @@ void renderCpuCoresSection(RenderContext& ctx)
                 coreCfg.height = plotHeight;
                 // Every core's history comes from the one publication, so each chart keeps
                 // its reduced points until the next one (#1139).
-                coreCfg.dataGeneration = ctx.chartDataGeneration;
+                coreCfg.dataGeneration = (coreTemperature != nullptr)
+                                           ? ChartSourceGenerations::combined(ctx.chartDataGeneration, ctx.sensorDataGeneration)
+                                           : ctx.chartDataGeneration;
 
-                const auto plotFn = [&timeData, &sampleData, &themeRef, &coreCfg, &coreName]
+                const auto plotFn = [&timeData, &sampleData, &themeRef, &coreCfg, &coreName, coreTemperature, nowSeconds]
                 {
                     const UI::Widgets::HistoryChart chart(coreCfg);
                     if (chart.active())
@@ -375,6 +406,15 @@ void renderCpuCoresSection(RenderContext& ctx)
                                          true,
                                          UI::Widgets::LINE_PLOT_MAX_POINTS_DENSE);
 
+                        // The core's temperature over the same window (#4876), from the sensor sampler's history.
+                        SensorOverlay::PlotData temperature;
+                        if (coreTemperature != nullptr)
+                        {
+                            temperature = SensorOverlay::plotData(coreTemperature->history, nowSeconds);
+                            SensorOverlay::plotTemperature(
+                                SensorOverlay::temperatureLabel().c_str(), temperature, themeRef.scheme().gpuTemperature);
+                        }
+
                         if (ImPlot::IsPlotHovered() && !timeData.empty())
                         {
                             const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
@@ -387,6 +427,14 @@ void renderCpuCoresSection(RenderContext& ctx)
                                         .label = coreName,
                                         .color = themeRef.scheme().chartCpu,
                                         .value = UI::Format::formatPercent(static_cast<double>(sampleData[*idxVal])),
+                                    });
+                                }
+                                if (coreTemperature != nullptr)
+                                {
+                                    rows.push_back({
+                                        .label = "Temperature",
+                                        .color = themeRef.scheme().gpuTemperature,
+                                        .value = UI::Format::formatCelsius(SensorOverlay::valueAt(temperature, mouse.x)),
                                     });
                                 }
                                 UI::Widgets::renderHistoryTooltip(timeData[*idxVal], rows);

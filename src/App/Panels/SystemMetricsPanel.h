@@ -18,6 +18,7 @@
 #include "Domain/Numeric.h"
 #include "Domain/ProcessModel.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorModel.h"
 #include "Domain/SharedHistory.h"
 #include "Domain/StorageModel.h"
 #include "Domain/StorageSnapshot.h"
@@ -141,6 +142,15 @@ class SystemMetricsPanel : public Panel
         m_ProcessModel = std::move(model);
     }
 
+    /// The System Information tab's sensor sampler (#2737), whose sensors with a home are drawn on this panel's
+    /// tabs (#4876): core temperatures on CPU Cores, the CPU's on the Overview's CPU chart, disks' on their cards,
+    /// a GPU's own on the GPU tab, the battery's under the Battery chart. Read only; held as a weak_ptr, like the
+    /// process model, so the owner's detach leaves no dangling model.
+    void setSensorModel(std::weak_ptr<Domain::SensorModel> model)
+    {
+        m_SensorModel = std::move(model);
+    }
+
     /// Handle application events (history/refresh changes)
     void onEvent(Core::Event& event) override;
 
@@ -201,6 +211,8 @@ class SystemMetricsPanel : public Panel
   private:
     SystemMetricsProbeFactories m_Factories; ///< Set by the test seams only; empty: the composition root's
     void renderOverview();
+    /// The sensors placed on this panel's tabs (#4876), from the newest sensor read; nullptr before the first.
+    [[nodiscard]] const Domain::SensorHomes* sensorHomes() const noexcept;
 
     /// Which models their sampler's start hook has seeded (#2731). Shared with the hooks, so neither side
     /// depends on the other's lifetime; waitForFirstSample() polls it.
@@ -241,6 +253,9 @@ class SystemMetricsPanel : public Panel
     std::shared_ptr<const Domain::SystemPublication> m_SystemPublication;
     std::shared_ptr<const Domain::StoragePublication> m_StoragePublication;
     std::shared_ptr<const Domain::GPUPublication> m_GPUPublication;
+    // The sensor sampler's (#4876), owned by the System Information panel and locked where adopted.
+    std::weak_ptr<Domain::SensorModel> m_SensorModel;
+    std::shared_ptr<const Domain::SensorPublication> m_SensorPublication;
     // One generation per source the charts draw from -- the system, storage and GPU publications and
     // the process histories -- each taken when that source is adopted, so a chart keeps its reduced
     // points and window maxima until its own data changes (HistoryChartConfig::dataGeneration, #1139),
@@ -288,6 +303,7 @@ class SystemMetricsPanel : public Panel
     struct BatteryDetailsCache
     {
         std::uint64_t systemVersion = 0;
+        std::uint64_t sensorsVersion = 0; // The battery's own sensors are rows too (#4876)
         std::uint64_t generation = 0;
         std::vector<CpuDetailsText::Row> rows;
     } m_BatteryDetails;

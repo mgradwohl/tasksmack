@@ -1358,12 +1358,12 @@ TEST(LinuxNVMLGPUProbeTest, GpusAsleepAtLoadAreNotAddressed)
     ASSERT_EQ(gpus.size(), 2U);
     EXPECT_EQ(gpus[0].name, "Mock NVIDIA GPU 0"); // from procfs
     EXPECT_EQ(gpus[0].id, "mock-nvml-uuid-0");    // the UUID the driver cached: the id NVML will give
-    EXPECT_EQ(gpus[0].pciLocation, (PciLocation{.bus = 0x01, .device = 0, .function = 0}));
+    EXPECT_EQ(gpus[0].pciLocation, (PciLocation{.bus = 0x01, .device = 0, .function = 0, .domain = 0}));
     EXPECT_EQ(gpus[0].pciDeviceId, 0x2684'10DEU); // NVML's encoding, from sysfs
     EXPECT_FALSE(gpus[0].sensorCapabilities.has_value());
     EXPECT_EQ(gpus[1].name, "NVIDIA GPU"); // no procfs entry: a generic name until it wakes
     EXPECT_EQ(gpus[1].id, "nvidia-0000:41:00.0");
-    EXPECT_EQ(gpus[1].pciLocation, (PciLocation{.bus = 0x41, .device = 0, .function = 0}));
+    EXPECT_EQ(gpus[1].pciLocation, (PciLocation{.bus = 0x41, .device = 0, .function = 0, .domain = 0}));
     ASSERT_EQ(counters.size(), 2U);
     EXPECT_TRUE(counters[0].suspended);
     EXPECT_FALSE(counters[0].utilizationAvailable);
@@ -1772,8 +1772,8 @@ TEST(LinuxNVMLGPUProbeTest, AnAwakeGpuWhosePciInfoQueryFailsIsNotAddressedOnceIt
     const auto gpus = probe.enumerateGPUs();
     ASSERT_EQ(gpus.size(), 2U);
     EXPECT_EQ(gpus[0].id, "mock-nvml-uuid-0");
-    EXPECT_EQ(gpus[0].pciLocation, (PciLocation{.bus = 0x01, .device = 0, .function = 0})); // from the address it was found by
-    EXPECT_EQ(gpus[0].pciDeviceId, 0x2684'10DEU);                                           // from sysfs
+    EXPECT_EQ(gpus[0].pciLocation, (PciLocation{.bus = 0x01, .device = 0, .function = 0, .domain = 0})); // from the address it was found by
+    EXPECT_EQ(gpus[0].pciDeviceId, 0x2684'10DEU);                                                        // from sysfs
     const auto awake = probe.readGPUCounters();
     ASSERT_EQ(awake.size(), 2U);
     EXPECT_FALSE(awake[0].suspended);
@@ -1830,8 +1830,8 @@ TEST(LinuxNVMLGPUProbeTest, AGpuDeferredAtLoadKeepsItsIndexAndPciIdentityWhenNvm
     ASSERT_EQ(awake.size(), 2U);
     EXPECT_EQ(awake[1].id, "GPU-proc-uuid-1");
     EXPECT_EQ(awake[1].name, "Mock NVIDIA GPU 1");
-    EXPECT_EQ(awake[1].deviceIndex, 1U);                                                     // the deferred index
-    EXPECT_EQ(awake[1].pciLocation, (PciLocation{.bus = 0x41, .device = 0, .function = 0})); // known while asleep
+    EXPECT_EQ(awake[1].deviceIndex, 1U);                                                                  // the deferred index
+    EXPECT_EQ(awake[1].pciLocation, (PciLocation{.bus = 0x41, .device = 0, .function = 0, .domain = 0})); // known while asleep
     EXPECT_EQ(awake[1].pciDeviceId, 0x2684'10DEU);
 
     // Asleep again, it is left alone: the kept sysfs identity is what the sleep check reads.

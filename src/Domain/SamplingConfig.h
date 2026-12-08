@@ -282,6 +282,12 @@ inline constexpr int DISK_DEVICE_RESCAN_INTERVAL_SECONDS = 10;
 // listing and the CPU lists wait for this.
 inline constexpr int NUMA_RESCAN_INTERVAL_SECONDS = 10;
 
+// Sensor link re-read interval (seconds) - fixed, not configurable (#4876)
+// How often the Linux sensor read re-reads what ties each sensor to its component: the disks under each hwmon chip,
+// each chip's PCI function, and each processor's package and core (/sys/devices/system/cpu/cpu*/topology). They
+// change only on hotplug; a new hwmon chip re-reads them in that sample. Each sample reads the sensors' values.
+inline constexpr int SENSOR_LINKS_RESCAN_INTERVAL_SECONDS = 10;
+
 // Network interface re-enumeration interval (seconds) - fixed, not configurable (#3713)
 // How often the Windows system probe lists the network interfaces (GetIfTable2Ex, without their
 // counters), so an added one -- a dock's adapter, a VPN's tunnel -- is found. Each sample reads the

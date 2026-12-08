@@ -247,7 +247,7 @@ class FakeSystemInfoProbe final : public Platform::ISystemInfoProbe
 /// The key of the coretemp sensor FakeSystemInfoProbe reads by default.
 [[nodiscard]] std::string coretempKey()
 {
-    return sensorKey(Platform::SensorDevice{.name = "coretemp", .id = "hwmon2", .readings = {}},
+    return sensorKey(Platform::SensorDevice{.name = "coretemp", .id = "hwmon2", .readings = {}, .links = {}},
                      Platform::SensorReading{.kind = Platform::SensorKind::Temperature,
                                              .label = "Package id 0",
                                              .id = "temp1",
@@ -528,8 +528,10 @@ TEST(SystemInfoModelTest, ADeviceTakingAnUnpluggedOnesNumberStartsItsOwnRange)
         Platform::SensorsInfo info;
         info.available = true;
         info.listed = true;
-        info.devices.push_back(
-            {.name = name, .id = "hwmon5", .readings = {scriptedReading(SensorKind::Temperature, "temp1", "temp1_input", value)}});
+        info.devices.push_back({.name = name,
+                                .id = "hwmon5",
+                                .readings = {scriptedReading(SensorKind::Temperature, "temp1", "temp1_input", value)},
+                                .links = {}});
         return info;
     };
     int reads = 0;
@@ -562,8 +564,8 @@ TEST(SystemInfoModelTest, SensorsSharingALabelKeepTheirOwnRangeAndHistory)
         Platform::SensorsInfo info;
         info.available = true;
         info.listed = true;
-        info.devices.push_back({.name = "fixture-chip", .id = "hwmon0", .readings = std::move(chip)});
-        info.devices.push_back({.name = "Thermal zones", .id = "thermal", .readings = std::move(zones)});
+        info.devices.push_back({.name = "fixture-chip", .id = "hwmon0", .readings = std::move(chip), .links = {}});
+        info.devices.push_back({.name = "Thermal zones", .id = "thermal", .readings = std::move(zones), .links = {}});
         return info;
     };
     const auto zone0 = [](double value)
@@ -643,7 +645,8 @@ TEST(SystemInfoModelTest, SensorsSharingALabelKeepTheirOwnRangeAndHistory)
 {
     return {.name = std::move(name),
             .id = std::move(id),
-            .readings = {scriptedReading(Platform::SensorKind::Temperature, "Composite", "temp1", value)}};
+            .readings = {scriptedReading(Platform::SensorKind::Temperature, "Composite", "temp1", value)},
+            .links = {}};
 }
 
 // #2495: the kernel hands a freed hwmon number to the next device plugged in. The new device's sensor
@@ -725,13 +728,13 @@ TEST(SystemInfoModelTest, ADeviceGoneFromTheSensorsListIsForgotten)
 TEST(SystemInfoModelTest, SensorKeyWithoutIdsStillTellsKindsApart)
 {
     using Platform::SensorKind;
-    const Platform::SensorDevice device{.name = "chip", .id = {}, .readings = {}};
+    const Platform::SensorDevice device{.name = "chip", .id = {}, .readings = {}, .links = {}};
     const Platform::SensorReading volts = scriptedReading(SensorKind::Voltage, "VDD_IN", {}, 12.0);
     const Platform::SensorReading amps = scriptedReading(SensorKind::Current, "VDD_IN", {}, 2.0);
     EXPECT_NE(sensorKey(device, volts), sensorKey(device, amps));
     // With ids, the device's and the reading's ids are the identity, not the name or label.
-    const Platform::SensorDevice renamed{.name = "chip #2", .id = "hwmon4", .readings = {}};
-    const Platform::SensorDevice same{.name = "chip", .id = "hwmon4", .readings = {}};
+    const Platform::SensorDevice renamed{.name = "chip #2", .id = "hwmon4", .readings = {}, .links = {}};
+    const Platform::SensorDevice same{.name = "chip", .id = "hwmon4", .readings = {}, .links = {}};
     const Platform::SensorReading relabelled = scriptedReading(SensorKind::Voltage, "VCORE", "in1", 1.0);
     const Platform::SensorReading labelled = scriptedReading(SensorKind::Voltage, "VDD_IN", "in1", 1.0);
     EXPECT_EQ(sensorKey(renamed, relabelled), sensorKey(same, labelled));

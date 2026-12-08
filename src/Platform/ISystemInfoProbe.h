@@ -420,6 +420,24 @@ struct SensorReading
     std::optional<double> critical; ///< The driver's critical threshold, when it reports one.
 };
 
+/// What a sensor device is part of, as the OS links it (#4876): the raw facts Domain::placeSensors() gives each
+/// sensor its home tab by. Empty or false where the OS doesn't say.
+struct SensorDeviceLinks
+{
+    /// The driver's own device name, without the " #2" SensorDevice::name may add ("coretemp", "amdgpu", "nvme");
+    /// "thermal" for the thermal zones.
+    std::string driver;
+    /// The PCI function the chip is a driver of ("0000:03:00.0"): a GPU's own hwmon (amdgpu, xe, nouveau).
+    std::string pciAddress;
+    /// That PCI function's class code (0x030000: a VGA display controller), 0 without one: tells a GPU's hwmon
+    /// from another PCI device's.
+    std::uint32_t pciClass = 0;
+    /// The disks the chip measures, by block device name ("nvme0n1", "sda"): an NVMe controller's or drivetemp's hwmon.
+    std::vector<std::string> disks;
+    /// The chip belongs to a battery (a power supply of type Battery).
+    bool battery = false;
+};
+
 /// One device's sensors: a hwmon chip ("coretemp", "nvme", "k10temp") or the thermal zones.
 struct SensorDevice
 {
@@ -429,6 +447,17 @@ struct SensorDevice
     /// a source that has none; the name stands in then.
     std::string id;
     std::vector<SensorReading> readings;
+    /// What the device is part of, as the OS links it (#4876): the raw facts Domain::placeSensors() gives each
+    /// sensor its home tab by.
+    SensorDeviceLinks links;
+};
+
+/// Where a logical processor sits (#4876): what a per-core temperature ("coretemp: Core 4") is matched to.
+struct SensorCpuLocation
+{
+    std::size_t cpu = 0;       ///< The logical processor (Linux cpuN), as the CPU Cores tab numbers it.
+    std::uint32_t package = 0; ///< Its physical package (socket).
+    std::uint32_t core = 0;    ///< Its core id within the package, as coretemp's "Core N" labels name it.
 };
 
 /// The Sensors facts (#1522): every readable sensor at the time of the read, grouped by device.
@@ -438,6 +467,8 @@ struct SensorsInfo
     OsFamily family = OsFamily::Unknown; ///< Picks the empty-state text and notes: Windows, else Linux.
     bool listed = false;                 ///< The sensor devices could be listed: an empty `devices` means none.
     std::vector<SensorDevice> devices;   ///< In the OS's device order (Linux: by hwmon index, thermal zones last).
+    /// Linux: each logical processor's package and core (#4876), so per-core temperatures find their cores.
+    std::vector<SensorCpuLocation> cpus;
 };
 
 /// One device (#1520): a PCI function or a USB device. A fact the probe couldn't read is empty or 0.

@@ -82,7 +82,7 @@ inline void readSensors(SensorsInfo& info, const Functions& fns)
         return; // listed stays false: the counters couldn't be read
     }
     info.listed = true;
-    SensorDevice device{.name = std::string(DEVICE_NAME), .id = "thermal", .readings = {}};
+    SensorDevice device{.name = std::string(DEVICE_NAME), .id = "thermal", .readings = {}, .links = {}};
     for (const ZoneSample& zone : zones)
     {
         if (zone.kelvin <= 0.0)

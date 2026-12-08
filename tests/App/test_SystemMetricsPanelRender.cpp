@@ -12,11 +12,13 @@
 #include "Core/ApplicationEvents.h"
 #include "Domain/ProcessModel.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorModel.h"
 #include "Mocks/MockDiskProbe.h"
 #include "Mocks/MockGPUProbe.h"
 #include "Mocks/MockProbes.h"
 #include "Platform/GPUTypes.h"
 #include "Platform/IDiskProbe.h"
+#include "Platform/ISystemInfoProbe.h"
 #include "Platform/PowerTypes.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/StorageTypes.h"
@@ -1353,6 +1355,91 @@ TEST_F(SystemMetricsPanelRenderTest, TheDiskAndNetworkChartsShowTheirTooltips)
     }
     EXPECT_EQ(tooltips, static_cast<int>(rects.size())) << "every chart on the tab shows its tooltip";
     io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    panel->onDetach();
+}
+
+// #4876: the sensors with a home are drawn on this panel's tabs from the System Information tab's sensor sampler:
+// the CPU package's temperature on the Overview's CPU chart and the CPU Cores tab, each core's on its card, the
+// one disk's on the Disk I/O chart, and the battery's under the Battery chart.
+TEST_F(SystemMetricsPanelRenderTest, SensorsAreDrawnWithTheirComponents)
+{
+    auto panel = std::make_unique<SystemMetricsPanel>(
+        []
+        {
+            auto disk = std::make_unique<Mocks::MockDiskProbe>();
+            Platform::SystemDiskCounters counters;
+            Platform::DiskCounters nvme;
+            nvme.deviceName = "nvme0n1";
+            counters.disks.push_back(nvme);
+            disk->setNextCounters(counters);
+            return SystemMetricsProbes{.system = mockSystem(/*network=*/true), .power = nullptr, .disk = std::move(disk), .gpu = nullptr};
+        });
+    attachAndSeed(*panel);
+
+    const auto temperature = [](std::string label, std::string id, double value)
+    {
+        return Platform::SensorReading{.kind = Platform::SensorKind::Temperature,
+                                       .label = std::move(label),
+                                       .id = std::move(id),
+                                       .value = value,
+                                       .high = {},
+                                       .critical = {}};
+    };
+    auto sensors = std::make_shared<Domain::SensorModel>(
+        [&temperature]() -> Domain::SensorModel::Reader
+        {
+            return [temperature]
+            {
+                Platform::SensorsInfo info;
+                info.available = true;
+                info.listed = true;
+                info.devices.push_back({.name = "coretemp",
+                                        .id = "hwmon8",
+                                        .readings = {temperature("Package id 0", "temp1", 59.0), temperature("Core 0", "temp2", 51.0)},
+                                        .links = {.driver = "coretemp", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
+                info.devices.push_back(
+                    {.name = "nvme",
+                     .id = "hwmon2",
+                     .readings = {temperature("Composite", "temp1", 42.0)},
+                     .links = {.driver = "nvme", .pciAddress = {}, .pciClass = 0, .disks = {"nvme0n1"}, .battery = false}});
+                // A drive the storage probe doesn't list: no card, so its line under the chart.
+                info.devices.push_back(
+                    {.name = "drivetemp",
+                     .id = "hwmon5",
+                     .readings = {temperature("temp1", "temp1", 35.0)},
+                     .links = {.driver = "drivetemp", .pciAddress = {}, .pciClass = 0, .disks = {"sda"}, .battery = false}});
+                info.cpus = {{.cpu = 0, .package = 0, .core = 0}};
+                return info;
+            };
+        },
+        std::chrono::milliseconds(1000));
+    sensors->sample();
+    sensors->sample();
+    panel->setSensorModel(sensors);
+    panel->onUpdate(1.0F / 60.0F);
+
+    static_cast<void>(renderAndCapture(*panel));
+    std::string text = renderAndCapture(*panel);
+    EXPECT_TRUE(text.contains("59\u00B0C")) << text; // the CPU chart's Temperature bar
+
+    ASSERT_TRUE(selectTab("CPU Cores"));
+    static_cast<void>(renderAndCapture(*panel));
+    text = renderAndCapture(*panel);
+    EXPECT_TRUE(text.contains("Package id 0 59\u00B0C")) << text;
+
+    ASSERT_TRUE(selectTab("Network and I/O"));
+    static_cast<void>(renderAndCapture(*panel));
+    text = renderAndCapture(*panel);
+    EXPECT_TRUE(text.contains("Temperature 42\u00B0C")) << text;            // the one disk's, on its chart's heading
+    EXPECT_TRUE(text.contains("sda (drivetemp): temp1 35\u00B0C")) << text; // a disk with no chart isn't lost
+
+    // The sampler gone (the System Information tab detached): nothing of its sensors is drawn.
+    sensors.reset();
+    panel->onUpdate(1.0F / 60.0F);
+    ASSERT_TRUE(selectTab("CPU Cores"));
+    static_cast<void>(renderAndCapture(*panel));
+    text = renderAndCapture(*panel);
+    EXPECT_FALSE(text.contains("Package id 0")) << text;
     panel->onDetach();
 }
 
