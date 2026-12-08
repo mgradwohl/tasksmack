@@ -51,7 +51,7 @@ bool install() noexcept
     {
         return false;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+    // dlsym returns void* by POSIX definition
     const auto setIOErrorHandler = reinterpret_cast<XSetIOErrorHandlerFn>(dlsym(library, "XSetIOErrorHandler"));
     if (setIOErrorHandler != nullptr)
     {

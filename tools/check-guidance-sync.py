@@ -12,6 +12,7 @@ checklist. This checks that:
      YAML frontmatter (the leading `---` ... `---` block) is ignored, since the two skills differ in
      name and description. Line endings are normalised before comparing.
   2. CLAUDE.md still imports AGENTS.md with an `@AGENTS.md` line, and AGENTS.md exists.
+  3. docs/dev/agent-conveyor.md, the agent lanes' working rules (#4134), exists and AGENTS.md links it.
 
 Run by pre-commit (local hook `check-guidance-sync`). `--root` points at another tree, for testing.
 Exits 1 on any failure, 0 otherwise.
@@ -29,6 +30,7 @@ MIRROR_SKILLS = (".claude/skills/tasksmack-review/SKILL.md",)
 CLAUDE_MD = "CLAUDE.md"
 AGENTS_MD = "AGENTS.md"
 IMPORT_LINE = "@AGENTS.md"
+CONVEYOR_DOC = "docs/dev/agent-conveyor.md"
 
 
 def read_text(path: Path) -> str:
@@ -76,6 +78,12 @@ def check(root: Path) -> list[str]:
         errors.append(f"{CLAUDE_MD}: missing")
     elif not any(line.strip() == IMPORT_LINE for line in read_text(claude_path).split("\n")):
         errors.append(f"{CLAUDE_MD}: no '{IMPORT_LINE}' line; it must import the shared rules from {AGENTS_MD}")
+
+    # The lanes' working rules (#4134) live in one doc that AGENTS.md links, so the two can't drift apart unseen.
+    if not (root / CONVEYOR_DOC).is_file():
+        errors.append(f"{CONVEYOR_DOC}: missing (the agent lanes' working rules, #4134)")
+    elif (root / AGENTS_MD).is_file() and f"({CONVEYOR_DOC})" not in read_text(root / AGENTS_MD):
+        errors.append(f"{AGENTS_MD}: no link to {CONVEYOR_DOC}; it must point agents at the lanes' working rules")
 
     return errors
 

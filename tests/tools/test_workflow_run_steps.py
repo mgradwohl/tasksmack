@@ -22,6 +22,12 @@
 - release.yml create-release "Verify the package set" and build-windows "Stage the installer's first
   pass": the NSIS installers are part of the exact release set, and the installer's first pass is handed
   on with exactly one of each file (#2302).
+- release.yml publish-winget (#4452, #4453): tools/check-winget-manifests.ps1 checks wingetcreate's manifests, with
+  installers matched to create-release's digests and the template manifests to compare, between `update` and
+  `submit`, and the rehearsal compares with the templates too.
+- release.yml create-release "Verify draft assets match dist" (#4457): the draft is published only when every
+  asset's digest is its dist/ file's SHA-256; a same-size asset with other bytes, a missing digest or a failed
+  read fails while it's still a draft. `gh` is a stub.
 - release.yml create-release "Write SHA256SUMS" and "Verify the release's file set": one `sha256sum`-format
   SHA256SUMS lists every release file, and the signed set holds it and SHA256SUMS.bundle but no per-file
   Sigstore bundle (#3145); verify-published-release "Verify SHA256SUMS and every asset against it" pins
@@ -1649,6 +1655,165 @@ class RealSystemOnArm64Tests(unittest.TestCase):
         self.assertIn("if ($env:RUNNER_ARCH -ne 'ARM64')", run)
         self.assertIn("$x64Skips[$name]", run)
         self.assertLess(run.index("$x64Skips = @{"), run.index("$unexpected = "))
+
+
+class ReleaseDraftDigestTests(unittest.TestCase):
+    """release.yml create-release "Verify draft assets match dist" (#4457): the draft is published only when every
+    asset's digest, the SHA-256 GitHub records on upload, is its dist/ file's, so a same-size corrupted upload fails
+    while the release is still a draft. `gh` is a stub that serves the draft's asset list and digests from files and
+    logs its calls; sha256sum, awk and find are real."""
+
+    GH_STUB = r"""#!/usr/bin/env bash
+echo "$*" >> "$STUB_LOG"
+case "$1 $2" in
+  "release view")
+    case "$*" in
+      *"--json assets"*) cat "$STUB_SIZES" ;;
+      *"--json databaseId"*) echo 4242 ;;
+      *) exit 3 ;;
+    esac ;;
+  "release delete-asset") ;;
+  *)
+    if [[ "$1" == "api" && "$*" == *"releases/4242/assets"* ]]; then
+      cat "$STUB_DIGESTS"
+      exit "${STUB_API_STATUS:-0}"
+    fi
+    exit 3 ;;
+esac
+"""
+
+    FILES = {"TaskSmack-1.2.3-Linux.deb": b"deb bytes", "SHA256SUMS": b"sums\n", "TaskSmack-1.2.3-win64.exe": b"exe!"}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        (self.tmp / "dist").mkdir()
+        for name, data in self.FILES.items():
+            (self.tmp / "dist" / name).write_bytes(data)
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text(self.GH_STUB, encoding="utf-8", newline="\n")
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        step = find_step(WORKFLOWS / "release.yml", "Verify draft assets match dist", job="create-release")
+        self.script = step.run
+        self.env = {
+            "PATH": f"{posix(bin_dir)}{os.pathsep}{os.environ['PATH']}",
+            "TAG": "v1.2.3",
+            "GITHUB_REPOSITORY": "owner/repo",
+            "STUB_LOG": posix(self.tmp / "gh.log"),
+            "STUB_SIZES": posix(self.tmp / "sizes.txt"),
+            "STUB_DIGESTS": posix(self.tmp / "digests.txt"),
+        }
+        self.sizes = {name: len(data) for name, data in self.FILES.items()}
+        self.digests = {name: "sha256:" + hashlib.sha256(data).hexdigest() for name, data in self.FILES.items()}
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def verify(self, **extra_env: str) -> subprocess.CompletedProcess:
+        (self.tmp / "sizes.txt").write_text("".join(f"{n} {s}\n" for n, s in self.sizes.items()), encoding="utf-8", newline="\n")
+        (self.tmp / "digests.txt").write_text("".join(f"{n} {d}\n" for n, d in self.digests.items()), encoding="utf-8", newline="\n")
+        return run_bash(self.script, self.tmp, {**self.env, **extra_env})
+
+    def test_matching_digests_pass(self):
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Every draft asset's digest is its dist/ file's SHA-256.", result.stdout)
+        self.assertIn("api --paginate repos/owner/repo/releases/4242/assets?per_page=100",
+                      (self.tmp / "gh.log").read_text(encoding="utf-8"))
+
+    def test_a_same_size_asset_with_other_bytes_fails(self):
+        self.digests["TaskSmack-1.2.3-win64.exe"] = "sha256:" + hashlib.sha256(b"exe?").hexdigest()
+        result = self.verify()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("TaskSmack-1.2.3-win64.exe: the draft's copy has digest", result.stderr)
+        self.assertIn("left unpublished", result.stderr)
+
+    def test_a_missing_digest_fails(self):
+        self.digests["SHA256SUMS"] = ""
+        result = self.verify()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("SHA256SUMS: the draft's copy has digest 'none'", result.stderr)
+
+    def test_an_asset_the_digest_list_leaves_out_fails(self):
+        del self.digests["TaskSmack-1.2.3-Linux.deb"]
+        self.assertEqual(self.verify().returncode, 1)
+
+    def test_a_failed_digest_read_fails(self):
+        result = self.verify(STUB_API_STATUS="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Could not read the draft's asset digests", result.stderr)
+
+    def test_a_size_mismatch_still_fails_first(self):
+        self.sizes["TaskSmack-1.2.3-Linux.deb"] += 1
+        result = self.verify()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Draft release assets do not match dist/", result.stderr)
+        self.assertNotIn("releases/4242/assets", (self.tmp / "gh.log").read_text(encoding="utf-8"))
+
+
+class PublishWingetChecksBeforeSubmitTests(unittest.TestCase):
+    """release.yml publish-winget (#4452, #4453): what wingetcreate's update wrote is checked by
+    tools/check-winget-manifests.ps1, against installers matched to create-release's digests and with the template
+    manifests to compare, after `update` and before `submit`; and the rehearsal compares too."""
+
+    def setUp(self):
+        self.release = WORKFLOWS / "release.yml"
+
+    def test_the_checker_runs_between_update_and_submit(self):
+        script = find_step(self.release, "Submit the update to winget-pkgs", job="publish-winget").run
+        update = script.index("& $env:WINGETCREATE update")
+        templates = script.index("repo/tools/winget-manifest.ps1")
+        check = script.index("repo/tools/check-winget-manifests.ps1")
+        submit = script.index("& $env:WINGETCREATE submit")
+        self.assertLess(update, templates)
+        self.assertLess(templates, check)
+        self.assertLess(check, submit)
+        self.assertIn("-InstallerDir installers", script[check:submit])
+        self.assertIn("@compare", script[check:submit])
+        self.assertIn("Stop-Step", script[check:submit])
+
+    def test_the_checked_installers_are_the_ones_create_release_published(self):
+        names = step_names(self.release, "publish-winget")
+        download = names.index("Download the release's installers and check them against what create-release published")
+        self.assertLess(names.index("Check out the manifest checker and templates"), download)
+        self.assertLess(download, names.index("Submit the update to winget-pkgs"))
+        step = find_step(self.release, names[download], job="publish-winget")
+        self.assertEqual(step.env.get("RELEASE_DIGESTS"), "${{ needs.create-release.outputs.sha256sums }}")
+        self.assertIn("SHA256SUMS", step.run)
+
+    def sparse_checkout(self, job: str, step: str) -> set[str]:
+        """The paths a checkout step's sparse-checkout lists, read from the workflow's text."""
+        lines = self.release.read_text(encoding="utf-8").splitlines()
+        start = next(i for i, line in enumerate(lines) if line.strip() == f"{job}:")
+        at = next(i for i in range(start, len(lines)) if lines[i].strip() == f"- name: {step}")
+        block = next(i for i in range(at, len(lines)) if lines[i].strip() == "sparse-checkout: |")
+        indent = len(lines[block + 1]) - len(lines[block + 1].lstrip())
+        paths = set()
+        for line in lines[block + 1:]:
+            if not line.strip() or len(line) - len(line.lstrip()) < indent:
+                break
+            paths.add(line.strip())
+        return paths
+
+    def test_the_checkout_holds_what_the_scripts_read(self):
+        # winget-manifest.ps1 reads WINGETCREATE_MANIFEST_VERSION from release.yml; the rehearsal's checkout has it.
+        publish = self.sparse_checkout("publish-winget", "Check out the manifest checker and templates")
+        rehearse = self.sparse_checkout("rehearse-winget", "Check out the manifest tools and templates")
+        self.assertIn(".github/workflows/release.yml", publish)
+        self.assertLessEqual(rehearse, publish)
+
+    def test_a_failed_template_build_skips_the_comparison_not_the_submission(self):
+        script = find_step(self.release, "Submit the update to winget-pkgs", job="publish-winget").run
+        build = script.index("repo/tools/winget-manifest.ps1")
+        check = script.index("repo/tools/check-winget-manifests.ps1")
+        self.assertNotIn("Stop-Step", script[build:check])
+        self.assertIn("::warning", script[build:check])
+
+    def test_the_rehearsal_compares_with_the_templates(self):
+        script = find_step(self.release, "Build and check the manifests with wingetcreate update", job="rehearse-winget").run
+        self.assertIn("-CompareDir $templates", script)
 
 
 class ReleaseConfigurationBuiltBeforeTheTagTests(unittest.TestCase):

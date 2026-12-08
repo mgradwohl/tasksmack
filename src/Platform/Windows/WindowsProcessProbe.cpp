@@ -121,9 +121,9 @@ void leaveAppNameWork()
 /// came in) and is valid; empty otherwise, and the name it gets is then not cached.
 [[nodiscard]] std::span<const std::byte> sidBytesIn(std::span<const BYTE> buffer, PSID sid)
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the buffer
+    // pointer-range check against the buffer
     const auto sidBegin = reinterpret_cast<std::uintptr_t>(sid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the buffer
+    // pointer-range check against the buffer
     const auto bufferBegin = reinterpret_cast<std::uintptr_t>(buffer.data());
     const auto bufferEnd = bufferBegin + buffer.size();
     constexpr std::size_t SID_HEADER_BYTES = 8; // Revision, sub-authority count, identifier authority
@@ -432,10 +432,10 @@ constexpr ULONG PROCESS_INFO_COMMAND_LINE = 60;
     }
     // The characters follow the header in the same buffer; reject a pointer that doesn't, as the
     // snapshot parser does for image names.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the buffer
+    // pointer-range check against the buffer
     const auto textBegin = reinterpret_cast<std::uintptr_t>(commandLine.Buffer);
     const auto textEnd = textBegin + commandLine.Length;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the buffer
+    // pointer-range check against the buffer
     const auto bufferBegin = reinterpret_cast<std::uintptr_t>(buffer.data());
     if (textBegin < bufferBegin || textEnd > bufferBegin + buffer.size())
     {
@@ -671,7 +671,6 @@ const ProcessImage& readProcessImage(const ProcessFunctions& fns, HANDLE hProces
     constexpr std::size_t GROUP_OFFSET = offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Group);
     if (bytes < GROUP_OFFSET + sizeof(GROUP_RELATIONSHIP) ||
         // Safe and necessary: the API writes this variable-size structure into the byte buffer.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         fns.getLogicalProcessorInformationEx(
             RelationGroup, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data()), &bytes) == FALSE)
     {
@@ -785,7 +784,6 @@ readThreadGroupAffinities(const ProcessFunctions& fns, std::span<const std::byte
         SYSTEM_THREAD_INFORMATION thread{};
         std::memcpy(&thread, threadRecords.data() + offset, sizeof(thread));
         // Safe and necessary: the kernel stores thread IDs as HANDLE-sized integers; they fit in 32 bits.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto tid = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(thread.ClientId.UniqueThread));
         const Windows::UniqueHandle hThread(fns.openThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid));
         GROUP_AFFINITY affinity{};
@@ -896,7 +894,7 @@ void WindowsProcessDetailReads::topLevelWindows(std::vector<Windows::TopLevelWin
         },
         .failed = false,
     };
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - EnumWindows' LPARAM
+    // EnumWindows' LPARAM
     static_cast<void>(EnumWindows(&Windows::guardedWindowCallback, reinterpret_cast<LPARAM>(&visitor)));
     if (visitor.failed)
     {
@@ -1197,15 +1195,12 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
     {
         // Safe and necessary: parsing the OS-defined SYSTEM_PROCESS_INFORMATION layout out of the
         // kernel-filled byte buffer; entries are chained via nextEntryOffset.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto* info = reinterpret_cast<const SystemProcessInfo*>(m_SnapshotBuffer.data() + offset);
 
         ProcessCounters counters{};
         // Safe and necessary: the kernel stores PIDs as HANDLE-sized integers in this structure;
         // Windows PIDs always fit in 32 bits.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto pid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info->uniqueProcessId));
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto parentPid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info->inheritedFromUniqueProcessId));
 
         // Fallback to 0 for PID/parent PID/counts if out of range (should never happen in practice)
@@ -1275,10 +1270,10 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
             // entry, or a future OS layout change). Compared as integer addresses rather
             // than via pointer relational operators, since imageName.Buffer is not known
             // to actually point into m_SnapshotBuffer until after this check passes.
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the raw snapshot buffer
+            // pointer-range check against the raw snapshot buffer
             const auto nameBegin = reinterpret_cast<std::uintptr_t>(info->imageName.Buffer);
             const auto nameEnd = nameBegin + info->imageName.Length;
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the raw snapshot buffer
+            // pointer-range check against the raw snapshot buffer
             const auto snapshotBegin = reinterpret_cast<std::uintptr_t>(m_SnapshotBuffer.data());
             const auto snapshotEnd = snapshotBegin + snapshotBytes;
             if (nameBegin >= snapshotBegin && nameEnd <= snapshotEnd)

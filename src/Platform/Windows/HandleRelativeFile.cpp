@@ -131,8 +131,7 @@ NTSTATUS renameRelative(HANDLE file,
     std::vector<std::byte> buffer(sizeof(FILE_RENAME_INFO) + nameBytes);
     // The flags are the struct's first ULONG (ReplaceIfExists, padded, in the older SDK layout this builds with).
     std::memcpy(buffer.data(), &flags, sizeof(flags));
-    auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(
-        buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - a variable-length Win32 struct
+    auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data()); // a variable-length Win32 struct
     rename->RootDirectory = rootDirectory;
     rename->FileNameLength = static_cast<DWORD>(nameBytes);
     std::ranges::copy(newName, static_cast<wchar_t*>(rename->FileName));

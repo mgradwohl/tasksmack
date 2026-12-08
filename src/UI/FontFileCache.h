@@ -43,7 +43,7 @@ namespace UI
         return std::nullopt;
     }
     std::vector<std::byte> bytes(static_cast<std::size_t>(size));
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - istream::read takes char*
+    // istream::read takes char*
     file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     if (!file || file.gcount() != static_cast<std::streamsize>(bytes.size()))
     {

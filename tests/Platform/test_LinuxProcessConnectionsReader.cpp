@@ -394,7 +394,7 @@ TEST(LinuxProcessConnectionsReaderTest, AnotherUsersProcessIsNotPermitted)
     {
         GTEST_SKIP() << "/proc/1/stat is not readable here (hidepid)";
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int probe = ::open("/proc/1/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (probe >= 0)
     {

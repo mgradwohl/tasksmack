@@ -852,7 +852,7 @@ TEST(WindowsProcessProbeTest, VirtualIsTheCommitSizeAndLeavesReservationsOut)
     // And Virtual is what GetProcessMemoryInfo calls PrivateUsage, give or take the test's own churn
     PROCESS_MEMORY_COUNTERS_EX pmc{};
     pmc.cb = sizeof(pmc);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the documented way to pass the _EX struct
+    // the documented way to pass the _EX struct
     ASSERT_NE(K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc)), 0);
     const std::uint64_t privateUsage = pmc.PrivateUsage;
     const std::uint64_t slack = 64 * TEST_MIB;

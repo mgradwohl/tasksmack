@@ -125,9 +125,11 @@ local Linux coverage figure (`tools/coverage.sh`) before it merges.
      and an uninstall while TaskSmack.exe is in use, which must exit with 32 and change nothing (#4436). The
      install, run and uninstall part is `pwsh tools/sandbox-install-check.ps1 -Version X.Y.Z` (or `-Installer
      <path>` for a candidate's build): it writes the Sandbox file, starts the Sandbox, waits, closes it and prints
-     `results.md` with a `RESULT: PASS` or `RESULT: FAIL` line. It needs no typing in the Sandbox. Run it when
-     nobody is using the desktop, never from CI. `-WinGet` runs it through `SandboxTest.ps1` and winget (see
-     "Testing in Windows Sandbox"). The Sandbox enforces Smart App Control, which GitHub's runners don't: it is
+     `results.md` with a `RESULT: PASS` or `RESULT: FAIL` line. It needs no typing in the Sandbox. Its Sandbox has
+     the vGPU on, and the run passes only when TaskSmack's log reaches its main loop: one stuck at an OpenGL error
+     dialog fails (#4875). `-UpdateCheck` also checks the update check finds the latest release (network on). Run
+     it when nobody is using the desktop, never from CI. `-WinGet` runs it through `SandboxTest.ps1` and winget
+     (see "Testing in Windows Sandbox"), without running TaskSmack: that Sandbox has no vGPU. The Sandbox enforces Smart App Control, which GitHub's runners don't: it is
      the check that the installer's NSIS plugins load, which needs them signed (`sign-nsis-plugins`, #4864).
    - WSL installs the Linux packages on the supported distros.
 5. **Manual checks** by the maintainer: UAC elevation, lock and virtual-desktop behaviour, and a real install of
@@ -564,7 +566,8 @@ packaging, with the reasons for the installer fields:
   rather than report a failed install. `tools/check-winget-manifests.ps1` refuses a manifest without it.
 
 Change those templates when the installer changes. The automatic updates copy each version's manifests from the
-one before, so a changed field also needs a hand-made update PR to winget-pkgs.
+one before, so a changed field also needs a hand-made update PR to winget-pkgs. The dry run's rehearsal and
+`publish-winget` warn about any such field until it's there ("Template drift" under "Publishing to WinGet", #4453).
 
 ### The first submission (once, by hand, at v0.11.0)
 
@@ -614,7 +617,8 @@ manifest there with `winget install --manifest`, which downloads each installer 
 `pwsh tools/sandbox-install-check.ps1 -Version X.Y.Z -WinGet` does the first check below with no typing: it
 downloads that pinned `SandboxTest.ps1`, writes the release's manifests with `tools/winget-manifest.ps1`, and runs
 a check script in the Sandbox through `-Script`. `SandboxTest.ps1` has no confirmation prompt, so it runs
-unattended, and the script waits for the result file, closes the Sandbox and prints it. The commands below are
+unattended, and the script waits for the result file, closes the Sandbox and prints it. `SandboxTest.ps1`'s Sandbox
+has no vGPU, so this check skips running TaskSmack (#4875); the check without `-WinGet` runs it. The commands below are
 what it replaces, and the upgrade and by-ID checks still use them.
 
 **Before publication, check by what's installed, not by package ID.** Until `TaskSmack.TaskSmack` is merged into
@@ -715,14 +719,19 @@ environment, and in order it:
    own tag run, before the first submission merges, and a re-run after a successful submission. Only a confirmed
    HTTP 404 counts as "not there": a rate limit, a 5xx or no response is retried with backoff, then fails the job
    with GitHub's answer, so an outage never skips a release's submission.
-4. downloads `wingetcreate.exe` at the pinned release (`WINGETCREATE_VERSION`) and checks its SHA-256
-   (`WINGETCREATE_SHA256`).
+4. downloads the release's two installers and `SHA256SUMS`, and checks each against the SHA-256 `create-release`
+   recorded from `dist/` before it uploaded them (#4452). Then it downloads `wingetcreate.exe` at the pinned
+   release (`WINGETCREATE_VERSION`) and checks its SHA-256 (`WINGETCREATE_SHA256`).
 5. runs `wingetcreate update TaskSmack.TaskSmack --version X.Y.Z --urls <x64 installer>|x64 <arm64 installer>|arm64
    --release-notes-url <release> --release-date <date> --out <folder>`. wingetcreate downloads both installers,
    hashes them, copies every other field from the previous version's manifests, and writes the new version's
-   manifests to the folder, without submitting. The job checks that every file is on `WINGETCREATE_MANIFEST_VERSION`,
-   then runs `wingetcreate submit --prtitle "Update: TaskSmack.TaskSmack to X.Y.Z" <folder>`, which validates them,
-   pushes a branch to `tasksmack-boop/winget-pkgs` and opens the pull request from it.
+   manifests to the folder, without submitting. The job checks them with `tools/check-winget-manifests.ps1`, as the
+   dry run's rehearsal does (#4452): every file on `WINGETCREATE_MANIFEST_VERSION` with this package and version,
+   exactly the x64 and arm64 installers at this release's URLs, each `InstallerSha256` the downloaded installer's,
+   and the in-use return code. It also compares them with the manifests `tools/winget-manifest.ps1` builds from
+   `packaging/winget/`'s templates and warns on any drift (#4453). Then it runs `wingetcreate submit --prtitle
+   "Update: TaskSmack.TaskSmack to X.Y.Z" <folder>`, which validates them, pushes a branch to
+   `tasksmack-boop/winget-pkgs` and opens the pull request from it.
 6. looks the pull request up on winget-pkgs (search, up to 6 tries 20 s apart) and links it in the step summary.
    Only an open or merged pull request counts, not an earlier rejected one. If none turns up, the job fails.
 
@@ -733,8 +742,17 @@ fails if that changes. It takes the previous published release's installers (ver
 `tools/winget-manifest.ps1`, and checks them with `tools/check-winget-manifests.ps1`: every file on
 `WINGETCREATE_MANIFEST_VERSION`, the package identifier and version, both installers' release URLs, and each
 `InstallerSha256` against the installer's own hash. Once `TaskSmack.TaskSmack` is in winget-pkgs it also runs
-`wingetcreate update` (anonymously, no `--submit`) for that release and checks what it wrote the same way. Until
-then, the update half notices and skips, as `publish-winget` does. `create-release` waits for the rehearsal, so a
+`wingetcreate update` (anonymously, no `--submit`) for that release and checks what it wrote the same way, then
+compares it with the template manifests (#4453). Until then, the update half notices and skips, as `publish-winget`
+does.
+
+Template drift (#4453): `wingetcreate update` copies every field but the URLs and hashes from the version already in
+winget-pkgs, so a change to `packaging/winget/`'s templates never reaches WinGet by itself. The rehearsal and
+`publish-winget` compare the installer's type, scope, modes, upgrade behaviour, elevation, minimum OS, product code,
+Apps & Features entries, install location, switches and return codes (per architecture), and the default locale's
+publisher, name, license and descriptions. Each difference is a `::warning::` and a line in the step summary, never a
+failure: the fix is outside the release, a hand-made update pull request to winget-pkgs with the template's fields,
+or the template changed back. `create-release` waits for the rehearsal, so a
 failing one fails the dry run.
 
 The pull request shows as `tasksmack-boop`, the machine account whose address is `tasksmack@uppercutwoodworks.com`

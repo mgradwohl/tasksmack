@@ -194,7 +194,7 @@ for arg in "$@"; do
     fi
 done
 
-# The interpreter the build uses (#2254): the project .venv first, then python3.14 / python3 /
+# The interpreter the build uses (#2254): the project .venv first, then python3.15 / python3.14 / python3 /
 # python on PATH, each only when it is Python 3.14+ -- never a bare python3 that skips the .venv or,
 # under Git Bash, is the Microsoft Store stub. Found before anything is written.
 if ! PY="$(find_python)"; then

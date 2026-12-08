@@ -363,9 +363,8 @@ class FakeDXCoreAdapterFactory final : public FakeUnknown<IDXCoreAdapterFactory>
         {
             return E_INVALIDARG;
         }
-        const std::vector<GUID> attributes(
-            filterAttributes,
-            filterAttributes + numAttributes); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - the COM call's array
+        const std::vector<GUID> attributes(filterAttributes,
+                                           filterAttributes + numAttributes); // the COM call's array
         const auto& failing = dxcoreState().failingListAttributes;
         if (std::ranges::any_of(attributes,
                                 [&failing](const GUID& attribute) { return std::ranges::find(failing, attribute) != failing.end(); }))

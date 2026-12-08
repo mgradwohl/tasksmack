@@ -323,7 +323,7 @@ TEST(UserNameLookupTest, AWholeEntryIsReadWithAGrowingBuffer)
         }
         constexpr std::string_view VALUE = "/home/ldap-user";
         std::ranges::copy(VALUE, buffer);
-        buffer[VALUE.size()] = '\0'; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - getpwuid_r's C buffer
+        buffer[VALUE.size()] = '\0'; // getpwuid_r's C buffer
         entry->pw_dir = buffer;
         entry->pw_gid = 4321;
         entry->pw_uid = uid;

@@ -37,7 +37,7 @@ namespace Platform::ProcParsing
 /// Returns bytes read, or 0 on failure. Buffer is NOT null-terminated.
 [[nodiscard]] inline std::size_t readProcFileAt(int dirFd, const char* path, char* buf, std::size_t bufSize) noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) — POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int fd = ::openat(dirFd, path, O_RDONLY | O_CLOEXEC);
     if (fd == -1)
     {
@@ -75,7 +75,7 @@ namespace Platform::ProcParsing
 /// files read in pages (cmdline, environ) or any that can come back short before their end.
 [[nodiscard]] inline std::size_t readProcFileOnceAt(int dirFd, const char* path, char* buf, std::size_t bufSize) noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) — POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int fd = ::openat(dirFd, path, O_RDONLY | O_CLOEXEC);
     if (fd == -1)
     {
@@ -102,7 +102,7 @@ namespace Platform::ProcParsing
 /// `path` is resolved as in readProcFileAt(). Returns the bytes read, or an empty vector on failure.
 [[nodiscard]] inline std::vector<char> readProcFileFullAt(int dirFd, const char* path)
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) — POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int fd = ::openat(dirFd, path, O_RDONLY | O_CLOEXEC);
     if (fd == -1)
     {
@@ -140,7 +140,7 @@ namespace Platform::ProcParsing
 [[nodiscard]] inline std::expected<std::string, int>
 readWholeFileAt(int dirFd, const char* name, std::size_t maxBytes = std::numeric_limits<std::size_t>::max())
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const Posix::FdGuard fd(::openat(dirFd, name, O_RDONLY | O_CLOEXEC));
     if (fd.get() < 0)
     {

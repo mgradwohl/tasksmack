@@ -680,7 +680,7 @@ std::expected<std::string, std::string> LinuxProcessActions::imageSha256(const P
     // Another user's image is told by the open's errno (#3857), not by hashFile()'s message, which is strerror's text
     // in the session's language: a German one never matched "Permission denied". A process that exits meanwhile is
     // caught by the poll below either way.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int probe = ::open(image.c_str(), O_RDONLY | O_CLOEXEC);
     const int probeError = errno;
     const FdGuard probeGuard(probe);
@@ -921,7 +921,7 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     for (int attempt = 1; attempt <= LinuxCoreDump::MAX_NAME_ATTEMPTS && file.empty(); ++attempt)
     {
         std::filesystem::path candidate = directory / LinuxCoreDump::dumpFileName(comm, target.pid, local, attempt);
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const int reserved = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if (reserved >= 0)
         {
@@ -953,7 +953,7 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // reading, and the name reserved (O_EXCL, O_NOFOLLOW) against a link planted where gdb writes by path (#4176). gdb
     // writes into it (fopen "w" truncates an empty file, and bfd doesn't remove one first).
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const int partial = ::open(written.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if (partial < 0)
         {
@@ -1027,7 +1027,7 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // Still the file made above, this account's, opened without following a link (a shared folder's member could swap
     // one in), and made owner-only through that descriptor before it's published (#4175, the second #4177 review).
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const int finished = ::open(written.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         struct stat current = {};
         // And owner-only as the filesystem now says (#4648): one that ignores the fchmod (cifs without unix extensions)

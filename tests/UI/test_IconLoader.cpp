@@ -213,10 +213,10 @@ bool detectRealDisplay()
 #ifdef _WIN32
     return TestSupport::detectWindowsDisplay();
 #else
-    // NOLINTBEGIN(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    // NOLINTBEGIN(concurrency-mt-unsafe)
     const char* display = std::getenv("DISPLAY");
     const char* waylandDisplay = std::getenv("WAYLAND_DISPLAY");
-    // NOLINTEND(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    // NOLINTEND(concurrency-mt-unsafe)
     if ((display != nullptr && display[0] != '\0') || (waylandDisplay != nullptr && waylandDisplay[0] != '\0'))
     {
         if (TestSupport::probeGLCapability())
@@ -240,9 +240,9 @@ bool isOffscreenVideoDriver()
 #ifdef _WIN32
     return false;
 #else
-    // NOLINTBEGIN(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    // NOLINTBEGIN(concurrency-mt-unsafe)
     const char* videoDriver = std::getenv("SDL_VIDEODRIVER");
-    // NOLINTEND(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    // NOLINTEND(concurrency-mt-unsafe)
     return videoDriver != nullptr && std::string_view(videoDriver) == "offscreen";
 #endif
 }
@@ -301,8 +301,7 @@ TEST_F(IconLoaderGLTest, LoadTextureWithRealImageAndRealGLContextSucceeds)
         {
             const auto bytes = makeMinimalRedPng();
             std::ofstream out(pngFile.path, std::ios::binary);
-            out.write(reinterpret_cast<const char*>(bytes.data()),
-                      static_cast<std::streamsize>(bytes.size())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         }
         ASSERT_TRUE(std::filesystem::exists(pngFile.path));
 
@@ -345,8 +344,7 @@ TEST_F(IconLoaderGLTest, LoadTextureFromANonAsciiDirectorySucceeds)
         {
             const auto bytes = makeMinimalRedPng();
             std::ofstream out(pngPath, std::ios::binary);
-            out.write(reinterpret_cast<const char*>(bytes.data()),
-                      static_cast<std::streamsize>(bytes.size())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         }
         ASSERT_TRUE(std::filesystem::exists(pngPath));
 

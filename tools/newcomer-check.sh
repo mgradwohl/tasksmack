@@ -20,7 +20,7 @@
 #   3. clone            git clone (CONTRIBUTING "Quick Start"), then check out --ref
 #   4. readme           README.md leads a newcomer to the build steps
 #   5. quickstart       CONTRIBUTING "Quick Start" still gives its order: the automated setup first (it
-#                       installs Python 3.14 and makes .venv), the dev workflow, then pre-commit install
+#                       installs Python 3.15 and makes .venv), the dev workflow, then pre-commit install
 #   6. setup-dev        ./tools/setup-dev.sh ("Automated Setup (Linux)")
 #   7. activate         source .venv/bin/activate, then the Quick Start's pre-commit install with it active
 #   8. check-prereqs    ./tools/check-prereqs.sh
@@ -419,7 +419,7 @@ activate_venv() {
 
 step_quickstart() {
     cd "${CLONE_DIR}" || return 1
-    # The Quick Start's order (#4712): clone, then the OS's automated setup, which installs Python 3.14 and makes .venv
+    # The Quick Start's order (#4712): clone, then the OS's automated setup, which installs Python 3.15 and makes .venv
     # (no Python command comes before it: a fresh Ubuntu 26.04 has python3.14 but not its venv module), then activate
     # and check-prereqs, the dev workflow, and pre-commit install before a first pull request. Clone ran above and the
     # rest run below as their own steps, in that order; this step checks the Quick Start still says so.

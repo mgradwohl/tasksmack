@@ -1461,7 +1461,7 @@ TEST(LinuxProcessActionsDumpTest, GcoreInheritsNoneOfTaskSmacksDescriptors)
     const TestSupport::ScopedTempDir dumps("tasksmack_dump_fds_out");
     // Lists its own descriptors into the core it "writes".
     LinuxProcessActions actions(fakeDumpTools(work.path, "ls /proc/$$/fd > \"$2.$3\"\n"), syscallsWithPtrace(&ptraceAllowed));
-    const int leaky = ::open("/proc/self/stat", O_RDONLY); // NOLINT(cppcoreguidelines-pro-type-vararg) - no O_CLOEXEC, on purpose
+    const int leaky = ::open("/proc/self/stat", O_RDONLY); // no O_CLOEXEC, on purpose
     ASSERT_GE(leaky, 3);
     const std::stop_source stop;
     const ProcessDumpResult dump = actions.createDump(ownTarget(), dumps.path, stop.get_token());
@@ -1730,7 +1730,7 @@ int fail(int err)
 int fakePidfdOpen(pid_t /*pid*/)
 {
     // A real descriptor, so the action's FdGuard closes something that is ours.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic by definition
+    // POSIX open() is variadic by definition
     return plan().openErrno != 0 ? fail(plan().openErrno) : ::open("/dev/null", O_RDONLY | O_CLOEXEC);
 }
 
@@ -3224,7 +3224,7 @@ TEST(LinuxProcessActionsTest, ImageSha256OfOwnProtectedProcessSaysItIsProtected)
     if (child == 0)
     {
         ::close(ready[0]);
-        ::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0); // NOLINT(cppcoreguidelines-pro-type-vararg) - prctl is variadic
+        ::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0); // prctl is variadic
         const char byte = 1;
         static_cast<void>(::write(ready[1], &byte, 1));
         ::pause();
@@ -3760,7 +3760,7 @@ TEST(LinuxProcessActionsTest, CloseConnectionShutsDownOnlyTheSocketPickedAndNeve
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     ASSERT_EQ(::bind(listener.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)),
-              0); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - the sockets API
+              0); // the sockets API
     ASSERT_EQ(::listen(listener.get(), 1), 0);
     struct stat listenerInfo{};
     ASSERT_EQ(::fstat(listener.get(), &listenerInfo), 0);

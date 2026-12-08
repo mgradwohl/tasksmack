@@ -137,7 +137,7 @@ struct rsmi_frequencies_t;
 
 [[nodiscard]] rsmi_frequencies_t* asFrequencies(Platform::ROCmGPUProbeMath::RsmiFrequenciesBuffer& buffer) noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - opaque C struct filled by the library
+    // opaque C struct filled by the library
     return reinterpret_cast<rsmi_frequencies_t*>(buffer.bytes.data());
 }
 

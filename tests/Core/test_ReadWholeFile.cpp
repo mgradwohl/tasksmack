@@ -145,7 +145,7 @@ TEST(ReadWholeFileTest, ACapabilitiesSessionReadsOnlyWhatTheUserCould)
     {
         GTEST_SKIP() << "root, or a user who may read " << rootOnly << " anyway";
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int withCapability = ::open(rootOnly, O_RDONLY | O_CLOEXEC);
     if (withCapability < 0)
     {
@@ -156,7 +156,7 @@ TEST(ReadWholeFileTest, ACapabilitiesSessionReadsOnlyWhatTheUserCould)
         const Platform::UserPermissionsOnly guard;
         ASSERT_TRUE(guard.ok());
         EXPECT_TRUE(guard.lowered());
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const int inside = ::open(rootOnly, O_RDONLY | O_CLOEXEC);
         const int error = errno;
         EXPECT_LT(inside, 0) << "the capability was still in effect";
@@ -166,7 +166,7 @@ TEST(ReadWholeFileTest, ACapabilitiesSessionReadsOnlyWhatTheUserCould)
             ::close(inside);
         }
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int after = ::open(rootOnly, O_RDONLY | O_CLOEXEC);
     EXPECT_GE(after, 0) << "the capability came back for the rest of the thread";
     if (after >= 0)

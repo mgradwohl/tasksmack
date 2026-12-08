@@ -65,10 +65,10 @@ namespace TestSupport
     // 64-bit builds only (#2214): no __stdcall, which only 32-bit x86 Windows distinguished.
     using GetStringFn = const unsigned char* (*)(unsigned int);
     constexpr unsigned int GL_VERSION_ENUM = 0x1F02; // GL_VERSION
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - SDL returns GL entry points as a generic function pointer
+    // SDL returns GL entry points as a generic function pointer
     const auto getString = reinterpret_cast<GetStringFn>(SDL_GL_GetProcAddress("glGetString"));
     const unsigned char* version = getString != nullptr ? getString(GL_VERSION_ENUM) : nullptr;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - GLubyte* version string is plain ASCII
+    // GLubyte* version string is plain ASCII
     const bool capable = Core::glVersionStringMeetsRequirement(reinterpret_cast<const char*>(version));
     SDL_GL_MakeCurrent(window, nullptr);
     return capable;
@@ -135,7 +135,7 @@ namespace TestSupport
 #ifdef _WIN32
     return false;
 #else
-    // NOLINTBEGIN(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    // NOLINTBEGIN(concurrency-mt-unsafe)
     // All env-var access below occurs during single-threaded test SetUp.
 
     const char* videoDriver = std::getenv("SDL_VIDEODRIVER");
@@ -185,7 +185,7 @@ namespace TestSupport
         return false;
     }
     SDL_Quit();
-    // NOLINTEND(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    // NOLINTEND(concurrency-mt-unsafe)
     return true;
 #endif
 }

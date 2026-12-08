@@ -312,10 +312,9 @@ constexpr std::size_t ERRQUEUE_BYTES = 50;
 template<typename Address> [[nodiscard]] bool bindToItself(int sock, Address& address)
 {
     socklen_t length = sizeof(address);
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API takes sockaddr*
+    // the sockets API takes sockaddr*
     return sock >= 0 && ::bind(sock, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
            ::getsockname(sock, reinterpret_cast<sockaddr*>(&address), &length) == 0;
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
 }
 
 /// Sends @p count datagrams of @p bytes to @p sock's own @p address and receives each, peeking first when asked.
@@ -325,7 +324,7 @@ template<typename Address> [[nodiscard]] bool echo(int sock, const Address& addr
     const auto size = static_cast<ssize_t>(bytes);
     for (int i = 0; i < count; ++i)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API takes sockaddr*
+        // the sockets API takes sockaddr*
         if (::sendto(sock, buffer.data(), bytes, 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != size ||
             (peekFirst && ::recv(sock, buffer.data(), bytes, MSG_PEEK) != size) || ::recv(sock, buffer.data(), bytes, 0) != size)
         {
@@ -349,7 +348,7 @@ template<typename Address> [[nodiscard]] bool echo(int sock, const Address& addr
     }
     const int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
     const int on = 1;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API takes sockaddr*
+    // the sockets API takes sockaddr*
     if (sock < 0 || ::setsockopt(sock, IPPROTO_IP, IP_RECVERR, &on, sizeof(on)) != 0 ||
         ::connect(sock, reinterpret_cast<const sockaddr*>(&closed), sizeof(closed)) != 0)
     {
@@ -438,7 +437,7 @@ template<typename Address> [[nodiscard]] bool echo(int sock, const Address& addr
     const std::array<char, BLOCKED_BYTES> payload{};
     for (const sockaddr_in& address : addresses)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the sockets API takes sockaddr*
+        // the sockets API takes sockaddr*
         if (::sendto(sock4, payload.data(), payload.size(), 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) !=
             static_cast<ssize_t>(BLOCKED_BYTES))
         {

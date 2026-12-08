@@ -71,7 +71,7 @@ On a new machine, in this order:
    ```
 
 2. **Run your OS's automated setup**, below: [Linux](#automated-setup-linux) or
-   [Windows](#automated-setup-windows). The script installs the toolchain and Python 3.14 and
+   [Windows](#automated-setup-windows). The script installs the toolchain and Python 3.15 and
    creates the project's Python environment (`.venv`; on Linux with pre-commit in it unless you
    pass `--minimal`, on Windows only with `-DevTools`); then you activate `.venv` and run
    `check-prereqs`. To install the prerequisites by hand instead, see
@@ -99,7 +99,7 @@ The setup script supports Ubuntu and creates `.venv/` for Python 3.14 tooling wi
 `.devcontainer/` builds the same environment in a container (#136), for VS Code's Dev Containers extension or GitHub
 Codespaces:
 - **The image** is Ubuntu 26.04, as CI's Linux jobs run, with what `tools/setup-dev.sh` installs: LLVM 23, CMake,
-  Ninja, Python 3.14, the GUI, systemd, libbpf and libcurl headers, and xvfb. The session runs as a non-root `dev`
+  Ninja, Python 3.15, the GUI, systemd, libbpf and libcurl headers, and xvfb. The session runs as a non-root `dev`
   user with sudo.
 - **The first start** makes the project's `.venv` and configures the `debug` preset (`postCreateCommand`). Then
   `cmake --build --preset debug` builds as on a workstation.
@@ -142,7 +142,7 @@ Run these in PowerShell 7. Windows PowerShell (`powershell.exe`) refuses to run
 The Windows setup installs only what building, testing and running need:
 - Visual Studio 2026 Build Tools (the Visual Studio CI builds with) with just the MSVC C++ libraries, and the Windows 11 SDK (10.0.26100) with just its desktop C++ headers and libraries (see [Windows Pre-Requisites](#windows-pre-requisites));
 - LLVM 23 (`-LlvmVersion` must stay on the pinned major), as the only LLVM in `C:\Program Files\LLVM` (see below);
-- CMake, Ninja and Python 3.14.
+- CMake, Ninja and Python 3.15.
 
 It then creates `.venv\` with Python 3.14 and installs GLAD's hash-locked build dependencies into it. `-DevTools` adds the optional developer tools: ccache and the development dependencies from `requirements.txt` (pre-commit and the other Python tools). You need those before your first pull request, not to build. clang-tidy and clang-format come with LLVM. CMake configures GLAD with `.venv\Scripts\python.exe` whenever it exists (`.venv/bin/python` on Linux). Re-running the script is safe: winget's "already installed" results count as success, and it skips the Windows SDK when its 10.0.26100 desktop headers and libraries are already there. For LLVM it reads the installer registrations (Settings > Apps) first. An LLVM of the pinned major is left alone, whatever its minor version, and so are several side-by-side LLVM MSIs of that major (it says so). An LLVM of any other major is uninstalled (every registration, with `msiexec /x` for an MSI and the NSIS uninstaller's `/S`), then the pinned version is installed and `clang --version` checked. If any of that fails, the script stops with an error rather than finishing on the wrong LLVM; `-DryRun` prints the uninstall and install commands it would run. `check-prereqs.ps1` reports the LLVM in `LLVM_ROOT` (what the `win-*` presets build with), fails `clang` and `clang++` on an LLVM major other than CI's pinned one, marks the other LLVM tools on another major with `!`, and marks the optional developer tools with `!` when they are missing rather than failing: ccache, clangd and clang-format (found in `LLVM_ROOT\bin`; the LLVM installer does not add itself to `PATH`, which VS Code needs for them), and the Windows Performance Toolkit (`wpr`, `xperf`, `wpa`, `wpaexporter`) for ETW profiling.
 
@@ -209,10 +209,11 @@ sudo apt install libclang-rt-23-dev
 sudo apt install libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
     libwayland-dev libxkbcommon-dev libdecor-0-dev
 
-# Python 3.14 (Ubuntu 24.04's python3 is 3.12; tools/setup-dev.sh adds the deadsnakes PPA for it),
-# with GLAD's hash-locked dependencies in the project venv
-sudo apt install python3.14 python3.14-venv
-python3.14 -m venv .venv && source .venv/bin/activate
+# Python 3.15, from the deadsnakes PPA (Ubuntu 24.04's python3 is 3.12 and 26.04's is 3.14, which still works;
+# tools/setup-dev.sh adds the PPA), with GLAD's hash-locked dependencies in the project venv
+sudo add-apt-repository -y ppa:deadsnakes/ppa
+sudo apt install python3.15 python3.15-venv
+python3.15 -m venv .venv && source .venv/bin/activate
 python -m pip install --require-hashes -r requirements-glad.txt
 
 # Optional: For GPU monitoring
@@ -269,8 +270,8 @@ inside the value: `RC="\"C:\Program Files\LLVM\bin\llvm-rc.exe\""`), or pass
 Install Python + jinja2:
 
 ```powershell
-winget install Python.Python.3.14
-py -3.14 -m venv .venv
+winget install Python.Python.3.15
+py -3.15 -m venv .venv
 .venv\Scripts\python.exe -m pip install --require-hashes -r requirements-glad.txt
 ```
 
@@ -328,6 +329,9 @@ The hooks (configured in `.pre-commit-config.yaml`) include:
 - **check-utf8**: Fail on text files that aren't valid UTF-8, or that hold double-encoded text, such as an
   em dash read as Windows-1252 and saved again as U+00E2 U+20AC U+201D (#2529) (`tools/check-utf8.py`)
   -- see [Text encoding and locale](#text-encoding-and-locale)
+- **check-disabled-nolint**: Fail on a `NOLINT` that names a check `.clang-tidy` disables, which suppresses
+  nothing (`tools/check-disabled-nolint.py`, #4372). `--fix` drops the dead names and keeps the reason as a
+  plain comment
 - **check-guidance-sync**: Fail when the AI-agent guidance drifts (`tools/check-guidance-sync.py`): the
   `.claude/skills/tasksmack-review/SKILL.md` body must match `.github/skills/code-review/SKILL.md`
   (frontmatter ignored), and `CLAUDE.md` must import [AGENTS.md](AGENTS.md) with an `@AGENTS.md` line
@@ -1441,6 +1445,12 @@ runs stay ASan-only, since ClusterFuzzLite keeps one corpus per target, shared b
 | `fuzz_crash_event_xml` | the Application Error and Hang event XML reader and the WDI StartupInfo file reader, UTF-16 decoding included (`Platform/Windows/WindowsCrashEvents.h`, `Platform/Windows/WindowsStartupImpact.h`) | `tests/fuzz/corpus/fuzz_crash_event_xml/` |
 | `fuzz_etw_udp` | the ETW UDP event payload decoder, its per-process sums and the trace session name (`Platform/Windows/WindowsEtwNetMath.h`) | `tests/fuzz/corpus/fuzz_etw_udp/` |
 | `fuzz_smart_pages` | ATA SMART pages and IDENTIFY DEVICE, `STORAGE_DEVICE_DESCRIPTOR` strings, the NVMe health log, and the Energy Meter Interface's blocks (`Platform/Windows/WindowsStorageSmartMath.h`, `Platform/Windows/WindowsEnergyMeterMath.h`) | `tests/fuzz/corpus/fuzz_smart_pages/` |
+
+**Seeds that start with `MZ` (#4847):** OpenSSF Scorecard counts a file that starts with a PE header as a
+checked-in binary, even a hand-built fuzz seed. Such a seed is kept as `<name>.hex` beside its corpus's
+`SHA256SUMS`, and `.clusterfuzzlite/build.sh` decodes it byte for byte with `tests/fuzz/seed-hex.py`. To add one,
+write the `.bin`, then run `python3 -I tests/fuzz/seed-hex.py encode <file>`. The CTest `FuzzSeedHexScript` fails on
+an `MZ` file left as bytes.
 
 The last four targets (#4358) fuzz the Windows probes' pure parsers: they include no Windows header, so they build and
 run on Linux like the rest.
@@ -3589,10 +3599,18 @@ before `create-release`, once per architecture, so a failure here blocks signing
 Each first checks the package is for its architecture: the `.deb`'s `Architecture` field
 (`amd64`/`arm64`), and `TaskSmack.exe`'s COFF machine (`0x8664`/`0xAA64`), since an x64 exe would
 still run, emulated, on the ARM64 runner. Linux installs the
-`.deb` in a bare `ubuntu:24.04` container (no dev tools pre-installed) to exercise the runtime
-`Depends` (from `dpkg-shlibdeps` and `cmake/Packaging.cmake`), separately extracts the `.tar.gz`, and launches
-each installed/extracted binary with `SDL_VIDEODRIVER=offscreen` (a real Mesa/llvmpipe GL context,
-no X server needed). Windows extracts the `.zip` (requiring
+`.deb` with `--no-install-recommends` in a bare `ubuntu:24.04` container (no dev tools pre-installed), so only
+the runtime `Depends` (from `dpkg-shlibdeps` and `cmake/Packaging.cmake`) are there, adds only Mesa's software
+renderer, and launches the installed binary with `SDL_VIDEODRIVER=offscreen` (a real Mesa/llvmpipe GL context,
+no X server needed) (#4450). It also checks that the binary links `libsystemd.so.0` and `libcurl.so.4` and the
+`.deb` depends on their packages (#4458), that `desktop-file-validate` accepts both desktop entries (#4461), and
+that the user guide's apt line for the `.tar.gz` lists exactly the `.deb`'s `Depends`, less `libc6` and
+`libgcc-s1` (`tools/check-linux-guide-deps.sh`, #4450). `validate-linux-tarball` then gives a second clean
+`ubuntu:24.04` container exactly that apt line, read from the guide, plus Mesa, and launches the extracted
+`.tar.gz` there. `build-linux` runs the release build's tests with `TASKSMACK_REQUIRE_SDBUS=1`, so the sd-bus
+suites can't skip (#4458), and its BPF root suites as root ("BPF root tests": `UdpByteCounterRootTest` and
+`UdpTrafficCollectorRootTest`, with `TASKSMACK_CI_REAL_SYSTEM=1`), which load and attach the BPF object the release
+ships (#4462). The rest of `root_test_filter` runs in CI's "Root tests (Linux)". Windows extracts the `.zip` (requiring
 `TaskSmack.exe` directly under the single top-level directory, matching the documented layout; a
 signed `.zip` must have `TaskSmackHelper.exe` beside it, and an unsigned `.zip` must not carry
 one), checks a signed `.zip`'s Authenticode signatures (see [Windows code signing](#windows-code-signing)) and
@@ -3601,7 +3619,8 @@ llvmpipe beside it (mesa-dist-win on x64, mmozeiko/build-mesa on ARM64; never in
 gets its own `TASKSMACK_CONFIG_DIR` and quits by itself rather than being killed (#2720):
 `TASKSMACK_SCREENSHOT=<png>;after=5` writes one frame 5 seconds after startup and closes the window through
 the normal close request, so `ShellLayer::onDetach()` saves `config.toml`. The launch must exit 0, log no
-`[error]` or `[critical]` line, and leave a `config.toml` with its `[theme]` table, which nothing writes before
+`[error]` or `[critical]` line, log exactly `TaskSmack v<version> (Release build)` for the version being released
+(`validate`'s `version` output, CMakeLists.txt's `PROJECT_VERSION`; no `-dev` suffix, #4456), and leave a `config.toml` with its `[theme]` table, which nothing writes before
 the shutdown's save in a run with no input. Each binary is launched twice (#2726): from an empty config dir,
 then from a copy of the `config.toml` v0.8.0 saved (`tests/App/fixtures/config-v0.8.0.toml`). The second
 launch must save the file in today's format (`config_version`, which v0.8.0 didn't write) and keep the
@@ -3633,10 +3652,22 @@ checks its SHA-256 against the pinned one and the release's asset digest. Then i
 and runs v0.8.0 for 5 seconds from the fixture `config.toml`, in `$HOME/.config/tasksmack`, where both
 versions read it. It installs this run's `.deb` over it, which must exit 0 with no dpkg file conflict
 and upgrade `tasksmack` in place. Every file the new `.deb` ships must be installed as it ships it (docs
-and man pages aside, which the image's dpkg doesn't unpack), the Administrator launcher and its polkit action checked by name, and no v0.8.0 file the new `.deb` dropped (v0.8.0's helper among them) may be left
-over. Last, it starts the upgraded `TaskSmack` with no `TASKSMACK_CONFIG_DIR`, so it finds v0.8.0's file
-itself. That run gets the same checks as the second smoke launch: a clean quit, no `[error]` line, and
-the fixture's settings kept.
+and man pages aside, which the image's dpkg doesn't unpack), the Administrator launcher and its polkit action checked by name, and no v0.8.0 file the new `.deb` dropped (v0.8.0's
+`/usr/TaskSmack`) may be left over. Last, it starts the upgraded `TaskSmack` with no `TASKSMACK_CONFIG_DIR`, so it finds v0.8.0's file
+itself. That run gets the second smoke launch's checks: a clean quit, no `[error]` line, exactly this release's
+version in its log, and the fixture's settings kept.
+
+`validate-linux-upgrade-previous` checks the upgrade most users take, from the last published release (#4459), on
+both architectures, in a clean `ubuntu:24.04` container. `fetch-previous-linux-release` picks that release as
+`fetch-previous-windows-release` does (below) and verifies its `.deb`s the same way
+(`tools/fetch-previous-linux-release.sh`); when there is none, the job is skipped, which `create-release` accepts.
+The job installs the previous `.deb`, runs it once so it saves `config.toml` in `$HOME/.config/tasksmack`, and
+installs this run's `.deb` over it, with the same in-place, every-file and no-file-left checks as
+`validate-linux-upgrade`, and the only TaskSmack polkit action left must be the Administrator launcher's. It covers
+whatever the previous release shipped: from 0.12.0 that's v0.11.1, which has no `tasksmack-helper`, so v0.10.0's
+helper isn't on the path it tests. Then it sets the previous release's `config.toml` to a theme other than the
+default, and the upgraded `TaskSmack` must start from it, keep that theme, save over the file as it quits, log no
+`[error]` line and report exactly this release's version.
 
 `validate-linux-administrator` checks the "TaskSmack (Administrator)" launcher (#3905), x64, on a VM runner,
 since pkexec needs a running polkitd. It installs this run's `.deb` with `pkexec`, `polkitd` and Xvfb. `pkaction`

@@ -324,12 +324,12 @@ TEST_F(CiRealSystemRunTaskTest, RunasStartsItElevated)
             GetWindowThreadProcessId(window, &owner);
             if (owner == GetCurrentProcessId())
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr) - EnumWindows' context
+                // NOLINTNEXTLINE(performance-no-int-to-ptr) - EnumWindows' context
                 reinterpret_cast<std::vector<HWND>*>(param)->push_back(window);
             }
             return TRUE;
         },
-        reinterpret_cast<LPARAM>(&windows)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        reinterpret_cast<LPARAM>(&windows));
     return windows;
 }
 
@@ -432,12 +432,12 @@ class CiRealSystemFileLocationTest : public TestSupport::CiRealSystemTest
             const int length = GetClassNameW(window, name.data(), static_cast<int>(name.size()));
             if (std::wstring_view(name.data(), static_cast<std::size_t>(std::max(length, 0))) == L"CabinetWClass")
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr) - EnumWindows' context
+                // NOLINTNEXTLINE(performance-no-int-to-ptr) - EnumWindows' context
                 reinterpret_cast<std::vector<HWND>*>(param)->push_back(window);
             }
             return TRUE;
         },
-        reinterpret_cast<LPARAM>(&windows)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        reinterpret_cast<LPARAM>(&windows));
     return windows;
 }
 

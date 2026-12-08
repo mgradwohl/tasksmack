@@ -68,7 +68,7 @@ struct StatIdentity
 [[nodiscard]] std::optional<StatIdentity> readStatIdentity(std::int32_t pid)
 {
     const std::string statPath = "/proc/" + std::to_string(pid) + "/stat";
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic by definition
+    // POSIX open() is variadic by definition
     const FdGuard fd(::open(statPath.c_str(), O_RDONLY | O_CLOEXEC));
     if (fd.get() < 0)
     {
@@ -271,7 +271,7 @@ bool processGone(std::int32_t pid)
 
 [[nodiscard]] std::optional<std::string> readSmallFile(const std::string& path)
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic by definition
+    // POSIX open() is variadic by definition
     const FdGuard fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
     if (fd.get() < 0)
     {
@@ -541,7 +541,7 @@ int realWriteCgroupFile(const std::string& cgroup, std::string_view file, const 
     {
         return EINVAL;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const FdGuard fd(::open(path->c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW));
     if (fd.get() < 0)
     {
@@ -562,7 +562,7 @@ int realWriteCgroupFileOf(const std::string& cgroup, std::uint64_t identity, std
     {
         return EINVAL;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     // O_PATH: search permission on the directory is all this needs, as a write by path needed; fstat() and openat()
     // both work on such a descriptor.
     const FdGuard directory(::open(procs->parent_path().c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
@@ -581,7 +581,7 @@ int realWriteCgroupFileOf(const std::string& cgroup, std::uint64_t identity, std
         return ESTALE; // NOLINT(misc-include-cleaner) - <cerrno> has it; include-cleaner maps it to a kernel header
     }
     const std::string name(file);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const FdGuard fd(::openat(directory.get(), name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW));
     if (fd.get() < 0)
     {

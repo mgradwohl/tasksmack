@@ -396,7 +396,7 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
         {
             continue;
         }
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         const FdGuard pidDirFd(::openat(procDirFd, entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (pidDirFd.get() == -1)
         {
@@ -863,7 +863,7 @@ void LinuxProcessProbe::readIoPriority(int pidDirFd, std::int32_t pid, ProcessCo
     else
     {
 #ifdef SYS_ioprio_get
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,misc-include-cleaner) - syscall(2) is variadic; SYS_ioprio_get as above
+        // NOLINTNEXTLINE(misc-include-cleaner) - syscall(2) is variadic; SYS_ioprio_get as above
         value = static_cast<int>(::syscall(SYS_ioprio_get, IoPrio::WHO_PROCESS, pid));
 #endif
     }
@@ -971,7 +971,7 @@ std::string LinuxProcessProbe::readExecutableArchitecture(int pidDirFd, ProcessA
     // Opening exe needs the same access as reading the link (ptrace read access): another user's process,
     // without CAP_SYS_PTRACE, and a kernel thread, which has none, are unknown. Non-blocking, and only the
     // header's first bytes are read.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const FdGuard exe(::openat(pidDirFd, "exe", O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK));
     if (exe.get() == -1)
     {
@@ -1008,7 +1008,7 @@ std::optional<std::vector<char>> LinuxProcessProbe::readCmdline(int pidDirFd)
 
     // Open once: distinguishes "unreadable" (permission denied, hidepid) from
     // "readable but empty" (kernel threads), avoiding a second open() call.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) — POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int fd = ::openat(pidDirFd, "cmdline", O_RDONLY | O_CLOEXEC);
     if (fd == -1)
     {
@@ -1202,7 +1202,7 @@ bool LinuxProcessProbe::checkIoCountersAvailability(const std::filesystem::path&
     // Our own io file is always readable unless procfs is restricted; another user's needs
     // CAP_DAC_READ_SEARCH plus CAP_SYS_PTRACE (root with its normal capabilities; see parseProcessIo()).
     const std::string selfIoPath = (procRoot / "self" / "io").string();
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) — POSIX open() is variadic
+    // POSIX open() is variadic
     const int fd = ::open(selfIoPath.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd == -1)
     {
@@ -1459,7 +1459,7 @@ void LinuxProcessProbe::rebuildInodeMapWithFdCounts(int procDirFd, std::vector<P
         // the fd links and the owner's start time are read through this one handle, so a process that
         // exits and has its PID reused since the stat pass can't pair the new process's start time with
         // the old one's sockets, or the reverse -- buildInodeToPidMap()'s guarantee (#1336).
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         const FdGuard pidDirFd(::openat(procDirFd, pidName.data(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (ec != std::errc{} || pidDirFd.get() == -1)
         {

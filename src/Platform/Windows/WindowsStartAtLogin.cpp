@@ -251,7 +251,7 @@ std::expected<void, std::string> WindowsStartAtLogin::write(std::string_view com
                                        0,
                                        REG_SZ,
                                        reinterpret_cast<const BYTE*>(text.c_str()),
-                                       bytes); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - the registry takes bytes
+                                       bytes); // the registry takes bytes
     if (set != ERROR_SUCCESS)
     {
         return std::unexpected(std::format("couldn't write the Run value: {}", errorText(set)));

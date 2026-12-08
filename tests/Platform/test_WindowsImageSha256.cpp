@@ -194,8 +194,8 @@ struct FakeImage
             return FALSE;
         }
         std::ranges::copy(answer, path);
-        path[answer.size()] = L'\0'; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                                     // - the API's buffer
+        path[answer.size()] = L'\0';
+        // - the API's buffer
         *size = static_cast<DWORD>(answer.size());
         return TRUE;
     }

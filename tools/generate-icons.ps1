@@ -60,7 +60,7 @@ if (Test-Path -LiteralPath $venvPython) {
     $python = Get-Command "python" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
 }
 if (-not $python) {
-    Write-Error "Python not found. Install from https://python.org/ or via: winget install Python.Python.3.14"
+    Write-Error "Python not found. Install from https://python.org/ or via: winget install Python.Python.3.15"
     exit 1
 }
 Write-Host "Using Python: $python"

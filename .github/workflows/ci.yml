@@ -271,7 +271,9 @@ jobs:
     # job skips this job, which CI Success counts as a failure, so no change goes untested by mistake.
     needs: [detect-docs-only]
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # A run takes about a minute, but Playwright's --with-deps apt install can wait out a stalled runner mirror for
+    # ten minutes before it moves on (#4914).
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -289,7 +291,7 @@ jobs:
         if: needs.detect-docs-only.outputs.docs_site == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
           cache: 'pip'
           cache-dependency-path: 'requirements-docs-site.txt'
 
@@ -326,7 +328,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Run the tool tests that read automation files
         run: |
@@ -365,7 +367,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Run the developer tool tests (Linux)
         run: python -X utf8 tools/run-dev-tool-tests.py linux
@@ -386,7 +388,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Run the developer tool tests (Windows)
         shell: pwsh

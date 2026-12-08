@@ -111,7 +111,7 @@ Result fakeEnumeratePhysicalDevices(Instance /*instance*/, std::uint32_t* count,
     std::size_t index = 0;
     while (index < written)
     {
-        devices[index] = handleOf(index); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        devices[index] = handleOf(index);
         ++index;
     }
     *count = written;
@@ -150,7 +150,7 @@ void fakeProperties2(PhysicalDevice handle, PhysicalDeviceProperties2* propertie
 
 template<typename Fn> [[nodiscard]] VoidFunction asVoidFunction(Fn function)
 {
-    return reinterpret_cast<VoidFunction>(function); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    return reinterpret_cast<VoidFunction>(function);
 }
 
 VoidFunction fakeGetInstanceProcAddr(Instance instance, const char* name)

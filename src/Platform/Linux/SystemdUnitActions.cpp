@@ -392,8 +392,7 @@ enum class JobState : std::uint8_t
         {
             continue;
         }
-        for (char* const* entry = names.get(); *entry != nullptr;
-             ++entry) // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - a C strv
+        for (char* const* entry = names.get(); *entry != nullptr; ++entry) // a C strv
         {
             const std::string dependent(*entry);
             // A dependent systemd didn't answer about (#4649) may be running: refuse the stop rather than take it down.

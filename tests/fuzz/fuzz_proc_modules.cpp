@@ -11,7 +11,7 @@
 // a state, and no dependent is empty or the "[permanent]" marker.
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) // NOLINT(readability-identifier-naming)
 {
-    const std::string_view text(reinterpret_cast<const char*>(data), size); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const std::string_view text(reinterpret_cast<const char*>(data), size);
     const std::vector<Platform::KernelDriver> modules = Platform::LinuxKernelModules::parseProcModules(text);
     for (const Platform::KernelDriver& module : modules)
     {

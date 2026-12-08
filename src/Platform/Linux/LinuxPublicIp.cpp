@@ -70,7 +70,7 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
     socklen_t length = 0;
     if (v6)
     {
-        auto* in6 = reinterpret_cast<sockaddr_in6*>(&address); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+        auto* in6 = reinterpret_cast<sockaddr_in6*>(&address); // sockaddr API
         in6->sin6_family = AF_INET6;
         in6->sin6_port = htons(resolver.port);
         if (::inet_pton(AF_INET6, resolver.address.c_str(), &in6->sin6_addr) != 1)
@@ -82,7 +82,7 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
     }
     else
     {
-        auto* in4 = reinterpret_cast<sockaddr_in*>(&address); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+        auto* in4 = reinterpret_cast<sockaddr_in*>(&address); // sockaddr API
         in4->sin_family = AF_INET;
         in4->sin_port = htons(resolver.port);
         if (::inet_pton(AF_INET, resolver.address.c_str(), &in4->sin_addr) != 1)
@@ -99,7 +99,7 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
         query.fail(Detail::networkError(errno, v6));
         return;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+    // sockaddr API
     if (::connect(query.fd, reinterpret_cast<const sockaddr*>(&address), length) != 0)
     {
         query.fail(Detail::networkError(errno, v6));

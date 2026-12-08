@@ -147,7 +147,7 @@ TEST_F(PlatformOpenTest, XdgOpenInheritsNoneOfTaskSmacksDescriptors)
             << (m_Dir / "opened.txt").string() << "'\n";
     }
     std::filesystem::permissions(script, std::filesystem::perms::owner_all);
-    const int leaky = ::open("/proc/self/stat", O_RDONLY); // NOLINT(cppcoreguidelines-pro-type-vararg) - no O_CLOEXEC, on purpose
+    const int leaky = ::open("/proc/self/stat", O_RDONLY); // no O_CLOEXEC, on purpose
     ASSERT_GE(leaky, 3);
     EXPECT_EQ(open(std::string_view{"https://example.invalid/"}), OpenResult::Opened);
     const std::string fds = opened().value_or(std::string{});

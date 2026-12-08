@@ -115,7 +115,7 @@ inline void writeBinaryFile(const std::filesystem::path& path, const std::vector
 {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary);
-    out.write(reinterpret_cast<const char*>(bytes.data()), // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): ofstream writes chars
+    out.write(reinterpret_cast<const char*>(bytes.data()), // ofstream writes chars
               static_cast<std::streamsize>(bytes.size()));
 }
 

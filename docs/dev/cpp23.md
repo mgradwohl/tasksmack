@@ -175,7 +175,8 @@ Reviews needn't repeat these:
 - **Sanitizers:** ASan and UBSan on every PR and TSan on `main`, on Linux, and ASan+UBSan nightly on Windows x64 (`win-asan-ubsan`); libFuzzer harnesses.
 
 To suppress a finding, name the check and give the reason: `NOLINT(check-name) - why`. Don't name a check that
-`.clang-tidy` already disables.
+`.clang-tidy` already disables: it suppresses nothing, and the `check-disabled-nolint` pre-commit hook fails on it
+(#4372). A reason that still says something, such as why a cast is safe, stays as a plain comment.
 
 ## Don't introduce
 

@@ -2,7 +2,7 @@
 # release-smoke-check.sh -- Launch a packaged Linux TaskSmack twice and check that it quits cleanly.
 #
 # Usage:
-#   release-smoke-check.sh <label> <TaskSmack binary> <log prefix> <config-v0.8.0.toml>
+#   release-smoke-check.sh <label> <TaskSmack binary> <log prefix> <config-v0.8.0.toml> <version>
 #
 # release.yml's smoke check of a packaged Linux binary: validate-linux-package runs it on the
 # installed .deb and the extracted .tar.gz before anything is published, and
@@ -28,16 +28,25 @@
 # format (config_version) and keep the settings changed in v0.8.0's UI when the fixture was made
 # (tests/App/fixtures/README.md), each of which differs from the default. validate-linux-upgrade
 # checks the same settings, all read from config-v0.8.0.expected.txt beside the fixture (#3831).
+#
+# Each run must also log exactly "TaskSmack v<version> (Release build)" (#4456): <version> is the X.Y.Z the
+# release is for (CMakeLists.txt's PROJECT_VERSION). A release binary that called itself X.Y.Z-dev would show
+# that in About and its log, and its update check would offer users the version they already have.
 
 set -uo pipefail
-if [[ $# -ne 4 ]]; then
-  echo "Usage: $0 <label> <TaskSmack binary> <log prefix> <config-v0.8.0.toml>" >&2
+if [[ $# -ne 5 ]]; then
+  echo "Usage: $0 <label> <TaskSmack binary> <log prefix> <config-v0.8.0.toml> <version>" >&2
   exit 2
 fi
 label="$1"
 bin="$2"
 log_prefix="$3"
 fixture="$4"
+version="$5"
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "The version must be X.Y.Z, as CMakeLists.txt's PROJECT_VERSION, not '$version'." >&2
+  exit 2
+fi
 ALIVE_SECONDS=5
 QUIT_TIMEOUT_SECONDS=60
 # Section, key and the value as TaskSmack writes it: tests/App/fixtures/config-v0.8.0.expected.txt, beside
@@ -98,6 +107,12 @@ launch() {
     echo "$run: the log has the [critical]/[error] line(s) above." >&2
     exit 1
   fi
+  if ! grep -Eq "\\][[:space:]]+TaskSmack v${version//./\\.} \\(Release build\\)\$" "$log"; then
+    local found
+    found=$(grep -Eo 'TaskSmack v[^ ]* \([^)]*\)$' "$log" | head -n 1)
+    echo "$run: the log doesn't say 'TaskSmack v$version (Release build)' (it says '${found:-nothing of the kind}'); a release binary reads exactly its release's version." >&2
+    exit 1
+  fi
   if [[ ! -f "$config" ]]; then
     echo "$run: no config.toml in $config_dir after the quit; the settings weren't saved on exit." >&2
     exit 1
@@ -149,4 +164,4 @@ if [[ ! -s "$fixture" ]]; then
 fi
 launch "$label (fresh config)" "$log_prefix-fresh.log"
 launch "$label (v0.8.0's config)" "$log_prefix-v080.log" "$fixture"
-echo "$label: assets (icon font + themes) resolved correctly; TaskSmack quit by itself after $ALIVE_SECONDS s with config.toml saved, from a fresh config and from v0.8.0's, whose settings it kept."
+echo "$label: TaskSmack v$version (Release build); assets (icon font + themes) resolved correctly; TaskSmack quit by itself after $ALIVE_SECONDS s with config.toml saved, from a fresh config and from v0.8.0's, whose settings it kept."

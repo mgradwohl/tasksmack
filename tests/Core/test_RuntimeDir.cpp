@@ -177,7 +177,7 @@ TEST_F(RuntimeDirTest, AWaylandSocketInARefusedFolderIsConnectedToAsChecked)
     address.sun_family = AF_UNIX;
     ASSERT_LT(socketPath.size(), sizeof(address.sun_path));
     std::ranges::copy(socketPath, std::begin(address.sun_path));
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the sockets API takes a generic sockaddr
+    // the sockets API takes a generic sockaddr
     ASSERT_EQ(::bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0);
     ASSERT_EQ(::listen(listener, 4), 0);
 

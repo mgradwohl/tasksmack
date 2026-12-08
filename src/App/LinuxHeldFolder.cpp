@@ -126,7 +126,7 @@ std::expected<std::optional<LinuxHeldFolder::Parent>, std::string> LinuxHeldFold
     {
         // A link on the way is refused, never followed: O_NOFOLLOW on an O_PATH open gives the link itself, which the
         // S_ISDIR check below then refuses.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         NewFileOwner::DirectoryFd next(::openat(at(parent), part.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (next.get() < 0)
         {
@@ -159,7 +159,7 @@ std::expected<std::optional<std::string>, std::string> LinuxHeldFolder::readFile
     }
     const Parent& parent = **walked;
     // O_NONBLOCK: a FIFO planted here opens at once and is refused below, instead of blocking startup for ever (#4257).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const NewFileOwner::DirectoryFd file(
         ::openat(at(parent), parent.leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC));
     if (file.get() < 0)
@@ -257,7 +257,7 @@ std::expected<void, std::string> LinuxHeldFolder::replaceFile(const std::filesys
     for (int attempt = 0; attempt < 8 && fd < 0; ++attempt)
     {
         staging = std::format(".tasksmack-{:08x}.tmp", random());
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         fd = ::openat(folder, staging.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if (fd < 0 && errno != EEXIST)
         {
@@ -287,7 +287,7 @@ std::expected<void, std::string> LinuxHeldFolder::replaceFile(const std::filesys
         return fail("couldn't replace " + name.string() + ": " + errnoText(errno));
     }
     // The rename on disk too: an O_PATH descriptor can't be fsync'd, so the folder is opened for reading.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     if (const NewFileOwner::DirectoryFd readable(::openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)); readable.get() >= 0)
     {
         ::fsync(readable.get());
@@ -326,7 +326,7 @@ std::expected<void, std::string> LinuxHeldFolder::createFolder(const std::filesy
     }
     // Given through its own descriptor (AT_EMPTY_PATH), and only while it is still the folder this call made (root's):
     // one the user swapped in meanwhile is left alone.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const NewFileOwner::DirectoryFd made(::openat(folder, parent.leaf.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     struct stat info = {};
     if (made.get() < 0 || ::fstat(made.get(), &info) != 0 || info.st_uid != 0)
@@ -345,7 +345,7 @@ std::expected<std::vector<std::filesystem::path>, std::string> LinuxHeldFolder::
     int listed = -1;
     if (name.empty())
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         listed = ::openat(m_Folder.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     }
     else
@@ -360,7 +360,7 @@ std::expected<std::vector<std::filesystem::path>, std::string> LinuxHeldFolder::
             return std::vector<std::filesystem::path>{};
         }
         const Parent& parent = **walked;
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         listed = ::openat(at(parent), parent.leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (listed < 0 && errno == ENOENT)
         {
@@ -417,7 +417,7 @@ std::expected<void*, std::string> LinuxHeldFolder::openLockFile(const std::files
     }
     const Parent& parent = **walked;
     // O_CLOEXEC: a program TaskSmack starts mustn't inherit the lock. O_NOFOLLOW: never a link's target (#4156).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int fd = ::openat(at(parent), parent.leaf.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
     if (fd < 0)
     {
@@ -446,7 +446,7 @@ std::expected<void*, std::string> LinuxHeldFolder::openLockFile(const std::files
         spdlog::warn("Couldn't give {} to its user: {}", (m_Path / name).string(), errnoText(errno));
     }
     // The interface's handle is a void*: the descriptor, which the caller closes.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr) - IHandedOverFolder's handle type
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) - IHandedOverFolder's handle type
     return reinterpret_cast<void*>(static_cast<std::intptr_t>(fd));
 }
 

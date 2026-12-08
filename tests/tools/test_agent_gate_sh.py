@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+"""Tests for the agent merge gate in tools/agent/ (#4134, #4512): pr-gate.sh, classify-failure.sh and
+cancel-superseded.sh, driven through a fake gh.
+
+The fake gh is a small script put in GH: for each call it finds the first scenario rule whose words all appear in
+its arguments, prints that rule's next answer (the last one repeats) and exits with its code, and logs the call.
+So a test states what GitHub answers, in order, and then checks what the gate did: whether it merged, reran or
+stopped, and with which exit code. An answer given as JSON goes through the caller's own --jq filter with the real
+jq, as gh does, so the filters are tested too. Nothing reaches GitHub. Needs bash and jq; registered in
+tests/CMakeLists.txt as AgentGateShScript, Linux only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+GATE = ROOT / "tools" / "agent" / "pr-gate.sh"
+CLASSIFY = ROOT / "tools" / "agent" / "classify-failure.sh"
+CANCEL = ROOT / "tools" / "agent" / "cancel-superseded.sh"
+BASH = os.environ.get("TASKSMACK_TEST_BASH") or shutil.which("bash") or "bash"
+
+FAKE_GH = textwrap.dedent(
+    """\
+    #!/usr/bin/env python3
+    import json, os, subprocess, sys
+    args = sys.argv[1:]
+    joined = " ".join(args)
+    state_path = os.environ["FAKE_GH_STATE"]
+    with open(os.environ["FAKE_GH_SCENARIO"], encoding="utf-8") as f:
+        rules = json.load(f)
+    with open(state_path, encoding="utf-8") as f:
+        used = json.load(f)
+    with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
+        f.write(json.dumps(args) + "\\n")
+    for index, rule in enumerate(rules):
+        if all(word in joined for word in rule["match"]):
+            n = used.get(str(index), 0)
+            answer = rule["answers"][min(n, len(rule["answers"]) - 1)]
+            used[str(index)] = n + 1
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump(used, f)
+            out = answer.get("out", "")
+            if "json" in answer:
+                # What GitHub returns, through the caller's own --jq filter, as gh does it.
+                raw = json.dumps(answer["json"])
+                if "--jq" in args:
+                    filt = args[args.index("--jq") + 1]
+                    out = subprocess.run(["jq", "-r", filt], input=raw, capture_output=True, text=True, check=True).stdout
+                else:
+                    out = raw + "\\n"
+            sys.stdout.write(out)
+            sys.stderr.write(answer.get("err", ""))
+            sys.exit(answer.get("code", 0))
+    sys.stderr.write("fake gh: no rule for: " + joined + "\\n")
+    sys.exit(99)
+    """
+)
+
+HEAD = "a" * 40
+OTHER = "c" * 40
+ME = "maintainer"
+REQUIRED = ["build"]
+
+
+def ok(out: str = "") -> dict:
+    return {"out": out}
+
+
+def js(value) -> dict:
+    return {"json": value}
+
+
+def pr(**changes) -> dict:
+    """gh pr view's JSON for an open, ready pull request of ME's, with changes."""
+    value = {
+        "state": "OPEN", "isDraft": False, "headRefName": "fix/thing", "headRefOid": HEAD, "baseRefName": "main",
+        "changedFiles": 3, "author": {"login": ME}, "mergeable": "MERGEABLE", "isCrossRepository": False,
+    }
+    value.update(changes)
+    return js(value)
+
+
+def check(bucket: str, name: str, i: int = 0, *, workflow: str = "CI", started: str = "2026-12-08T10:00:00Z", run: int | None = None) -> dict:
+    return {
+        "bucket": bucket, "name": name, "workflow": workflow, "startedAt": started,
+        "link": f"https://github.com/o/r/actions/runs/{run if run is not None else 100 + i}/job/{900 + i}",
+    }
+
+
+def checks(*rows: tuple[str, str]) -> dict:
+    """gh pr checks' JSON: (bucket, name) rows, each an Actions job in its own run."""
+    answer = js([check(bucket, name, i) for i, (bucket, name) in enumerate(rows)])
+    answer["code"] = 8 if any(b == "pending" for b, _ in rows) else 0
+    return answer
+
+
+class FakeGhCase(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.dir = Path(self.scratch.name)
+        self.gh = self.dir / "gh"
+        self.gh.write_text(FAKE_GH, encoding="utf-8")
+        self.gh.chmod(0o755)
+        self.log = self.dir / "calls.log"
+        self.state = self.dir / "agent-state"
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def run_tool(self, tool: Path, rules: list[dict], *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+        (self.dir / "scenario.json").write_text(json.dumps(rules), encoding="utf-8")
+        (self.dir / "used.json").write_text("{}", encoding="utf-8")
+        self.log.write_text("", encoding="utf-8")
+        env = dict(os.environ)
+        env.update(
+            GH=str(self.gh),
+            FAKE_GH_SCENARIO=str(self.dir / "scenario.json"),
+            FAKE_GH_STATE=str(self.dir / "used.json"),
+            FAKE_GH_LOG=str(self.log),
+            TASKSMACK_AGENT_STATE=str(self.state),
+            TASKSMACK_AGENT_RETRY_SLEEP="0",
+        )
+        return subprocess.run([BASH, str(tool), *args], capture_output=True, text=True, env=env, input=stdin, timeout=60)
+
+    def calls(self) -> list[list[str]]:
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line]
+
+    def called(self, *words: str) -> bool:
+        return any(all(word in " ".join(call) for word in words) for call in self.calls())
+
+
+class PrGateTests(FakeGhCase):
+    def gate(self, rules: list[dict], *args: str, timeout: str = "1") -> subprocess.CompletedProcess:
+        return self.run_tool(GATE, rules, "--repo", "o/r", "--interval", "0", "--timeout", timeout, *args)
+
+    def rules(self, check_answers: list[dict], *, threads: str = "0", view: dict | None = None, log: str = "",
+              holders: list | None = None, merged: str = "MERGED") -> list[dict]:
+        rules = [
+            {"match": ["pr view", "--json state", "--jq .state"], "answers": [ok(merged + "\n")]},
+            {"match": ["pr view"], "answers": [view or pr()]},
+            {"match": ["api user"], "answers": [ok(ME + "\n")]},
+            {"match": ["rules/branches/main"], "answers": [js([{"type": "required_status_checks", "parameters": {
+                "required_status_checks": [{"context": c} for c in REQUIRED]}}, {"type": "deletion"}])]},
+            {"match": ["pr checks"], "answers": check_answers},
+            {"match": ["run view"], "answers": [ok(log)]},
+            {"match": ["run rerun"], "answers": [ok()]},
+            {"match": ["api graphql"], "answers": [ok(threads + "\n")]},
+            {"match": ["pr list", "merging"], "answers": [js([{"number": n} for n in (holders or [])])]},
+            {"match": ["pr edit"], "answers": [ok()]},
+            {"match": ["pr merge"], "answers": [ok()]},
+        ]
+        return rules
+
+    def set_rule(self, rules: list[dict], words: list[str], answers: list[dict]) -> list[dict]:
+        for rule in rules:
+            if rule["match"] == words:
+                rule["answers"] = answers
+                return rules
+        raise KeyError(words)
+
+    def test_green_with_no_threads_queues_the_merge_for_the_checked_head(self):
+        result = self.gate(self.rules([checks(("pass", "build"), ("skipping", "docs"))]), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("pr merge", "4900", "--auto", "--squash", "--match-head-commit " + HEAD))
+        self.assertFalse(any("--admin" in call for call in self.calls()))
+
+    def test_it_holds_the_merging_lock_until_the_merge(self):
+        result = self.gate(self.rules([checks(("pass", "build"))]), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [" ".join(call) for call in self.calls()]
+        add = next(i for i, c in enumerate(calls) if "--add-label merging" in c)
+        merge = next(i for i, c in enumerate(calls) if "pr merge" in c)
+        remove = next(i for i, c in enumerate(calls) if "--remove-label merging" in c)
+        self.assertLess(add, merge)
+        self.assertLess(merge, remove)
+        self.assertIn("merged", result.stdout)
+
+    def test_it_waits_for_another_pull_requests_merging_lock(self):
+        rules = self.rules([checks(("pass", "build"))])
+        self.set_rule(rules, ["pr list", "merging"], [js([{"number": 4901}]), js([{"number": 4900}, {"number": 4901}]), js([])])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("waiting for #4901", result.stdout)
+        self.assertEqual(sum("pr list" in " ".join(call) for call in self.calls()), 3)
+
+    def test_no_merge_only_reports(self):
+        result = self.gate(self.rules([checks(("pass", "build"))]), "--no-merge", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ready", result.stdout)
+        self.assertFalse(self.called("pr merge"))
+        self.assertFalse(self.called("pr edit"))
+
+    def test_it_waits_for_pending_checks(self):
+        answers = [checks(("pending", "build")), checks(("pending", "build")), checks(("pass", "build"))]
+        result = self.gate(self.rules(answers), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("pr merge"))
+
+    def test_green_must_be_seen_twice(self):
+        # The second poll finds a workflow that registered late, and it's still running.
+        answers = [checks(("pass", "build")), checks(("pass", "build"), ("pending", "arm64")), checks(("pass", "build"), ("pass", "arm64"))]
+        result = self.gate(self.rules(answers), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum("pr checks" in " ".join(call) for call in self.calls()), 4)
+
+    def test_a_required_check_not_reported_yet_is_waited_for(self):
+        result = self.gate(self.rules([checks(("pass", "lint"))]), "4900", timeout="0")
+        self.assertEqual(result.returncode, 6)
+        self.assertIn("not reported yet: build", result.stdout)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_only_the_newest_run_of_each_check_counts(self):
+        older = check("fail", "build", 0, started="2026-12-08T09:00:00Z")
+        newer = check("pass", "build", 1, started="2026-12-08T10:00:00Z")
+        cancelled = check("cancel", "lint", 2, started="2026-12-08T09:30:00Z")
+        relint = check("pass", "lint", 3, started="2026-12-08T09:45:00Z")
+        result = self.gate(self.rules([js([newer, cancelled, older, relint])]), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.called("run view"))
+
+    def test_an_empty_workflow_field_keeps_the_link(self):
+        row = check("fail", "osv-scanner", 0, workflow="")
+        row["link"] = "https://github.com/o/r/security/code-scanning"
+        result = self.gate(self.rules([js([row, check("pass", "build", 1)])]), "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("osv-scanner: not an Actions job (https://github.com/o/r/security/code-scanning)", result.stderr)
+
+    def test_no_checks_yet_is_pending_not_green(self):
+        result = self.gate(self.rules([{"out": "", "code": 1}]), "4900", timeout="0")
+        self.assertEqual(result.returncode, 6, result.stderr)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_a_real_failure_stops_without_a_rerun(self):
+        log = "build\tTest\t2026-12-08T10:00:00Z [  FAILED  ] SensorHomesTest.Places\n"
+        result = self.gate(self.rules([checks(("pass", "lint"), ("fail", "build"))], log=log), "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("SensorHomesTest", result.stderr)
+        self.assertFalse(self.called("run rerun"))
+        self.assertFalse(self.called("pr merge"))
+
+    def test_a_log_that_cant_be_read_is_a_failure_not_a_rerun(self):
+        rules = self.rules([checks(("fail", "build"))])
+        self.set_rule(rules, ["run view"], [{"code": 1, "err": "failed to get run log: log not found\n"}])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("couldn't be read", result.stderr)
+        self.assertFalse(self.called("run rerun"))
+
+    def test_an_infrastructure_failure_is_rerun_then_merged(self):
+        log = "arm64\tSetup\t2026-12-08T10:00:00Z ##[error]The runner has received a shutdown signal.\n"
+        answers = [checks(("fail", "build")), checks(("pending", "build")), checks(("pass", "build"))]
+        result = self.gate(self.rules(answers, log=log), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("run rerun", "100", "--failed"))
+        self.assertTrue(self.called("pr merge"))
+
+    def test_an_empty_failed_log_reads_the_whole_job(self):
+        # A job cancelled at its timeout: --log-failed is empty, and the whole log says why.
+        rules = self.rules([checks(("fail", "build")), checks(("pass", "build"))])
+        rules[0:0] = [
+            {"match": ["run view", "--log-failed"], "answers": [ok("")]},
+            {"match": ["run view", "--log"], "answers": [ok("docs\tInstall\tt ##[error]The operation was canceled.\n")]},
+        ]
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("run rerun", "100", "--failed"))
+
+    def test_the_aggregate_job_follows_the_flake_in_its_run(self):
+        flake = check("fail", "build", 0, run=100)
+        aggregate = check("fail", "CI Success", 1, run=100)
+        rules = self.rules([js([flake, aggregate]), checks(("pass", "build"))])
+        rules[0:0] = [
+            {"match": ["run view", "--job 900"], "answers": [ok("b\tSetup\tt ##[error]The runner has received a shutdown signal.\n")]},
+            {"match": ["run view", "--job 901"], "answers": [ok("s\tCheck\tt ❌ Linux debug build did not succeed: failure\n")]},
+        ]
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("run rerun", "100", "--failed"))
+        self.assertIn("follows from another failed job", result.stdout)
+
+    def test_an_aggregate_failing_alone_is_real(self):
+        log = "s\tCheck\tt ❌ Documentation hygiene did not succeed: failure\n"
+        result = self.gate(self.rules([checks(("pass", "build"), ("fail", "CI Success"))], log=log), "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no other job in its run failed", result.stderr)
+        self.assertFalse(self.called("run rerun"))
+
+    def test_reruns_stop_at_the_limit(self):
+        log = "x\ty\t2026-12-08T10:00:00Z Could not resolve host: github.com\n"
+        result = self.gate(self.rules([checks(("fail", "build"))], log=log), "--max-reruns", "2", "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("after 2 reruns", result.stderr)
+        self.assertEqual(sum("rerun" in call for call in self.calls()), 2)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_one_real_failure_among_flakes_reruns_nothing(self):
+        rules = self.rules([checks(("fail", "arm64"), ("fail", "build"))])
+        self.set_rule(rules, ["run view"], [ok("x\tSetup\tt No space left on device\n"), ok("x\tBuild\tt src/a.cpp:1:2: error: boom\n")])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(self.called("run rerun"))
+
+    def test_unresolved_threads_block_the_merge_on_any_page(self):
+        result = self.gate(self.rules([checks(("pass", "build"))], threads="0\n2"), "4900")
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("2 unresolved", result.stderr)
+        self.assertTrue(self.called("api graphql", "--paginate", "endCursor"))
+        self.assertFalse(self.called("pr merge"))
+
+    def test_a_conflict_blocks_the_merge(self):
+        result = self.gate(self.rules([checks(("pass", "build"))], view=pr(mergeable="CONFLICTING")), "4900")
+        self.assertEqual(result.returncode, 5)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_an_unknown_mergeable_state_is_waited_for(self):
+        rules = self.rules([checks(("pass", "build"))])
+        # pr view answers, in order: the refusal checks, two polls' head reads, then the merge-time read.
+        self.set_rule(rules, ["pr view"], [pr(), pr(), pr(), pr(mergeable="UNKNOWN"), pr(), pr()])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("hasn't worked out", result.stdout)
+        result = self.gate(self.rules([checks(("pass", "build"))], view=pr(mergeable="UNKNOWN")), "4900", timeout="0")
+        self.assertEqual(result.returncode, 6)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_a_push_after_the_checks_passed_is_gated_again(self):
+        rules = self.rules([checks(("pass", "build"))])
+        moved = [pr(), pr(), pr(), pr(headRefOid=OTHER)]
+        self.set_rule(rules, ["pr view"], moved)
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("head moved to cccccccc", result.stdout)
+        self.assertTrue(self.called("pr merge", "--match-head-commit " + OTHER))
+        self.assertFalse(self.called("pr merge", "--match-head-commit " + HEAD))
+
+    def test_it_refuses_what_it_must_not_gate(self):
+        cases = {
+            "not open": pr(state="CLOSED"),
+            "draft": pr(isDraft=True),
+            "never gate main": pr(headRefName="main", baseRefName="release/0.11"),
+            "never gate main ": pr(headRefName="release/0.11"),
+            "empty branch": pr(changedFiles=0),
+            "opened by renovate[bot]": pr(author={"login": "renovate[bot]"}),
+        }
+        for message, view in cases.items():
+            with self.subTest(message=message):
+                result = self.gate(self.rules([checks(("pass", "build"))], view=view), "4900")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message.strip(), result.stderr)
+                self.assertFalse(self.called("pr checks"))
+                self.assertFalse(self.called("pr merge"))
+
+    def test_any_author_gates_someone_elses_pull_request(self):
+        rules = self.rules([checks(("pass", "build"))], view=pr(author={"login": "renovate[bot]"}))
+        result = self.gate(rules, "--any-author", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.called("api user"))
+        self.assertTrue(self.called("pr merge"))
+
+    def pidfile(self) -> Path:
+        return self.state / "gate-o_r-4900.pid"
+
+    def test_one_gate_per_pull_request(self):
+        self.state.mkdir(parents=True)
+        # A live process that is a gate: bash running a script named pr-gate.
+        holder = self.dir / "pr-gate-holder.sh"
+        holder.write_text("sleep 30\n", encoding="utf-8")
+        sleeper = subprocess.Popen([BASH, str(holder)])
+        try:
+            self.pidfile().write_text(f"{sleeper.pid}\n", encoding="utf-8")
+            result = self.gate(self.rules([checks(("pass", "build"))]), "4900")
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("already running", result.stderr)
+            self.assertFalse(self.called("pr merge"))
+            self.assertEqual(self.pidfile().read_text(encoding="utf-8").strip(), str(sleeper.pid))
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+    def test_a_pid_file_held_by_something_else_is_taken_over(self):
+        self.state.mkdir(parents=True)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        sleeper = subprocess.Popen(["sleep", "30"])
+        try:
+            for pid in (dead.pid, sleeper.pid):
+                with self.subTest(pid=pid):
+                    self.pidfile().write_text(f"{pid}\n", encoding="utf-8")
+                    result = self.gate(self.rules([checks(("pass", "build"))]), "4900")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(self.pidfile().exists())
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+    def test_an_api_failure_is_retried_and_never_merges(self):
+        rules = self.rules([checks(("pass", "build"))])
+        self.set_rule(rules, ["pr view"], [{"code": 1, "err": "HTTP 502\n"}, {"code": 1}, pr()])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rules = self.rules([checks(("pass", "build"))])
+        self.set_rule(rules, ["api graphql"], [{"code": 1, "err": "connection reset\n"}])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 7)
+        self.assertIn("connection reset", result.stderr)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_an_answer_that_cant_change_stops_at_once(self):
+        rules = self.rules([checks(("pass", "build"))])
+        self.set_rule(rules, ["pr view"], [{"code": 1, "err": "GraphQL: Could not resolve to a PullRequest with the number of 4900.\n"}])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Could not resolve", result.stderr)
+        self.assertEqual(sum("pr view" in " ".join(call) for call in self.calls()), 1)
+
+    def test_it_times_out_while_checks_are_pending(self):
+        result = self.gate(self.rules([checks(("pending", "build"))]), "4900", timeout="0")
+        self.assertEqual(result.returncode, 6)
+        self.assertIn("timed out", result.stderr)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_usage_errors(self):
+        for args in ([], ["abc"], ["1", "2"], ["--bogus", "1"], ["--max-reruns", "x", "1"]):
+            with self.subTest(args=args):
+                result = self.run_tool(GATE, [], "--repo", "o/r", *args)
+                self.assertEqual(result.returncode, 2)
+
+    def test_the_whole_script_is_read_before_it_runs(self):
+        # Editing a running gate must not change what it does: the body is one function, called on the last lines.
+        lines = [line for line in GATE.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(lines[-2:], ['main "$@"', "exit"])
+
+
+class ClassifyFailureTests(FakeGhCase):
+    def classify(self, text: str) -> subprocess.CompletedProcess:
+        return self.run_tool(CLASSIFY, [], stdin=text)
+
+    def test_infrastructure(self):
+        for line in (
+            "##[error]The runner has received a shutdown signal.",
+            "The hosted runner lost communication with the server.",
+            "##[error]The operation was canceled.",
+            "curl: (6) Could not resolve host: github.com",
+            "E: Failed to fetch http://archive.ubuntu.com/... 503 Service Unavailable",
+            "Error: cache hit, but C:\\llvm-cache\\LLVM does not exist",
+            "write /home/runner/x: No space left on device",
+            "gh: API rate limit exceeded for installation",
+        ):
+            with self.subTest(line=line):
+                result = self.classify(f"job\tstep\t2026-12-08T10:00:00.0Z {line}\n")
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertTrue(result.stdout.startswith("infrastructure: "))
+
+    def test_real(self):
+        for line in (
+            "[  FAILED  ] LinuxSensorsTest.LinksChipsToTheirComponents",
+            "src/Domain/SensorHomes.cpp:12:3: error: no member named 'x'",
+            "FAILED: src/CMakeFiles/TaskSmackApp.dir/a.cpp.o",
+            "95% tests passed, 3 tests failed out of 60",
+            "0% tests passed, 10 tests failed out of 10",
+            "FAIL: test_it_waits (test_agent_gate_sh.PrGateTests.test_it_waits)",
+            "something nobody has seen before",
+        ):
+            with self.subTest(line=line):
+                result = self.classify(f"job\tstep\t2026-12-08T10:00:00.0Z {line}\n")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertTrue(result.stdout.startswith("real: "))
+
+    def test_a_clean_ctest_summary_doesnt_hide_a_flake(self):
+        text = "a\tb\tt 100% tests passed, 0 tests failed out of 900\na\tb\tt No space left on device\n"
+        self.assertEqual(self.classify(text).returncode, 0)
+
+    def test_an_aggregate_jobs_log_is_derived(self):
+        result = self.classify("s\tCheck\tt ❌ Linux debug build did not succeed: failure\n")
+        self.assertEqual(result.returncode, 3, result.stdout)
+        self.assertTrue(result.stdout.startswith("derived: "))
+
+    def test_a_real_failure_wins_over_a_flake(self):
+        text = "a\tb\tt Could not resolve host: x\na\tb\tt [  FAILED  ] Foo.Bar\n"
+        result = self.classify(text)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Foo.Bar", result.stdout)
+
+    def test_a_log_file_argument(self):
+        path = self.dir / "job.log"
+        path.write_text("The operation was canceled.\n", encoding="utf-8")
+        self.assertEqual(self.run_tool(CLASSIFY, [], str(path)).returncode, 0)
+        self.assertEqual(self.run_tool(CLASSIFY, [], str(self.dir / "missing.log")).returncode, 2)
+
+
+class CancelSupersededTests(FakeGhCase):
+    def rules(self, view: dict | None = None) -> list[dict]:
+        old = "b" * 40
+        runs = [
+            {"databaseId": 11, "headSha": HEAD, "status": "in_progress", "workflowName": "CI"},
+            {"databaseId": 12, "headSha": old, "status": "queued", "workflowName": "CI"},
+            {"databaseId": 13, "headSha": old, "status": "in_progress", "workflowName": ""},
+            {"databaseId": 14, "headSha": old, "status": "completed", "workflowName": "CI"},
+        ]
+        return [
+            {"match": ["pr view"], "answers": [view or pr()]},
+            {"match": ["run list", "--branch fix/thing"], "answers": [js(runs)]},
+            {"match": ["run cancel"], "answers": [ok()]},
+            {"match": ["run view"], "answers": [ok("in_progress\n")]},
+        ]
+
+    def test_only_the_old_commits_runs_are_cancelled(self):
+        result = self.run_tool(CANCEL, self.rules(), "--repo", "o/r", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("run cancel", "12"))
+        self.assertTrue(self.called("run cancel", "13"))
+        self.assertFalse(self.called("run cancel", "11"))
+        self.assertFalse(self.called("run cancel", "14"))
+        self.assertIn("2 superseded run(s)", result.stdout)
+
+    def test_dry_run_cancels_nothing(self):
+        result = self.run_tool(CANCEL, self.rules(), "--dry-run", "--repo", "o/r", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.called("run cancel"))
+        self.assertIn("would cancel CI run 12", result.stdout)
+
+    def test_a_push_during_the_listing_keeps_its_runs(self):
+        rules = self.rules()
+        # The head moved to the "old" commit of the list between the two reads: its runs are the new head's.
+        rules[0] = {"match": ["pr view"], "answers": [pr(), pr(headRefOid="b" * 40)]}
+        result = self.run_tool(CANCEL, rules, "--repo", "o/r", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.called("run cancel", "12"))
+        self.assertFalse(self.called("run cancel", "13"))
+
+    def test_a_cancel_that_fails_is_reported(self):
+        rules = self.rules()
+        rules[2] = {"match": ["run cancel"], "answers": [{"code": 1}]}
+        result = self.run_tool(CANCEL, rules, "--repo", "o/r", "4900")
+        self.assertEqual(result.returncode, 7)
+        self.assertIn("couldn't cancel", result.stderr)
+        rules[3] = {"match": ["run view"], "answers": [ok("completed\n")]}
+        result = self.run_tool(CANCEL, rules, "--repo", "o/r", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("finished before it could be cancelled", result.stdout)
+
+    def test_it_refuses_a_fork_or_a_protected_head(self):
+        for view, message in ((pr(isCrossRepository=True, headRefName="main"), "fork"),
+                              (pr(headRefName="main"), "never cancel"),
+                              (pr(headRefName="release/0.11"), "never cancel")):
+            with self.subTest(message=message):
+                result = self.run_tool(CANCEL, self.rules(view), "--repo", "o/r", "4900")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.called("run list"))
+
+
+if __name__ == "__main__":
+    if not shutil.which(BASH) and not Path(BASH).exists():
+        print("bash not found; skipping", file=sys.stderr)
+        sys.exit(0)
+    if not shutil.which("jq"):
+        print("jq not found; skipping", file=sys.stderr)
+        sys.exit(0)
+    unittest.main()

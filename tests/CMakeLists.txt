@@ -284,6 +284,14 @@ if(TASKSMACK_BASH AND NOT WIN32)
     set_tests_properties(InstallLocalShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
 endif()
 
+# tools/check-glibc-floor.sh fails a Linux package that needs a newer glibc than the docs promise (#4443), with
+# objdump stubbed. release.yml runs it on Linux only, so the test is Linux-only too.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME CheckGlibcFloorShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_glibc_floor_sh.py)
+    set_tests_properties(CheckGlibcFloorShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
+endif()
+
 # The "TaskSmack (Administrator)" launcher runs pkexec on the path its polkit action names, with the display
 # (#3580). Linux-only files, so the test is too.
 if(NOT WIN32)
@@ -293,7 +301,7 @@ if(NOT WIN32)
 endif()
 
 # tools/setup-dev.sh stops before rewriting a Windows .venv in a checkout shared with WSL (#2351).
-# Sourced with a stub python3.14, so it installs nothing and runs under Git for Windows' bash too.
+# Sourced with a stub python3.15, so it installs nothing and runs under Git for Windows' bash too.
 if(TASKSMACK_BASH)
     add_test(NAME SetupDevShScript
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_setup_dev_sh.py)
@@ -306,6 +314,30 @@ if(TASKSMACK_BASH)
     add_test(NAME CommonShScript
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_common_sh.py)
     set_tests_properties(CommonShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
+endif()
+
+# tools/release-smoke-check.sh fails a binary that doesn't log exactly its release's version (#4456), run on a
+# stub TaskSmack. release.yml runs the script on Linux only, so the test is Linux-only too.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME ReleaseSmokeCheckShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_release_smoke_check_sh.py)
+    set_tests_properties(ReleaseSmokeCheckShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
+endif()
+
+# tools/check-linux-guide-deps.sh compares the user guide's apt line for the .tar.gz with the .deb's Depends (#4450).
+# release.yml runs it on Linux only, so the test is Linux-only too.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME CheckLinuxGuideDepsShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_linux_guide_deps_sh.py)
+    set_tests_properties(CheckLinuxGuideDepsShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
+endif()
+
+# tools/fetch-previous-linux-release.sh picks the release the Linux upgrade check starts from and verifies its .debs
+# (#4459), with gh and cosign stubbed. release.yml runs it on Linux only, so the test is Linux-only too.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME FetchPreviousLinuxReleaseShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_fetch_previous_linux_release_sh.py)
+    set_tests_properties(FetchPreviousLinuxReleaseShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
 endif()
 
 # tools/check-prereqs.sh reads a two-component ccache version, and an unreadable or missing ccache
@@ -324,6 +356,20 @@ if(TASKSMACK_BASH AND NOT WIN32)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_iwyu_sh.py)
     set_tests_properties(IwyuShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
 endif()
+
+# The agent merge gate in tools/agent/ (#4134, #4512): pr-gate.sh, classify-failure.sh and cancel-superseded.sh
+# against a fake gh, so nothing reaches GitHub. Bash, and Linux like the agent:WSL lane that runs them.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME AgentGateShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_agent_gate_sh.py)
+    set_tests_properties(AgentGateShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
+endif()
+
+# tools/check-guidance-sync.py: the review checklist copies, CLAUDE.md's import of AGENTS.md, and AGENTS.md's link to
+# the agent lanes' working rules (#2246, #4134).
+add_test(NAME CheckGuidanceSyncScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_guidance_sync.py)
+set_tests_properties(CheckGuidanceSyncScript PROPERTIES TIMEOUT 60)
 
 # tools/prune-artifacts.py, artifact-prune.yml's nightly selection (#4617): the newest copy of a name on its branch,
 # anything under 6 hours old, and the benchmark and dashboard artifacts are kept.
@@ -553,6 +599,11 @@ add_test(NAME ComposeReleaseNotesScript
 add_test(NAME UpgradeSettingsList
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_upgrade_settings_list.py)
 
+# tests/fuzz/seed-hex.py: fuzz seeds that start with MZ are kept as hex and decoded byte for byte (#4847).
+add_test(NAME FuzzSeedHexScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_fuzz_seed_hex.py)
+set_tests_properties(FuzzSeedHexScript PROPERTIES TIMEOUT 60)
+
 # tools/check-cflite-paths.py keeps the ClusterFuzzLite baseline build's paths equal to PR fuzzing's (#2533).
 add_test(NAME CheckCflitePathsScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_cflite_paths.py)
@@ -568,6 +619,8 @@ add_test(NAME CheckDllLoadsScript
 # tools/check-utf8.py refuses text that isn't UTF-8 or was encoded twice (#1648, #2529).
 add_test(NAME CheckUtf8Script
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_utf8.py)
+add_test(NAME CheckDisabledNolintScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_disabled_nolint.py)
 
 # src/main.cpp enables SeDebugPrivilege on Windows before the Application and its probes exist (#2128).
 add_test(NAME StartupWiringScript
@@ -648,7 +701,7 @@ endif()
 # their own limit too, so a busy runner can't trip the CI steps' 60 s --timeout on them (#2054).
 set_tests_properties(BenchmarkRegressionGateScript TidyCacheScript TidyFindingsScript MergeGtestResultsScript
     CoverageMismatchesScript LcovExcludeScript CheckCachePruneTriggersScript CheckDllLoadsScript CachePruneStaleScript CheckUtf8Script
-    StartupWiringScript PROPERTIES TIMEOUT 120)
+    StartupWiringScript CheckDisabledNolintScript PROPERTIES TIMEOUT 120)
 
 # Test sources. Every list is defined on every platform, so the registration check below can see
 # all of them; the platform branch then picks its own.

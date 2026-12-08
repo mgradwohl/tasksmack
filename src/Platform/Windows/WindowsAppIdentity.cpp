@@ -74,10 +74,7 @@ struct CoTaskMemDeleter
 [[nodiscard]] std::string windowAppUserModelId(HWND window)
 {
     ComPtr<IPropertyStore> store;
-    if (FAILED(SHGetPropertyStoreForWindow(
-            window,
-            IID_IPropertyStore,
-            reinterpret_cast<void**>(store.releaseAndGetAddressOf())))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (FAILED(SHGetPropertyStoreForWindow(window, IID_IPropertyStore, reinterpret_cast<void**>(store.releaseAndGetAddressOf()))))
     {
         return {};
     }
@@ -95,7 +92,7 @@ struct CoTaskMemDeleter
 
 BOOL CALLBACK guardedWindowCallback(HWND window, LPARAM param) noexcept
 {
-    // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-reinterpret-cast) - EnumWindows' LPARAM
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) - EnumWindows' LPARAM
     auto* visitor = reinterpret_cast<WindowVisitor*>(param);
     if (visitor == nullptr || !visitor->visit)
     {
@@ -163,11 +160,7 @@ std::string appDisplayName(const std::string& appUserModelId)
     }
     const std::wstring path = L"shell:AppsFolder\\" + WinString::utf8ToWide(appUserModelId);
     ComPtr<IShellItem> item;
-    if (FAILED(SHCreateItemFromParsingName(
-            path.c_str(),
-            nullptr,
-            IID_IShellItem,
-            reinterpret_cast<void**>(item.releaseAndGetAddressOf())))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void**>(item.releaseAndGetAddressOf()))))
     {
         return {};
     }

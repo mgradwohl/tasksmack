@@ -69,12 +69,11 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
     // The reinterpret_casts below are COM's out-parameter convention: the call writes an interface pointer
     // of the IID's type through void**, and the ComPtr's slot holds exactly that type.
     ComPtr<IFileOpenDialog> dialog;
-    HRESULT hr =
-        CoCreateInstance(CLSID_FileOpenDialog,
-                         nullptr,
-                         CLSCTX_INPROC_SERVER,
-                         IID_IFileOpenDialog,
-                         reinterpret_cast<void**>(dialog.releaseAndGetAddressOf())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog,
+                                  nullptr,
+                                  CLSCTX_INPROC_SERVER,
+                                  IID_IFileOpenDialog,
+                                  reinterpret_cast<void**>(dialog.releaseAndGetAddressOf()));
     if (FAILED(hr))
     {
         return std::unexpected(failure("CoCreateInstance", hr));
@@ -100,10 +99,7 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
     {
         ComPtr<IShellItem> start;
         if (SUCCEEDED(SHCreateItemFromParsingName(
-                initial.c_str(),
-                nullptr,
-                IID_IShellItem,
-                reinterpret_cast<void**>(start.releaseAndGetAddressOf())))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+                initial.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void**>(start.releaseAndGetAddressOf()))))
         {
             // SetFolder, not SetDefaultFolder: it opens where the dumps last went, not where the shell
             // last left any folder dialog.

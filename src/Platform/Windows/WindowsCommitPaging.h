@@ -92,15 +92,14 @@ struct RawPageFile
 [[nodiscard]] inline std::vector<RawPageFile> parsePageFiles(std::span<const std::byte> buffer)
 {
     std::vector<RawPageFile> files;
-    const auto base = reinterpret_cast<std::uintptr_t>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto base = reinterpret_cast<std::uintptr_t>(buffer.data());
     std::size_t offset = 0;
     while (offset + sizeof(PageFileEntry) <= buffer.size())
     {
         PageFileEntry entry{};
         std::memcpy(&entry, buffer.data() + offset, sizeof(entry));
         RawPageFile file{.ntPath = {}, .totalPages = entry.totalSize, .inUsePages = entry.totalInUse, .peakPages = entry.peakUsage};
-        const auto name =
-            reinterpret_cast<std::uintptr_t>(entry.pageFileName.Buffer); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        const auto name = reinterpret_cast<std::uintptr_t>(entry.pageFileName.Buffer);
         const std::size_t nameBytes = entry.pageFileName.Length;
         if (name >= base && name - base <= buffer.size() && nameBytes <= buffer.size() - (name - base))
         {
@@ -134,15 +133,14 @@ struct MemoryCompressionProcess
 findMemoryCompressionProcess(std::span<const std::byte> buffer, std::optional<std::uint64_t> processId = std::nullopt)
 {
     constexpr std::wstring_view NAME = L"Memory Compression";
-    const auto base = reinterpret_cast<std::uintptr_t>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto base = reinterpret_cast<std::uintptr_t>(buffer.data());
     std::size_t offset = 0;
     while (offset + sizeof(SYSTEM_PROCESS_INFORMATION) <= buffer.size())
     {
         SYSTEM_PROCESS_INFORMATION entry{};
         std::memcpy(&entry, buffer.data() + offset, sizeof(entry));
-        const auto id = static_cast<std::uint64_t>(
-            reinterpret_cast<std::uintptr_t>(entry.UniqueProcessId));               // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        const auto name = reinterpret_cast<std::uintptr_t>(entry.ImageName.Buffer); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        const auto id = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(entry.UniqueProcessId));
+        const auto name = reinterpret_cast<std::uintptr_t>(entry.ImageName.Buffer);
         const std::size_t nameBytes = entry.ImageName.Length;
         if ((!processId.has_value() || id == *processId) && nameBytes == NAME.size() * sizeof(wchar_t) && name >= base &&
             name - base <= buffer.size() && nameBytes <= buffer.size() - (name - base))

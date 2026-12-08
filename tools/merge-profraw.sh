@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Merges coverage profiles into one .profdata (#4080), as tools/coverage.sh's merge step:
+# Linux only (#4512): tools/coverage.ps1 does the same merge inline (-failure-mode=all).
 #   merge-profraw.sh LLVM_PROFDATA OUTPUT PROFILE...
 # A profile llvm-profdata can't read (a child process ended before its header was written, say) is
 # skipped and named, and the rest are merged: one bad file no longer fails a run whose tests all passed.
