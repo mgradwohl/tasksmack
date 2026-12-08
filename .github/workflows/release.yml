@@ -360,23 +360,26 @@ jobs:
           TASKSMACK_REQUIRE_SDBUS: '1'
         run: ctest --preset release -j "$(nproc)" --output-on-failure --timeout 60
 
-      # The tests that need root, run as root on the release build (#4462), as reusable-build-test.yml's "Root tests
-      # (Linux)" does on CI's debug build: UdpByteCounterRootTest loads and attaches the BPF object this release
-      # ships, built by this run's clang against this image's libbpf, which no other workflow does. A skip fails
-      # the step as well, so a root run that quietly skips can't pass. The runner's passwordless sudo is the only
-      # root here, and the runner is thrown away afterwards (tests/Support/CiRealSystem.h).
-      - name: Root tests
+      # The BPF root suites, run as root on the release build (#4462): UdpByteCounterRootTest loads and attaches the
+      # BPF object this release ships, in each attach mode, and UdpTrafficCollectorRootTest counts through it as a
+      # root TaskSmack does. That object comes from this run's clang and this image's libbpf, which no other
+      # workflow builds with. Only these suites: CI's "Root tests (Linux)" (reusable-build-test.yml) runs the rest of
+      # root_test_filter on ubuntu-26.04, and some of those skip on a kernel that lacks what they test, which
+      # mustn't block a release. These two skip only when not root, so any skip fails the step. The runner's
+      # passwordless sudo is the only root here, and the runner is thrown away afterwards
+      # (tests/Support/CiRealSystem.h).
+      - name: BPF root tests
         env:
           TASKSMACK_CI_REAL_SYSTEM: '1'
         run: |
           set -o pipefail
           # Named, not -E: this runner's sudo ignores -E. The real-system guard reads these three.
-          filter="$(bash -c 'source tools/common.sh && root_test_filter')"
+          filter='*/UdpByteCounterRootTest.*:UdpTrafficCollectorRootTest.*'
           listed="$(build/release/tests/TaskSmackTests --gtest_filter="$filter" --gtest_list_tests | grep -c '^  ')"
           sudo --preserve-env=TASKSMACK_CI_REAL_SYSTEM,GITHUB_ACTIONS,RUNNER_ENVIRONMENT \
             build/release/tests/TaskSmackTests --gtest_filter="$filter" 2>&1 | tee root-test.log
           if [[ "$listed" -eq 0 ]] || grep -q '\[  SKIPPED \]' root-test.log || ! grep -q "\[  PASSED  \] $listed tests" root-test.log; then
-            echo "::error title=Root tests::the $listed root tests ($filter) didn't all run and pass as root on the release build"
+            echo "::error title=BPF root tests::the $listed BPF root tests ($filter) didn't all run and pass as root on the release build"
             exit 1
           fi
           rm -f root-test.log
@@ -2035,7 +2038,7 @@ jobs:
 
   validate-linux-upgrade:
     name: Validate the Upgrade over v0.8.0's .deb (x64)
-    needs: [build-linux]
+    needs: [validate, build-linux]
     # #2489's upgrade check: v0.8.0's .deb installed with apt and run once from the config.toml it
     # saved (tests/App/fixtures/config-v0.8.0.toml), then this run's .deb installed over it (#2726).
     # In an ubuntu:26.04 container, not validate-linux-package's 24.04 one: v0.8.0's .deb Depends on
@@ -2223,9 +2226,11 @@ jobs:
         # The installed binary, from the home folder v0.8.0 used and with no TASKSMACK_CONFIG_DIR, so
         # it finds config.toml where v0.8.0 saved it. It quits by itself as validate-linux-package's
         # smoke check does (TASKSMACK_SCREENSHOT, #2720): exit 0, a frame, no [error] or [critical]
-        # line, and the file saved in today's format with the settings changed in v0.8.0's UI kept.
-        # The settings come from tests/App/fixtures/config-v0.8.0.expected.txt, as validate-linux-package's
-        # smoke check reads them (#3831).
+        # line, exactly this release's version in its log (#4456), and the file saved in today's format with
+        # the settings changed in v0.8.0's UI kept. The settings come from
+        # tests/App/fixtures/config-v0.8.0.expected.txt, as validate-linux-package's smoke check reads them (#3831).
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           # The settings to keep, from the one list (#3831): section, key, value, and when it applies.
           expected_file="${V080_CONFIG%.toml}.expected.txt"
@@ -2261,6 +2266,10 @@ jobs:
           fi
           if grep -E '\[(critical|error)\]' /tmp/upgrade-run.log >&2; then
             echo "The upgraded TaskSmack's log has the [critical]/[error] line(s) above." >&2
+            exit 1
+          fi
+          if ! grep -Eq "\][[:space:]]+TaskSmack v${VERSION//./\\.} \(Release build\)$" /tmp/upgrade-run.log; then
+            echo "The upgraded TaskSmack's log doesn't say 'TaskSmack v$VERSION (Release build)'." >&2
             exit 1
           fi
           echo "=== config.toml after the upgrade ==="
@@ -2337,9 +2346,11 @@ jobs:
     name: Validate the Upgrade over the Previous Release's .deb (${{ matrix.arch }})
     # The upgrade most users take (#4459): the release before this one, as fetch-previous-linux-release found it,
     # installed and run once, then this run's .deb installed over it, on both architectures. Every file the new
-    # .deb ships must be installed as it ships it, every file of the old one it no longer ships must be gone
-    # (v0.10.0's tasksmack-helper and its polkit action, say), and the upgraded TaskSmack must start from the
-    # settings the old one saved, quit by itself and report exactly this release's version. In a clean
+    # .deb ships must be installed as it ships it, every file of the previous release's that it no longer ships
+    # must be gone, the only TaskSmack polkit action left must be the Administrator launcher's, and the upgraded
+    # TaskSmack must start from the settings the previous release saved, keep them, quit by itself and report
+    # exactly this release's version. It covers whatever the previous release shipped: from 0.12.0 that's
+    # v0.11.1, which has no tasksmack-helper, so v0.10.0's helper is no longer on the path it tests. In a clean
     # ubuntu:24.04, with --no-install-recommends, as validate-linux-package installs the .deb.
     needs: [validate, build-linux, fetch-previous-linux-release]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' && needs.fetch-previous-linux-release.outputs.found == 'true' }}
@@ -2492,13 +2503,22 @@ jobs:
 
       - name: Start the upgraded TaskSmack from the previous release's config
         # The installed binary, from the home folder the previous release used: exit 0 after its screenshot, no
-        # [error] or [critical] line, config.toml saved over the previous release's, and exactly this release's
-        # version in its log (#4456).
+        # [error] or [critical] line, and exactly this release's version in its log (#4456). The previous release's
+        # config.toml gets a theme other than the default first (v0.8.0's fixture's, dracula), and its time is set
+        # back: the upgraded TaskSmack must keep that theme, so it read the file, and save over it on its way out.
         if: steps.previous.outputs.skip != 'true'
         run: |
           bin=$(dpkg -L tasksmack | grep -E '/bin/TaskSmack$')
           config="$UPGRADE_HOME/.config/tasksmack/config.toml"
-          before=$(sha256sum "$config" | cut -d' ' -f1)
+          awk '/^\[/ { section = $0 } section == "[theme]" && /^id = / { $0 = "id = '"'"'dracula'"'"'" } { print }' "$config" > "$config.new"
+          mv "$config.new" "$config"
+          if ! grep -A1 -x '\[theme\]' "$config" | grep -qx "id = 'dracula'"; then
+            echo "$PREVIOUS_TAG's config.toml has no [theme] id to set:" >&2
+            cat "$config" >&2
+            exit 1
+          fi
+          touch -d '2000-01-01 00:00:00' "$config"
+          touch /tmp/before-upgraded-run
           shot=/tmp/upgrade-smoke.png
           status=0
           env -u XDG_CONFIG_HOME -u TASKSMACK_CONFIG_DIR HOME="$UPGRADE_HOME" SDL_VIDEODRIVER=offscreen \
@@ -2521,11 +2541,22 @@ jobs:
             echo "The upgraded TaskSmack's log doesn't say 'TaskSmack v$VERSION (Release build)'." >&2
             exit 1
           fi
+          if [[ ! "$config" -nt /tmp/before-upgraded-run ]]; then
+            echo "The upgraded TaskSmack didn't save $config on its way out: the file is as $PREVIOUS_TAG left it." >&2
+            exit 1
+          fi
+          echo "=== config.toml after the upgrade ==="
+          cat "$config"
+          echo "=== end of config.toml ==="
           if ! grep -Eqx 'config_version = [0-9]+' "$config"; then
             echo "$config has no config_version after the upgraded TaskSmack saved it." >&2
             exit 1
           fi
-          echo "The upgraded TaskSmack started from $PREVIOUS_TAG's config.toml (SHA-256 $before), quit by itself and saved it."
+          if ! grep -A1 -x '\[theme\]' "$config" | grep -qx "id = 'dracula'"; then
+            echo "The upgraded TaskSmack didn't keep the theme set in $PREVIOUS_TAG's config.toml (dracula)." >&2
+            exit 1
+          fi
+          echo "The upgraded TaskSmack started from $PREVIOUS_TAG's config.toml, kept its theme, quit by itself and saved it."
 
   validate-linux-administrator:
     name: Validate the TaskSmack (Administrator) Launcher Through pkexec (x64)

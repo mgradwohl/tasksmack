@@ -3598,8 +3598,9 @@ that the user guide's apt line for the `.tar.gz` lists exactly the `.deb`'s `Dep
 `libgcc-s1` (`tools/check-linux-guide-deps.sh`, #4450). `validate-linux-tarball` then gives a second clean
 `ubuntu:24.04` container exactly that apt line, read from the guide, plus Mesa, and launches the extracted
 `.tar.gz` there. `build-linux` runs the release build's tests with `TASKSMACK_REQUIRE_SDBUS=1`, so the sd-bus
-suites can't skip (#4458), and its root suites as root (`root_test_filter`, as CI's "Root tests (Linux)"), which
-loads the BPF object the release ships (#4462). Windows extracts the `.zip` (requiring
+suites can't skip (#4458), and its BPF root suites as root ("BPF root tests": `UdpByteCounterRootTest` and
+`UdpTrafficCollectorRootTest`, with `TASKSMACK_CI_REAL_SYSTEM=1`), which load and attach the BPF object the release
+ships (#4462). The rest of `root_test_filter` runs in CI's "Root tests (Linux)". Windows extracts the `.zip` (requiring
 `TaskSmack.exe` directly under the single top-level directory, matching the documented layout; a
 signed `.zip` must have `TaskSmackHelper.exe` beside it, and an unsigned `.zip` must not carry
 one), checks a signed `.zip`'s Authenticode signatures (see [Windows code signing](#windows-code-signing)) and
@@ -3643,8 +3644,8 @@ versions read it. It installs this run's `.deb` over it, which must exit 0 with 
 and upgrade `tasksmack` in place. Every file the new `.deb` ships must be installed as it ships it (docs
 and man pages aside, which the image's dpkg doesn't unpack), the Administrator launcher and its polkit action checked by name, and no v0.8.0 file the new `.deb` dropped (v0.8.0's
 `/usr/TaskSmack`) may be left over. Last, it starts the upgraded `TaskSmack` with no `TASKSMACK_CONFIG_DIR`, so it finds v0.8.0's file
-itself. That run gets the same checks as the second smoke launch: a clean quit, no `[error]` line, and
-the fixture's settings kept.
+itself. That run gets the second smoke launch's checks: a clean quit, no `[error]` line, exactly this release's
+version in its log, and the fixture's settings kept.
 
 `validate-linux-upgrade-previous` checks the upgrade most users take, from the last published release (#4459), on
 both architectures, in a clean `ubuntu:24.04` container. `fetch-previous-linux-release` picks that release as
@@ -3652,9 +3653,11 @@ both architectures, in a clean `ubuntu:24.04` container. `fetch-previous-linux-r
 (`tools/fetch-previous-linux-release.sh`); when there is none, the job is skipped, which `create-release` accepts.
 The job installs the previous `.deb`, runs it once so it saves `config.toml` in `$HOME/.config/tasksmack`, and
 installs this run's `.deb` over it, with the same in-place, every-file and no-file-left checks as
-`validate-linux-upgrade`. The only TaskSmack polkit action left must be the Administrator launcher's, so v0.10.0's
-helper action can't survive. Then the upgraded `TaskSmack` must start from that `config.toml`, quit by itself, log
-no `[error]` line and report exactly this release's version.
+`validate-linux-upgrade`, and the only TaskSmack polkit action left must be the Administrator launcher's. It covers
+whatever the previous release shipped: from 0.12.0 that's v0.11.1, which has no `tasksmack-helper`, so v0.10.0's
+helper isn't on the path it tests. Then it sets the previous release's `config.toml` to a theme other than the
+default, and the upgraded `TaskSmack` must start from it, keep that theme, save over the file as it quits, log no
+`[error]` line and report exactly this release's version.
 
 `validate-linux-administrator` checks the "TaskSmack (Administrator)" launcher (#3905), x64, on a VM runner,
 since pkexec needs a running polkitd. It installs this run's `.deb` with `pkexec`, `polkitd` and Xvfb. `pkaction`
