@@ -1,5 +1,6 @@
 # Tests for tools/check-winget-manifests.ps1, which release.yml's dry run runs on the previous release's WinGet
-# manifests (#3822): schema, version, installer URLs and hashes. The manifests are the ones
+# manifests (#3822) and publish-winget on the release's own (#4452): schema, version, installer URLs and hashes, and
+# drift from packaging/winget/'s templates (#4453). The manifests are the ones
 # tools/winget-manifest.ps1 writes from fixture installers, then broken one way at a time. Registered in CTest on
 # Windows with PowerShell 7; can also run directly with pwsh -File. Nothing is downloaded or installed.
 #Requires -Version 7
@@ -133,6 +134,69 @@ try {
     # A manifest outside the YAML subset is named, never misread as having no installers.
     $problems = Test-Fixture 'wingetcreate-root-level' "`n" { param($t) $t.Replace('Installers:', "Installers: &anchor`n- Architecture: x64`n  Architecture: x64`nOther:") }
     Assert-True (Has-Problem $problems 'installer\.yaml can''t be read as YAML') "An unreadable manifest wasn't named: $($problems -join '; ')"
+
+    # Template drift (#4453): what winget-pkgs carries forward against the templates' manifests for the same release. Equal
+    # manifests agree; a changed field is named, per architecture for an installer's; the same value moved from the
+    # root onto each installer, as wingetcreate may write it, is no drift.
+    function Copy-Good {
+        $copy = Join-Path $root "drift-$([guid]::NewGuid().ToString('N'))/1.2.3"
+        New-Item -ItemType Directory -Path (Split-Path -Parent $copy) | Out-Null
+        Copy-Item -LiteralPath $good -Destination $copy -Recurse
+        return $copy
+    }
+    $drift = @(Get-WingetManifestDrift $good $good)
+    Assert-True ($drift.Count -eq 0) "Equal manifests drifted: $($drift -join '; ')"
+    $scope = Copy-Good
+    Edit-File $scope 'TaskSmack.TaskSmack.installer.yaml' '(?m)^Scope: machine' 'Scope: user'
+    $drift = @(Get-WingetManifestDrift $scope $good)
+    Assert-True ((Has-Problem $drift '^Scope \(x64\): winget-pkgs carries \[user\], the template says \[machine\]$') -and (Has-Problem $drift '^Scope \(arm64\)')) "A changed Scope wasn't named for both installers: $($drift -join '; ')"
+    Assert-True ($drift.Count -eq 2) "A changed Scope named more than Scope: $($drift -join '; ')"
+    $moved = Copy-Good
+    Edit-File $moved 'TaskSmack.TaskSmack.installer.yaml' '(?m)^UpgradeBehavior: install\r?\n' ''
+    Edit-File $moved 'TaskSmack.TaskSmack.installer.yaml' '(?m)^(  - Architecture: (?:x64|arm64)\r?\n)' "`$1    UpgradeBehavior: install`n"
+    $drift = @(Get-WingetManifestDrift $moved $good)
+    Assert-True ($drift.Count -eq 0) "UpgradeBehavior moved onto each installer drifted: $($drift -join '; ')"
+    $own = Copy-Good
+    Edit-File $own 'TaskSmack.TaskSmack.installer.yaml' '(?m)^(  - Architecture: arm64\r?\n)' "`$1    Scope: user`n"
+    $drift = @(Get-WingetManifestDrift $own $good)
+    Assert-True ((Has-Problem $drift '^Scope \(arm64\)') -and -not (Has-Problem $drift '^Scope \(x64\)')) "An arm64 installer's own Scope wasn't named for it alone: $($drift -join '; ')"
+    $entries = Copy-Good
+    Edit-File $entries 'TaskSmack.TaskSmack.installer.yaml' '(?m)^(    Publisher: )TaskSmack Contributors' '$1Someone Else'
+    $drift = @(Get-WingetManifestDrift $entries $good)
+    Assert-True ((Has-Problem $drift '^AppsAndFeaturesEntries \(x64\)') -and (Has-Problem $drift '^AppsAndFeaturesEntries \(arm64\)')) "A changed Apps & Features Publisher wasn't named: $($drift -join '; ')"
+    $description = Copy-Good
+    Edit-File $description 'TaskSmack.TaskSmack.locale.en-US.yaml' '(?m)^ShortDescription: .*$' 'ShortDescription: Something else'
+    $drift = @(Get-WingetManifestDrift $description $good)
+    Assert-True ((Has-Problem $drift '^ShortDescription \(en-US\): winget-pkgs carries \[Something else\]') -and $drift.Count -eq 1) "A changed ShortDescription wasn't named alone: $($drift -join '; ')"
+    $noLocale = Copy-Good
+    Remove-Item -LiteralPath (Join-Path $noLocale 'TaskSmack.TaskSmack.locale.en-US.yaml')
+    $drift = @(Get-WingetManifestDrift $noLocale $good)
+    Assert-True (Has-Problem $drift 'locale\.en-US\.yaml is missing from') "A missing locale manifest wasn't named: $($drift -join '; ')"
+    # The script with -CompareDir: drift is a warning and a step summary line, never a failed check.
+    $summary = Join-Path $root 'summary.md'
+    $savedSummary = $env:GITHUB_STEP_SUMMARY
+    $env:GITHUB_STEP_SUMMARY = $summary
+    try {
+        $output = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-winget-manifests.ps1') -ManifestDir $scope -Version 1.2.3 -Tag v1.2.3 `
+            -Repository $repository -ManifestVersion $manifestVersion -InstallerDir $installers -CompareDir $good 2>&1 | Out-String
+        $status = $LASTEXITCODE
+    } finally { $env:GITHUB_STEP_SUMMARY = $savedSummary }
+    Assert-True ($status -eq 0) "Drift failed the check (exit $status): $output"
+    Assert-True ($output -match '::warning title=WinGet template drift::Scope \(x64\)') "Drift wasn't a warning: $output"
+    Assert-True ((Get-Content -LiteralPath $summary -Raw) -match 'Scope \(arm64\)') 'Drift wasn''t added to the step summary'
+    # A Description that spans lines is one warning line, its line breaks escaped, and one summary line.
+    $multi = Copy-Good
+    Edit-File $multi 'TaskSmack.TaskSmack.locale.en-US.yaml' 'TaskSmack is an open-source system monitor' 'TaskSmack is an open-source monitor'
+    Remove-Item -LiteralPath $summary
+    $env:GITHUB_STEP_SUMMARY = $summary
+    try {
+        $output = & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-winget-manifests.ps1') -ManifestDir $multi -Version 1.2.3 -Tag v1.2.3 `
+            -Repository $repository -ManifestVersion $manifestVersion -InstallerDir $installers -CompareDir $good 2>&1 | Out-String
+    } finally { $env:GITHUB_STEP_SUMMARY = $savedSummary }
+    $warnings = @(($output -split '\r?\n') | Where-Object { $_ -like '::warning*' })
+    Assert-True ($warnings.Count -eq 1 -and $warnings[0] -match 'Description \(en-US\).*%0A') "A multi-line Description wasn't one escaped warning: $output"
+    $bullets = @((Get-Content -LiteralPath $summary) | Where-Object { $_ -like '  - *' })
+    Assert-True ($bullets.Count -eq 1 -and $bullets[0] -match 'Description \(en-US\)') "A multi-line Description wasn't one summary line: $(Get-Content -LiteralPath $summary -Raw)"
 
     Write-Host 'check-winget-manifests tests passed'
 } finally {
