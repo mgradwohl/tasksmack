@@ -3479,7 +3479,10 @@ jobs:
         # Same names and sizes as dist/, nothing missing, nothing extra. A stale asset from
         # an earlier attempt whose file names differed would otherwise ship alongside the
         # real ones, so extras are deleted from the draft (it isn't public yet) and the
-        # comparison is then repeated.
+        # comparison is then repeated. Then the same bytes (#4457): each asset's digest, the
+        # SHA-256 GitHub records on upload, must be dist/'s file's, so a corrupted or wrongly
+        # clobbered upload of the same size fails here, with the release still a draft, rather
+        # than in verify-published-release once it's public.
         if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -3504,6 +3507,31 @@ jobs:
             exit 1
           fi
           echo "Draft has all $(wc -l <<< "$expected") assets from dist/ with matching sizes."
+
+          # The assets endpoint, by the draft's id: `gh release view` has no digests, and the tag endpoint can't see a draft.
+          if ! release_id=$(gh release view "$TAG" --json databaseId --jq '.databaseId') || [[ -z "$release_id" ]]; then
+            echo "Could not read the draft release's id for '$TAG'." >&2
+            exit 1
+          fi
+          if ! digests=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
+            --jq '.[] | "\(.name) \(.digest // "")"'); then
+            echo "Could not read the draft's asset digests for '$TAG'." >&2
+            exit 1
+          fi
+          mismatched=0
+          while read -r name; do
+            want="sha256:$(sha256sum "dist/$name" | cut -d' ' -f1)"
+            got=$(awk -v name="$name" '$1 == name { print $2 }' <<< "$digests")
+            if [[ "$got" != "$want" ]]; then
+              echo "$name: the draft's copy has digest '${got:-none}', but dist/'s file is $want." >&2
+              mismatched=1
+            fi
+          done < <(find dist -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          if [[ "$mismatched" -ne 0 ]]; then
+            echo "The draft is left unpublished. Re-running the job uploads the assets again (--clobber)." >&2
+            exit 1
+          fi
+          echo "Every draft asset's digest is its dist/ file's SHA-256."
 
       - name: Publish release
         id: publish
@@ -3897,9 +3925,10 @@ jobs:
   rehearse-winget:
     name: Rehearse the WinGet Manifests (dry run)
     # #3822: publish-winget runs on a tag only, so without this its manifest step would first run on a real release.
-    # On a dry run this builds the previous published release's WinGet manifests and checks them, the way
-    # publish-winget checks what wingetcreate wrote: schema version, package version, installer URLs and hashes
-    # (tools/check-winget-manifests.ps1, against the installers fetch-previous-windows-release verified). It never
+    # On a dry run this builds the previous published release's WinGet manifests and checks them as publish-winget
+    # checks what wingetcreate wrote (#4452): schema version, package identifier and version, installer URLs and hashes
+    # (tools/check-winget-manifests.ps1, against the installers fetch-previous-windows-release verified), and
+    # wingetcreate's carried-forward fields against packaging/winget/'s templates, a warning on any drift (#4453). It never
     # submits and never sees WINGET_TOKEN: it has no `environment:` and no secrets, and the winget-pkgs reads it
     # makes are anonymous. tests/tools/test_workflow_run_steps.py keeps it that way.
     #
@@ -4008,8 +4037,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Error "wingetcreate update exit $LASTEXITCODE; see the step log"; exit 1 }
           $dirs = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter '*.yaml' | ForEach-Object DirectoryName | Sort-Object -Unique)
           if ($dirs.Count -ne 1) { Write-Error "wingetcreate update wrote manifests in [$($dirs -join ', ')], not one folder"; exit 1 }
+          # -CompareDir: the template manifests the step before built for the same release, for drift (#4453).
+          $templates = Join-Path $env:RUNNER_TEMP "winget-templates/manifests/t/TaskSmack/TaskSmack/$version"
           & repo/tools/check-winget-manifests.ps1 -ManifestDir $dirs[0] -Version $version -Tag $env:PREVIOUS_TAG `
-            -Repository $env:GITHUB_REPOSITORY -ManifestVersion $env:WINGETCREATE_MANIFEST_VERSION -InstallerDir previous
+            -Repository $env:GITHUB_REPOSITORY -ManifestVersion $env:WINGETCREATE_MANIFEST_VERSION -InstallerDir previous `
+            -CompareDir $templates
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "- WinGet rehearsal: wingetcreate update wrote $env:PREVIOUS_TAG's manifests and they check out; no pull request was opened." |
             Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
@@ -4156,6 +4188,45 @@ jobs:
           $open = @($found.items | Where-Object { $_.title.Contains($env:WINGET_PACKAGE_ID) -and $_.title -match $versionPattern })
           if ($open.Count -gt 0) { Skip "a pull request for $env:WINGET_PACKAGE_ID $version is already open: $($open[0].html_url)" }
           'submit=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Check out the manifest checker and templates
+        if: steps.token.outputs.present == 'true' && steps.package.outputs.submit == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          sparse-checkout: |
+            packaging/winget
+            tools/check-winget-manifests.ps1
+            tools/winget-manifest.ps1
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download the release's installers and check them against what create-release published
+        # What the manifests' InstallerSha256 must be (#4452): the installers from the release page, each
+        # matching the SHA-256 create-release recorded from dist/ before it uploaded them (its sha256sums output,
+        # which verify-published-release checked the published files against). SHA256SUMS comes along for
+        # tools/winget-manifest.ps1, which builds the templates' manifests to compare with.
+        if: steps.token.outputs.present == 'true' && steps.package.outputs.submit == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_DIGESTS: ${{ needs.create-release.outputs.sha256sums }}
+        run: |
+          $version = $env:TAG.Substring(1)
+          $names = @("TaskSmack-$version-win64.exe", "TaskSmack-$version-windows-arm64.exe", 'SHA256SUMS')
+          $patterns = $names | ForEach-Object { '--pattern'; $_ }
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir installers @patterns
+          if ($LASTEXITCODE -ne 0) { Write-Error "gh release download $env:TAG failed (exit $LASTEXITCODE)."; exit 1 }
+          $recorded = @{}
+          foreach ($line in ($env:RELEASE_DIGESTS -split "`n")) {
+            if ($line -match '^([0-9a-f]{64}) [ *](?:\./)?(.+?)\s*$') { $recorded[$Matches[2]] = $Matches[1] }
+          }
+          foreach ($name in $names) {
+            $actual = (Get-FileHash -LiteralPath (Join-Path installers $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if (-not $recorded.ContainsKey($name)) { Write-Error "create-release recorded no digest for $name."; exit 1 }
+            if ($actual -ne $recorded[$name]) { Write-Error "$name downloaded with SHA-256 $actual, but create-release published $($recorded[$name])."; exit 1 }
+            Write-Host "${name}: $actual, as create-release published it."
+          }
+
       - name: Install wingetcreate
         if: steps.token.outputs.present == 'true' && steps.package.outputs.submit == 'true'
         run: |
@@ -4170,8 +4241,11 @@ jobs:
 
       - name: Submit the update to winget-pkgs
         # In two halves, so what is submitted is checked first: `update` writes the new version's manifests to a folder
-        # (no --submit), every file must be on WINGETCREATE_MANIFEST_VERSION, then `submit` opens the pull request from
-        # that folder. The title is winget-pkgs' pull request template's format for an update.
+        # (no --submit), tools/check-winget-manifests.ps1 checks them as the dry run's rehearsal does (#4452: every
+        # file on WINGETCREATE_MANIFEST_VERSION with this package and version, exactly the x64 and arm64 installers at
+        # this release's URLs, each InstallerSha256 the downloaded installer's, the in-use return code), warning on any
+        # drift from packaging/winget/'s templates (#4453), then `submit` opens the pull request from that folder. The
+        # title is winget-pkgs' pull request template's format for an update.
         id: submit
         if: steps.token.outputs.present == 'true' && steps.package.outputs.submit == 'true'
         env:
@@ -4197,14 +4271,14 @@ jobs:
           if ($files.Count -lt 3 -or $dirs.Count -ne 1 -or (Split-Path -Leaf $dirs[0]) -ne $version) {
             Stop-Step "wingetcreate update wrote $($files.Count) manifests in [$($dirs -join ', ')], not one $version folder"
           }
-          foreach ($file in $files) {
-            $text = Get-Content -LiteralPath $file.FullName -Raw
-            $found = [regex]::Match($text, '(?m)^ManifestVersion: (\S+)\s*$').Groups[1].Value
-            if ($found -ne $env:WINGETCREATE_MANIFEST_VERSION) {
-              Stop-Step "$($file.Name) is on ManifestVersion '$found', not $env:WINGETCREATE_MANIFEST_VERSION (WINGETCREATE_MANIFEST_VERSION)"
-            }
-            Write-Host "$($file.Name): ManifestVersion $found"
-          }
+          # The templates' manifests for this release, for the drift comparison (#4453).
+          $templates = Join-Path $env:RUNNER_TEMP 'winget-templates'
+          & repo/tools/winget-manifest.ps1 -Version $version -ReleaseDir installers -ReleaseDate $env:RELEASE_DATE -OutDir $templates
+          if ($LASTEXITCODE -ne 0) { Stop-Step "tools/winget-manifest.ps1 exit $LASTEXITCODE; see the step log" }
+          & repo/tools/check-winget-manifests.ps1 -ManifestDir $dirs[0] -Version $version -Tag $env:TAG `
+            -Repository $env:GITHUB_REPOSITORY -ManifestVersion $env:WINGETCREATE_MANIFEST_VERSION -InstallerDir installers `
+            -CompareDir (Join-Path $templates "manifests/t/TaskSmack/TaskSmack/$version")
+          if ($LASTEXITCODE -ne 0) { Stop-Step "wingetcreate's manifests failed tools/check-winget-manifests.ps1; see the step log" }
           & $env:WINGETCREATE submit --prtitle "Update: $env:WINGET_PACKAGE_ID to $version" --no-open $dirs[0]
           if ($LASTEXITCODE -ne 0) { Stop-Step "wingetcreate submit exit $LASTEXITCODE; see the step log" }
 

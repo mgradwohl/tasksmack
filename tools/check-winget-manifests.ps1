@@ -15,6 +15,14 @@
     ExpectedReturnCodes (its own, else the manifest's) map exit code 32, the installer's "TaskSmack is running"
     (#4436), to packageInUse. Prints every problem and exits 1; exits 0 when there is none. Nothing is
     downloaded and nothing is submitted.
+
+    With -CompareDir, it also reports drift (#4453): wingetcreate's update copies every field but the URLs and
+    hashes from the version already in winget-pkgs, so a change to packaging/winget/'s templates never reaches
+    WinGet without a hand-made pull request. Each identity or behaviour field (the installer's type, scope,
+    modes, upgrade behaviour, elevation, minimum OS, product code, Apps & Features entries, install location,
+    switches and return codes, per architecture, and the default locale's publisher, name, license and
+    descriptions) that differs between -ManifestDir and -CompareDir, the templates' manifests for the same
+    release, is printed as a ::warning:: and added to the step summary. Drift doesn't change the exit code.
 .PARAMETER ManifestDir
     The version's folder (manifests\t\TaskSmack\TaskSmack\<version>), as winget-manifest.ps1 and
     `wingetcreate update --out` write it.
@@ -28,6 +36,9 @@
     The schema version release.yml's wingetcreate pin writes (WINGETCREATE_MANIFEST_VERSION).
 .PARAMETER InstallerDir
     A folder holding the release's installers, to hash and compare with each InstallerSha256.
+.PARAMETER CompareDir
+    Optional: the same version's folder as tools/winget-manifest.ps1 writes it from packaging/winget/'s templates,
+    to compare -ManifestDir's fields with (#4453).
 #>
 param(
     [Parameter(Mandatory)][string]$ManifestDir,
@@ -35,7 +46,8 @@ param(
     [Parameter(Mandatory)][string]$Tag,
     [Parameter(Mandatory)][string]$Repository,
     [Parameter(Mandatory)][string]$ManifestVersion,
-    [Parameter(Mandatory)][string]$InstallerDir
+    [Parameter(Mandatory)][string]$InstallerDir,
+    [string]$CompareDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -282,9 +294,106 @@ function Test-WingetManifests([string]$Directory, [string]$Version, [string]$Tag
     return $problems.ToArray()
 }
 
+# A manifest value as text that is equal whenever the YAML says the same thing: mapping keys sorted, and sequence
+# items sorted, since no field compared for drift gives its items' order a meaning.
+function ConvertTo-ManifestText($Value) {
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [System.Collections.Generic.Dictionary[string, object]]) {
+        $pairs = @(@($Value.Keys) | Sort-Object -CaseSensitive | ForEach-Object { "$_=$(ConvertTo-ManifestText $Value[$_])" })
+        return '{' + ($pairs -join '; ') + '}'
+    }
+    if ($Value -is [System.Collections.Generic.List[object]]) {
+        $items = @(foreach ($item in $Value) { ConvertTo-ManifestText $item })
+        return '[' + ((@($items | Sort-Object -CaseSensitive)) -join ', ') + ']'
+    }
+    return "$Value"
+}
+
+# The named manifest in $Directory as a mapping, or $null when the file isn't there.
+function Read-ManifestFile([string]$Directory, [string]$Name) {
+    $path = Join-Path $Directory $Name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    return , (ConvertFrom-ManifestYaml (Get-Content -LiteralPath $path -Raw))
+}
+
+# $Field as it applies to the $Architecture installer: the installer's own value, else the manifest's root one (where
+# winget reads it from, and where wingetcreate may move it), as ConvertTo-ManifestText gives it; '' when neither has it.
+function Get-InstallerField($Document, [string]$Architecture, [string]$Field) {
+    $list = $null
+    $value = $null
+    if ($Document.TryGetValue('Installers', [ref]$list) -and $list -is [System.Collections.Generic.List[object]]) {
+        foreach ($entry in $list) {
+            if ($entry -isnot [System.Collections.Generic.Dictionary[string, object]]) { continue }
+            $arch = $null
+            if ($entry.TryGetValue('Architecture', [ref]$arch) -and "$arch" -ceq $Architecture -and $entry.TryGetValue($Field, [ref]$value)) {
+                return ConvertTo-ManifestText $value
+            }
+        }
+    }
+    if ($Document.TryGetValue($Field, [ref]$value)) { return ConvertTo-ManifestText $value }
+    return ''
+}
+
+# How the manifests in $Published (wingetcreate's, carried forward from winget-pkgs) differ from those in $Templates
+# (packaging/winget/'s, for the same release) in the fields a release can't change through wingetcreate (#4453),
+# each a line of text; empty when they agree.
+function Get-WingetManifestDrift([string]$Published, [string]$Templates) {
+    $installerFields = @('InstallerType', 'Scope', 'InstallModes', 'UpgradeBehavior', 'ElevationRequirement', 'MinimumOSVersion',
+        'ProductCode', 'AppsAndFeaturesEntries', 'InstallationMetadata', 'InstallerSwitches', 'ExpectedReturnCodes')
+    $localeFields = @('Publisher', 'PackageName', 'License', 'ShortDescription', 'Description')
+    $differences = [System.Collections.Generic.List[string]]::new()
+    $installerName = "$PackageId.installer.yaml"
+    $localeName = "$PackageId.locale.en-US.yaml"
+    foreach ($name in $installerName, $localeName) {
+        try {
+            $publishedDoc = Read-ManifestFile $Published $name
+            $templateDoc = Read-ManifestFile $Templates $name
+        } catch {
+            $differences.Add("$name can't be read for the comparison: $($_.Exception.Message)")
+            continue
+        }
+        if ($null -eq $publishedDoc -or $null -eq $templateDoc) {
+            $differences.Add("$name is missing from $(if ($null -eq $publishedDoc) { $Published } else { $Templates }), so it can't be compared")
+            continue
+        }
+        if ($name -ceq $installerName) {
+            foreach ($arch in 'x64', 'arm64') {
+                foreach ($field in $installerFields) {
+                    $have = Get-InstallerField $publishedDoc $arch $field
+                    $want = Get-InstallerField $templateDoc $arch $field
+                    if ($have -cne $want) { $differences.Add("$field ($arch): winget-pkgs carries [$have], the template says [$want]") }
+                }
+            }
+        } else {
+            foreach ($field in $localeFields) {
+                $have = $want = $null
+                [void]$publishedDoc.TryGetValue($field, [ref]$have)
+                [void]$templateDoc.TryGetValue($field, [ref]$want)
+                $have = ConvertTo-ManifestText $have
+                $want = ConvertTo-ManifestText $want
+                if ($have -cne $want) { $differences.Add("$field (en-US): winget-pkgs carries [$have], the template says [$want]") }
+            }
+        }
+    }
+    return $differences.ToArray()
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
     if ($Version -notmatch '^\d+\.\d+\.\d+$') { Write-Error "-Version must be X.Y.Z, not '$Version'."; exit 2 }
     if ($Tag -cne "v$Version") { Write-Error "-Tag must be v$Version, not '$Tag'."; exit 2 }
+    if ($CompareDir) {
+        $drift = @(Get-WingetManifestDrift $ManifestDir $CompareDir)
+        foreach ($difference in $drift) { Write-Host "::warning title=WinGet template drift::$difference" }
+        if ($drift.Count -gt 0) {
+            $note = "WinGet template drift: $($drift.Count) field(s) in winget-pkgs differ from packaging/winget/'s templates, and wingetcreate's update carries winget-pkgs' forward. Change them with a hand pull request to winget-pkgs (docs/dev/release-process.md, `"Publishing to WinGet`"), or the template back:"
+            Write-Host $note
+            if ($env:GITHUB_STEP_SUMMARY) {
+                (@("- $note") + @($drift | ForEach-Object { "  - $_" })) -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            }
+        } else {
+            Write-Host "No template drift: the manifests in $ManifestDir and $CompareDir agree on every identity and behaviour field."
+        }
+    }
     $problems = @(Test-WingetManifests $ManifestDir $Version $Tag $Repository $ManifestVersion $InstallerDir)
     if ($problems.Count -gt 0) {
         foreach ($problem in $problems) { Write-Host "::error title=WinGet manifests::$problem" }
