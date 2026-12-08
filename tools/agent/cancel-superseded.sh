@@ -10,7 +10,8 @@
 # (its branch name can match one here, a fork's `main` most often) and one whose head is `main` or `release/*`.
 # --dry-run prints what it would cancel. GH overrides the gh executable.
 # Exits 0 when done (or nothing needed cancelling), 2 on a usage error or a refused pull request, 7 when GitHub
-# couldn't be reached.
+# couldn't be reached or a run that's still going couldn't be cancelled. The head is read again after the runs are
+# listed, so a push in between keeps its new runs.
 
 set -euo pipefail
 
@@ -51,19 +52,28 @@ main() {
     local runs
     runs="$("${gh}" run list --repo "${repo}" --branch "${head_ref}" --limit 100 --json databaseId,headSha,status,workflowName \
         --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") | [.databaseId, .headSha, .workflowName] | map(tostring) | join("\u001f")')" || exit 7
-    local id sha workflow count=0
+    # The head again, after the list: a push in between must not have its own new runs cancelled as old ones.
+    local now_head
+    now_head="$("${gh}" pr view "${pr}" --repo "${repo}" --json headRefOid --jq .headRefOid)" || exit 7
+    [[ -n "${now_head}" ]] || exit 7
+    local id sha workflow count=0 failed=0
     while IFS="${SEP}" read -r id sha workflow; do
-        [[ -n "${id}" && "${sha}" != "${head_sha}" ]] || continue
+        [[ -n "${id}" && "${sha}" != "${head_sha}" && "${sha}" != "${now_head}" ]] || continue
         count=$((count + 1))
         if "${dry_run}"; then
             echo "would cancel ${workflow} run ${id} (commit ${sha:0:8})"
-        else
-            # A run that finished in the meantime can't be cancelled; that's fine.
-            "${gh}" run cancel "${id}" --repo "${repo}" >/dev/null 2>&1 || true
+        elif "${gh}" run cancel "${id}" --repo "${repo}" >/dev/null 2>&1; then
             echo "cancelled ${workflow} run ${id} (commit ${sha:0:8})"
+        elif [[ "$("${gh}" run view "${id}" --repo "${repo}" --json status --jq .status 2>/dev/null)" == "completed" ]]; then
+            # It finished in the meantime, so there was nothing to cancel.
+            echo "${workflow} run ${id} (commit ${sha:0:8}) finished before it could be cancelled"
+        else
+            echo "cancel-superseded: couldn't cancel ${workflow} run ${id} (commit ${sha:0:8})" >&2
+            failed=$((failed + 1))
         fi
     done <<<"${runs}"
-    echo "#${pr}: ${count} superseded run(s) on ${head_ref}; head is ${head_sha:0:8}"
+    echo "#${pr}: ${count} superseded run(s) on ${head_ref}; head is ${now_head:0:8}"
+    [[ "${failed}" -eq 0 ]] || exit 7
 }
 
 main "$@"

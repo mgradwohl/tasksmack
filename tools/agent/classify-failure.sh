@@ -35,7 +35,7 @@ main() {
     local real_patterns=(
         '\[  FAILED  \]'                              # Google Test
         '(^|[[:space:]])(FAIL|ERROR): test'           # Python unittest (gh's log lines start with a timestamp)
-        '[0-9]+% tests passed, [0-9]+ tests failed'   # CTest
+        '[0-9]+% tests passed, [1-9][0-9]* tests failed' # CTest, with at least one failed (not a clean pass)
         ': (fatal )?error: '                          # a compiler, a linker, clang-tidy
         '(^|[[:space:]])FAILED: '                     # ninja
     )

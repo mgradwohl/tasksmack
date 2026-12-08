@@ -466,6 +466,7 @@ class ClassifyFailureTests(FakeGhCase):
             "src/Domain/SensorHomes.cpp:12:3: error: no member named 'x'",
             "FAILED: src/CMakeFiles/TaskSmackApp.dir/a.cpp.o",
             "95% tests passed, 3 tests failed out of 60",
+            "0% tests passed, 10 tests failed out of 10",
             "FAIL: test_it_waits (test_agent_gate_sh.PrGateTests.test_it_waits)",
             "something nobody has seen before",
         ):
@@ -473,6 +474,10 @@ class ClassifyFailureTests(FakeGhCase):
                 result = self.classify(f"job\tstep\t2026-12-08T10:00:00.0Z {line}\n")
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertTrue(result.stdout.startswith("real: "))
+
+    def test_a_clean_ctest_summary_doesnt_hide_a_flake(self):
+        text = "a\tb\tt 100% tests passed, 0 tests failed out of 900\na\tb\tt No space left on device\n"
+        self.assertEqual(self.classify(text).returncode, 0)
 
     def test_an_aggregate_jobs_log_is_derived(self):
         result = self.classify("s\tCheck\tt ❌ Linux debug build did not succeed: failure\n")
@@ -505,6 +510,7 @@ class CancelSupersededTests(FakeGhCase):
             {"match": ["pr view"], "answers": [view or pr()]},
             {"match": ["run list", "--branch fix/thing"], "answers": [js(runs)]},
             {"match": ["run cancel"], "answers": [ok()]},
+            {"match": ["run view"], "answers": [ok("in_progress\n")]},
         ]
 
     def test_only_the_old_commits_runs_are_cancelled(self):
@@ -521,6 +527,26 @@ class CancelSupersededTests(FakeGhCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.called("run cancel"))
         self.assertIn("would cancel CI run 12", result.stdout)
+
+    def test_a_push_during_the_listing_keeps_its_runs(self):
+        rules = self.rules()
+        # The head moved to the "old" commit of the list between the two reads: its runs are the new head's.
+        rules[0] = {"match": ["pr view"], "answers": [pr(), pr(headRefOid="b" * 40)]}
+        result = self.run_tool(CANCEL, rules, "--repo", "o/r", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.called("run cancel", "12"))
+        self.assertFalse(self.called("run cancel", "13"))
+
+    def test_a_cancel_that_fails_is_reported(self):
+        rules = self.rules()
+        rules[2] = {"match": ["run cancel"], "answers": [{"code": 1}]}
+        result = self.run_tool(CANCEL, rules, "--repo", "o/r", "4900")
+        self.assertEqual(result.returncode, 7)
+        self.assertIn("couldn't cancel", result.stderr)
+        rules[3] = {"match": ["run view"], "answers": [ok("completed\n")]}
+        result = self.run_tool(CANCEL, rules, "--repo", "o/r", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("finished before it could be cancelled", result.stdout)
 
     def test_it_refuses_a_fork_or_a_protected_head(self):
         for view, message in ((pr(isCrossRepository=True, headRefName="main"), "fork"),
