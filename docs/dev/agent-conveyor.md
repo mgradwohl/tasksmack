@@ -28,8 +28,10 @@ The maintainer works on the machines the lanes run on, and sometimes both lanes 
 
 - **While the maintainer works:** the daytime test filter only (AGENTS.md), no launching TaskSmack, no injected
   input, no display suites.
-- **One build at a time across lanes,** with free RAM and disk checked first. How many jobs a build gets is a
-  per-machine setting each lane keeps in its own notes, until the maintainer sets one number (#4134).
+- **Builds (maintainer, 2026-12-08):** each lane's build uses half the cores (`-j$(( $(nproc) / 2 ))` on Linux,
+  half of `$env:NUMBER_OF_PROCESSORS` on Windows), so both lanes can build at once and the machine stays usable.
+  Check free RAM and disk first. A heavy local build (an optimized or benchmark tree) may run at any time, at the
+  lowest priority: `nice -n 19` on Linux, `BelowNormal` on Windows.
 - **Quiet hours,** and anything else that depends on one machine, live in that lane's own notes, not here.
 
 ## The merge gate
@@ -57,12 +59,12 @@ when the checks it can make pass. Run it on every pull request a lane opened, on
 
    A log that can't be read is a failure, not a flake.
 4. **No review thread is unresolved,** on any page; GitHub has worked out that the pull request merges cleanly;
-   and no other pull request holds the `merging` lock ([labels.md](labels.md)). It waits up to 30 minutes for one
+   and no other pull request holds the `merging` lock ([labels.md](labels.md)). It waits up to 10 minutes for one
    that does.
 5. **Then the merge.** It puts `merging` on the pull request and runs
    `gh pr merge --auto --squash --match-head-commit <the head it checked>`. That merges once GitHub allows it, or
    adds the pull request to the merge queue once that's on (#3818). A push after the checks passed makes GitHub
-   refuse it, and the gate's next run checks the new head. It waits up to 30 minutes for the merge, then takes
+   refuse it, and the gate's next run checks the new head. It waits up to 10 minutes for the merge, then takes
    `merging` off.
 
 The gate never uses `--admin`, never pushes, and never updates the branch: the ruleset doesn't require a branch to

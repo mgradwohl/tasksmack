@@ -26,9 +26,9 @@
 #      runner lost, a download that failed, a cache restored to the wrong drive) is rerun, up to --max-reruns
 #      times per head; any other failure stops the gate. Every check counts, not only the required ones.
 #   3. No review thread is unresolved, GitHub has worked out that the pull request merges cleanly, and no other
-#      open pull request holds the `merging` lock (docs/dev/labels.md; waited for up to 30 minutes).
+#      open pull request holds the `merging` lock (docs/dev/labels.md; waited for up to 10 minutes).
 # Then it puts `merging` on the pull request, runs `gh pr merge --auto --squash --match-head-commit <the head it
-# checked>`, waits up to 30 minutes for the merge, and takes `merging` off again. A push after the checks passed
+# checked>`, waits up to 10 minutes for the merge, and takes `merging` off again. A push after the checks passed
 # makes GitHub refuse the merge. It never uses --admin, never pushes, and never updates the branch.
 #
 # What it can't know: whether the feature freeze holds the pull request back, or whether a change still waits
@@ -53,7 +53,7 @@ set -euo pipefail
 # Fields in gh's replies are joined with the unit separator, not a tab: a tab is IFS whitespace to `read`, so an
 # empty field between two tabs would vanish and shift the rest.
 readonly SEP=$'\x1f'
-readonly LOCK_MINUTES=30
+readonly LOCK_MINUTES=10
 
 usage() {
     sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed -E 's/^# ?//'
