@@ -135,8 +135,11 @@ class CheckDisabledNolintTests(unittest.TestCase):
         # The cleanup #4372 made, kept: every C++ source in the repo passes.
         repo = SCRIPT.parent.parent
         sources = [p for d in ("src", "tests", "benchmarks") for p in (repo / d).rglob("*") if p.suffix in {".cpp", ".h", ".hpp"}]
-        result = subprocess.run([sys.executable, "-I", str(SCRIPT), *map(str, sources)], capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(result.returncode, 0, result.stdout[:2000])
+        # In batches: Windows caps a command line at 32,767 characters, and the repo has over a thousand sources.
+        for start in range(0, len(sources), 200):
+            batch = [str(p) for p in sources[start : start + 200]]
+            result = subprocess.run([sys.executable, "-I", str(SCRIPT), *batch], capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 0, result.stdout[:2000])
 
 
 if __name__ == "__main__":
