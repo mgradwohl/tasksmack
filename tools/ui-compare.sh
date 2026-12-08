@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Compare TaskSmack's UI between two git refs (#2712): builds each in a scratch worktree (debug preset,
+# Bash only for now (#4512): the UI scenario suite runs on Windows too, and #WIN_TWINS adds a .ps1 twin.
 # -j 4, one build at a time), runs the UI scenario suite (UiScenarioTest, #2711) in capture mode, and
 # writes the screenshot pairs, a pixel diff per step with the share of pixels that changed, and each
 # run's warnings, errors and ImGui assertions into one directory with an index.html

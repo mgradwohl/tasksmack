@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # tools/profile-heap.sh — Heap allocation profiling for TaskSmack using heaptrack.
+# Linux only (#4512): heaptrack runs on Linux only.
 #
 # Usage:
 #   ./tools/profile-heap.sh app   [--preset <preset>] [--skip-build] [--user-config] [--duration <seconds>]

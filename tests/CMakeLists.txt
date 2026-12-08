@@ -325,6 +325,20 @@ if(TASKSMACK_BASH AND NOT WIN32)
     set_tests_properties(IwyuShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
 endif()
 
+# The agent merge gate in tools/agent/ (#4134, #4512): pr-gate.sh, classify-failure.sh and cancel-superseded.sh
+# against a fake gh, so nothing reaches GitHub. Bash, and Linux like the agent:WSL lane that runs them.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME AgentGateShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_agent_gate_sh.py)
+    set_tests_properties(AgentGateShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
+endif()
+
+# tools/check-guidance-sync.py: the review checklist copies, CLAUDE.md's import of AGENTS.md, and AGENTS.md's link to
+# the agent lanes' working rules (#2246, #4134).
+add_test(NAME CheckGuidanceSyncScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_guidance_sync.py)
+set_tests_properties(CheckGuidanceSyncScript PROPERTIES TIMEOUT 60)
+
 # tools/prune-artifacts.py, artifact-prune.yml's nightly selection (#4617): the newest copy of a name on its branch,
 # anything under 6 hours old, and the benchmark and dashboard artifacts are kept.
 add_test(NAME PruneArtifactsScript
