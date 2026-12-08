@@ -22,6 +22,15 @@
     If the move of the cached tree fails after the rename, the image's LLVM is renamed back to the
     destination and the error is rethrown, so the step fails naming the move (#2248).
 
+    actions/cache keeps C:\llvm-cache relative to the workspace when the saving run's workspace was on
+    C: too, so an entry saved there unpacks onto the workspace's drive once the runner image moves
+    the workspace (windows-11-arm moved it to D: in November 2026, #4895). The tree is then looked
+    for at <drive>:\llvm-cache\LLVM on every other drive and copied back to $Source. If it is found
+    nowhere, or the copy fails, the step warns and reports used=false, and the pinned installer runs
+    instead of the build failing.
+
+    Writes used=true or used=false to GITHUB_OUTPUT: whether the cached tree is now in place.
+
     The "Verify LLVM" step that follows checks clang's version, so a bad swap fails there.
 .PARAMETER Source
     The cached LLVM tree (restored by actions/cache).
@@ -42,9 +51,36 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Tells action.yml whether the cached tree is in place; without it, the pinned installer runs.
+function Set-Used([bool]$Used) {
+    if ($env:GITHUB_OUTPUT) {
+        "used=$($Used.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    }
+}
+
 if (-not (Test-Path -LiteralPath $Source)) {
-    Write-Host "::error title=LLVM cache empty::cache hit, but $Source does not exist"
-    exit 1
+    # The same path under another drive's root: where an entry saved with the workspace on C: lands
+    # once the workspace is on another drive (#4895).
+    $relative = (Split-Path -Path $Source -NoQualifier).TrimStart('\')
+    $found = Get-PSDrive -PSProvider FileSystem |
+        ForEach-Object { Join-Path $_.Root $relative } |
+        Where-Object { $_ -ne $Source -and (Test-Path -LiteralPath $_) } |
+        Select-Object -First 1
+    if (-not $found) {
+        Write-Host "::warning title=LLVM cache empty::cache hit, but $Source does not exist on any drive; installing the pinned LLVM instead (#4895)"
+        Set-Used $false
+        exit 0
+    }
+    # Copied back to $Source rather than moved from there into place: the swap below relies on
+    # renames within C:, and /COPY:DAT keeps the timestamps ccache's compiler check needs.
+    Write-Host "::warning title=LLVM cache restored elsewhere::$Source does not exist, but $found does: the runner's workspace moved drives since the entry was saved (#4895); copying it to $Source"
+    robocopy $found $Source /E /MOVE /COPY:DAT /DCOPY:DAT /R:2 /W:5 /NFL /NDL /NP
+    # robocopy exit codes below 8 mean success.
+    if ($LASTEXITCODE -ge 8) {
+        Write-Host "::warning title=LLVM cache copy failed::robocopy of $found to $Source exited with $LASTEXITCODE; installing the pinned LLVM instead"
+        Set-Used $false
+        exit 0
+    }
 }
 
 $asideName = (Split-Path -Leaf $Destination) + '.runner-image'
@@ -79,6 +115,7 @@ if (Test-Path -LiteralPath $Destination) {
             exit 1
         }
         Write-Host "Copied cached LLVM over $Destination"
+        Set-Used $true
         exit 0
     }
     Write-Host "Renamed image LLVM aside to $aside"
@@ -106,4 +143,5 @@ try {
     throw "Moving cached LLVM from $Source to $Destination failed: $($moveError.Exception.Message)"
 }
 Write-Host "Moved cached LLVM to $Destination"
+Set-Used $true
 exit 0
