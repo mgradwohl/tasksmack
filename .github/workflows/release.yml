@@ -95,6 +95,9 @@ jobs:
     outputs:
       # SIGNING_ENABLED for the jobs' `if:` conditions, which can't read `env`.
       signing: ${{ env.SIGNING_ENABLED }}
+      # CMakeLists.txt's PROJECT_VERSION, X.Y.Z: the version every smoke check requires the packaged binary to
+      # report, exactly and with no -dev suffix (#4456).
+      version: ${{ steps.project-version.outputs.version }}
     steps:
       - name: Report dry run
         if: env.DRY_RUN == 'true'
@@ -207,6 +210,7 @@ jobs:
           fi
 
       - name: Verify tag matches project version
+        id: project-version
         # Catches a missed version bump before it ships assets whose embedded
         # metadata/filenames disagree with the GitHub Release tag. A dry run still
         # reads PROJECT_VERSION, so a malformed project() line fails the rehearsal
@@ -221,6 +225,7 @@ jobs:
             echo "Could not determine PROJECT_VERSION from CMakeLists.txt." >&2
             exit 1
           fi
+          echo "version=$PROJECT_VERSION" >> "$GITHUB_OUTPUT"
           if [ "$DRY_RUN" = "true" ]; then
             echo "Dry run: PROJECT_VERSION is $PROJECT_VERSION (a real release needs tag v$PROJECT_VERSION)."
             exit 0
@@ -350,7 +355,36 @@ jobs:
         run: cmake --build --preset release
 
       - name: Test
+        env:
+          # libsystemd-dev and dbus-daemon are installed (setup-llvm), so the D-Bus fake suites must run, as in CI:
+          # SystemdBusFakeEnvironmentTest fails if they would skip or were compiled out (#2133). A release built
+          # without sd-bus (no Services tab, sessions or crash history) fails here (#4458).
+          TASKSMACK_REQUIRE_SDBUS: '1'
         run: ctest --preset release -j "$(nproc)" --output-on-failure --timeout 60
+
+      # The BPF root suites, run as root on the release build (#4462): UdpByteCounterRootTest loads and attaches the
+      # BPF object this release ships, in each attach mode, and UdpTrafficCollectorRootTest counts through it as a
+      # root TaskSmack does. That object comes from this run's clang and this image's libbpf, which no other
+      # workflow builds with. Only these suites: CI's "Root tests (Linux)" (reusable-build-test.yml) runs the rest of
+      # root_test_filter on ubuntu-26.04, and some of those skip on a kernel that lacks what they test, which
+      # mustn't block a release. These two skip only when not root, so any skip fails the step. The runner's
+      # passwordless sudo is the only root here, and the runner is thrown away afterwards
+      # (tests/Support/CiRealSystem.h).
+      - name: BPF root tests
+        env:
+          TASKSMACK_CI_REAL_SYSTEM: '1'
+        run: |
+          set -o pipefail
+          # Named, not -E: this runner's sudo ignores -E. The real-system guard reads these three.
+          filter='*/UdpByteCounterRootTest.*:UdpTrafficCollectorRootTest.*'
+          listed="$(build/release/tests/TaskSmackTests --gtest_filter="$filter" --gtest_list_tests | grep -c '^  ')"
+          sudo --preserve-env=TASKSMACK_CI_REAL_SYSTEM,GITHUB_ACTIONS,RUNNER_ENVIRONMENT \
+            build/release/tests/TaskSmackTests --gtest_filter="$filter" 2>&1 | tee root-test.log
+          if [[ "$listed" -eq 0 ]] || grep -q '\[  SKIPPED \]' root-test.log || ! grep -q "\[  PASSED  \] $listed tests" root-test.log; then
+            echo "::error title=BPF root tests::the $listed BPF root tests ($filter) didn't all run and pass as root on the release build"
+            exit 1
+          fi
+          rm -f root-test.log
 
       - name: Package
         run: |
@@ -1684,7 +1718,7 @@ jobs:
 
   validate-linux-package:
     name: Validate Linux Release Artifacts (${{ matrix.arch }})
-    needs: [build-linux]
+    needs: [validate, build-linux]
     # The arm64 runner pulls the arm64 ubuntu:24.04 image, so each .deb installs natively.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -1698,10 +1732,11 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
             deb-arch: arm64
-    # A bare, no-dev-tools container so installing the .deb exercises exactly
-    # the runtime Depends declared in cmake/Packaging.cmake, rather than
-    # reusing the build-linux runner where libc++/mesa dev packages already
-    # happen to be present.
+    # A bare, no-dev-tools container, and the .deb installed with --no-install-recommends, so the launch below
+    # exercises exactly the runtime Depends declared in cmake/Packaging.cmake (#4450): not the build-linux runner,
+    # where libc++ and Mesa dev packages happen to be present, and not the Recommends (Mesa, the Wayland and
+    # xkbcommon libraries, pkexec), which apt would otherwise install too. Only the Mesa packages the offscreen
+    # launch needs are added afterwards. validate-linux-tarball checks the .tar.gz in a container of its own.
     container:
       # By digest (#3908): the release gate's base can't change under one tag's runs. Renovate refreshes it by PR.
       image: ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
@@ -1718,16 +1753,18 @@ jobs:
       # The config.toml v0.8.0 saved, for the smoke check's second launch of each binary (#2726).
       V080_CONFIG: repo/tests/App/fixtures/config-v0.8.0.toml
     steps:
-      # Only the smoke check and the v0.8.0 config fixture are needed. The bare container has no git,
-      # so the action downloads this commit's tree through the REST API instead (sparse-checkout needs
-      # git), and installing git here would pull packages into the clean environment the .deb is
-      # checked in.
-      - name: Check out the smoke check and the v0.8.0 config fixture
+      # Only the smoke check, the v0.8.0 config fixture and the user guide's dependency check are needed. The
+      # bare container has no git, so the action downloads this commit's tree through the REST API instead
+      # (sparse-checkout needs git), and installing git here would pull packages into the clean environment
+      # the .deb is checked in.
+      - name: Check out the smoke check, the v0.8.0 config fixture and the dependency check
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
           sparse-checkout: |
             tools/release-smoke-check.sh
+            tools/check-linux-guide-deps.sh
+            docs/guide/user-guide.md
             tests/App/fixtures/config-v0.8.0.toml
             tests/App/fixtures/config-v0.8.0.expected.txt
           sparse-checkout-cone-mode: false
@@ -1738,6 +1775,12 @@ jobs:
         with:
           name: linux-packages-${{ matrix.arch }}
           path: dist/
+
+      - name: Check the user guide's dependency list against the .deb's Depends
+        # The guide's apt line is what a .tar.gz user on a minimal install is told to run, and it is kept by hand
+        # (#4450). It must list exactly the .deb's Depends, less libc6 and libgcc-s1 (tools/check-linux-guide-deps.sh);
+        # validate-linux-tarball then proves that list is enough to run the .tar.gz.
+        run: bash repo/tools/check-linux-guide-deps.sh repo/docs/guide/user-guide.md "$(dpkg-deb -f dist/*.deb Depends)"
 
       - name: Verify the .deb's architecture
         # CPackDeb takes Architecture from the build runner's dpkg, so a leg that built for the
@@ -1792,9 +1835,11 @@ jobs:
           echo "The .deb contains only the expected locations."
 
       - name: Install .deb in a clean environment
+        # The Depends only (#4450): with the Recommends, apt pulled in Mesa, pkexec and about 190 packages, so a
+        # library the binary needs but the .deb only recommends would have passed here.
         run: |
           apt-get update
-          apt-get install -y ./dist/*.deb
+          apt-get install -y --no-install-recommends ./dist/*.deb
 
       - name: Verify installed .deb layout
         # cmake/InstallRules.cmake installs the Linux executable to bin/, so
@@ -1820,7 +1865,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          apt-get install -y binutils
+          apt-get install -y --no-install-recommends binutils
           BIN=$(dpkg -L tasksmack | grep -E '/bin/TaskSmack$')
           failed=0
           if ! readelf -d "$BIN" | grep -Eq 'FLAGS_1.*NOW'; then
@@ -1846,6 +1891,32 @@ jobs:
           fi
           echo "$BIN: $summary."
 
+      - name: Verify sd-bus and libcurl are built in
+        # Both are found with pkg_check_modules(... QUIET), so a build without one only logs a STATUS line, and
+        # the release would ship without the Services tab, sessions, crash history, SMART or the update check
+        # (#4458). TaskSmack must link both, and the .deb must depend on the packages that ship them.
+        run: |
+          BIN=$(dpkg -L tasksmack | grep -E '/bin/TaskSmack$')
+          needed=$(readelf -d "$BIN" | sed -nE 's/.*\(NEEDED\).*\[(.*)\]/\1/p')
+          depends=$(dpkg-deb -f dist/*.deb Depends)
+          failed=0
+          for pair in libsystemd.so.0:libsystemd0 libcurl.so.4:libcurl4; do
+            lib="${pair%%:*}" package="${pair#*:}"
+            if ! grep -qx "$lib" <<<"$needed"; then
+              echo "$BIN doesn't link $lib (NEEDED: $(tr '\n' ' ' <<<"$needed"))." >&2
+              failed=1
+            fi
+            # libcurl4t64 on Ubuntu 24.04 (the 64-bit time_t rename), libcurl4 elsewhere.
+            if ! tr ',' '\n' <<<"$depends" | sed -E 's/^ +//; s/[ (|].*//' | grep -Eqx "${package}(t64)?"; then
+              echo "The .deb doesn't depend on $package (Depends: $depends)." >&2
+              failed=1
+            fi
+          done
+          if [[ "$failed" -ne 0 ]]; then
+            exit 1
+          fi
+          echo "$BIN links libsystemd.so.0 and libcurl.so.4, and the .deb depends on their packages."
+
       - name: Install mesa software rendering
         # llvmpipe (via SDL's "offscreen" video driver, below) needs no X server at all --
         # simpler and stronger than an Xvfb-backed smoke check, and this is the same
@@ -1856,20 +1927,111 @@ jobs:
         # separate packages (apt-cache depends libgl1-mesa-dri lists neither), and this
         # dev environment's own working offscreen test only succeeded because a full
         # dev-toolchain install had already pulled both packages in for unrelated reasons.
-        run: apt-get install -y libgl1-mesa-dri libegl1 libegl-mesa0
+        # The .deb only recommends the first and the last (#4450), so they are added here, and nothing else.
+        run: apt-get install -y --no-install-recommends libgl1-mesa-dri libegl1 libegl-mesa0
 
       - name: Smoke-check installed .deb binary
         # tools/release-smoke-check.sh: two launches that must quit by themselves with config.toml saved,
-        # from a fresh config and from v0.8.0's, with the assets resolved (the script's header has the
-        # checks). verify-published-release runs it on the published .tar.gz too (#2721).
+        # from a fresh config and from v0.8.0's, with the assets resolved and exactly this release's version
+        # logged (#4456) (the script's header has the checks). validate-linux-tarball runs it on the .tar.gz,
+        # and verify-published-release on the published .tar.gz (#2721).
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           BIN=$(dpkg -L tasksmack | grep -E '/bin/TaskSmack$')
-          bash repo/tools/release-smoke-check.sh "deb" "$BIN" /tmp/deb-run "$V080_CONFIG"
+          bash repo/tools/release-smoke-check.sh "deb" "$BIN" /tmp/deb-run "$V080_CONFIG" "$VERSION"
+
+      - name: Validate the desktop entries
+        # desktop-file-validate, the freedesktop.org check menus rely on (#4461): an invalid Categories value,
+        # list terminator, Exec quoting or localized key fails here, not in a menu that quietly hides the entry.
+        # Last, after the launch: desktop-file-utils brings GLib, which mustn't be there to satisfy a library
+        # TaskSmack needs but the .deb doesn't declare.
+        run: |
+          apt-get install -y --no-install-recommends desktop-file-utils
+          shopt -s nullglob
+          entries=(/usr/share/applications/app.tasksmack.TaskSmack*.desktop)
+          if [[ ${#entries[@]} -ne 2 ]]; then
+            echo "Expected the two TaskSmack desktop entries, found ${#entries[@]}: ${entries[*]}" >&2
+            exit 1
+          fi
+          # desktop-file-validate prints hints too, and exits non-zero only on an error.
+          desktop-file-validate "${entries[@]}"
+          echo "${entries[*]}: valid."
+
+  validate-linux-tarball:
+    name: Validate the Linux .tar.gz on a Minimal Install (${{ matrix.arch }})
+    needs: [validate, build-linux]
+    # The .tar.gz brings no dependencies of its own: the user guide tells a user on a minimal install (a server, a
+    # container) to apt install a list of libraries, which tools/check-linux-guide-deps.sh keeps equal to the
+    # .deb's Depends (#4450). Here a clean ubuntu:24.04 gets exactly that list, read from the guide, and the
+    # extracted .tar.gz must start and quit cleanly with it. Before, it ran beside the installed .deb and its
+    # Recommends, so a library the binary needs that the list left out would have passed. Mesa's software
+    # renderer is added for the offscreen launch, as in validate-linux-package.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    container:
+      # By digest (#3908), as validate-linux-package's.
+      image: ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+    # As in validate-linux-package: a container job's `run` steps default to sh, not bash.
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      actions: read  # Required to download the linux-packages-<arch> artifact from this run
+    env:
+      V080_CONFIG: repo/tests/App/fixtures/config-v0.8.0.toml
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      # With no git in the container the action downloads the tree instead, as in validate-linux-package.
+      - name: Check out the smoke check, the v0.8.0 config fixture and the user guide
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          sparse-checkout: |
+            tools/release-smoke-check.sh
+            tools/check-linux-guide-deps.sh
+            docs/guide/user-guide.md
+            tests/App/fixtures/config-v0.8.0.toml
+            tests/App/fixtures/config-v0.8.0.expected.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download Linux packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: dist/
+
+      - name: Install the user guide's libraries and nothing else
+        run: |
+          mapfile -t packages < <(bash repo/tools/check-linux-guide-deps.sh --list repo/docs/guide/user-guide.md)
+          if [[ ${#packages[@]} -eq 0 ]]; then
+            echo "The user guide's apt line lists no packages." >&2
+            exit 1
+          fi
+          echo "The user guide's apt line: ${packages[*]}"
+          apt-get update
+          apt-get install -y --no-install-recommends "${packages[@]}" libgl1-mesa-dri libegl-mesa0
 
       - name: Extract and verify .tar.gz layout
         run: |
+          shopt -s nullglob
+          tgz=(dist/*.tar.gz)
+          if [[ ${#tgz[@]} -ne 1 ]]; then
+            echo "Expected exactly one .tar.gz in dist/, found ${#tgz[@]}." >&2
+            exit 1
+          fi
           mkdir -p /tmp/tgz-extract
-          tar -xzf dist/*.tar.gz -C /tmp/tgz-extract
+          tar -xzf "${tgz[0]}" -C /tmp/tgz-extract
           BIN=$(find /tmp/tgz-extract -mindepth 3 -maxdepth 3 -type f -path '*/bin/TaskSmack')
           if [[ -z "$BIN" || ! -x "$BIN" ]]; then
             echo "TaskSmack binary missing or not executable in .tar.gz" >&2
@@ -1879,11 +2041,13 @@ jobs:
           echo "TGZ_BIN=$BIN" >> "$GITHUB_ENV"
 
       - name: Smoke-check extracted .tar.gz binary
-        run: bash repo/tools/release-smoke-check.sh "tar.gz" "$TGZ_BIN" /tmp/tgz-run "$V080_CONFIG"
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: bash repo/tools/release-smoke-check.sh "tar.gz" "$TGZ_BIN" /tmp/tgz-run "$V080_CONFIG" "$VERSION"
 
   validate-linux-upgrade:
     name: Validate the Upgrade over v0.8.0's .deb (x64)
-    needs: [build-linux]
+    needs: [validate, build-linux]
     # #2489's upgrade check: v0.8.0's .deb installed with apt and run once from the config.toml it
     # saved (tests/App/fixtures/config-v0.8.0.toml), then this run's .deb installed over it (#2726).
     # In an ubuntu:26.04 container, not validate-linux-package's 24.04 one: v0.8.0's .deb Depends on
@@ -1998,7 +2162,8 @@ jobs:
       - name: Install this run's .deb over v0.8.0
         # apt must upgrade in place with exit 0 and no file conflict, leave every file the new .deb
         # ships installed as it ships it (the Administrator launcher and its polkit action by name,
-        # #3580), and remove every v0.8.0 file the new .deb no longer ships, v0.8.0's helper among them.
+        # #3580), and remove every v0.8.0 file the new .deb no longer ships (v0.8.0 installed its binary
+        # at /usr/TaskSmack). validate-linux-upgrade-previous upgrades from the release before this one.
         run: |
           shopt -s nullglob
           debs=(dist/*.deb)
@@ -2070,9 +2235,11 @@ jobs:
         # The installed binary, from the home folder v0.8.0 used and with no TASKSMACK_CONFIG_DIR, so
         # it finds config.toml where v0.8.0 saved it. It quits by itself as validate-linux-package's
         # smoke check does (TASKSMACK_SCREENSHOT, #2720): exit 0, a frame, no [error] or [critical]
-        # line, and the file saved in today's format with the settings changed in v0.8.0's UI kept.
-        # The settings come from tests/App/fixtures/config-v0.8.0.expected.txt, as validate-linux-package's
-        # smoke check reads them (#3831).
+        # line, exactly this release's version in its log (#4456), and the file saved in today's format with
+        # the settings changed in v0.8.0's UI kept. The settings come from
+        # tests/App/fixtures/config-v0.8.0.expected.txt, as validate-linux-package's smoke check reads them (#3831).
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           # The settings to keep, from the one list (#3831): section, key, value, and when it applies.
           expected_file="${V080_CONFIG%.toml}.expected.txt"
@@ -2110,6 +2277,10 @@ jobs:
             echo "The upgraded TaskSmack's log has the [critical]/[error] line(s) above." >&2
             exit 1
           fi
+          if ! grep -Eq "\][[:space:]]+TaskSmack v${VERSION//./\\.} \(Release build\)$" /tmp/upgrade-run.log; then
+            echo "The upgraded TaskSmack's log doesn't say 'TaskSmack v$VERSION (Release build)'." >&2
+            exit 1
+          fi
           echo "=== config.toml after the upgrade ==="
           cat "$config"
           echo
@@ -2131,6 +2302,276 @@ jobs:
             exit 1
           fi
           echo "The upgraded TaskSmack started from v0.8.0's config.toml, quit by itself and kept its settings."
+
+  fetch-previous-linux-release:
+    name: Fetch the Previous Release's .debs
+    # #4459: the .debs validate-linux-upgrade-previous installs this run's over. The published release with the
+    # highest vX.Y.Z below this build's version (never a downgrade), downloaded with gh release download and
+    # checked as the User Guide's "Verifying a Release" has users do: cosign verify-blob on SHA256SUMS.bundle,
+    # the certificate pinned to release.yml at that release's tag, then each .deb against SHA256SUMS
+    # (tools/fetch-previous-linux-release.sh, the twin of fetch-previous-windows-release's script). found=false,
+    # with a notice, when there is no such release or it ships no .deb: validate-linux-upgrade-previous is then
+    # skipped, and create-release accepts that.
+    needs: [validate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read  # gh release download (the releases are public)
+    outputs:
+      found: ${{ steps.fetch.outputs.found }}
+      tag: ${{ steps.fetch.outputs.tag }}
+      version: ${{ steps.fetch.outputs.version }}
+      x64: ${{ steps.fetch.outputs.x64 }}
+      arm64: ${{ steps.fetch.outputs.arm64 }}
+    steps:
+      - name: Check out the fetch script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            tools/fetch-previous-linux-release.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Download and verify the previous release's .debs
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: bash tools/fetch-previous-linux-release.sh "$VERSION" previous
+
+      - name: Upload the previous release's .debs
+        if: steps.fetch.outputs.found == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-previous-release
+          path: previous/
+          if-no-files-found: error
+          retention-days: 7
+
+  validate-linux-upgrade-previous:
+    name: Validate the Upgrade over the Previous Release's .deb (${{ matrix.arch }})
+    # The upgrade most users take (#4459): the release before this one, as fetch-previous-linux-release found it,
+    # installed and run once, then this run's .deb installed over it, on both architectures. Every file the new
+    # .deb ships must be installed as it ships it, every file of the previous release's that it no longer ships
+    # must be gone, the only TaskSmack polkit action left must be the Administrator launcher's, and the upgraded
+    # TaskSmack must start from the settings the previous release saved, keep them, quit by itself and report
+    # exactly this release's version. It covers whatever the previous release shipped: from 0.12.0 that's
+    # v0.11.1, which has no tasksmack-helper, so v0.10.0's helper is no longer on the path it tests. In a clean
+    # ubuntu:24.04, with --no-install-recommends, as validate-linux-package installs the .deb.
+    needs: [validate, build-linux, fetch-previous-linux-release]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && needs.fetch-previous-linux-release.outputs.found == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    container:
+      # By digest (#3908), as validate-linux-package's.
+      image: ubuntu:24.04@sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+    # As in validate-linux-package: a container job's `run` steps default to sh, not bash.
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      actions: read  # Required to download this run's artifacts
+    env:
+      # One home folder for both versions: each reads and saves $HOME/.config/tasksmack/config.toml.
+      UPGRADE_HOME: /tmp/upgrade-home
+      DEBIAN_FRONTEND: noninteractive
+      PREVIOUS_TAG: ${{ needs.fetch-previous-linux-release.outputs.tag }}
+      PREVIOUS_VERSION: ${{ needs.fetch-previous-linux-release.outputs.version }}
+      # Both, and the step below picks this architecture's: `a && b || c` would give the other's when b is empty.
+      PREVIOUS_DEB_X64: ${{ needs.fetch-previous-linux-release.outputs.x64 }}
+      PREVIOUS_DEB_ARM64: ${{ needs.fetch-previous-linux-release.outputs.arm64 }}
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Download Linux packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: dist/
+
+      - name: Download the previous release's .debs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux-previous-release
+          path: previous/
+
+      - name: Install the previous release and run it once
+        # From a fresh home folder, quitting by itself (TASKSMACK_SCREENSHOT, as the smoke check) so it saves
+        # config.toml there for the upgraded TaskSmack to start from. With the offscreen driver, Mesa's software
+        # renderer is all it needs besides its Depends. A previous release with no .deb for this architecture has
+        # nothing to upgrade from, and the job ends here with a notice.
+        id: previous
+        run: |
+          if [[ "$ARCH" == "x64" ]]; then PREVIOUS_DEB="$PREVIOUS_DEB_X64"; else PREVIOUS_DEB="$PREVIOUS_DEB_ARM64"; fi
+          if [[ -z "$PREVIOUS_DEB" ]]; then
+            echo "::notice::$PREVIOUS_TAG ships no $ARCH .deb, so there is no $ARCH upgrade to check."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "PREVIOUS_DEB=$PREVIOUS_DEB" >> "$GITHUB_ENV"
+          apt-get update
+          apt-get install -y --no-install-recommends "./previous/$PREVIOUS_DEB" libgl1-mesa-dri libegl-mesa0
+          installed=$(dpkg-query -W -f='${Version}' tasksmack)
+          if [[ "$installed" != "$PREVIOUS_VERSION" ]]; then
+            echo "Installed tasksmack is '$installed', not $PREVIOUS_VERSION." >&2
+            exit 1
+          fi
+          bin=$(dpkg -L tasksmack | grep -E '/bin/TaskSmack$')
+          mkdir -p "$UPGRADE_HOME"
+          status=0
+          env -u XDG_CONFIG_HOME -u TASKSMACK_CONFIG_DIR HOME="$UPGRADE_HOME" SDL_VIDEODRIVER=offscreen \
+            TASKSMACK_SCREENSHOT="/tmp/previous-smoke.png;after=5" timeout 60 "$bin" > /tmp/previous-run.log 2>&1 ||
+            status=$?
+          cat /tmp/previous-run.log
+          if [[ "$status" -ne 0 ]]; then
+            echo "$PREVIOUS_TAG exited with status $status (124: it didn't quit by itself)." >&2
+            exit 1
+          fi
+          if [[ ! -s "$UPGRADE_HOME/.config/tasksmack/config.toml" ]]; then
+            echo "$PREVIOUS_TAG saved no config.toml in $UPGRADE_HOME/.config/tasksmack." >&2
+            exit 1
+          fi
+          echo "$PREVIOUS_TAG ($bin) ran and saved its config.toml."
+
+      - name: Install this run's .deb over the previous release
+        # As validate-linux-upgrade's step over v0.8.0: apt upgrades in place with exit 0 and no file conflict,
+        # every file the new .deb ships is installed as it ships it, and every file of the previous release's
+        # that the new one doesn't ship is gone. The only TaskSmack polkit action left is the Administrator
+        # launcher's (#3580).
+        if: steps.previous.outputs.skip != 'true'
+        run: |
+          shopt -s nullglob
+          debs=(dist/*.deb)
+          if [[ ${#debs[@]} -ne 1 ]]; then
+            echo "Expected exactly one .deb in dist/, found ${#debs[@]}." >&2
+            exit 1
+          fi
+          new="./${debs[0]}"
+          status=0
+          apt-get install -y --no-install-recommends "$new" 2>&1 | tee /tmp/upgrade.log || status=$?
+          if [[ "$status" -ne 0 ]]; then
+            echo "apt-get install over $PREVIOUS_TAG exited with status $status." >&2
+            exit 1
+          fi
+          if grep -Ei 'trying to overwrite|dpkg: error' /tmp/upgrade.log >&2; then
+            echo "dpkg reported the file conflict(s) or error(s) above while upgrading." >&2
+            exit 1
+          fi
+          expected=$(dpkg-deb -f "$new" Version)
+          if ! grep -Fq "Unpacking tasksmack ($expected) over ($PREVIOUS_VERSION)" /tmp/upgrade.log; then
+            echo "apt didn't upgrade tasksmack $PREVIOUS_VERSION to $expected in place." >&2
+            exit 1
+          fi
+          installed=$(dpkg-query -W -f='${Version}' tasksmack)
+          if [[ "$installed" != "$expected" ]]; then
+            echo "Installed tasksmack is '$installed', not $expected." >&2
+            exit 1
+          fi
+          if ! audit=$(dpkg --audit 2>&1) || [[ -n "$audit" ]]; then
+            echo "dpkg --audit after the upgrade: $audit" >&2
+            exit 1
+          fi
+
+          dpkg-deb -x "$new" /tmp/new-deb
+          dpkg-deb -x "previous/$PREVIOUS_DEB" /tmp/old-deb
+          failed=0
+          # Docs and man pages aside: the ubuntu image's dpkg doesn't unpack them (/etc/dpkg/dpkg.cfg.d/excludes).
+          while IFS= read -r file; do
+            if ! cmp -s "/tmp/new-deb/$file" "/$file"; then
+              echo "/$file differs from the new .deb's, or is missing." >&2
+              failed=1
+            fi
+          done < <(find /tmp/new-deb -type f -printf '%P\n' | grep -Ev '^usr/share/(doc|man)/')
+          while IFS= read -r file; do
+            if [[ ! -e "/tmp/new-deb/$file" && ( -e "/$file" || -L "/$file" ) ]]; then
+              echo "/$file, from $PREVIOUS_TAG, is still installed though the new .deb doesn't ship it." >&2
+              failed=1
+            fi
+          done < <(find /tmp/old-deb -type f,l -printf '%P\n')
+          actions=$(find /usr/share/polkit-1/actions -name 'app.tasksmack.*' -printf '%f\n' 2>/dev/null | sort)
+          if [[ "$actions" != "app.tasksmack.TaskSmack.Administrator.policy" ]]; then
+            echo "The TaskSmack polkit actions after the upgrade are '$(tr '\n' ' ' <<<"$actions")', not only app.tasksmack.TaskSmack.Administrator.policy." >&2
+            failed=1
+          fi
+          if [[ "$failed" -ne 0 ]]; then
+            exit 1
+          fi
+          echo "tasksmack $PREVIOUS_VERSION upgraded to $expected in place: every file is the new .deb's, and none of $PREVIOUS_TAG's is left over."
+
+      - name: Start the upgraded TaskSmack from the previous release's config
+        # The installed binary, from the home folder the previous release used: exit 0 after its screenshot, no
+        # [error] or [critical] line, and exactly this release's version in its log (#4456). The previous release's
+        # config.toml gets a theme other than the default first (v0.8.0's fixture's, dracula), and its time is set
+        # back: the upgraded TaskSmack must keep that theme, so it read the file, and save over it on its way out.
+        if: steps.previous.outputs.skip != 'true'
+        run: |
+          bin=$(dpkg -L tasksmack | grep -E '/bin/TaskSmack$')
+          config="$UPGRADE_HOME/.config/tasksmack/config.toml"
+          awk '/^\[/ { section = $0 } section == "[theme]" && /^id = / { $0 = "id = '"'"'dracula'"'"'" } { print }' "$config" > "$config.new"
+          mv "$config.new" "$config"
+          if ! grep -A1 -x '\[theme\]' "$config" | grep -qx "id = 'dracula'"; then
+            echo "$PREVIOUS_TAG's config.toml has no [theme] id to set:" >&2
+            cat "$config" >&2
+            exit 1
+          fi
+          touch -d '2000-01-01 00:00:00' "$config"
+          touch /tmp/before-upgraded-run
+          shot=/tmp/upgrade-smoke.png
+          status=0
+          env -u XDG_CONFIG_HOME -u TASKSMACK_CONFIG_DIR HOME="$UPGRADE_HOME" SDL_VIDEODRIVER=offscreen \
+            TASKSMACK_LOG_LEVEL=debug TASKSMACK_SCREENSHOT="$shot;after=5" timeout 60 "$bin" > /tmp/upgrade-run.log 2>&1 ||
+            status=$?
+          cat /tmp/upgrade-run.log
+          if [[ "$status" -ne 0 ]]; then
+            echo "The upgraded TaskSmack exited with status $status (124: it didn't quit by itself); a clean quit exits 0." >&2
+            exit 1
+          fi
+          if [[ ! -s "$shot" ]]; then
+            echo "The upgraded TaskSmack exited 0 but wrote no screenshot at $shot." >&2
+            exit 1
+          fi
+          if grep -E '\[(critical|error)\]' /tmp/upgrade-run.log >&2; then
+            echo "The upgraded TaskSmack's log has the [critical]/[error] line(s) above." >&2
+            exit 1
+          fi
+          if ! grep -Eq "\][[:space:]]+TaskSmack v${VERSION//./\\.} \(Release build\)$" /tmp/upgrade-run.log; then
+            echo "The upgraded TaskSmack's log doesn't say 'TaskSmack v$VERSION (Release build)'." >&2
+            exit 1
+          fi
+          if [[ ! "$config" -nt /tmp/before-upgraded-run ]]; then
+            echo "The upgraded TaskSmack didn't save $config on its way out: the file is as $PREVIOUS_TAG left it." >&2
+            exit 1
+          fi
+          echo "=== config.toml after the upgrade ==="
+          cat "$config"
+          echo "=== end of config.toml ==="
+          if ! grep -Eqx 'config_version = [0-9]+' "$config"; then
+            echo "$config has no config_version after the upgraded TaskSmack saved it." >&2
+            exit 1
+          fi
+          if ! grep -A1 -x '\[theme\]' "$config" | grep -qx "id = 'dracula'"; then
+            echo "The upgraded TaskSmack didn't keep the theme set in $PREVIOUS_TAG's config.toml (dracula)." >&2
+            exit 1
+          fi
+          # The file alone can't show the theme was used: a save keeps a key the app left at its default. The log's
+          # "Applying theme" line (UI/Theme.cpp) names the theme the window was drawn with.
+          if ! grep -Eq "\][[:space:]]+Applying theme 'Dracula' " /tmp/upgrade-run.log; then
+            echo "The upgraded TaskSmack's log doesn't say it applied the Dracula theme $PREVIOUS_TAG's config.toml set." >&2
+            exit 1
+          fi
+          echo "The upgraded TaskSmack started from $PREVIOUS_TAG's config.toml, applied and kept its theme, quit by itself and saved it."
 
   validate-linux-administrator:
     name: Validate the TaskSmack (Administrator) Launcher Through pkexec (x64)
@@ -2521,13 +2962,15 @@ jobs:
         # exe, twice (from a fresh config and from v0.8.0's): each launch must quit by itself
         # (TASKSMACK_SCREENSHOT, #2720) with exit code 0, no [critical] or [error] log line, OpenGL
         # 3.3+ from llvmpipe and config.toml saved with v0.8.0's settings kept, and the runs must leave
-        # no trace (#2488). The script's header has the details; verify-published-release runs it on
-        # the published x64 .zip too (#2721).
+        # no trace (#2488), each logging exactly this release's version (#4456). The script's header has the
+        # details; verify-published-release runs it on the published x64 .zip too (#2721).
         shell: pwsh
         timeout-minutes: 8
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           & repo/tools/release-smoke-check.ps1 -PackageRoot $env:TASKSMACK_PKG_ROOT -MesaDllDir $env:MESA_DLL_DIR `
-            -Fixture repo/tests/App/fixtures/config-v0.8.0.toml
+            -Fixture repo/tests/App/fixtures/config-v0.8.0.toml -ReleaseVersion $env:RELEASE_VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # The NSIS installer (#2302): a silent round trip on this runner. Its signature is checked, it
@@ -2710,9 +3153,11 @@ jobs:
         # of its own (its own work folder); Mesa's DLLs go beside it for the launches only.
         shell: pwsh
         timeout-minutes: 8
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           & repo/tools/release-smoke-check.ps1 -PackageRoot $env:TASKSMACK_INSTALL_DIR -InPlace -MesaDllDir $env:MESA_DLL_DIR `
-            -Fixture repo/tests/App/fixtures/config-v0.8.0.toml -WorkDir (Join-Path $env:RUNNER_TEMP 'tasksmack-smoke-installed') `
+            -ReleaseVersion $env:RELEASE_VERSION -Fixture repo/tests/App/fixtures/config-v0.8.0.toml -WorkDir (Join-Path $env:RUNNER_TEMP 'tasksmack-smoke-installed') `
             -Title "Installed TaskSmack smoke check ($env:RUNNER_ARCH)"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -3131,17 +3576,21 @@ jobs:
 
   create-release:
     name: Create GitHub Release
-    needs: [validate, build-linux, build-windows, sign-windows, build-windows-installer, sign-windows-installer, validate-linux-package, validate-linux-upgrade, validate-linux-administrator, validate-windows-package, fetch-previous-windows-release, validate-windows-upgrade, rehearse-winget]
+    needs: [validate, build-linux, build-windows, sign-windows, build-windows-installer, sign-windows-installer, validate-linux-package, validate-linux-tarball, validate-linux-upgrade, fetch-previous-linux-release, validate-linux-upgrade-previous, validate-linux-administrator, validate-windows-package, fetch-previous-windows-release, validate-windows-upgrade, rehearse-winget]
     # Every job it needs must succeed, except sign-windows and sign-windows-installer, which are skipped
     # while signing is off (SIGNING_ENABLED, only on a dry run), and validate-windows-upgrade, which is skipped when
-    # fetch-previous-windows-release found no earlier release with a Windows installer (#3757); rehearse-winget is
-    # skipped on a tag run (#3822). Without this
+    # fetch-previous-windows-release found no earlier release with a Windows installer (#3757), and
+    # validate-linux-upgrade-previous, likewise when fetch-previous-linux-release found no earlier .deb (#4459);
+    # rehearse-winget is skipped on a tag run (#3822). Without this
     # `if:`, those skips would skip the release too.
     if: >-
       ${{ !cancelled() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' &&
       needs.build-windows-installer.result == 'success' &&
-      needs.validate-linux-package.result == 'success' && needs.validate-linux-upgrade.result == 'success' &&
-      needs.validate-linux-administrator.result == 'success' &&
+      needs.validate-linux-package.result == 'success' && needs.validate-linux-tarball.result == 'success' &&
+      needs.validate-linux-upgrade.result == 'success' && needs.validate-linux-administrator.result == 'success' &&
+      needs.fetch-previous-linux-release.result == 'success' &&
+      (needs.validate-linux-upgrade-previous.result == 'success' ||
+      (needs.fetch-previous-linux-release.outputs.found != 'true' && needs.validate-linux-upgrade-previous.result == 'skipped')) &&
       needs.validate-windows-package.result == 'success' &&
       needs.fetch-previous-windows-release.result == 'success' &&
       (needs.validate-windows-upgrade.result == 'success' ||
@@ -3579,7 +4028,8 @@ jobs:
     # the asset, or ship a patch release). The packages were validated and launched, then signed and
     # hashed, in dist/ before publishing, so a failure here means users get something other than what
     # was validated, or a signature or attestation they can't verify.
-    needs: [create-release]
+    # validate only for its version output (#4456): create-release already needs it.
+    needs: [validate, create-release]
     # The default success() would skip this whenever sign-windows is skipped (signing off): it looks
     # at every job upstream, not just create-release. create-release's own `if:` decides which skips
     # are fine, so this only needs it to have succeeded.
@@ -3790,10 +4240,11 @@ jobs:
           echo "- Build-provenance attestations: passed ($verified assets, signer workflow \`$ATTESTATION_SIGNER_WORKFLOW\`)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install the published .deb and mesa software rendering
-        # The .tar.gz declares no dependencies, so its runtime libraries (libOpenGL.so.0, libc++ and
-        # the rest) come from installing the downloaded x64 .deb, which also proves the published
-        # .deb installs: validate-linux-package's .tar.gz check relies on its .deb install the same
-        # way. Then llvmpipe through SDL's offscreen driver, no X server, as validate-linux-package does.
+        # The .tar.gz declares no dependencies, so its runtime libraries (libOpenGL.so.0 and the rest)
+        # come from installing the downloaded x64 .deb, which also proves the published .deb installs.
+        # validate-linux-tarball has already shown the user guide's list is enough on a minimal install
+        # (#4450); this checks the published file is the one that was validated. Then llvmpipe through
+        # SDL's offscreen driver, no X server, as validate-linux-package does.
         if: matrix.os == 'linux'
         run: |
           set -euo pipefail
@@ -3811,6 +4262,8 @@ jobs:
       - name: Relaunch the published Linux x64 .tar.gz
         # validate-linux-package's smoke check (tools/release-smoke-check.sh), on the downloaded copy.
         if: matrix.os == 'linux'
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -uo pipefail
           shopt -s nullglob
@@ -3830,7 +4283,7 @@ jobs:
             summary "**FAILED** (no executable bin/TaskSmack)"
             exit 1
           fi
-          if ! bash repo/tools/release-smoke-check.sh "published tar.gz" "$bin" "$RUNNER_TEMP/tgz-run" "$V080_CONFIG"; then
+          if ! bash repo/tools/release-smoke-check.sh "published tar.gz" "$bin" "$RUNNER_TEMP/tgz-run" "$V080_CONFIG" "$RELEASE_VERSION"; then
             summary "**FAILED** (see the step log)"
             exit 1
           fi
@@ -3909,9 +4362,11 @@ jobs:
         if: matrix.os == 'windows'
         shell: pwsh
         timeout-minutes: 8
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           & repo/tools/release-smoke-check.ps1 -PackageRoot $env:TASKSMACK_PKG_ROOT -MesaDllDir $env:MESA_DLL_DIR `
-            -Fixture $env:V080_CONFIG -Title 'Relaunch of the published Windows x64 .zip'
+            -Fixture $env:V080_CONFIG -ReleaseVersion $env:RELEASE_VERSION -Title 'Relaunch of the published Windows x64 .zip'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Finish the step summary

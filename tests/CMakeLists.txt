@@ -316,6 +316,30 @@ if(TASKSMACK_BASH)
     set_tests_properties(CommonShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
 endif()
 
+# tools/release-smoke-check.sh fails a binary that doesn't log exactly its release's version (#4456), run on a
+# stub TaskSmack. release.yml runs the script on Linux only, so the test is Linux-only too.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME ReleaseSmokeCheckShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_release_smoke_check_sh.py)
+    set_tests_properties(ReleaseSmokeCheckShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
+endif()
+
+# tools/check-linux-guide-deps.sh compares the user guide's apt line for the .tar.gz with the .deb's Depends (#4450).
+# release.yml runs it on Linux only, so the test is Linux-only too.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME CheckLinuxGuideDepsShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_linux_guide_deps_sh.py)
+    set_tests_properties(CheckLinuxGuideDepsShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
+endif()
+
+# tools/fetch-previous-linux-release.sh picks the release the Linux upgrade check starts from and verifies its .debs
+# (#4459), with gh and cosign stubbed. release.yml runs it on Linux only, so the test is Linux-only too.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME FetchPreviousLinuxReleaseShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_fetch_previous_linux_release_sh.py)
+    set_tests_properties(FetchPreviousLinuxReleaseShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
+endif()
+
 # tools/check-prereqs.sh reads a two-component ccache version, and an unreadable or missing ccache
 # (optional) never ends the check before its summary (#2350). The checker is Linux-only, so the
 # test is too.
