@@ -56,6 +56,9 @@ jobs:
         shell: pwsh
         run: cmake --build --preset win-benchmark --target TaskSmackBenchmarks
 
+      # Google Benchmark exits 0 even when a benchmark calls SkipWithError (bench_main.cpp returns after
+      # RunSpecifiedBenchmarks), so the JSON results decide. A benchmark that reports an error fails the step, except
+      # the few whose SkipWithError message says this machine lacks something; SkipWithMessage skips never count.
       - name: Run each benchmark briefly
         if: inputs.filter != ''
         shell: pwsh
@@ -64,5 +67,21 @@ jobs:
         run: |
           $exe = Get-ChildItem -Path build/win-benchmark -Recurse -Filter TaskSmackBenchmarks.exe | Select-Object -First 1
           if (-not $exe) { throw 'TaskSmackBenchmarks.exe was not built' }
-          & $exe.FullName "--benchmark_filter=$env:FILTER" '--benchmark_min_time=0.01s'
+          $json = Join-Path $env:RUNNER_TEMP 'win-benchmark.json'
+          & $exe.FullName "--benchmark_filter=$env:FILTER" '--benchmark_min_time=0.01s' "--benchmark_out=$json" '--benchmark_out_format=json'
           if ($LASTEXITCODE -ne 0) { throw "TaskSmackBenchmarks exited with $LASTEXITCODE" }
+          # What a hosted runner may simply not have: these are reported, not failed.
+          $machine = @(
+            'no Memory Compression process (compression is off)',
+            'Several processor groups: the probe reads group affinities, not timed here',
+            'no GetIfTable2Ex'
+          )
+          $results = (Get-Content -Raw $json | ConvertFrom-Json).benchmarks
+          $errors = @($results | Where-Object { $_.error_occurred })
+          $real = @($errors | Where-Object { $machine -notcontains $_.error_message })
+          foreach ($e in $errors) {
+            $kind = if ($machine -contains $e.error_message) { 'skipped (this machine)' } else { 'FAILED' }
+            "$kind $($e.name): $($e.error_message)"
+          }
+          "$($results.Count) result(s), $($errors.Count) error(s), $($real.Count) failing"
+          if ($real.Count -gt 0) { throw "$($real.Count) benchmark(s) reported an error" }
