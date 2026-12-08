@@ -34,6 +34,9 @@ struct HomedSensor
 };
 
 /// Every sensor with a home, by home (#4876).
+// MSVC's std::map move constructor allocates its sentinel, so the implicit move can throw there; a bad_alloc from it
+// ends that sensor sample like any other allocation failure (BackgroundSampler catches it).
+// NOLINTNEXTLINE(bugprone-exception-escape)
 struct SensorHomes
 {
     /// Each logical processor's core temperature ("coretemp: Core 4"), by processor number (Linux cpuN): the

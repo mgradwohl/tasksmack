@@ -1143,6 +1143,7 @@ TEST(LinuxSensorsTest, ReadsChipsAndThermalZonesUnderARoot)
 TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
 {
     const FixtureRoot root;
+#ifndef _WIN32 // a PCI address's colons aren't allowed in a Windows path, and a symlink needs privileges there
     // amdgpu's hwmon: its device link names the PCI function, whose class is a display controller.
     root.write("sys/devices/pci0000:00/0000:03:00.0/class", "0x030000\n");
     root.write("sys/class/hwmon/hwmon4/name", "amdgpu\n");
@@ -1150,6 +1151,10 @@ TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
     root.write("sys/class/hwmon/hwmon4/temp1_label", "edge\n");
     std::filesystem::create_directory_symlink(root.path() / "sys/devices/pci0000:00/0000:03:00.0",
                                               root.path() / "sys/class/hwmon/hwmon4/device");
+    constexpr std::size_t GPU_DEVICES = 1;
+#else
+    constexpr std::size_t GPU_DEVICES = 0;
+#endif
     // An NVMe controller's hwmon, under its namespace's device; and drivetemp's, under device/hwmon.
     root.write("sys/class/hwmon/hwmon2/name", "nvme\n");
     root.write("sys/class/hwmon/hwmon2/temp1_input", "41850\n");
@@ -1177,7 +1182,7 @@ TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
 
     SensorsInfo info;
     LinuxSensors::readSensorFacts(root.path(), info);
-    ASSERT_EQ(info.devices.size(), 6U);
+    ASSERT_EQ(info.devices.size(), 5U + GPU_DEVICES);
     const auto device = [&info](std::string_view name) -> const SensorDevice&
     {
         const auto it = std::ranges::find(info.devices, name, &SensorDevice::name);
@@ -1191,9 +1196,11 @@ TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
     EXPECT_EQ(device("nvme").links.disks, std::vector<std::string>{"nvme0n1"});
     EXPECT_TRUE(device("nvme").links.pciAddress.empty());
     EXPECT_EQ(device("drivetemp").links.disks, std::vector<std::string>{"sda"});
+#ifndef _WIN32
     EXPECT_EQ(device("amdgpu").links.pciAddress, "0000:03:00.0");
     EXPECT_EQ(device("amdgpu").links.pciClass, 0x030000U);
     EXPECT_TRUE(device("amdgpu").links.disks.empty());
+#endif
     EXPECT_EQ(device("Thermal zones").links.driver, "thermal");
 
     ASSERT_EQ(info.cpus.size(), 3U);
