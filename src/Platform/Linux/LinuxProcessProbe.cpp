@@ -12,26 +12,21 @@
 #include "ElfArchitecture.h"
 #include "IoPriority.h"
 #include "LinuxEfficiencyMode.h"
+#include "MemoryRollupRead.h"
+#include "NetlinkSocketStats.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessProbe.h"
 #include "Platform/IUdpTrafficCollector.h"
-#include "Platform/PlatformConfig.h"
 #include "Platform/ProcessArchitecture.h"
-#include "Platform/SchedPolicy.h"
-#include "UserNameLookup.h"
-
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
-#include "NetlinkSocketStats.h"
-#endif
-
-#include "MemoryRollupRead.h"
 #include "Platform/ProcessTypes.h"
+#include "Platform/SchedPolicy.h"
 #include "PosixGuards.h"
 #include "ProcFdScan.h"
 #include "ProcIoParser.h"
 #include "ProcParsing.h"
 #include "ProcPrivileges.h"
 #include "ProcessName.h"
+#include "UserNameLookup.h"
 
 #include <spdlog/spdlog.h>
 
@@ -247,10 +242,8 @@ LinuxProcessProbe::LinuxProcessProbe(std::filesystem::path procRoot,
     // This process's network namespace ("net:[4026531840]"), which the socket dump sees (#2398)
     std::error_code nsEc;
     m_OwnNetNamespace = std::filesystem::read_symlink(m_ProcRoot / "self/ns/net", nsEc).string();
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     m_InodeMapEarlyRebuildInterval = std::chrono::milliseconds{Domain::Sampling::INODE_PID_CACHE_EARLY_REBUILD_MS};
     m_InodeMapTtl = std::chrono::milliseconds{Domain::Sampling::INODE_PID_CACHE_TTL_MS};
-#endif
     if (m_TicksPerSecond <= 0)
     {
         // /proc process times are typically reported in user-space clock ticks (USER_HZ),
@@ -294,7 +287,6 @@ LinuxProcessProbe::LinuxProcessProbe(std::filesystem::path procRoot,
         spdlog::debug("Power monitoring not available (RAPL not found)");
     }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     // Initialize per-process network monitoring via Netlink INET_DIAG
     auto initialSocketStats = std::make_shared<NetlinkSocketStats>();
     m_HasNetworkCounters = initialSocketStats->isAvailable();
@@ -307,10 +299,8 @@ LinuxProcessProbe::LinuxProcessProbe(std::filesystem::path procRoot,
     {
         spdlog::debug("Per-process network monitoring not available");
     }
-#endif
 }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 void LinuxProcessProbe::setSocketStatsCacheTtl(std::chrono::milliseconds ttlMs)
 {
     // Construct the replacement before taking the lock (socket creation, not the shared
@@ -340,7 +330,6 @@ std::shared_ptr<NetlinkSocketStats> LinuxProcessProbe::socketStats() const
     const std::scoped_lock lock(m_SocketStatsMutex);
     return m_SocketStats;
 }
-#endif
 
 std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
 {
@@ -377,14 +366,10 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
     // Freeze states and containers by /proc/[pid]/cgroup contents, for this pass only (see readCgroupFacts()).
     FactsByCgroup factsByCgroup;
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     // Whether this pass also rebuilds the socket inode-to-PID map (#1426): due every m_InodeMapTtl, it
     // is built from the same /proc/[pid]/fd walk that counts the FDs, instead of readSocketTraffic()
     // walking every fd directory a second time.
     const bool rebuildInodeMap = m_HasNetworkCounters && claimInodeMapRebuild(m_InodeMapTtl).second;
-#else
-    constexpr bool rebuildInodeMap = false;
-#endif
 
     // Every read of a process goes through one handle on its /proc/[pid] directory: one path lookup per
     // file rather than a walk from the root, and all of a process's fields come from that process even
@@ -480,7 +465,6 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
     // from theirs (#1119).
     m_TotalCpuTimeAtEnumerate.store(readTotalCpuTime(), std::memory_order_relaxed);
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     if (rebuildInodeMap)
     {
         // The FD counts and the inode-to-PID map from one walk of every /proc/[pid]/fd (#1426). After
@@ -488,7 +472,6 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
         // rebuild samples only that would stretch the interval the total is read over (#1119).
         rebuildInodeMapWithFdCounts(procDirFd, processes);
     }
-#endif
 
     if (m_EnumerateTailHook)
     {
@@ -504,14 +487,9 @@ ProcessCapabilities LinuxProcessProbe::capabilities() const
     std::call_once(m_IoCountersCheckFlag,
                    [this] { m_IoCountersAvailable.store(checkIoCountersAvailability(m_ProcRoot), std::memory_order_release); });
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     const bool hasNetworkCounters = m_HasNetworkCounters;
     const std::shared_ptr<IUdpTrafficCollector> udp = udpCollector();
     const bool udpDelivering = udp != nullptr && udp->isDelivering(); // #3366
-#else
-    const bool hasNetworkCounters = false;
-    const bool udpDelivering = false; // no socket readings to add UDP to
-#endif
 
     // Missing privileges (#2303): reading other users' FD counts, I/O and network attribution needs
     // CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE; signalling them CAP_KILL; raising priority, the Realtime
@@ -1462,7 +1440,6 @@ MemoryRollupRead LinuxProcessProbe::readMemoryRollup(const std::int32_t pid, con
     return Linux::readMemoryRollupAt(m_ProcRoot, pid, startTimeTicks);
 }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 void LinuxProcessProbe::rebuildInodeMapWithFdCounts(int procDirFd, std::vector<ProcessCounters>& processes) const
 {
     const auto scanStart = std::chrono::steady_clock::now();
@@ -1518,7 +1495,6 @@ void LinuxProcessProbe::rebuildInodeMapWithFdCounts(int procDirFd, std::vector<P
     }
     (void) publishInodeToPidMap(std::move(inodeToPid), scanStart);
 }
-#endif // TASKSMACK_HAS_NETLINK_SOCKET_STATS
 
 } // namespace Platform
 

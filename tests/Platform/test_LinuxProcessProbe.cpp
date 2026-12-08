@@ -19,29 +19,20 @@
 
 #if TASKSMACK_HAS_UNISTD
 
+#include "Domain/SocketTrafficAccumulator.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessProbe.h"
 #include "Platform/IUdpTrafficCollector.h"
 #include "Platform/Linux/ElfArchitecture.h"
 #include "Platform/Linux/LinuxProcessProbe.h"
+#include "Platform/Linux/NetlinkSocketStats.h"
 #include "Platform/Linux/ProcFdScan.h"
 #include "Platform/Linux/ProcPrivileges.h"
-#include "Platform/PlatformConfig.h"
+#include "Platform/NetlinkTestUtils.h"
 #include "Platform/ProcessArchitecture.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/ScopedTempDir.h"
 #include "Platform/UdpTrafficSamples.h"
-
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
-#include "Domain/SocketTrafficAccumulator.h"
-#include "Platform/Linux/NetlinkSocketStats.h"
-#include "Platform/NetlinkTestUtils.h"
-
-#include <memory>
-#include <vector>
-
-#include <sys/socket.h>
-#endif
 
 #include <algorithm>
 #include <array>
@@ -68,12 +59,14 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <linux/prctl.h>
 #include <sched.h>
 // NOLINTNEXTLINE(modernize-deprecated-headers) - POSIX signal.h provides kill(), csignal does not
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -802,9 +795,7 @@ TEST(LinuxProcessProbeTest, ConcurrentEnumeration)
 TEST(LinuxProcessProbeTest, ConcurrentEnumerationRebuildingItsCaches)
 {
     LinuxProcessProbe probe;
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     probe.setInodeMapTtlForTesting(std::chrono::milliseconds(0));
-#endif
     probe.setCmdlineCacheTtlForTesting(std::chrono::milliseconds(0));
     expectConcurrentEnumerationWorks(probe);
 }
@@ -1097,7 +1088,6 @@ TEST(LinuxProcessProbeTest, UserFieldIsPopulatedForOwnProcess)
     EXPECT_FALSE(it->user.empty()) << "User field should not be empty for own process";
 }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 TEST(LinuxProcessProbeTest, SetSocketStatsCacheTtl_DoesNotCrash)
 {
     LinuxProcessProbe probe;
@@ -1143,7 +1133,6 @@ TEST(LinuxProcessProbeTest, SetSocketStatsCacheTtlDoesNotRaceWithEnumerate)
     // to test.
     EXPECT_GT(enumerateCount.load(), 0) << "enumerate() thread should have run at least once";
 }
-#endif
 
 // ========== Error Path / Injection Tests ==========
 
@@ -2266,7 +2255,6 @@ TEST(LinuxProcessProbeTest, ListableFdsWhoseLinksCantBeReadReportNetworkUnavaila
     EXPECT_EQ(processes[0].handleCount, 2);
     EXPECT_FALSE(processes[0].networkCountersAvailable);
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     // The same from a pass that only counts (no network attribution, so no inode-to-PID map built
     // from the walk, #1426): the first pass above rebuilt the map wherever netlink is available.
     LinuxProcessProbe countOnly(proc.path);
@@ -2276,10 +2264,8 @@ TEST(LinuxProcessProbeTest, ListableFdsWhoseLinksCantBeReadReportNetworkUnavaila
     EXPECT_TRUE(counted[0].handleCountAvailable);
     EXPECT_EQ(counted[0].handleCount, 2);
     EXPECT_FALSE(counted[0].networkCountersAvailable);
-#endif
 }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 // #2398: the socket dump sees only this process's network namespace, so a process in another one (a
 // container's) has unknown network traffic, not a confident 0.
 TEST(LinuxProcessProbeTest, AProcessInAnotherNetworkNamespaceHasNoNetworkCounters)
@@ -2756,7 +2742,6 @@ TEST(LinuxProcessProbeTest, ACompleteEmptyReadingForgetsUnownedSocketsAndAFailed
     EXPECT_EQ(ownerOfReused(false), 4242) << "after a complete empty reading, a reused inode is new and rebuilds the map";
     EXPECT_EQ(ownerOfReused(true), 0) << "a failed reading says nothing about the sockets: 99 is still unowned from before the build";
 }
-#endif
 
 // =============================================================================
 // #1425: command lines cached by process identity
@@ -3035,7 +3020,6 @@ TEST(ProcFdScanTest, OnlyASocketLinkNamesASocketInode)
     }
 }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 TEST(LinuxProcessProbeTest, ARebuildPassCountsFdsAndBuildsTheInodeMapInOneWalk)
 {
     // #1426: every process's /proc/[pid]/fd was walked twice on the samples that
@@ -3212,7 +3196,7 @@ TEST(LinuxProcessProbeTest, APidReusedBetweenTheStatPassAndTheFdWalkGivesTheRowN
     EXPECT_EQ(next[0].handleCount, 3);
     EXPECT_TRUE(next[0].networkCountersAvailable);
 }
-#endif
+
 TEST(LinuxProcessProbeTest, EmptyProcDirReturnsNoProcesses)
 {
     ScopedTempDir scoped("ts_test_proc_empty");

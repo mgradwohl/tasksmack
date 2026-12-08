@@ -1,7 +1,14 @@
 #pragma once
 
-// Only compile on Linux with required headers
-#if defined(__linux__) && __has_include(<linux/inet_diag.h>) && __has_include(<linux/sock_diag.h>)
+// The kernel's INET_DIAG netlink headers (#4395): every Linux toolchain TaskSmack supports has them
+// (linux-libc-dev on Debian and Ubuntu, kernel-headers on Fedora), so a build without them is an error
+// rather than a configuration with no per-process network counters. Empty elsewhere, so Windows clangd
+// can still parse a file that includes it.
+#if defined(__linux__)
+
+#if !__has_include(<linux/inet_diag.h>) || !__has_include(<linux/sock_diag.h>)
+#error "TaskSmack needs the Linux kernel headers linux/inet_diag.h and linux/sock_diag.h (linux-libc-dev / kernel-headers)"
+#endif
 
 #include "InetSocketTable.h"
 
@@ -200,4 +207,4 @@ void addSocketOwner(std::unordered_map<std::uint64_t, SocketOwner>& inodeToPid, 
 
 } // namespace Platform
 
-#endif // __linux__ && headers available
+#endif // __linux__

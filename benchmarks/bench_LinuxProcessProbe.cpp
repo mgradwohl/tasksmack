@@ -8,7 +8,6 @@
 #if defined(__linux__) && __has_include(<unistd.h>)
 
 #include "Platform/Linux/LinuxProcessProbe.h"
-#include "Platform/PlatformConfig.h"
 
 #include <benchmark/benchmark.h>
 
@@ -195,9 +194,7 @@ static void BM_ProcessProbe_EnumerateSynthetic(benchmark::State& state)
 {
     const auto& fixture = syntheticProc(static_cast<int>(state.range(0)));
     const auto probe = fixture.makeProbe();
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     probe->setSocketStatsForTesting(nullptr);
-#endif
     const auto warmUp = probe->enumerate();
     if (warmUp.size() != static_cast<std::size_t>(state.range(0)))
     {
@@ -214,7 +211,6 @@ static void BM_ProcessProbe_EnumerateSynthetic(benchmark::State& state)
 }
 BENCHMARK(BM_ProcessProbe_EnumerateSynthetic)->Arg(5000)->Unit(benchmark::kMillisecond);
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 // A sample on which the socket inode-to-PID map is due for its rebuild (every
 // INODE_PID_CACHE_TTL_MS in the app): enumerate() plus the map, built from the same /proc/[pid]/fd
 // walk (#1426) rather than a second one.
@@ -240,7 +236,6 @@ static void BM_ProcessProbe_EnumerateSyntheticRebuild(benchmark::State& state)
     state.counters["processes"] = benchmark::Counter(static_cast<double>(warmUp.size()));
 }
 BENCHMARK(BM_ProcessProbe_EnumerateSyntheticRebuild)->Arg(5000)->Unit(benchmark::kMillisecond);
-#endif
 
 } // namespace
 
