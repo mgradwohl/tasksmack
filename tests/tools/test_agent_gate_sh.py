@@ -263,6 +263,17 @@ class PrGateTests(FakeGhCase):
         self.assertTrue(self.called("run rerun", "100", "--failed"))
         self.assertTrue(self.called("pr merge"))
 
+    def test_an_empty_failed_log_reads_the_whole_job(self):
+        # A job cancelled at its timeout: --log-failed is empty, and the whole log says why.
+        rules = self.rules([checks(("fail", "build")), checks(("pass", "build"))])
+        rules[0:0] = [
+            {"match": ["run view", "--log-failed"], "answers": [ok("")]},
+            {"match": ["run view", "--log"], "answers": [ok("docs\tInstall\tt ##[error]The operation was canceled.\n")]},
+        ]
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("run rerun", "100", "--failed"))
+
     def test_the_aggregate_job_follows_the_flake_in_its_run(self):
         flake = check("fail", "build", 0, run=100)
         aggregate = check("fail", "CI Success", 1, run=100)

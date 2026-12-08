@@ -240,6 +240,12 @@ main() {
                     real+=("${label}: its log couldn't be read ($(grep -v '^[[:space:]]*$' "${ERRFILE}" | tail -n 1 || true)) (${url})")
                     continue
                 fi
+                # A job cancelled at its timeout has no failed step's log: read the whole job's instead.
+                if [[ -z "${job_log//[[:space:]]/}" ]] &&
+                    ! job_log="$(gh_try run view "${run_id}" --repo "${repo}" --job "${job_id}" --log)"; then
+                    real+=("${label}: its log couldn't be read ($(grep -v '^[[:space:]]*$' "${ERRFILE}" | tail -n 1 || true)) (${url})")
+                    continue
+                fi
                 verdict="$(bash "${script_dir}/classify-failure.sh" <<<"${job_log}")" || status=$?
                 case "${status}" in
                     0)
