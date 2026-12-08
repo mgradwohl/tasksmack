@@ -553,6 +553,11 @@ add_test(NAME ComposeReleaseNotesScript
 add_test(NAME UpgradeSettingsList
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_upgrade_settings_list.py)
 
+# tests/fuzz/seed-hex.py: fuzz seeds that start with MZ are kept as hex and decoded byte for byte (#4847).
+add_test(NAME FuzzSeedHexScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_fuzz_seed_hex.py)
+set_tests_properties(FuzzSeedHexScript PROPERTIES TIMEOUT 60)
+
 # tools/check-cflite-paths.py keeps the ClusterFuzzLite baseline build's paths equal to PR fuzzing's (#2533).
 add_test(NAME CheckCflitePathsScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_cflite_paths.py)

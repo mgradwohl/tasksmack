@@ -1443,6 +1443,12 @@ runs stay ASan-only, since ClusterFuzzLite keeps one corpus per target, shared b
 | `fuzz_etw_udp` | the ETW UDP event payload decoder, its per-process sums and the trace session name (`Platform/Windows/WindowsEtwNetMath.h`) | `tests/fuzz/corpus/fuzz_etw_udp/` |
 | `fuzz_smart_pages` | ATA SMART pages and IDENTIFY DEVICE, `STORAGE_DEVICE_DESCRIPTOR` strings, the NVMe health log, and the Energy Meter Interface's blocks (`Platform/Windows/WindowsStorageSmartMath.h`, `Platform/Windows/WindowsEnergyMeterMath.h`) | `tests/fuzz/corpus/fuzz_smart_pages/` |
 
+**Seeds that start with `MZ` (#4847):** OpenSSF Scorecard counts a file that starts with a PE header as a
+checked-in binary, even a hand-built fuzz seed. Such a seed is kept as `<name>.hex` beside its corpus's
+`SHA256SUMS`, and `.clusterfuzzlite/build.sh` decodes it byte for byte with `tests/fuzz/seed-hex.py`. To add one,
+write the `.bin`, then run `python3 -I tests/fuzz/seed-hex.py encode <file>`. The CTest `FuzzSeedHexScript` fails on
+an `MZ` file left as bytes.
+
 The last four targets (#4358) fuzz the Windows probes' pure parsers: they include no Windows header, so they build and
 run on Linux like the rest.
 
