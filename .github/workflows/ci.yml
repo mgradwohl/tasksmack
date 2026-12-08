@@ -271,7 +271,9 @@ jobs:
     # job skips this job, which CI Success counts as a failure, so no change goes untested by mistake.
     needs: [detect-docs-only]
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # A run takes about a minute, but Playwright's --with-deps apt install can wait out a stalled runner mirror for
+    # ten minutes before it moves on (#4914).
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
