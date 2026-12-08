@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# tools/agent/pr-gate.sh -- Wait for a pull request's CI, rerun infrastructure flakes, and queue it to merge only
+# when every check passed and every review thread is resolved (#4134, #4512). The merge gate of
+# docs/dev/agent-conveyor.md, for agents and for contributors who want to gate their own pull request.
+#
+# Usage:
+#   tools/agent/pr-gate.sh [options] <PR number>
+#
+# Options:
+#   --no-merge        Report whether it's ready; don't enable auto-merge.
+#   --any-author      Gate a pull request someone else opened (a bot's, the other lane's). Only with the
+#                     maintainer's go-ahead: AGENTS.md's merge authority covers your own pull requests.
+#   --max-reruns N    Rerun a head's failed jobs at most N times, and only failures tools/agent/classify-failure.sh
+#                     calls infrastructure (default 3). A real failure is never rerun.
+#   --timeout MIN     Give up after MIN minutes of waiting (default 120).
+#   --interval SEC    Seconds between polls (default 60).
+#   --repo OWNER/NAME The repository (default: the one gh resolves for this checkout).
+#   -h, --help        Show this help.
+#
+# What "ready" means, in order:
+#   1. The pull request is open, not a draft, changes at least one file, isn't from main or a release branch, and
+#      was opened by the account gh is signed in as (unless --any-author).
+#   2. Every check on its current head finished, reading only the newest run of each check name, and each passed
+#      or was skipped; every check the base branch's ruleset requires is among them; and two polls in a row saw
+#      that, so a workflow that registers late isn't missed. A failure the classifier calls infrastructure (a
+#      runner lost, a download that failed, a cache restored to the wrong drive) is rerun, up to --max-reruns
+#      times per head; any other failure stops the gate. Every check counts, not only the required ones.
+#   3. No review thread is unresolved, GitHub has worked out that the pull request merges cleanly, and no other
+#      open pull request holds the `merging` lock (docs/dev/labels.md; waited for up to 10 minutes).
+# Then it puts `merging` on the pull request, runs `gh pr merge --auto --squash --match-head-commit <the head it
+# checked>`, waits up to 10 minutes for the merge, and takes `merging` off again. A push after the checks passed
+# makes GitHub refuse the merge. It never uses --admin, never pushes, and never updates the branch.
+#
+# What it can't know: whether the feature freeze holds the pull request back, or whether a change still waits
+# for the maintainer's OK (a workflow change, AGENTS.md). Gate such a pull request with --no-merge.
+#
+# A GitHub API call that fails is retried, and an answer that can't change (not found, refused) stops the gate;
+# it never merges on a failed read.
+#
+# One gate per pull request: a PID file in the state folder (TASKSMACK_AGENT_STATE, default
+# $XDG_STATE_HOME/tasksmack-agent or ~/.local/state/tasksmack-agent), created atomically, refuses a second one
+# while the first runs. The rerun counts are kept there too. GH overrides the gh executable (tests use a stub).
+#
+# Exit codes: 0 ready (and queued to merge, unless --no-merge), 1 a real check failure, 2 usage error or a pull
+# request the gate refuses, 3 a gate is already running for it, 4 unresolved review threads, 5 a merge conflict,
+# 6 timed out waiting, 7 GitHub couldn't be reached.
+#
+# The body is one function called at the end, so bash has read the whole file before any of it runs: editing
+# the script while a gate runs can't change what that gate does.
+
+set -euo pipefail
+
+# Fields in gh's replies are joined with the unit separator, not a tab: a tab is IFS whitespace to `read`, so an
+# empty field between two tabs would vanish and shift the rest.
+readonly SEP=$'\x1f'
+readonly LOCK_MINUTES=10
+
+usage() {
+    sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed -E 's/^# ?//'
+}
+
+die() {
+    local code="$1"
+    shift
+    echo "pr-gate: $*" >&2
+    exit "$code"
+}
+
+log() { echo "pr-gate #${PR}: $*"; }
+
+# On any exit: take `merging` off if this gate put it on, and remove the PID file while it's still this gate's.
+# shellcheck disable=SC2329 # run by the EXIT trap
+cleanup() {
+    if [[ -n "${LOCKED:-}" ]]; then
+        "${GH}" pr edit "${PR}" --repo "${REPO}" --remove-label merging >/dev/null 2>&1 || true
+    fi
+    [[ -n "${PIDFILE:-}" && "$(cat "${PIDFILE}" 2>/dev/null)" == "$$" ]] && rm -f "${PIDFILE}"
+    [[ -n "${ERRFILE:-}" ]] && rm -f "${ERRFILE}"
+    return 0
+}
+
+# gh, retried. Prints its output and returns 0, or returns 1 after the last attempt, or stops the gate with exit 2
+# on an answer that can't change (not found, a request GitHub refuses). gh's error is kept in LAST_ERROR.
+gh_try() {
+    local attempt output
+    LAST_ERROR=""
+    for attempt in 1 2 3 4; do
+        if output="$("${GH}" "$@" 2>"${ERRFILE}")"; then
+            printf '%s' "${output}"
+            return 0
+        fi
+        LAST_ERROR="$(grep -v '^[[:space:]]*$' "${ERRFILE}" | tail -n 1 || true)"
+        if grep -qiE 'HTTP 4(0[0-2]|04|22)|Could not resolve to a|not found|no pull requests? found|is not mergeable|Head branch was modified|unknown (flag|command)' "${ERRFILE}"; then
+            die 2 "GitHub refused: gh $* -- ${LAST_ERROR:-no message}"
+        fi
+        [[ "${attempt}" -lt 4 ]] && sleep "$((RETRY_SLEEP * attempt))"
+    done
+    return 1
+}
+
+# gh, retried; a read that still fails stops the gate with exit 7.
+gh_retry() {
+    gh_try "$@" || die 7 "GitHub didn't answer: gh $* -- ${LAST_ERROR:-no message}"
+}
+
+# Takes the PID file, atomically. Exit 3 if a live gate holds it; a stale one (its process gone, or not a gate)
+# is taken over.
+take_pidfile() {
+    local pidfile="$1" attempt other
+    for attempt in 1 2; do
+        if (set -o noclobber; echo "$$" >"${pidfile}") 2>/dev/null; then
+            PIDFILE="${pidfile}"
+            return 0
+        fi
+        other="$(cat "${pidfile}" 2>/dev/null || true)"
+        if [[ "${other}" =~ ^[0-9]+$ ]] && kill -0 "${other}" 2>/dev/null &&
+            ps -o args= -p "${other}" 2>/dev/null | grep -q 'pr-gate'; then
+            die 3 "a gate is already running for #${PR} (PID ${other}, ${pidfile})"
+        fi
+        [[ "${attempt}" -eq 1 ]] && rm -f "${pidfile}"
+    done
+    die 3 "another gate took ${pidfile} first"
+}
+
+main() {
+    PR=""
+    local merge=true any_author=false max_reruns=3 timeout_min=120 repo=""
+    INTERVAL=60
+    RETRY_SLEEP="${TASKSMACK_AGENT_RETRY_SLEEP:-10}"
+    GH="${GH:-gh}"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --no-merge) merge=false; shift ;;
+            --any-author) any_author=true; shift ;;
+            --max-reruns) max_reruns="${2:?--max-reruns needs a number}"; shift 2 ;;
+            --timeout) timeout_min="${2:?--timeout needs minutes}"; shift 2 ;;
+            --interval) INTERVAL="${2:?--interval needs seconds}"; shift 2 ;;
+            --repo) repo="${2:?--repo needs OWNER/NAME}"; shift 2 ;;
+            -h | --help) usage; exit 0 ;;
+            -*) usage >&2; die 2 "unknown option $1" ;;
+            *) [[ -z "${PR}" ]] || die 2 "one pull request at a time"; PR="$1"; shift ;;
+        esac
+    done
+    [[ "${PR}" =~ ^[0-9]+$ ]] || { usage >&2; die 2 "give a pull request number"; }
+    for value in "${max_reruns}" "${timeout_min}" "${INTERVAL}"; do
+        [[ "${value}" =~ ^[0-9]+$ ]] || die 2 "not a whole number: ${value}"
+    done
+    ERRFILE="$(mktemp)"
+    trap cleanup EXIT
+    if [[ -z "${repo}" ]]; then
+        repo="$(gh_retry repo view --json nameWithOwner --jq .nameWithOwner)"
+    fi
+    [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die 2 "not OWNER/NAME: ${repo}"
+    REPO="${repo}"
+    local script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+    # One gate per pull request of a repository.
+    local state="${TASKSMACK_AGENT_STATE:-${XDG_STATE_HOME:-${HOME}/.local/state}/tasksmack-agent}"
+    mkdir -p "${state}"
+    local key="${repo//\//_}-${PR}"
+    take_pidfile "${state}/gate-${key}.pid"
+
+    # 1. What the gate refuses outright.
+    local info state_pr draft head_ref head_sha base changed author
+    info="$(gh_retry pr view "${PR}" --repo "${repo}" --json state,isDraft,headRefName,headRefOid,baseRefName,changedFiles,author \
+        --jq '[.state, .isDraft, .headRefName, .headRefOid, .baseRefName, .changedFiles, .author.login] | map(tostring) | join("\u001f")')"
+    IFS="${SEP}" read -r state_pr draft head_ref head_sha base changed author <<<"${info}"
+    [[ "${state_pr}" == "OPEN" ]] || die 2 "#${PR} is ${state_pr}, not open"
+    [[ "${draft}" == "false" ]] || die 2 "#${PR} is a draft"
+    [[ "${head_ref}" != "main" && "${head_ref}" != release/* ]] || die 2 "#${PR}'s head is ${head_ref}: never gate main or a release branch itself"
+    [[ "${changed}" =~ ^[0-9]+$ && "${changed}" -gt 0 ]] || die 2 "#${PR} changes no files (an empty branch)"
+    if ! "${any_author}"; then
+        local me
+        me="$(gh_retry api user --jq .login)"
+        [[ "${author}" == "${me}" ]] || die 2 "#${PR} was opened by ${author}, not ${me}: merging it needs the maintainer's go-ahead (--any-author)"
+    fi
+    log "head ${head_sha:0:8} (${head_ref} -> ${base})"
+
+    # The checks the base branch's ruleset requires: each must be among the head's checks.
+    # Read into a variable first: a die inside a process substitution wouldn't stop the gate.
+    local required=() required_list
+    required_list="$(gh_retry api "repos/${repo}/rules/branches/${base}" \
+        --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | unique | .[]')"
+    [[ -z "${required_list}" ]] || mapfile -t required <<<"${required_list}"
+
+    # 2 and 3. Checks on the current head, then threads, conflicts and the lock; any change goes round again.
+    local deadline=$((SECONDS + timeout_min * 60))
+    local reruns_file="${state}/reruns-${key}" green_polls=0 lock_since=""
+    while true; do
+        local now_head
+        now_head="$(gh_retry pr view "${PR}" --repo "${repo}" --json headRefOid --jq .headRefOid)"
+        if [[ "${now_head}" != "${head_sha}" ]]; then
+            log "the head moved to ${now_head:0:8}; gating that"
+            head_sha="${now_head}"
+            green_polls=0
+        fi
+        local checks
+        # gh pr checks exits non-zero while checks are pending or failing, so its status isn't the answer: an empty
+        # reply is (no checks yet), and is read again on the next poll.
+        checks="$("${GH}" pr checks "${PR}" --repo "${repo}" --json name,workflow,bucket,startedAt,link \
+            --jq 'group_by(.workflow + "/" + .name) | map(max_by(.startedAt)) | .[] | [.bucket, .workflow, .name, .link] | map(tostring) | join("\u001f")' \
+            2>/dev/null || true)"
+        local pending=0 failed=() names=() bucket workflow name link
+        while IFS="${SEP}" read -r bucket workflow name link; do
+            [[ -n "${bucket}" ]] || continue
+            names+=("${name}")
+            case "${bucket}" in
+                pass | skipping) ;;
+                pending) pending=$((pending + 1)) ;;
+                *) failed+=("${workflow:+${workflow} / }${name}${SEP}${link}") ;;
+            esac
+        done <<<"${checks}"
+        local missing=() want
+        for want in "${required[@]}"; do
+            printf '%s\n' "${names[@]}" | grep -qxF -- "${want}" || missing+=("${want}")
+        done
+
+        if [[ -z "${checks}" || "${pending}" -gt 0 ]]; then
+            green_polls=0
+        elif [[ "${#failed[@]}" -gt 0 ]]; then
+            green_polls=0
+            # Every failure is classified before anything is rerun: one real failure stops the gate. An aggregate
+            # job's failure (CI Success) follows from another job's in the same run, so it's left to that one.
+            local entry run_ids=() real=() derived=() failed_runs=()
+            for entry in "${failed[@]}"; do
+                failed_runs+=("$(sed -nE 's#.*/actions/runs/([0-9]+).*#\1#p' <<<"${entry#*"${SEP}"}")")
+            done
+            for entry in "${failed[@]}"; do
+                local label="${entry%%"${SEP}"*}" url="${entry#*"${SEP}"}"
+                local run_id job_id
+                run_id="$(sed -nE 's#.*/actions/runs/([0-9]+).*#\1#p' <<<"${url}")"
+                job_id="$(sed -nE 's#.*/job/([0-9]+).*#\1#p' <<<"${url}")"
+                if [[ -z "${run_id}" || -z "${job_id}" ]]; then
+                    real+=("${label}: not an Actions job (${url:-no link})")
+                    continue
+                fi
+                local job_log verdict status=0
+                if ! job_log="$(gh_try run view "${run_id}" --repo "${repo}" --job "${job_id}" --log-failed)"; then
+                    real+=("${label}: its log couldn't be read ($(grep -v '^[[:space:]]*$' "${ERRFILE}" | tail -n 1 || true)) (${url})")
+                    continue
+                fi
+                # A job cancelled at its timeout has no failed step's log: read the whole job's instead.
+                if [[ -z "${job_log//[[:space:]]/}" ]] &&
+                    ! job_log="$(gh_try run view "${run_id}" --repo "${repo}" --job "${job_id}" --log)"; then
+                    real+=("${label}: its log couldn't be read ($(grep -v '^[[:space:]]*$' "${ERRFILE}" | tail -n 1 || true)) (${url})")
+                    continue
+                fi
+                verdict="$(bash "${script_dir}/classify-failure.sh" <<<"${job_log}")" || status=$?
+                case "${status}" in
+                    0)
+                        log "${label}: ${verdict}"
+                        [[ " ${run_ids[*]} " == *" ${run_id} "* ]] || run_ids+=("${run_id}")
+                        ;;
+                    3) derived+=("${label}${SEP}${run_id}${SEP}${url}${SEP}${verdict}") ;;
+                    *) real+=("${label}: ${verdict} (${url})") ;;
+                esac
+            done
+            for entry in "${derived[@]}"; do
+                local d_label d_run d_url d_verdict
+                IFS="${SEP}" read -r d_label d_run d_url d_verdict <<<"${entry}"
+                # Another failed job in the same run explains it; alone in its run, it's a real failure.
+                if [[ "$(printf '%s\n' "${failed_runs[@]}" | grep -cxF -- "${d_run}")" -gt 1 ]]; then
+                    log "${d_label}: follows from another failed job in run ${d_run}"
+                else
+                    real+=("${d_label}: ${d_verdict}, and no other job in its run failed (${d_url})")
+                fi
+            done
+            if [[ "${#real[@]}" -gt 0 ]]; then
+                printf 'pr-gate #%s: failed:\n' "${PR}" >&2
+                printf '  %s\n' "${real[@]}" >&2
+                exit 1
+            fi
+            local done_reruns
+            done_reruns="$(grep -c "^${head_sha}$" "${reruns_file}" 2>/dev/null || true)"
+            if [[ "${done_reruns:-0}" -ge "${max_reruns}" ]]; then
+                die 1 "head ${head_sha:0:8} still fails after ${done_reruns} reruns of its infrastructure failures"
+            fi
+            local rerun_id
+            for rerun_id in "${run_ids[@]}"; do
+                log "rerunning the failed jobs of run ${rerun_id}"
+                gh_retry run rerun "${rerun_id}" --repo "${repo}" --failed >/dev/null
+            done
+            echo "${head_sha}" >>"${reruns_file}"
+        elif [[ "${#missing[@]}" -gt 0 ]]; then
+            green_polls=0
+            log "waiting for required check(s) not reported yet: ${missing[*]}"
+        else
+            green_polls=$((green_polls + 1))
+            if [[ "${green_polls}" -ge 2 ]]; then
+                log "every check passed"
+                # Review threads, every page.
+                local owner="${repo%%/*}" name_only="${repo#*/}" unresolved=0 count pages
+                # shellcheck disable=SC2016 # $owner, $name, $number and $endCursor are GraphQL variables
+                pages="$(gh_retry api graphql --paginate -F owner="${owner}" -F name="${name_only}" -F number="${PR}" -f query='
+                    query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+                      repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+                        reviewThreads(first: 100, after: $endCursor) {
+                          nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }' \
+                    --jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)] | length')"
+                while read -r count; do
+                    [[ "${count}" =~ ^[0-9]+$ ]] && unresolved=$((unresolved + count))
+                done <<<"${pages}"
+                [[ "${unresolved}" -eq 0 ]] || die 4 "#${PR} has ${unresolved} unresolved review thread(s)"
+
+                local merge_info mergeable merge_head
+                merge_info="$(gh_retry pr view "${PR}" --repo "${repo}" --json mergeable,headRefOid --jq '[.mergeable, .headRefOid] | join("\u001f")')"
+                IFS="${SEP}" read -r mergeable merge_head <<<"${merge_info}"
+                if [[ "${merge_head}" != "${head_sha}" ]]; then
+                    log "the head moved to ${merge_head:0:8}; gating that"
+                    head_sha="${merge_head}"
+                    green_polls=0
+                elif [[ "${mergeable}" == "CONFLICTING" ]]; then
+                    die 5 "#${PR} has a merge conflict with ${base}"
+                elif [[ "${mergeable}" != "MERGEABLE" ]]; then
+                    log "GitHub hasn't worked out whether it merges cleanly (${mergeable:-no answer}); waiting"
+                elif ! "${merge}"; then
+                    log "ready (--no-merge: not queued)"
+                    return 0
+                else
+                    local holders
+                    holders="$(gh_retry pr list --repo "${repo}" --state open --label merging --json number --jq '.[].number')"
+                    holders="$(grep -vx "${PR}" <<<"${holders}" | tr '\n' ' ' || true)"
+                    if [[ -z "${holders// /}" ]]; then
+                        break
+                    fi
+                    [[ -n "${lock_since}" ]] || lock_since="${SECONDS}"
+                    if ((SECONDS - lock_since >= LOCK_MINUTES * 60)); then
+                        log "#${holders% } has held the merging lock for ${LOCK_MINUTES} min; going ahead"
+                        break
+                    fi
+                    log "waiting for #${holders% } to finish merging (the merging lock)"
+                fi
+            fi
+        fi
+        [[ "${SECONDS}" -lt "${deadline}" ]] || die 6 "timed out after ${timeout_min} min with ${pending} check(s) pending"
+        sleep "${INTERVAL}"
+    done
+
+    # Merge: take the lock, queue the merge for the head that was checked, and hold the lock until it merges.
+    gh_retry pr edit "${PR}" --repo "${repo}" --add-label merging >/dev/null
+    LOCKED=1
+    gh_retry pr merge "${PR}" --repo "${repo}" --auto --squash --match-head-commit "${head_sha}" >/dev/null
+    log "ready; auto-merge is on (squash, head ${head_sha:0:8})"
+    local lock_deadline=$((SECONDS + LOCK_MINUTES * 60)) now_state
+    while ((SECONDS < lock_deadline)); do
+        now_state="$(gh_try pr view "${PR}" --repo "${repo}" --json state --jq .state || true)"
+        if [[ "${now_state}" == "MERGED" ]]; then
+            log "merged"
+            return 0
+        fi
+        [[ "${now_state}" != "CLOSED" ]] || die 2 "#${PR} was closed before it merged"
+        sleep "${INTERVAL}"
+    done
+    log "not merged within ${LOCK_MINUTES} min; auto-merge stays on, and the merging lock is released"
+}
+
+main "$@"
+exit

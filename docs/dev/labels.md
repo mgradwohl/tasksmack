@@ -107,7 +107,8 @@ The release tracker (`[RELEASE X.Y]`) lists the cycle's own order.
   published", labelled `bug`, `release` and `agent:Windows` and found by that title among the open `release` issues
   (#3486). It never uses `ci-red-main`: a WinGet moderation delay isn't a red main.
 - **`merging`:** the cross-lane merge lock. A PR in its final merge stage carries it, and the other lane waits up to
-  30 minutes. The backport action doesn't copy it.
+  10 minutes (maintainer, 2026-12-08). `tools/agent/pr-gate.sh` puts it on before it queues a merge and takes it
+  off once the PR merges or 10 minutes pass (#4134). The backport action doesn't copy it.
 - **`code-review`:** every issue a code-review sweep or audit files, so each batch can be triaged with one query:
   a general audit's findings have no milestone (`gh issue list --label code-review --search "no:milestone"`), and
   a release sweep's are on that release's milestone (`gh issue list --label code-review --milestone vX.Y.0`).

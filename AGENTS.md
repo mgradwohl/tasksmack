@@ -32,6 +32,20 @@ condenses what an agent needs every session; read those for the rest.
 - Treat `.github/workflows/*` edits as needing the maintainer's explicit confirmation before pushing, even though
   the `gh` token has `workflow` scope — CI/CD changes get extra human review on this project.
 
+## Agent lanes and the conveyor (#4134)
+
+[docs/dev/agent-conveyor.md](docs/dev/agent-conveyor.md) holds the lanes' working rules on top of this file: the
+merge gate (`tools/agent/pr-gate.sh`), sharing the machine, talking between lanes on #4135, and the state that stays
+local. Run the `conveyor` skill to start or resume a lane. The rules agents act on:
+
+- **Each lane uses its platform's shell (#4512):** agent:Windows writes and runs PowerShell 7, and agent:WSL bash.
+  Both call the repo's own `tools/*.ps1` or `tools/*.sh` rather than redoing them inline. agent:Windows uses Git
+  Bash only when a task needs it, and says why.
+- **A helper used twice goes in the repo:** in `tools/`, with both versions where it applies, not in a scratchpad.
+- **Gate every pull request you open** with `tools/agent/pr-gate.sh` (or `.ps1`). It checks the merge authority's
+  mechanical part (CI, threads, conflicts, who opened it); the freeze and anything waiting for the maintainer's
+  OK are yours to check, and such a pull request is gated with `--no-merge`.
+
 ## Issues and labels (2026-11-03)
 
 The full scheme is in [docs/dev/labels.md](docs/dev/labels.md). The rules agents act on:
