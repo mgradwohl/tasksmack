@@ -169,7 +169,8 @@ class FakeSystemInfoProbe final : public Platform::ISystemInfoProbe
                                               .id = "temp1",
                                               .value = 40.0 + static_cast<double>(m_Log->sensorReads.load()),
                                               .high = std::nullopt,
-                                              .critical = std::nullopt}}});
+                                              .critical = std::nullopt}},
+                                .links = {}});
         if (m_Log->allSensorKinds)
         {
             info.devices.push_back({.name = "nct6775",
@@ -197,7 +198,8 @@ class FakeSystemInfoProbe final : public Platform::ISystemInfoProbe
                                                   .id = {},
                                                   .value = 3.5,
                                                   .high = std::nullopt,
-                                                  .critical = std::nullopt}}});
+                                                  .critical = std::nullopt}},
+                                    .links = {}});
         }
         return info;
     }

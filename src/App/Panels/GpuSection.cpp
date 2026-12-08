@@ -1,7 +1,9 @@
 #include "GpuSection.h"
 
+#include "App/Panels/SensorText.h"
 #include "Domain/GPUModel.h"
 #include "Domain/GPUSnapshot.h"
+#include "Domain/SensorHomes.h"
 #include "Platform/GPUTypes.h"
 #include "UI/Card.h"
 #include "UI/ChartWidgets.h"
@@ -143,6 +145,68 @@ void renderUnavailableMetricsNote(std::span<const std::string_view> unavailable,
         out = std::format_to_n(out, room, "{}{}", separator, unavailable[i]).out;
     }
     ImGui::TextColored(textColor, "%s", noteText.data());
+}
+
+#ifdef _WIN32
+constexpr bool LINUX_BUILD = false;
+#else
+constexpr bool LINUX_BUILD = true;
+#endif
+
+/// Under a GPU's core chart (#4876, #4892): its own hwmon sensors, by label and value, where the sensor sampler
+/// placed any on it; and, for a GPU with no thermal chart at all, which it reports none of and why.
+void renderGpuSensorNotes(const Platform::GPUInfo* info,
+                          const Platform::GPUCapabilities& caps,
+                          const Domain::SensorHomes* homes,
+                          const UI::Theme& theme)
+{
+    if (const std::vector<Domain::HomedSensor>* sensors = gpuSensors(homes, info); sensors != nullptr && !sensors->empty())
+    {
+        const std::string line = SensorOverlay::summaryLine(*sensors);
+        ImGui::TextColored(
+            theme.scheme().textMuted, ICON_FA_TEMPERATURE_HALF "  %s: %s", sensors->front().deviceName.c_str(), line.c_str());
+    }
+    if (caps.hasTemperature || caps.hasPowerMetrics || caps.hasFanSpeed)
+    {
+        return; // the Thermal & Power chart says which of them it lacks
+    }
+    UnavailableMetrics missing;
+    missing.add("temperature");
+    missing.add("power draw");
+    missing.add("fan speed");
+    renderUnavailableMetricsNote(missing.names(), theme.scheme().textMuted);
+    if (const std::string_view reason = noThermalSensorsReason(info, LINUX_BUILD); !reason.empty())
+    {
+        ImGui::PushTextWrapPos(0.0F);
+        ImGui::TextColored(theme.scheme().textMuted, "%.*s", static_cast<int>(reason.size()), reason.data());
+        ImGui::PopTextWrapPos();
+    }
+}
+
+/// After the GPUs (#4876): a GPU's hwmon sensors that match no GPU listed (one no GPU probe reads, such as
+/// nouveau's), so they aren't lost from both this tab and the System tab.
+void renderUnmatchedGpuSensors(std::span<const GpuDrawEntry> drawList, const Domain::SensorHomes* homes, const UI::Theme& theme)
+{
+    if (homes == nullptr)
+    {
+        return;
+    }
+    for (const auto& [pciAddress, sensors] : homes->gpus)
+    {
+        const bool matched = std::ranges::any_of(drawList,
+                                                 [&pciAddress](const GpuDrawEntry& entry)
+                                                 { return entry.info != nullptr && Domain::isGpuAt(*entry.info, pciAddress); });
+        if (matched || sensors.empty())
+        {
+            continue;
+        }
+        const std::string line = SensorOverlay::summaryLine(sensors);
+        ImGui::TextColored(theme.scheme().textMuted,
+                           ICON_FA_TEMPERATURE_HALF "  %s (%s): %s",
+                           sensors.front().deviceName.c_str(),
+                           pciAddress.c_str(),
+                           line.c_str());
+    }
 }
 
 /// An NPU's or compute accelerator's header label (#1799), from its enumeration entry where it has one.
@@ -802,6 +866,10 @@ void renderGpuSection(RenderContext& ctx)
                 unavailableCoreNotes.add("encoder/decoder utilization");
             }
             renderUnavailableMetricsNote(unavailableCoreNotes.names(), theme.scheme().textMuted);
+            if (!accelerators)
+            {
+                renderGpuSensorNotes(entry.info, caps, ctx.sensorHomes, theme);
+            }
         }
         UI::Widgets::endChartCard("##GpuCoreCard", plotHeight);
         countPlot();
@@ -968,6 +1036,11 @@ void renderGpuSection(RenderContext& ctx)
 
         ImGui::Unindent();
         ImGui::Spacing();
+    }
+
+    if (!accelerators)
+    {
+        renderUnmatchedGpuSensors(drawList, ctx.sensorHomes, theme);
     }
 }
 

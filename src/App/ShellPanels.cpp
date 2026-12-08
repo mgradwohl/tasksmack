@@ -283,6 +283,9 @@ void ShellPanels::connectModels()
         }
     }
 
+    // The sensors with a home on the machine tab (#4876) are drawn there from the System Information tab's sampler.
+    m_Impl->m_SystemMetrics.setSensorModel(m_Impl->m_SystemInfo.sensorModel());
+
     // The details pane draws only the series the process probe can fill (#1028, #1035). Refreshed
     // every update too, since a probe can withdraw a capability after the first sample (#1254).
     m_Impl->m_ProcessDetails.setProcessCapabilities(m_Impl->m_Processes.processCapabilities());

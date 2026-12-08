@@ -1137,6 +1137,85 @@ TEST(LinuxSensorsTest, ReadsChipsAndThermalZonesUnderARoot)
     EXPECT_EQ(info.devices[5].readings[0].label, "x86_pkg_temp");
 }
 
+// #4876: each chip says what it is part of, so its sensors can be shown with their component: a GPU's own
+// hwmon by its PCI function and class, a disk's by the block devices whose device holds it, a battery's by its
+// power supply's type; and each processor's package and core id, for per-core temperatures.
+TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
+{
+    const FixtureRoot root;
+    // amdgpu's hwmon: its device link names the PCI function, whose class is a display controller.
+    root.write("sys/devices/pci0000:00/0000:03:00.0/class", "0x030000\n");
+    root.write("sys/class/hwmon/hwmon4/name", "amdgpu\n");
+    root.write("sys/class/hwmon/hwmon4/temp1_input", "45000\n");
+    root.write("sys/class/hwmon/hwmon4/temp1_label", "edge\n");
+    std::filesystem::create_directory_symlink(root.path() / "sys/devices/pci0000:00/0000:03:00.0",
+                                              root.path() / "sys/class/hwmon/hwmon4/device");
+    // An NVMe controller's hwmon, under its namespace's device; and drivetemp's, under device/hwmon.
+    root.write("sys/class/hwmon/hwmon2/name", "nvme\n");
+    root.write("sys/class/hwmon/hwmon2/temp1_input", "41850\n");
+    root.write("sys/block/nvme0n1/device/hwmon2/name", "nvme\n");
+    root.write("sys/class/hwmon/hwmon5/name", "drivetemp\n");
+    root.write("sys/class/hwmon/hwmon5/temp1_input", "35000\n");
+    root.write("sys/block/sda/device/hwmon/hwmon5/name", "drivetemp\n");
+    // A laptop battery's hwmon, and a USB-C source's, which isn't a battery.
+    root.write("sys/class/hwmon/hwmon1/name", "BAT0\n");
+    root.write("sys/class/hwmon/hwmon1/temp1_input", "30600\n");
+    root.write("sys/class/hwmon/hwmon1/device/type", "Battery\n");
+    root.write("sys/class/hwmon/hwmon3/name", "ucsi_source_psy_USBC000:001\n");
+    root.write("sys/class/hwmon/hwmon3/in0_input", "15000\n");
+    root.write("sys/class/hwmon/hwmon3/device/type", "USB\n");
+    // Two processors of core 4, and one of core 8, in package 0; cpu3 is offline (no topology).
+    for (const auto& [cpu, core] : {std::pair{"cpu0", "4"}, std::pair{"cpu1", "4"}, std::pair{"cpu2", "8"}})
+    {
+        root.write(std::format("sys/devices/system/cpu/{}/topology/physical_package_id", cpu), "0\n");
+        root.write(std::format("sys/devices/system/cpu/{}/topology/core_id", cpu), std::format("{}\n", core));
+    }
+    root.write("sys/devices/system/cpu/cpu3/online", "0\n");
+    root.write("sys/devices/system/cpu/cpufreq/boost", "1\n");
+    root.write("sys/class/thermal/thermal_zone0/type", "x86_pkg_temp\n");
+    root.write("sys/class/thermal/thermal_zone0/temp", "52000\n");
+
+    SensorsInfo info;
+    LinuxSensors::readSensorFacts(root.path(), info);
+    ASSERT_EQ(info.devices.size(), 6U);
+    const auto device = [&info](std::string_view name) -> const SensorDevice&
+    {
+        const auto it = std::ranges::find(info.devices, name, &SensorDevice::name);
+        EXPECT_NE(it, info.devices.end()) << name;
+        return *it;
+    };
+    EXPECT_EQ(device("BAT0").links.driver, "BAT0");
+    EXPECT_TRUE(device("BAT0").links.battery);
+    EXPECT_TRUE(device("BAT0").links.pciAddress.empty());
+    EXPECT_FALSE(device("ucsi_source_psy_USBC000:001").links.battery);
+    EXPECT_EQ(device("nvme").links.disks, std::vector<std::string>{"nvme0n1"});
+    EXPECT_TRUE(device("nvme").links.pciAddress.empty());
+    EXPECT_EQ(device("drivetemp").links.disks, std::vector<std::string>{"sda"});
+    EXPECT_EQ(device("amdgpu").links.pciAddress, "0000:03:00.0");
+    EXPECT_EQ(device("amdgpu").links.pciClass, 0x030000U);
+    EXPECT_TRUE(device("amdgpu").links.disks.empty());
+    EXPECT_EQ(device("Thermal zones").links.driver, "thermal");
+
+    ASSERT_EQ(info.cpus.size(), 3U);
+    EXPECT_EQ(info.cpus[0].cpu, 0U);
+    EXPECT_EQ(info.cpus[0].core, 4U);
+    EXPECT_EQ(info.cpus[1].cpu, 1U);
+    EXPECT_EQ(info.cpus[1].core, 4U);
+    EXPECT_EQ(info.cpus[2].cpu, 2U);
+    EXPECT_EQ(info.cpus[2].core, 8U);
+    EXPECT_EQ(info.cpus[2].package, 0U);
+}
+
+TEST(LinuxSensorsTest, PciAddressShape)
+{
+    EXPECT_TRUE(LinuxSensors::isPciAddress("0000:03:00.0"));
+    EXPECT_TRUE(LinuxSensors::isPciAddress("10000:e1:00.0")); // a VMD domain is five digits
+    EXPECT_FALSE(LinuxSensors::isPciAddress("000:03:00.0"));
+    EXPECT_FALSE(LinuxSensors::isPciAddress("nvme0"));
+    EXPECT_FALSE(LinuxSensors::isPciAddress("0000:03:00:0"));
+    EXPECT_FALSE(LinuxSensors::isPciAddress("0000:0g:00.0"));
+}
+
 // #2445: a zone's hwmon chip is named after its type with '-' made '_' (thermal_hwmon.c), so a Raspberry
 // Pi's cpu-thermal zone is the cpu_thermal chip, not a second reading.
 TEST(LinuxSensorsTest, AZoneWhoseTypeHasADashIsNotListedAgainBesideItsHwmonChip)

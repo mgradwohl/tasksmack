@@ -9,8 +9,8 @@ namespace App
 {
 
 /// The System Metrics panel's chart data generations, one per source it adopts (#843): the system
-/// publication (CPU, memory, network, battery), the storage and GPU publications, and the process
-/// model's system-wide histories (power, threads, page faults, handles). Each chart's caches
+/// publication (CPU, memory, network, battery), the storage and GPU publications, the process
+/// model's system-wide histories (power, threads, page faults, handles), and the sensors (#4876). Each chart's caches
 /// (HistoryChartConfig::dataGeneration, windowSeriesMax(), ReducedPointsCache) are keyed on the
 /// generation of the sources it draws, so a storage or GPU publication no longer makes the CPU and
 /// memory charts reduce and rescan their histories again: with one generation for every source they
@@ -38,6 +38,10 @@ class ChartSourceGenerations
     {
         m_ProcessHistories = UI::Widgets::nextChartDataGeneration();
     }
+    void sensorsAdopted() noexcept
+    {
+        m_Sensors = UI::Widgets::nextChartDataGeneration();
+    }
 
     [[nodiscard]] std::uint64_t system() const noexcept
     {
@@ -55,6 +59,11 @@ class ChartSourceGenerations
     {
         return m_ProcessHistories;
     }
+    /// The sensor sampler's publication (#4876): the temperatures drawn on the CPU core, CPU and disk charts.
+    [[nodiscard]] std::uint64_t sensors() const noexcept
+    {
+        return m_Sensors;
+    }
 
     /// A generation for a chart that draws from both sources (the Overview's Power and Battery): it
     /// changes whenever either of theirs does, since a new generation is larger than every earlier one.
@@ -68,6 +77,7 @@ class ChartSourceGenerations
     std::uint64_t m_Storage = 0;
     std::uint64_t m_Gpu = 0;
     std::uint64_t m_ProcessHistories = 0;
+    std::uint64_t m_Sensors = 0;
 };
 
 } // namespace App

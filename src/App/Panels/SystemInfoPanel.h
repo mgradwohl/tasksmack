@@ -82,6 +82,13 @@ class SystemInfoPanel : public Panel
     void onEvent(Core::Event& event) override;
     void renderContent() override;
 
+    /// The sensor sampler's model (#2737), for the machine tab's component charts (#4876); null before
+    /// onAttach() and on a platform with no System Information.
+    [[nodiscard]] std::shared_ptr<Domain::SensorModel> sensorModel() const noexcept
+    {
+        return m_Sensors;
+    }
+
   private:
     /// Starts a read of every section on a worker thread, unless one is already in flight.
     void startRead();

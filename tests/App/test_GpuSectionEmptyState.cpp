@@ -4,7 +4,9 @@
 
 #include "App/Panels/GpuSection.h"
 #include "Domain/GPUSnapshot.h"
+#include "Domain/SensorHomes.h"
 #include "Platform/GPUTypes.h"
+#include "Platform/ISystemInfoProbe.h"
 #include "UI/Format.h"
 
 #include <gtest/gtest.h>
@@ -160,6 +162,48 @@ TEST(GpuSectionHeaderTest, LabelShowsKindVramAndSleep)
 
     const auto integrated = GpuSection::gpuHeaderLabel("*", "Iris", true, 16 * GIB, false);
     EXPECT_EQ(integrated, "* Iris [Shared Memory]###gpuHeader");
+}
+
+// #4892: a GPU with no temperature, power or fan says why where it can: Linux's Intel drivers expose no hwmon for
+// an integrated GPU, which shares the CPU's package; a discrete GPU gets no reason.
+TEST(GpuSectionSensorsTest, AnIntegratedGpuWithoutThermalSensorsSaysWhy)
+{
+    Platform::GPUInfo intel;
+    intel.vendor = "Intel";
+    intel.isIntegrated = true;
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, true).contains("i915"));
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, true).contains("Overview's CPU chart"));
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, false).contains("Task Manager"));
+    Platform::GPUInfo amdApu;
+    amdApu.vendor = "AMD";
+    amdApu.isIntegrated = true;
+    EXPECT_FALSE(GpuSection::noThermalSensorsReason(&amdApu, true).contains("i915"));
+    EXPECT_FALSE(GpuSection::noThermalSensorsReason(&amdApu, true).empty());
+    Platform::GPUInfo discrete;
+    discrete.vendor = "NVIDIA";
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&discrete, true).empty());
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(nullptr, true).empty());
+}
+
+// #4876: a GPU's own hwmon sensors are found by its PCI address.
+TEST(GpuSectionSensorsTest, AGpusSensorsAreFoundByItsPciAddress)
+{
+    Domain::SensorHomes homes;
+    homes.gpus["0000:03:00.0"].push_back(Domain::HomedSensor{
+        .key = "hwmon4\x1Ftemp1",
+        .deviceName = "amdgpu",
+        .reading = {.kind = Platform::SensorKind::Temperature, .label = "edge", .id = "temp1", .value = 45.0, .high = {}, .critical = {}},
+        .history = {},
+        .range = {},
+    });
+    Platform::GPUInfo card;
+    card.id = "0000:03:00.0";
+    const std::vector<Domain::HomedSensor>* sensors = GpuSection::gpuSensors(&homes, &card);
+    ASSERT_NE(sensors, nullptr);
+    EXPECT_EQ(sensors->front().reading.label, "edge");
+    card.id = "0000:04:00.0";
+    EXPECT_EQ(GpuSection::gpuSensors(&homes, &card), nullptr);
+    EXPECT_EQ(GpuSection::gpuSensors(nullptr, &card), nullptr);
 }
 
 } // namespace

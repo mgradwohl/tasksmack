@@ -1,6 +1,7 @@
 #include "SensorModel.h"
 
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorHomes.h"
 #include "Platform/ISystemInfoProbe.h"
 
 #include <atomic>
@@ -42,6 +43,7 @@ void SensorModel::sample()
     m_Tracker.add(next->sensors, nowSeconds, intervalSeconds, next->historySeconds);
     next->ranges = m_Tracker.ranges();
     next->histories = m_Tracker.histories();
+    next->homes = placeSensors(next->sensors, next->ranges, next->histories);
     next->version = ++m_LastVersion;
     m_Slot.commit(std::move(next));
 }

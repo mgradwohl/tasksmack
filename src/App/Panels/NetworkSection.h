@@ -2,6 +2,7 @@
 
 #include "App/Panels/NetInterfaceUtils.h"
 #include "App/Panels/StorageSection.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/StorageModel.h"
 #include "Domain/SystemModel.h"
 #include "Domain/SystemSnapshot.h"
@@ -122,6 +123,10 @@ struct RenderContext
     // Kept across frames by the caller so drawing allocates nothing (#1171). Null: a fresh one for the
     // frame, which draws the same but rebuilds everything.
     FrameCache* cache = nullptr;
+
+    // The disks' temperatures (#4876), drawn on the disk charts; null before the first sensor read.
+    const Domain::SensorHomes* sensorHomes = nullptr;
+    std::uint64_t sensorDataGeneration = 0;
 };
 
 /// Render the Disk I/O section with history chart.

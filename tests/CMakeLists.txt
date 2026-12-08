@@ -712,6 +712,7 @@ set(COMMON_TEST_SOURCES
     Domain/test_StartupModel.cpp
     Domain/test_StartupImpact.cpp  # the Startup impact rating and its thresholds (#3073)
     Domain/test_SensorModel.cpp
+    Domain/test_SensorHomes.cpp # each sensor's home tab (#4876)
     Domain/test_SystemInfoModel.cpp
     Domain/test_CrashHistory.cpp
     Domain/test_UpdateCheck.cpp # the update check's versions, reply reader and schedule (#3093)
@@ -1443,6 +1444,7 @@ add_executable(TaskSmackTests
     ${CMAKE_SOURCE_DIR}/src/Domain/ConnectionsModel.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/UsersModel.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/HandleSearch.cpp
+    ${CMAKE_SOURCE_DIR}/src/Domain/SensorHomes.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/SensorModel.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/SensorTracker.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/SystemInfoModel.cpp

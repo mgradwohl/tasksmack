@@ -219,6 +219,133 @@ readScaled(const std::filesystem::path& dir, const InputFamily& family, unsigned
     return readings;
 }
 
+/// Whether @p text is a PCI function's address, "dddd:bb:dd.f" in hex (the name sysfs gives a PCI device); the
+/// domain can be longer than four digits (a VMD domain, "10000:e1:00.0").
+[[nodiscard]] inline bool isPciAddress(std::string_view text)
+{
+    constexpr std::string_view TAIL = ":xx:xx.x";
+    if (text.size() < 4 + TAIL.size())
+    {
+        return false;
+    }
+    const std::size_t domain = text.size() - TAIL.size();
+    const auto isHex = [](char c)
+    {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    };
+    if (!std::ranges::all_of(text.substr(0, domain), isHex))
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < TAIL.size(); ++i)
+    {
+        const char c = text[domain + i];
+        if (TAIL[i] == 'x' ? !isHex(c) : c != TAIL[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// The PCI function a hwmon chip at @p dir drives, from its `device` link's target ("../../../0000:03:00.0"),
+/// or "" when the chip's device isn't a PCI function (an NVMe controller's nvme0, a platform device) (#4876).
+[[nodiscard]] inline std::string hwmonPciAddress(const std::filesystem::path& dir)
+{
+    std::error_code ec;
+    const std::filesystem::path target = std::filesystem::read_symlink(dir / "device", ec);
+    if (ec)
+    {
+        return {};
+    }
+    const std::string name = target.filename().string();
+    return isPciAddress(name) ? name : std::string{};
+}
+
+/// The class code of the PCI function a hwmon chip at @p dir drives, from its device's `class` ("0x030000"), or 0.
+[[nodiscard]] inline std::uint32_t hwmonPciClass(const std::filesystem::path& dir)
+{
+    const std::string text = LinuxOsInfo::readLine(dir / "device/class");
+    const std::size_t start = text.starts_with("0x") ? 2 : 0;
+    std::uint32_t value = 0;
+    const char* const first = text.c_str() + start;
+    const char* const last = text.c_str() + text.size();
+    if (first == last || std::from_chars(first, last, value, 16).ptr != last)
+    {
+        return 0;
+    }
+    return value;
+}
+
+/// Each disk's hwmon chips (#4876): the hwmon directory names ("hwmon2") under every /sys/block/<disk>/device,
+/// directly (NVMe: the controller's) or under its hwmon/ (SATA with drivetemp), mapped to the disks they measure.
+/// The same directories LinuxStorage::hwmonTemperature() reads a disk's temperature from.
+[[nodiscard]] inline std::map<std::string, std::vector<std::string>> diskHwmons(const std::filesystem::path& root)
+{
+    std::map<std::string, std::vector<std::string>> byHwmon;
+    std::error_code ec;
+    std::filesystem::directory_iterator blocks(root / "sys/block", ec);
+    for (; !ec && blocks != std::filesystem::directory_iterator{}; blocks.increment(ec))
+    {
+        const std::string disk = blocks->path().filename().string();
+        const std::filesystem::path device = blocks->path() / "device";
+        for (const std::filesystem::path& parent : {device, device / "hwmon"})
+        {
+            std::error_code listEc;
+            std::filesystem::directory_iterator it(parent, listEc);
+            for (; !listEc && it != std::filesystem::directory_iterator{}; it.increment(listEc))
+            {
+                const std::string hwmon = it->path().filename().string();
+                if (hwmon.starts_with("hwmon") && hwmon.size() > 5)
+                {
+                    std::vector<std::string>& disks = byHwmon[hwmon];
+                    if (std::ranges::find(disks, disk) == disks.end())
+                    {
+                        disks.push_back(disk);
+                    }
+                }
+            }
+        }
+    }
+    for (auto& [hwmon, disks] : byHwmon)
+    {
+        std::ranges::sort(disks);
+    }
+    return byHwmon;
+}
+
+/// Each online logical processor's package and core id (#4876), from
+/// /sys/devices/system/cpu/cpuN/topology/{physical_package_id,core_id}, by processor number.
+[[nodiscard]] inline std::vector<SensorCpuLocation> readCpuLocations(const std::filesystem::path& root)
+{
+    std::vector<SensorCpuLocation> cpus;
+    std::error_code ec;
+    std::filesystem::directory_iterator entries(root / "sys/devices/system/cpu", ec);
+    for (; !ec && entries != std::filesystem::directory_iterator{}; entries.increment(ec))
+    {
+        const std::string name = entries->path().filename().string();
+        constexpr std::string_view PREFIX = "cpu";
+        std::size_t cpu = 0;
+        const char* const first = name.data() + std::min(PREFIX.size(), name.size());
+        const char* const last = name.data() + name.size();
+        if (!name.starts_with(PREFIX) || first == last || std::from_chars(first, last, cpu, 10).ptr != last)
+        {
+            continue;
+        }
+        const std::optional<std::int64_t> package =
+            parseSysfsInteger(LinuxOsInfo::readFile(entries->path() / "topology/physical_package_id"));
+        const std::optional<std::int64_t> core = parseSysfsInteger(LinuxOsInfo::readFile(entries->path() / "topology/core_id"));
+        if (!package.has_value() || !core.has_value() || *package < 0 || *core < 0 || !std::in_range<std::uint32_t>(*package) ||
+            !std::in_range<std::uint32_t>(*core))
+        {
+            continue; // offline, or a kernel without topology
+        }
+        cpus.push_back({.cpu = cpu, .package = static_cast<std::uint32_t>(*package), .core = static_cast<std::uint32_t>(*core)});
+    }
+    std::ranges::sort(cpus, {}, &SensorCpuLocation::cpu);
+    return cpus;
+}
+
 /// The facts under @p root into @p info.
 inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info)
 {
@@ -244,6 +371,7 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
 
     std::set<std::string> hwmonNames;
     std::map<std::string, unsigned> seen;
+    const std::map<std::string, std::vector<std::string>> hwmonDisks = diskHwmons(root);
     for (const auto& [index, dir] : chipDirs)
     {
         std::string name = LinuxOsInfo::readLine(dir / "name");
@@ -258,12 +386,28 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
             continue; // a chip with nothing to read (an AC adapter's online flag only)
         }
         const unsigned count = ++seen[name];
+        std::string id = dir.filename().string();
+        const std::string pciAddress = hwmonPciAddress(dir);
+        // What the chip is part of (#4876): a PCI function (a GPU's own hwmon), disks, or a battery.
+        std::vector<std::string> disks;
+        if (const auto it = hwmonDisks.find(id); it != hwmonDisks.end())
+        {
+            disks = it->second;
+        }
         // Identified by its hwmon directory, which stays its own while other chips come and go, unlike the
         // "#2" its name may take (#2340).
         info.devices.push_back({
             .name = (count == 1) ? name : name + " #" + std::to_string(count),
-            .id = dir.filename().string(),
+            .id = std::move(id),
             .readings = std::move(readings),
+            .links =
+                {
+                    .driver = name,
+                    .pciAddress = pciAddress,
+                    .pciClass = pciAddress.empty() ? 0U : hwmonPciClass(dir),
+                    .disks = std::move(disks),
+                    .battery = LinuxOsInfo::readLine(dir / "device/type") == "Battery",
+                },
         });
     }
 
@@ -271,8 +415,21 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
     if (!zones.empty())
     {
         info.listed = true;
-        info.devices.push_back({.name = "Thermal zones", .id = "thermal", .readings = std::move(zones)});
+        info.devices.push_back({
+            .name = "Thermal zones",
+            .id = "thermal",
+            .readings = std::move(zones),
+            .links =
+                {
+                    .driver = "thermal",
+                    .pciAddress = {},
+                    .pciClass = 0,
+                    .disks = {},
+                    .battery = false,
+                },
+        });
     }
+    info.cpus = readCpuLocations(root);
 }
 
 } // namespace Platform::LinuxSensors

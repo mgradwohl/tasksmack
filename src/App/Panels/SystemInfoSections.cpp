@@ -4,6 +4,7 @@
 #include "App/Panels/ServicesView.h"
 #include "Core/GraphicsHostInfo.h"
 #include "Domain/DisplayText.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SensorModel.h"
 #include "Domain/SensorTracker.h"
 #include "Domain/SystemInfoModel.h"
@@ -1272,14 +1273,65 @@ std::string formatSensorRange(const Platform::SensorReading& reading, const Doma
     return "min " + min + ", max " + formatSensorReading(bound);
 }
 
+std::string sensorsElsewhereText(const Domain::SensorHomes& homes)
+{
+    std::vector<std::string> places;
+    if (!homes.coreTemperatures.empty())
+    {
+        places.emplace_back("core temperatures on CPU Cores");
+    }
+    if (!homes.cpu.empty())
+    {
+        places.emplace_back("the CPU's on CPU Cores and the Overview's CPU chart");
+    }
+    if (!homes.gpus.empty())
+    {
+        places.emplace_back("the GPU's on the GPU tab");
+    }
+    if (!homes.disks.empty())
+    {
+        places.emplace_back("disk temperatures on their cards on Network and I/O");
+    }
+    if (!homes.battery.empty())
+    {
+        places.emplace_back("the battery's under the Overview's Battery chart");
+    }
+    std::string text;
+    for (std::size_t i = 0; i < places.size(); ++i)
+    {
+        const bool last = i != 0 && i + 1 == places.size();
+        if (last)
+        {
+            text += places.size() > 2 ? ", and " : " and ";
+        }
+        else if (i != 0)
+        {
+            text += ", ";
+        }
+        text += places[i];
+    }
+    if (!text.empty())
+    {
+        text.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(text.front())));
+    }
+    return text;
+}
+
 Section buildSensorsSection(const Platform::SensorsInfo& sensors, const std::map<std::string, Domain::SensorRange>& ranges)
 {
     Section section{.title = std::string(SENSORS_SECTION_TITLE), .icon = ICON_FA_TEMPERATURE_HALF, .rows = {}};
+    // Only the sensors with no component tab to show them (#4876): a core's temperature is on its CPU Cores card,
+    // a disk's on its card, a GPU's on the GPU tab, the CPU package's and the battery's on the Overview.
+    const Domain::SensorHomes homes = Domain::placeSensors(sensors, {}, {});
     for (const Platform::SensorDevice& device : sensors.devices)
     {
         for (const Platform::SensorReading& reading : device.readings)
         {
             std::string key = Domain::sensorKey(device, reading);
+            if (homes.placed.contains(key))
+            {
+                continue;
+            }
             std::string value = formatSensorReading(reading);
             // Since the page first read it, while it shows (#1522); kept by the sensor's identity, not its
             // label (#2340).
@@ -1297,7 +1349,12 @@ Section buildSensorsSection(const Platform::SensorsInfo& sensors, const std::map
         }
     }
     const bool windows = sensors.family == Platform::OsFamily::Windows;
-    if (section.rows.empty())
+    const std::string elsewhere = sensorsElsewhereText(homes);
+    if (section.rows.empty() && !elsewhere.empty())
+    {
+        section.rows.push_back(row("Sensors", "None besides those shown with their components"));
+    }
+    else if (section.rows.empty())
     {
         std::string_view reason;
         if (windows)
@@ -1311,6 +1368,10 @@ Section buildSensorsSection(const Platform::SensorsInfo& sensors, const std::map
                                     : "/sys/class/hwmon couldn't be read";
         }
         section.rows.push_back(row("Sensors", {}, reason));
+    }
+    if (!elsewhere.empty())
+    {
+        section.rows.push_back(row("Shown with their components", elsewhere));
     }
     if (windows)
     {

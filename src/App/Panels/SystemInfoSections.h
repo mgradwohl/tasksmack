@@ -8,6 +8,7 @@
 // line in buildSystemInfoSections() (CONTRIBUTING.md, "Adding a System Information section").
 
 #include "Core/GraphicsHostInfo.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SensorModel.h"
 #include "Domain/SensorTracker.h"
 #include "Domain/SystemInfoModel.h"
@@ -280,10 +281,15 @@ struct VisibleSection
 /// has two reads, or while it hasn't changed (#1522).
 [[nodiscard]] std::string formatSensorRange(const Platform::SensorReading& reading, const Domain::SensorRange& range);
 
-/// The Sensors section (#1522): one row per reading, labelled "device: sensor" ("coretemp: Package id
-/// 0"), devices in the OS's order, with its range since the page first read it (@p ranges) once that
-/// has moved. None exposed (common in VMs and WSL) shows one muted row saying so. On Windows a last row
-/// says that most motherboard sensors need a vendor driver.
+/// Where the sensors with a home are shown (#4876), as one sentence ("Core temperatures on CPU Cores and disk
+/// temperatures on their cards on Network and I/O"); empty when no sensor has one.
+[[nodiscard]] std::string sensorsElsewhereText(const Domain::SensorHomes& homes);
+
+/// The Sensors section (#1522): one row per reading with no component tab to show it (#4876,
+/// Domain::placeSensors()), labelled "device: sensor" ("dell_smm: fan1"), devices in the OS's order, with its
+/// range since the page first read it (@p ranges) once that has moved; then a row saying where the others are.
+/// None exposed (common in VMs and WSL) shows one muted row saying so. On Windows a last row says that most
+/// motherboard sensors need a vendor driver.
 [[nodiscard]] Section buildSensorsSection(const Platform::SensorsInfo& sensors,
                                           const std::map<std::string, Domain::SensorRange>& ranges = {});
 

@@ -6,7 +6,10 @@
 #include "App/Panels/BatteryDetailsText.h"
 #include "App/Panels/CpuDetailsBlock.h"
 #include "App/Panels/CpuDetailsText.h"
+#include "Domain/SensorHomes.h"
+#include "Domain/SensorTracker.h"
 #include "Domain/SystemSnapshot.h"
+#include "Platform/ISystemInfoProbe.h"
 #include "UI/Format.h"
 
 #include <gtest/gtest.h>
@@ -15,6 +18,8 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -175,6 +180,38 @@ TEST_F(BatteryDetailsRenderTest, HoveringAnUnknownValueShowsWhy)
     }
     ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
     EXPECT_TRUE(shown) << rows.front().tooltip;
+}
+
+// #4876: the battery's own sensors follow its details, by kind, each with its range once it has moved and the
+// driver's name for it on hover.
+TEST(BatteryDetailsTextTest, TheBatterysSensorsAreRowsToo)
+{
+    const auto sensor = [](Platform::SensorKind kind, std::string label, double value, std::optional<Domain::SensorRange> range)
+    {
+        return Domain::HomedSensor{
+            .key = label,
+            .deviceName = "BAT0",
+            .reading = {.kind = kind, .label = std::move(label), .id = {}, .value = value, .high = {}, .critical = {}},
+            .history = {},
+            .range = range,
+        };
+    };
+    const std::vector<Domain::HomedSensor> sensors{
+        sensor(Platform::SensorKind::Temperature, "temp", 30.6, Domain::SensorRange{.min = 25.4, .max = 30.6, .samples = 40}),
+        sensor(Platform::SensorKind::Voltage, "in0", 12.97, std::nullopt),
+        sensor(Platform::SensorKind::Current, "curr1", 0.0, Domain::SensorRange{.min = 0.0, .max = 0.0, .samples = 40}),
+    };
+    std::vector<Row> rows = BatteryDetailsText::buildRows(fullyReported());
+    const std::size_t details = rows.size();
+    BatteryDetailsText::appendSensorRows(sensors, rows);
+    ASSERT_EQ(rows.size(), details + 3);
+    EXPECT_EQ(rows[details].label, "Temperature");
+    EXPECT_EQ(rows[details].value, "31\u00B0C (min 25\u00B0C, max 31\u00B0C)");
+    EXPECT_EQ(rows[details].tooltip, "BAT0: temp");
+    EXPECT_EQ(rows[details + 1].label, "Voltage");
+    EXPECT_EQ(rows[details + 1].value, "12.97 V");
+    EXPECT_EQ(rows[details + 2].label, "Current");
+    EXPECT_EQ(rows[details + 2].value, "0.00 A"); // a range that never moved isn't shown
 }
 
 } // namespace
