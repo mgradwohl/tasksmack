@@ -160,9 +160,10 @@ function(tasksmack_apply_default_warnings target_name)
 
     # Platform-specific warning adjustments
     if(WIN32)
-        # Suppress noise from MSVC STL and Windows SDK headers
+        # Windows SDK headers include each other with paths whose case doesn't match the files'. Unknown pragmas
+        # stay on (#4350): a mistyped `#pragma clang diagnostic` must fail, and the SDK and MSVC STL headers are
+        # system headers, whose warnings clang doesn't report.
         target_compile_options(${target_name} PRIVATE
-            -Wno-unknown-pragmas
             -Wno-nonportable-system-include-path
         )
     else()

@@ -89,12 +89,11 @@ target_link_libraries(TaskSmackBenchmarks PRIVATE
     benchmark::benchmark
 )
 
-# Disable warnings that conflict with Google Benchmark's use of __COUNTER__ and DoNotOptimize
-# These are from the benchmark library's macros, not our code
+# Google Benchmark's BENCHMARK macros use __COUNTER__, a C2y extension to clang. Only that is turned off here:
+# deprecations stay on, so one in a project header the benchmarks include still fails the build (#4350).
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(TaskSmackBenchmarks PRIVATE
         -Wno-c2y-extensions              # __COUNTER__ in benchmark macros
-        -Wno-deprecated-declarations     # DoNotOptimize deprecation
     )
 endif()
 
