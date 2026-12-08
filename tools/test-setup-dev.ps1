@@ -411,7 +411,7 @@ try {
             "[dry-run] winget install --id Kitware.CMake --version 9.9.9 $switches"
             '[dry-run]   (if 9.9.9 is no longer in the winget catalog'
             "[dry-run] winget install --id Ninja-build.Ninja --version 8.8.8 $switches"
-            "[dry-run] winget install --id Python.Python.3.14 $switches"
+            "[dry-run] winget install --id Python.Python.3.15 $switches"
             # The Visual Studio CI builds with (windows-2025-vs2026), not 2022's: the STL clang compiles against (#4354).
             "[dry-run] winget install --id Microsoft.VisualStudio.BuildTools $switches --override"
         )) {

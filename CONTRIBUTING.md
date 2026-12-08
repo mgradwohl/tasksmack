@@ -71,7 +71,7 @@ On a new machine, in this order:
    ```
 
 2. **Run your OS's automated setup**, below: [Linux](#automated-setup-linux) or
-   [Windows](#automated-setup-windows). The script installs the toolchain and Python 3.14 and
+   [Windows](#automated-setup-windows). The script installs the toolchain and Python 3.15 and
    creates the project's Python environment (`.venv`; on Linux with pre-commit in it unless you
    pass `--minimal`, on Windows only with `-DevTools`); then you activate `.venv` and run
    `check-prereqs`. To install the prerequisites by hand instead, see
@@ -99,7 +99,7 @@ The setup script supports Ubuntu and creates `.venv/` for Python 3.14 tooling wi
 `.devcontainer/` builds the same environment in a container (#136), for VS Code's Dev Containers extension or GitHub
 Codespaces:
 - **The image** is Ubuntu 26.04, as CI's Linux jobs run, with what `tools/setup-dev.sh` installs: LLVM 23, CMake,
-  Ninja, Python 3.14, the GUI, systemd, libbpf and libcurl headers, and xvfb. The session runs as a non-root `dev`
+  Ninja, Python 3.15, the GUI, systemd, libbpf and libcurl headers, and xvfb. The session runs as a non-root `dev`
   user with sudo.
 - **The first start** makes the project's `.venv` and configures the `debug` preset (`postCreateCommand`). Then
   `cmake --build --preset debug` builds as on a workstation.
@@ -142,7 +142,7 @@ Run these in PowerShell 7. Windows PowerShell (`powershell.exe`) refuses to run
 The Windows setup installs only what building, testing and running need:
 - Visual Studio 2026 Build Tools (the Visual Studio CI builds with) with just the MSVC C++ libraries, and the Windows 11 SDK (10.0.26100) with just its desktop C++ headers and libraries (see [Windows Pre-Requisites](#windows-pre-requisites));
 - LLVM 23 (`-LlvmVersion` must stay on the pinned major), as the only LLVM in `C:\Program Files\LLVM` (see below);
-- CMake, Ninja and Python 3.14.
+- CMake, Ninja and Python 3.15.
 
 It then creates `.venv\` with Python 3.14 and installs GLAD's hash-locked build dependencies into it. `-DevTools` adds the optional developer tools: ccache and the development dependencies from `requirements.txt` (pre-commit and the other Python tools). You need those before your first pull request, not to build. clang-tidy and clang-format come with LLVM. CMake configures GLAD with `.venv\Scripts\python.exe` whenever it exists (`.venv/bin/python` on Linux). Re-running the script is safe: winget's "already installed" results count as success, and it skips the Windows SDK when its 10.0.26100 desktop headers and libraries are already there. For LLVM it reads the installer registrations (Settings > Apps) first. An LLVM of the pinned major is left alone, whatever its minor version, and so are several side-by-side LLVM MSIs of that major (it says so). An LLVM of any other major is uninstalled (every registration, with `msiexec /x` for an MSI and the NSIS uninstaller's `/S`), then the pinned version is installed and `clang --version` checked. If any of that fails, the script stops with an error rather than finishing on the wrong LLVM; `-DryRun` prints the uninstall and install commands it would run. `check-prereqs.ps1` reports the LLVM in `LLVM_ROOT` (what the `win-*` presets build with), fails `clang` and `clang++` on an LLVM major other than CI's pinned one, marks the other LLVM tools on another major with `!`, and marks the optional developer tools with `!` when they are missing rather than failing: ccache, clangd and clang-format (found in `LLVM_ROOT\bin`; the LLVM installer does not add itself to `PATH`, which VS Code needs for them), and the Windows Performance Toolkit (`wpr`, `xperf`, `wpa`, `wpaexporter`) for ETW profiling.
 
@@ -209,10 +209,11 @@ sudo apt install libclang-rt-23-dev
 sudo apt install libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
     libwayland-dev libxkbcommon-dev libdecor-0-dev
 
-# Python 3.14 (Ubuntu 24.04's python3 is 3.12; tools/setup-dev.sh adds the deadsnakes PPA for it),
-# with GLAD's hash-locked dependencies in the project venv
-sudo apt install python3.14 python3.14-venv
-python3.14 -m venv .venv && source .venv/bin/activate
+# Python 3.15, from the deadsnakes PPA (Ubuntu 24.04's python3 is 3.12 and 26.04's is 3.14, which still works;
+# tools/setup-dev.sh adds the PPA), with GLAD's hash-locked dependencies in the project venv
+sudo add-apt-repository -y ppa:deadsnakes/ppa
+sudo apt install python3.15 python3.15-venv
+python3.15 -m venv .venv && source .venv/bin/activate
 python -m pip install --require-hashes -r requirements-glad.txt
 
 # Optional: For GPU monitoring
@@ -269,8 +270,8 @@ inside the value: `RC="\"C:\Program Files\LLVM\bin\llvm-rc.exe\""`), or pass
 Install Python + jinja2:
 
 ```powershell
-winget install Python.Python.3.14
-py -3.14 -m venv .venv
+winget install Python.Python.3.15
+py -3.15 -m venv .venv
 .venv\Scripts\python.exe -m pip install --require-hashes -r requirements-glad.txt
 ```
 

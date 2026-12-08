@@ -4,7 +4,7 @@
 A checkout shared between Windows and WSL can hold the Windows venv setup-dev.ps1 creates. Linux
 setup must stop before `python -m venv` rewrites that venv's pyvenv.cfg (warn only under
 --dry-run), and still create a missing venv or reuse a Linux one. The script is sourced, so nothing
-is installed, and python3.14 is a shell function that records its arguments. Needs bash; registered
+is installed, and python3.15 is a shell function that records its arguments. Needs bash; registered
 in CTest only where bash is available.
 """
 
@@ -21,10 +21,10 @@ BASH = os.environ.get("TASKSMACK_TEST_BASH") or shutil.which("bash") or "bash"
 
 WINDOWS_CFG = "home = C:\\Python314\nversion = 3.14.7\nexecutable = C:\\Python314\\python.exe\n"
 
-# Stands in for python3.14: logs its arguments, and for `-m venv DIR` writes a Linux venv as the
+# Stands in for python3.15: logs its arguments, and for `-m venv DIR` writes a Linux venv as the
 # real one would, pyvenv.cfg included.
 STUB = r"""
-python3.14() {
+python3.15() {
     printf '%s\n' "$*" >>"$STUB_LOG"
     if [[ "$1" == "-m" && "$2" == "venv" ]]; then
         mkdir -p "$3/bin"
@@ -82,7 +82,7 @@ class SetupDevVenvTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("WARNING:", result.stderr)
         self.assertIn("a real run would stop here", result.stderr)
-        self.assertIn("[dry-run] python3.14 -m venv", result.stdout)
+        self.assertIn("[dry-run] python3.15 -m venv", result.stdout)
         self.assertEqual(self.python_calls(), [])
         self.assertEqual((self.venv / "pyvenv.cfg").read_text(encoding="utf-8", newline=""), WINDOWS_CFG)
 
