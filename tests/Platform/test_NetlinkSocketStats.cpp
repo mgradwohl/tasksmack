@@ -1206,7 +1206,7 @@ TEST(NetlinkSocketStatsRootTest, ADatagramFromAnotherSocketIsNeverRead)
     sockaddr_nl to{};
     to.nl_family = AF_NETLINK;
     to.nl_pid = transport->portId();
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the sockets API
+    // the sockets API
     const ssize_t sent = ::sendto(sender, datagram.data(), datagram.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
     const int sendError = errno;
     ::close(sender);

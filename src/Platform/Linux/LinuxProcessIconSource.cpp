@@ -57,7 +57,7 @@ std::string LinuxProcessIconSource::executablePath(std::int32_t pid, std::uint64
     // One handle on the process's /proc directory: once open it keeps naming this process, so the exe
     // link read through it after the process exits fails instead of reaching the PID's next owner.
     const std::string dirPath = (m_ProcRoot / std::to_string(pid)).string();
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const Posix::FdGuard dir(::open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (dir.get() < 0)
     {

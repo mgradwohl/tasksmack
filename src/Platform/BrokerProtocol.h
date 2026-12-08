@@ -704,7 +704,7 @@ class Reader
             return {};
         }
         std::string value(reinterpret_cast<const char*>(m_Bytes.data() + m_At),
-                          size); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - bytes as chars
+                          size); // bytes as chars
         m_At += size;
         return value;
     }

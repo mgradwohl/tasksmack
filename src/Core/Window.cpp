@@ -64,7 +64,7 @@ constexpr float PIXEL_DENSITY_EPSILON = 1e-3F;
     }
 
     // OpenGL returns a byte pointer (GLubyte*); treat it as a C-string for logging only.
-    const auto* chars = reinterpret_cast<const char*>(bytes); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto* chars = reinterpret_cast<const char*>(bytes);
     return {chars};
 }
 
@@ -187,10 +187,8 @@ void setWindowIcon(HWND hwnd, WPARAM iconType, HANDLE icon)
 {
     // Win32 SendMessage takes LPARAM; HICON is pointer-sized and is passed opaquely
     // NOLINT: Required cast for Win32 API - HICON and LPARAM have compatible sizes
-    SendMessageW(hwnd,
-                 WM_SETICON,
-                 iconType,
-                 reinterpret_cast<LPARAM>(icon)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-ptr-to-int)
+    SendMessageW(hwnd, WM_SETICON, iconType,
+                 reinterpret_cast<LPARAM>(icon)); // NOLINT(performance-no-ptr-to-int)
 }
 // LCOV_EXCL_STOP
 
@@ -200,9 +198,8 @@ void setWindowIcon(HWND hwnd, WPARAM iconType, HANDLE icon)
 [[nodiscard]] std::pair<HANDLE, HANDLE> setWindowIconFromResource(SDL_Window* window)
 {
     // SDL returns HWND as void* per its property API contract; direct cast is required and safe
-    HWND hwnd = reinterpret_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
-                                                              SDL_PROP_WINDOW_WIN32_HWND_POINTER,
-                                                              nullptr)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    HWND hwnd =
+        reinterpret_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
     if (hwnd == nullptr)
     // LCOV_EXCL_START - SDL gives every window it creates on Windows an HWND (#2039)
     {
@@ -334,7 +331,7 @@ void reportVisibilityMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
         case WM_POWERBROADCAST:
             if (wParam == PBT_POWERSETTINGCHANGE && lParam != 0)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr) - PBT_POWERSETTINGCHANGE's lParam is a POWERBROADCAST_SETTING*
+                // NOLINTNEXTLINE(performance-no-int-to-ptr) - PBT_POWERSETTINGCHANGE's lParam is a POWERBROADCAST_SETTING*
                 const auto* const setting = reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam);
                 if (IsEqualGUID(setting->PowerSetting, SESSION_DISPLAY_STATUS) != FALSE)
                 {
@@ -390,7 +387,7 @@ LRESULT CALLBACK windowSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPAR
             }
         }
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the window procedure is stored as an opaque window property
+    // the window procedure is stored as an opaque window property
     const auto sdlWindowProc = reinterpret_cast<WNDPROC>(GetPropW(hwnd, SDL_WINDOW_PROC_PROP));
     if (sdlWindowProc == nullptr)
     // LCOV_EXCL_START - the property is set before this procedure is installed and outlives it (#2039)
@@ -455,7 +452,7 @@ void hookWindowMessages(SDL_Window* sdlWindow, Window* window)
         return;
     }
     // LCOV_EXCL_STOP
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr) - GWLP_WNDPROC holds the window procedure as LONG_PTR
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) - GWLP_WNDPROC holds the window procedure as LONG_PTR
     auto* const sdlWindowProc = reinterpret_cast<void*>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC));
     // Both properties are in place before the procedure is, so it never runs without them.
     if (sdlWindowProc == nullptr || SetPropW(hwnd, SDL_WINDOW_PROC_PROP, sdlWindowProc) == 0 || SetPropW(hwnd, WINDOW_PROP, window) == 0)
@@ -467,7 +464,7 @@ void hookWindowMessages(SDL_Window* sdlWindow, Window* window)
         return;
     }
     // LCOV_EXCL_STOP
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - SetWindowLongPtr takes the window procedure as LONG_PTR
+    // SetWindowLongPtr takes the window procedure as LONG_PTR
     if (!replaceWindowProc(hwnd, reinterpret_cast<LONG_PTR>(&windowSubclassProc)))
     // LCOV_EXCL_START - Windows refusing SetWindowLongPtr on the process's own window; no test can force it (#2039)
     {
@@ -504,14 +501,14 @@ void unhookWindowMessages(SDL_Window* sdlWindow)
         UnregisterPowerSettingNotification(static_cast<HPOWERNOTIFY>(notification));
     }
     HANDLE sdlWindowProc = GetPropW(hwnd, SDL_WINDOW_PROC_PROP);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - GWLP_WNDPROC holds the window procedure as LONG_PTR
+    // GWLP_WNDPROC holds the window procedure as LONG_PTR
     if (sdlWindowProc == nullptr || GetWindowLongPtrW(hwnd, GWLP_WNDPROC) != reinterpret_cast<LONG_PTR>(&windowSubclassProc))
     {
         // Not hooked, or something subclassed the window after us and still calls our procedure,
         // which keeps forwarding to SDL's.
         return;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - SetWindowLongPtr takes the window procedure as LONG_PTR
+    // SetWindowLongPtr takes the window procedure as LONG_PTR
     if (!replaceWindowProc(hwnd, reinterpret_cast<LONG_PTR>(sdlWindowProc)))
     // LCOV_EXCL_START - Windows refusing SetWindowLongPtr on the process's own window; no test can force it (#2039)
     {
@@ -634,8 +631,7 @@ Window::Window(WindowSpecification spec) : m_Spec(std::move(spec))
     // Load OpenGL functions using GLAD with SDL's GetProcAddress
     // NOLINT justification: SDL_FunctionPointer and GLADloadfunc have compatible signatures;
     // this is the standard pattern for loading OpenGL functions with SDL3
-    const int version =
-        gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const int version = gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress));
     // LCOV_EXCL_START - needs SDL or OpenGL setup to fail, which no test display can be made to do (#3221)
     if (version == 0)
     {
@@ -698,7 +694,7 @@ Window::~Window()
     if (m_IconSmall != nullptr)
     // LCOV_EXCL_START - the icon resource is linked into TaskSmack.exe only, so no test window has icons (#2039)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - HANDLE and HICON are both opaque Win32 handle types
+        // HANDLE and HICON are both opaque Win32 handle types
         DestroyIcon(reinterpret_cast<HICON>(m_IconSmall));
         m_IconSmall = nullptr;
     }
@@ -706,7 +702,7 @@ Window::~Window()
     if (m_IconBig != nullptr)
     // LCOV_EXCL_START - the icon resource is linked into TaskSmack.exe only, so no test window has icons (#2039)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - HANDLE and HICON are both opaque Win32 handle types
+        // HANDLE and HICON are both opaque Win32 handle types
         DestroyIcon(reinterpret_cast<HICON>(m_IconBig));
         m_IconBig = nullptr;
     }
@@ -782,8 +778,7 @@ bool Window::recreateGLContext()
         return false;
     }
     // The same pixel format and driver, but the entry points are reloaded for the new context.
-    const int version =
-        gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const int version = gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress));
     // The constructor's check too: loading can succeed on a context older than the renderer needs.
     if (!gladVersionMeetsRequirement(version))
     {

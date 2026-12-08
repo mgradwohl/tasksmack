@@ -20,7 +20,7 @@ struct MockGpuLibraryStatus
 {
     MockGpuLibraryStatus()
     {
-        // NOLINTBEGIN(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+        // NOLINTBEGIN(concurrency-mt-unsafe)
         if (const char* ldPath = std::getenv("LD_LIBRARY_PATH"))
         {
             // Parse the colon-separated path list and compare complete entries to avoid
@@ -40,7 +40,7 @@ struct MockGpuLibraryStatus
                 remaining = (colonPos == std::string_view::npos) ? std::string_view{} : remaining.substr(colonPos + 1);
             }
         }
-        // NOLINTEND(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+        // NOLINTEND(concurrency-mt-unsafe)
     }
 
     [[nodiscard]] bool mocksPreloaded() const noexcept

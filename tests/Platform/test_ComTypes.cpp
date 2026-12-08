@@ -255,7 +255,7 @@ TEST(ComTypesPropVariantTest, AStringAPropertyStoreWritesIsFreed)
     auto* copy = static_cast<wchar_t*>(CoTaskMemAlloc((text.size() + 1) * sizeof(wchar_t)));
     ASSERT_NE(copy, nullptr);
     text.copy(copy, text.size());
-    copy[text.size()] = L'\0'; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - the allocation's terminator
+    copy[text.size()] = L'\0'; // the allocation's terminator
     out->vt = VT_LPWSTR;
     out->pwszVal = copy;
     EXPECT_EQ(std::wstring_view(value.get().pwszVal), text);

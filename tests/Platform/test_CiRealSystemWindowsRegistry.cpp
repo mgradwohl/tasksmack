@@ -139,7 +139,7 @@ void writeString(HKEY root, const std::wstring& key, const std::wstring& name, c
     const LSTATUS created = RegCreateKeyExW(root, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &opened, nullptr);
     ASSERT_EQ(created, ERROR_SUCCESS) << "couldn't create " << WinString::wideToUtf8(key);
     const auto bytes = static_cast<DWORD>((data.size() + 1) * sizeof(wchar_t));
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the registry takes bytes
+    // the registry takes bytes
     const LSTATUS set = RegSetValueExW(opened, name.c_str(), 0, REG_SZ, reinterpret_cast<const BYTE*>(data.c_str()), bytes);
     RegCloseKey(opened);
     EXPECT_EQ(set, ERROR_SUCCESS) << "couldn't write " << WinString::wideToUtf8(name);

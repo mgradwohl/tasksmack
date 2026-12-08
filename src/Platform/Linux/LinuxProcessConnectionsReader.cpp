@@ -143,7 +143,7 @@ ConnectionsReadResult LinuxProcessConnectionsReader::readConnections(const Proce
     // read through it after the process exits fails instead of reaching whatever process is given the
     // PID next.
     const std::string dirPath = m_ProcRoot + "/" + std::to_string(target.pid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const FdGuard dir(::open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (dir.get() < 0)
     {
@@ -164,7 +164,7 @@ ConnectionsReadResult LinuxProcessConnectionsReader::readConnections(const Proce
     // Opened first on its own for its errno: scanFds() only says the listing failed, and another user's
     // process (EACCES) must read as "not permitted", not as a failure.
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         const FdGuard fdDir(::openat(dir.get(), "fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (fdDir.get() < 0)
         {

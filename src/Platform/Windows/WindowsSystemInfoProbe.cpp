@@ -244,7 +244,7 @@ constexpr GUID MONITOR_INTERFACE_GUID{
     .Data4 = {0xb0, 0x76, 0x33, 0xf5, 0x7b, 0xf4, 0xea, 0xa7},
 };
 
-// NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) - COM out-parameters and SetupAPI byte buffers
+// COM out-parameters and SetupAPI byte buffers
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wlanguage-extension-token" // __uuidof
 
@@ -796,7 +796,6 @@ constexpr PROPERTYKEY FRIENDLY_NAME_KEY{
 }
 
 #pragma clang diagnostic pop
-// NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
 
 } // namespace
 

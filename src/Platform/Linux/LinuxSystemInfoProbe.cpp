@@ -89,7 +89,7 @@ namespace
         AdapterAddress address;
         if (entry->ifa_addr->sa_family == AF_INET)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - getifaddrs() hands sockaddr_in as sockaddr
+            // getifaddrs() hands sockaddr_in as sockaddr
             const auto* in = reinterpret_cast<const sockaddr_in*>(entry->ifa_addr);
             if (::inet_ntop(AF_INET, &in->sin_addr, text.data(), text.size()) == nullptr)
             {
@@ -97,14 +97,14 @@ namespace
             }
             if (entry->ifa_netmask != nullptr)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - as above
+                // as above
                 const auto* mask = reinterpret_cast<const sockaddr_in*>(entry->ifa_netmask);
                 address.prefix = static_cast<std::uint32_t>(std::popcount(mask->sin_addr.s_addr));
             }
         }
         else if (entry->ifa_addr->sa_family == AF_INET6)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - getifaddrs() hands sockaddr_in6 as sockaddr
+            // getifaddrs() hands sockaddr_in6 as sockaddr
             const auto* in6 = reinterpret_cast<const sockaddr_in6*>(entry->ifa_addr);
             if (::inet_ntop(AF_INET6, &in6->sin6_addr, text.data(), text.size()) == nullptr)
             {
@@ -113,7 +113,7 @@ namespace
             address.v6 = true;
             if (entry->ifa_netmask != nullptr)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - as above
+                // as above
                 const auto* mask = reinterpret_cast<const sockaddr_in6*>(entry->ifa_netmask);
                 for (const std::uint8_t byte : mask->sin6_addr.s6_addr)
                 {

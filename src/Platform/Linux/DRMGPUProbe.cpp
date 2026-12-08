@@ -195,7 +195,7 @@ using PciDisplayDevices::PCI_VENDOR_INTEL;
 {
     while (true)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg) -- ioctl(2) is variadic
+        // NOLINTNEXTLINE(hicpp-vararg) -- ioctl(2) is variadic
         const int ret = ::ioctl(fd, request, arg);
         if (ret != -1 || (errno != EINTR && errno != EAGAIN))
         {
@@ -749,7 +749,7 @@ std::optional<DRMGPUProbe::VramInfo> DRMGPUProbe::queryVramByIoctl([[maybe_unuse
         return std::nullopt;
     }
     // Read-only is enough: DRM ioctls don't check the file mode, and both queries are DRM_RENDER_ALLOW.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg) -- open(2) is variadic
+    // NOLINTNEXTLINE(hicpp-vararg) -- open(2) is variadic
     const Posix::FdGuard fd(::open(renderNodePath.c_str(), O_RDONLY | O_CLOEXEC));
     if (fd.get() < 0)
     {
@@ -769,7 +769,7 @@ std::optional<DRMGPUProbe::VramInfo> DRMGPUProbe::queryVramByIoctl([[maybe_unuse
         }
         const std::size_t size = query.size;
         auto buffer = makeReplyBuffer(size);
-        query.data = reinterpret_cast<uintptr_t>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        query.data = reinterpret_cast<uintptr_t>(buffer.data());
         if (drmIoctl(fd.get(), DRM_IOCTL_XE_DEVICE_QUERY, &query) != 0)
         {
             return std::nullopt;
@@ -782,14 +782,14 @@ std::optional<DRMGPUProbe::VramInfo> DRMGPUProbe::queryVramByIoctl([[maybe_unuse
     item.query_id = DRM_I915_QUERY_MEMORY_REGIONS;
     drm_i915_query query{};
     query.num_items = 1;
-    query.items_ptr = reinterpret_cast<uintptr_t>(&item); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    query.items_ptr = reinterpret_cast<uintptr_t>(&item);
     if (drmIoctl(fd.get(), DRM_IOCTL_I915_QUERY, &query) != 0 || item.length <= 0)
     {
         return std::nullopt;
     }
     const auto size = static_cast<std::size_t>(item.length);
     auto buffer = makeReplyBuffer(size);
-    item.data_ptr = reinterpret_cast<uintptr_t>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    item.data_ptr = reinterpret_cast<uintptr_t>(buffer.data());
     if (drmIoctl(fd.get(), DRM_IOCTL_I915_QUERY, &query) != 0 || item.length <= 0)
     {
         return std::nullopt;

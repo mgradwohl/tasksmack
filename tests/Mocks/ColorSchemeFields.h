@@ -27,9 +27,8 @@ static_assert(std::is_trivially_copyable_v<ImVec4> && alignof(ImVec4) == alignof
 /// The bytes from the first colour (accents[0]) to the end of the scheme.
 [[nodiscard]] inline std::size_t colorBytes(const UI::ColorScheme& scheme) noexcept
 {
-    const auto* const first =
-        reinterpret_cast<const std::byte*>(scheme.accents.data());          // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    const auto* const object = reinterpret_cast<const std::byte*>(&scheme); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto* const first = reinterpret_cast<const std::byte*>(scheme.accents.data());
+    const auto* const object = reinterpret_cast<const std::byte*>(&scheme);
     return sizeof(UI::ColorScheme) - static_cast<std::size_t>(first - object);
 }
 
@@ -46,9 +45,8 @@ template<typename Visit> void forEachColor(UI::ColorScheme& scheme, const Visit&
 {
     // Addressed from the scheme itself, not accents.data(), so the copies stay inside one object a
     // compiler can see is large enough (accents alone is only 8 colours).
-    auto* const object = reinterpret_cast<std::byte*>(&scheme); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    const std::ptrdiff_t offset =
-        reinterpret_cast<std::byte*>(scheme.accents.data()) - object; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    auto* const object = reinterpret_cast<std::byte*>(&scheme);
+    const std::ptrdiff_t offset = reinterpret_cast<std::byte*>(scheme.accents.data()) - object;
     std::byte* const colorsBegin = std::next(object, offset);
     std::vector<ImVec4> colors(colorCount(scheme));
     const std::size_t bytes = colors.size() * sizeof(ImVec4);

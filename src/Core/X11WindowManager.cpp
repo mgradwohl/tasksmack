@@ -56,7 +56,7 @@ using XFreeFn = int (*)(void* data);
 /// dlsym() into the already-loaded libX11, cast to `Fn`.
 template<typename Fn> [[nodiscard]] Fn lookup(void* library, const char* name) noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+    // dlsym returns void* by POSIX definition
     return reinterpret_cast<Fn>(dlsym(library, name));
 }
 
@@ -122,7 +122,7 @@ bool supportsEwmhMaximize(SDL_Window* window) noexcept
             if (actualType == X_ATOM_TYPE_ATOM && actualFormat == FORMAT_32)
             {
                 // Xlib returns 32-bit-format items as an array of C longs (here atoms, unsigned long).
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- Xlib's documented format-32 layout
+                // Xlib's documented format-32 layout
                 const std::span<const unsigned long> atoms(reinterpret_cast<const unsigned long*>(data), itemCount);
                 supported = supportedListHasMaximize(atoms, maximizedVert, maximizedHorz);
             }

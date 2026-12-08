@@ -43,7 +43,7 @@ struct ExitIfDestroyed
         return -1;
     }
     using XConnectionNumberFn = int (*)(::_XDisplay* display);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+    // dlsym returns void* by POSIX definition
     const auto connectionNumber = reinterpret_cast<XConnectionNumberFn>(dlsym(library, "XConnectionNumber"));
     const int fd = (connectionNumber != nullptr) ? connectionNumber(display) : -1;
     dlclose(library);

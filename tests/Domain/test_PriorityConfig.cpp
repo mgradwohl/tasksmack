@@ -1,4 +1,3 @@
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
 #include "Domain/PriorityConfig.h"
 
 #include <gtest/gtest.h>
@@ -415,4 +414,3 @@ TEST(PriorityClassTest, SortKeyPutsAnyClasslessNiceInItsLabelsClass)
 
 } // namespace
 } // namespace Domain::Priority
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

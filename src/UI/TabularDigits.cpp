@@ -33,7 +33,7 @@ class FreeTypeFace
             return;
         }
         // FreeType reads the bytes in place; the span outlives this object.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - FreeType takes the file as FT_Byte*
+        // FreeType takes the file as FT_Byte*
         const auto* bytes = reinterpret_cast<const FT_Byte*>(fontData.data());
         if (FT_New_Memory_Face(m_Library, bytes, static_cast<FT_Long>(fontData.size()), 0, &m_Face) != 0)
         {

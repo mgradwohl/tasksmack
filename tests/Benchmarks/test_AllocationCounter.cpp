@@ -1,4 +1,3 @@
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
 // Tests for benchmarks/AllocationCounter.h: the allocator-side telemetry behind TaskSmackMemoryManager (#879).
 #include "AllocationCounter.h"
 
@@ -162,4 +161,3 @@ TEST(AllocationCounterTest, InstanceIsAProcessWideSingleton)
 
 } // namespace
 } // namespace BenchmarkUtils
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

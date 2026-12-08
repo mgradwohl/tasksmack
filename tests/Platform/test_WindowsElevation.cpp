@@ -296,8 +296,7 @@ TEST(WindowsElevationRealTest, CurrentUserSidIsThisProcessTokensUser)
     const BOOL read = GetTokenInformation(token, TokenUser, buffer.data(), size, &size);
     CloseHandle(token);
     ASSERT_NE(read, FALSE);
-    const auto* const user = reinterpret_cast<const TOKEN_USER*>(
-        buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - TokenUser's buffer is a TOKEN_USER
+    const auto* const user = reinterpret_cast<const TOKEN_USER*>(buffer.data()); // TokenUser's buffer is a TOKEN_USER
 
     auto sid = currentUserSid();
     ASSERT_TRUE(sid.has_value());

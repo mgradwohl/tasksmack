@@ -275,7 +275,7 @@ std::vector<std::wstring> removeForThisProcess(bool system32Only)
         if (const UniqueEnvironmentStrings owned(GetEnvironmentStringsW()); owned != nullptr)
         {
             const wchar_t* const strings = owned.get();
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) - the block ends at its first empty string
+            // the block ends at its first empty string
             block = copyEnvironmentBlock([strings](std::size_t index) { return strings[index]; });
         }
         else

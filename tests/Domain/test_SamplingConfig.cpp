@@ -1,4 +1,3 @@
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
 #include "Domain/SamplingConfig.h"
 
 #include <gtest/gtest.h>
@@ -392,5 +391,3 @@ TEST(SamplingConfigTest, HistoryCapacityHoldsTheWindowAtTheFastestCadencePlusTwo
 
 } // namespace
 } // namespace Domain::Sampling
-
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

@@ -49,7 +49,7 @@
 #include <utility>
 #include <vector>
 
-// NOLINTBEGIN(misc-include-cleaner,cppcoreguidelines-pro-type-reinterpret-cast,readability-non-const-parameter,cppcoreguidelines-pro-type-union-access,modernize-use-designated-initializers,clang-analyzer-optin.performance.Padding)
+// NOLINTBEGIN(misc-include-cleaner,readability-non-const-parameter,cppcoreguidelines-pro-type-union-access,modernize-use-designated-initializers,clang-analyzer-optin.performance.Padding)
 // Win32 types; the fakes keep the exact ETW signatures and fill its variable-size layouts (unions,
 // GUIDs spelled as the SDK does). Fake is one test's state, not a hot-path struct (padding).
 
@@ -889,4 +889,4 @@ TEST(WindowsEtwNetCollectorSystemTest, TheRealChecksAnswerForElevationAndGoneOwn
 } // namespace
 } // namespace Platform
 
-// NOLINTEND(misc-include-cleaner,cppcoreguidelines-pro-type-reinterpret-cast,readability-non-const-parameter,cppcoreguidelines-pro-type-union-access,modernize-use-designated-initializers,clang-analyzer-optin.performance.Padding)
+// NOLINTEND(misc-include-cleaner,readability-non-const-parameter,cppcoreguidelines-pro-type-union-access,modernize-use-designated-initializers,clang-analyzer-optin.performance.Padding)

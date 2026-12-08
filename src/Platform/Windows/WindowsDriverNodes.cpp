@@ -10,7 +10,7 @@
 namespace Platform::WindowsGraphics
 {
 
-// NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) - SetupAPI byte buffers
+// SetupAPI byte buffers
 std::vector<DriverNode> listDriverNodes(const GUID* classGuid, const wchar_t* enumerator, DWORD flags, const SetupApiFunctions& api)
 {
     std::vector<DriverNode> nodes;
@@ -65,6 +65,5 @@ std::vector<DriverNode> listDriverNodes(const GUID* classGuid, const wchar_t* en
     }
     return nodes;
 }
-// NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
 
 } // namespace Platform::WindowsGraphics

@@ -282,8 +282,7 @@ UdpCollectorStartResult WindowsEtwNetCollector::startLocked()
     // event-ID filter leaves out their TCP events, which EStats already counts.
     UdpEventIdFilter filter;
     EVENT_FILTER_DESCRIPTOR filterDescriptor{};
-    filterDescriptor.Ptr = reinterpret_cast<ULONGLONG>(
-        filter.bytes.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - the API takes the address as an integer
+    filterDescriptor.Ptr = reinterpret_cast<ULONGLONG>(filter.bytes.data()); // the API takes the address as an integer
     filterDescriptor.Size = static_cast<ULONG>(filter.bytes.size());
     filterDescriptor.Type = EVENT_FILTER_TYPE_EVENT_ID;
     ENABLE_TRACE_PARAMETERS parameters{};

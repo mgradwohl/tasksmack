@@ -185,7 +185,7 @@ class ScratchTaskSmack
         EnumWindows(
             [](HWND window, LPARAM param) -> BOOL
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr) - EnumWindows' context
+                // NOLINTNEXTLINE(performance-no-int-to-ptr) - EnumWindows' context
                 auto* wanted = reinterpret_cast<Search*>(param);
                 if (isTaskSmackWindowOf(window, wanted->pid))
                 {
@@ -194,7 +194,7 @@ class ScratchTaskSmack
                 }
                 return TRUE;
             },
-            reinterpret_cast<LPARAM>(&search)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            reinterpret_cast<LPARAM>(&search));
         if (search.found != nullptr)
         {
             return search.found;

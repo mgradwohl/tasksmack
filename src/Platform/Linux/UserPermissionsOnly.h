@@ -93,14 +93,14 @@ class UserPermissionsOnly
     static bool get(Data& data) noexcept
     {
         __user_cap_header_struct header{.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,misc-include-cleaner) - syscall(2) is variadic; SYS_capget as above
+        // NOLINTNEXTLINE(misc-include-cleaner) - syscall(2) is variadic; SYS_capget as above
         return ::syscall(SYS_capget, &header, data.data()) == 0;
     }
 
     static bool set(Data& data) noexcept
     {
         __user_cap_header_struct header{.version = _LINUX_CAPABILITY_VERSION_3, .pid = 0};
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,misc-include-cleaner) - syscall(2) is variadic; SYS_capset as above
+        // NOLINTNEXTLINE(misc-include-cleaner) - syscall(2) is variadic; SYS_capset as above
         return ::syscall(SYS_capset, &header, data.data()) == 0;
     }
 

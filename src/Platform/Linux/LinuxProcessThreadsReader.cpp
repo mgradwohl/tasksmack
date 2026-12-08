@@ -106,7 +106,7 @@ ThreadsReadResult LinuxProcessThreadsReader::readThreads(const ProcessTarget& ta
 
     // One handle on the process's /proc directory, which keeps naming this process once open.
     const std::string dirPath = m_ProcRoot + "/" + std::to_string(target.pid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const FdGuard dir(::open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (dir.get() < 0)
     {
@@ -116,7 +116,7 @@ ThreadsReadResult LinuxProcessThreadsReader::readThreads(const ProcessTarget& ta
     {
         return threadsFailure(ESRCH); // gone, or the PID now names another process
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int taskFd = ::openat(dir.get(), "task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (taskFd < 0)
     {

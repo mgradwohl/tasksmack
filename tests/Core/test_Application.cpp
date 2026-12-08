@@ -119,10 +119,10 @@ bool detectDisplay()
     return TestSupport::detectWindowsDisplay();
 #else
     // On Linux, check for DISPLAY environment variable (X11) or WAYLAND_DISPLAY
-    // NOLINTBEGIN(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay) - called during single-threaded test startup, read-only env check
+    // NOLINTBEGIN(concurrency-mt-unsafe) - called during single-threaded test startup, read-only env check
     const char* display = std::getenv("DISPLAY");
     const char* waylandDisplay = std::getenv("WAYLAND_DISPLAY");
-    // NOLINTEND(concurrency-mt-unsafe, cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    // NOLINTEND(concurrency-mt-unsafe)
     if ((display != nullptr && display[0] != '\0') || (waylandDisplay != nullptr && waylandDisplay[0] != '\0'))
     {
         // Xvfb and other virtual displays expose DISPLAY but may lack a usable

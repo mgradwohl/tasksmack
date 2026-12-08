@@ -61,7 +61,7 @@
 #include <winternl.h>
 // clang-format on
 
-// NOLINTBEGIN(misc-include-cleaner,cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr,cppcoreguidelines-pro-type-union-access,readability-non-const-parameter)
+// NOLINTBEGIN(misc-include-cleaner,performance-no-int-to-ptr,cppcoreguidelines-pro-type-union-access,readability-non-const-parameter)
 // Win32 types; the fakes fill OS-defined layouts (IDs stored as HANDLEs, unions) and keep the
 // exact Win32 signatures.
 namespace Platform
@@ -2630,4 +2630,4 @@ TEST(WindowsAppIdentityTest, TheRealReadsOnThisUnpackagedTestProcess)
 
 } // namespace
 } // namespace Platform
-// NOLINTEND(misc-include-cleaner,cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr,cppcoreguidelines-pro-type-union-access,readability-non-const-parameter)
+// NOLINTEND(misc-include-cleaner,performance-no-int-to-ptr,cppcoreguidelines-pro-type-union-access,readability-non-const-parameter)

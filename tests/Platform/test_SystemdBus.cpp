@@ -145,8 +145,8 @@ TEST(SdBusOwnersTest, MallocdStringsAndArraysAreFreedWhenACopyThrows)
     {
         // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, cppcoreguidelines-owning-memory) - an sd-bus-style strv
         auto** names = static_cast<char**>(std::calloc(3, sizeof(char*)));
-        names[0] = ::strdup("a.service"); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - a C strv
-        names[1] = ::strdup("b.service"); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - a C strv
+        names[0] = ::strdup("a.service"); // a C strv
+        names[1] = ::strdup("b.service"); // a C strv
         *out = names;
     };
     EXPECT_THROW(
@@ -163,7 +163,7 @@ TEST(SdBusOwnersTest, MallocdStringsAndArraysAreFreedWhenACopyThrows)
             fillStrv(names.out());
             fillStrv(names.out()); // filled again: the first array is freed
             EXPECT_NE(names.get(), nullptr);
-            EXPECT_STREQ(names.get()[1], "b.service"); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - a C strv
+            EXPECT_STREQ(names.get()[1], "b.service"); // a C strv
             throw std::bad_alloc();                    // part way through copying its entries
         },
         std::bad_alloc);

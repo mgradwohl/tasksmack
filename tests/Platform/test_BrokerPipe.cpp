@@ -102,7 +102,7 @@ constexpr ProcessTarget TARGET{.pid = 4242, .startTimeTicks = 99};
     }
     const auto* const first = static_cast<const std::byte*>(sid);
     BrokerPipe::Sid bytes(first,
-                          first + GetLengthSid(sid)); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - the SID's own length
+                          first + GetLengthSid(sid)); // the SID's own length
     LocalFree(sid);
     return bytes;
 }

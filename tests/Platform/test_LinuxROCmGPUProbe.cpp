@@ -298,10 +298,8 @@ TEST(LinuxROCmGPUProbeTest, DeviceIdsAreResolvedOnceAtLoad)
     void* library = dlopen("librocm_smi64.so.6", RTLD_NOW);
     ASSERT_NE(library, nullptr);
     // dlsym returns void* by POSIX definition; the casts restore the mock's signatures.
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
     const auto configure = reinterpret_cast<void (*)(int)>(dlsym(library, "tasksmackRocmMockConfigure"));
     const auto idCalls = reinterpret_cast<unsigned int (*)()>(dlsym(library, "tasksmackRocmMockIdCalls"));
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     ASSERT_NE(configure, nullptr);
     ASSERT_NE(idCalls, nullptr);
 
@@ -341,7 +339,7 @@ TEST(LinuxROCmGPUProbeTest, FailedSensorReadsAreMarkedUnavailable)
     }
     void* library = dlopen("librocm_smi64.so.6", RTLD_NOW);
     ASSERT_NE(library, nullptr);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+    // dlsym returns void* by POSIX definition
     const auto failSensorReads = reinterpret_cast<void (*)(int)>(dlsym(library, "tasksmackRocmMockFailSensorReads"));
     ASSERT_NE(failSensorReads, nullptr);
 
@@ -381,7 +379,7 @@ TEST(LinuxROCmGPUProbeTest, WithoutAveragePowerTheCurrentSocketPowerIsShown)
     }
     void* library = dlopen("librocm_smi64.so.6", RTLD_NOW);
     ASSERT_NE(library, nullptr);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+    // dlsym returns void* by POSIX definition
     const auto averageUnsupported = reinterpret_cast<void (*)(int)>(dlsym(library, "tasksmackRocmMockAveragePowerUnsupported"));
     ASSERT_NE(averageUnsupported, nullptr);
 
@@ -724,7 +722,7 @@ TEST(LinuxROCmGPUProbeTest, ATransientFailureAtEnumerationKeepsTheSensors)
     }
     void* library = dlopen("librocm_smi64.so.6", RTLD_NOW);
     ASSERT_NE(library, nullptr);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+    // dlsym returns void* by POSIX definition
     const auto failSensorReads = reinterpret_cast<void (*)(int)>(dlsym(library, "tasksmackRocmMockFailSensorReads"));
     ASSERT_NE(failSensorReads, nullptr);
 
@@ -873,12 +871,10 @@ class RocmMockControls
         if (m_Library != nullptr)
         {
             // dlsym returns void* by POSIX definition; the casts restore the mock's signatures.
-            // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
             m_SetDeviceCount = reinterpret_cast<SetCountFn>(dlsym(m_Library, "tasksmackRocmMockSetDeviceCount"));
             m_InitErrorReads = reinterpret_cast<SetFlagFn>(dlsym(m_Library, "tasksmackRocmMockInitErrorReads"));
             m_InitCalls = reinterpret_cast<CountFn>(dlsym(m_Library, "tasksmackRocmMockInitCalls"));
             m_FailInits = reinterpret_cast<SetCountFn>(dlsym(m_Library, "tasksmackRocmMockFailInits"));
-            // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
         }
     }
 

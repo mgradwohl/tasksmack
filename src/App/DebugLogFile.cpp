@@ -264,7 +264,7 @@ class FdFileSink final : public spdlog::sinks::base_sink<std::mutex>
 [[nodiscard]] std::expected<Opened, std::string> openRootLog(const Functions& functions)
 {
     const std::filesystem::path& parent = functions.linuxLogParent;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const OwnedFd parentFd(::open(parent.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     struct stat info = {};
     if (!parentFd.valid())
@@ -280,7 +280,7 @@ class FdFileSink final : public spdlog::sinks::base_sink<std::mutex>
     {
         return std::unexpected(std::format("{}/{} can't be made: {}", parent.string(), FOLDER, errnoText(errno)));
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const OwnedFd folderFd(::openat(parentFd.get(), FOLDER, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!folderFd.valid())
     {
@@ -301,7 +301,7 @@ class FdFileSink final : public spdlog::sinks::base_sink<std::mutex>
     {
         return std::unexpected(std::format("the old {} can't be removed: {}", fileName, errnoText(errno)));
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     OwnedFd file(::openat(folderFd.get(), fileName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR));
     if (!file.valid())
     {

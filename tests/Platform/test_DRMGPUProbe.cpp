@@ -2514,7 +2514,7 @@ class FailedVendorInit
     {
         if (m_Library != nullptr)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+            // dlsym returns void* by POSIX definition
             m_FailInits = reinterpret_cast<void (*)(unsigned int)>(dlsym(m_Library, control));
         }
         if (m_FailInits != nullptr)
@@ -2727,10 +2727,9 @@ class RocmRestartControls
     {
         if (m_Library != nullptr)
         {
-            // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) -- dlsym returns void* by POSIX definition
+            // dlsym returns void* by POSIX definition
             m_InitErrorReads = reinterpret_cast<void (*)(int)>(dlsym(m_Library, "tasksmackRocmMockInitErrorReads"));
             m_FailInits = reinterpret_cast<void (*)(unsigned int)>(dlsym(m_Library, "tasksmackRocmMockFailInits"));
-            // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
         }
     }
     ~RocmRestartControls()

@@ -47,10 +47,10 @@ TEST(CommandOutputTest, KeepsWhatItPrintsAndItsExitStatus)
 // posix_spawn_file_actions_addclosefrom_np() where glibc has it, and one by one from /proc/self/fd where it doesn't.
 TEST(CommandOutputTest, TheChildInheritsNoDescriptorOfTaskSmacks)
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic by definition
+    // POSIX open() is variadic by definition
     const int opened = ::open("/dev/null", O_RDONLY); // no O_CLOEXEC, on purpose
     ASSERT_GE(opened, 0);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX fcntl() is variadic by definition
+    // POSIX fcntl() is variadic by definition
     const int leaked = ::fcntl(opened, F_DUPFD, 200); // a number the child's own descriptors won't reach
     ::close(opened);
     ASSERT_GE(leaked, 200);

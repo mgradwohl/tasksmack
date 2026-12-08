@@ -212,7 +212,6 @@ struct SnapshotProcess
         SYSTEM_PROCESS_INFORMATION entry{};
         std::memcpy(&entry, snapshot.subspan(offset).data(), sizeof(entry));
         // The kernel keeps PIDs as HANDLE-sized integers; a Windows PID fits in 32 bits.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto entryPid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(entry.UniqueProcessId));
         if (entryPid == pid)
         {
@@ -238,7 +237,7 @@ struct SnapshotProcess
                 std::memcpy(&record, snapshot.subspan(threadsBegin + (i * sizeof(SYSTEM_THREAD_INFORMATION))).data(), sizeof(record));
                 // Reserved1 is KernelTime, UserTime and CreateTime, as SYSTEM_THREAD_INFORMATION documents them.
                 found.threads.push_back({
-                    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - a TID is a HANDLE-sized integer
+                    // a TID is a HANDLE-sized integer
                     .tid = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(record.ClientId.UniqueThread)),
                     .state = record.ThreadState,
                     .waitReason = record.WaitReason,

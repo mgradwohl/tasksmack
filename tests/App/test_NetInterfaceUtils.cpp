@@ -8,8 +8,6 @@
 /// - Interface sorting and filtering
 /// - Resolving the network chart's selection by name (#996)
 
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
-
 #include "App/Panels/NetInterfaceUtils.h"
 #include "Domain/SystemSnapshot.h"
 #include "Platform/SystemTypes.h"
@@ -776,5 +774,3 @@ TEST(NetInterfaceUtilsTest, RateCellToneIsDecidedAtCompileTime)
 
 } // namespace
 } // namespace App::NetInterfaceUtils
-
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

@@ -133,7 +133,7 @@ void sendDisplayState(HWND hwnd, DWORD state)
     header.DataLength = sizeof(DWORD);
     std::memcpy(buffer.data(), &header, DATA_OFFSET);
     std::memcpy(std::span(buffer).subspan(DATA_OFFSET).data(), &state, sizeof(state));
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-ptr-to-int) - PBT_POWERSETTINGCHANGE's lParam is a POWERBROADCAST_SETTING*
+    // NOLINTNEXTLINE(performance-no-ptr-to-int) - PBT_POWERSETTINGCHANGE's lParam is a POWERBROADCAST_SETTING*
     SendMessageW(hwnd, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, reinterpret_cast<LPARAM>(buffer.data()));
 }
 

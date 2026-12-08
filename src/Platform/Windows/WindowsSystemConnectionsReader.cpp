@@ -27,20 +27,19 @@ std::unordered_map<std::uint32_t, SnapshotIdentity> snapshotIdentities(std::span
 {
     std::unordered_map<std::uint32_t, SnapshotIdentity> identities;
     // The name's pointer is an absolute address into the snapshot: checked against its bytes as integers.
-    const auto base = reinterpret_cast<std::uintptr_t>(snapshot.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto base = reinterpret_cast<std::uintptr_t>(snapshot.data());
     std::size_t offset = 0;
     while (offset + sizeof(SYSTEM_PROCESS_INFORMATION) <= snapshot.size())
     {
         SYSTEM_PROCESS_INFORMATION entry{};
         std::memcpy(&entry, snapshot.subspan(offset).data(), sizeof(entry));
         // A Windows PID is a HANDLE-sized integer that fits in 32 bits.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto pid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(entry.UniqueProcessId));
         LARGE_INTEGER createTime{};
         std::memcpy(&createTime, snapshot.subspan(offset + PROCESS_CREATE_TIME_OFFSET).data(), sizeof(createTime));
         SnapshotIdentity identity{.createTime = static_cast<std::uint64_t>(createTime.QuadPart), .name = {}};
 
-        const auto name = reinterpret_cast<std::uintptr_t>(entry.ImageName.Buffer); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        const auto name = reinterpret_cast<std::uintptr_t>(entry.ImageName.Buffer);
         const std::size_t nameBytes = entry.ImageName.Length;
         if (nameBytes != 0 && name >= base && name - base <= snapshot.size() && nameBytes <= snapshot.size() - (name - base))
         {

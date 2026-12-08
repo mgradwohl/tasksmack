@@ -171,7 +171,7 @@ struct FakeResolver
         {
             if (exported[i] == name)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr) - opaque fake address
+                // NOLINTNEXTLINE(performance-no-int-to-ptr) - opaque fake address
                 return reinterpret_cast<void*>(i + 1);
             }
         }
@@ -565,7 +565,6 @@ class NvmlMockControls
         if (m_Library != nullptr)
         {
             // dlsym returns void* by POSIX definition; the casts restore the mock's signatures.
-            // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
             m_Configure = reinterpret_cast<ConfigureFn>(dlsym(m_Library, "tasksmackNvmlMockConfigure"));
             m_UuidCalls = reinterpret_cast<UuidCallsFn>(dlsym(m_Library, "tasksmackNvmlMockUuidCalls"));
             m_FailSensorReads = reinterpret_cast<FailSensorReadsFn>(dlsym(m_Library, "tasksmackNvmlMockFailSensorReads"));
@@ -579,7 +578,6 @@ class NvmlMockControls
             m_SetFailingPciInfo = reinterpret_cast<SetIndexFn>(dlsym(m_Library, "tasksmackNvmlMockSetFailingPciInfoDevice"));
             m_FailDeviceCount = reinterpret_cast<FailSensorReadsFn>(dlsym(m_Library, "tasksmackNvmlMockFailDeviceCount"));
             m_FailGetIndex = reinterpret_cast<FailSensorReadsFn>(dlsym(m_Library, "tasksmackNvmlMockFailGetIndex"));
-            // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
         }
     }
 

@@ -190,8 +190,7 @@ void readNvmeAttributes(sd_bus* bus, const std::string& drive, LinuxDiskSmart::D
             0 &&
         warnings.get() != nullptr)
     {
-        for (char* const* warning = warnings.get(); *warning != nullptr;
-             ++warning) // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - a C strv
+        for (char* const* warning = warnings.get(); *warning != nullptr; ++warning) // a C strv
         {
             smart.criticalWarnings.emplace_back(*warning);
         }

@@ -97,7 +97,7 @@ class CiRealSystemHungWindowTest : public TestSupport::CiRealSystemTest
         EnumWindows(
             [](HWND window, LPARAM param) -> BOOL
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr) - EnumWindows' context
+                // NOLINTNEXTLINE(performance-no-int-to-ptr) - EnumWindows' context
                 auto* wanted = reinterpret_cast<Search*>(param);
                 DWORD owner = 0;
                 GetWindowThreadProcessId(window, &owner);
@@ -108,7 +108,7 @@ class CiRealSystemHungWindowTest : public TestSupport::CiRealSystemTest
                 }
                 return TRUE;
             },
-            reinterpret_cast<LPARAM>(&search)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            reinterpret_cast<LPARAM>(&search));
         if (search.found != nullptr)
         {
             return search.found;
@@ -251,7 +251,7 @@ int sendBurst(const UdpSocket& sender, const UdpSocket& receiver, const sockaddr
     int arrived = 0;
     for (int i = 0; i < DATAGRAMS; ++i)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock takes a sockaddr
+        // Winsock takes a sockaddr
         const int sent =
             sendto(sender.get(), payload.data(), DATAGRAM_BYTES, 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
         if (sent != DATAGRAM_BYTES || recv(receiver.get(), buffer.data(), DATAGRAM_BYTES, 0) != DATAGRAM_BYTES)
@@ -334,13 +334,13 @@ TEST_F(CiRealSystemUdpTraceTest, TheSessionCountsThisProcesssLoopbackUdpAndIsGon
     address.sin_family = AF_INET;
     address.sin_port = 0;
     inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock takes a sockaddr
+    // Winsock takes a sockaddr
     ASSERT_EQ(bind(receiver.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0) << WSAGetLastError();
     int length = sizeof(address);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock takes a sockaddr
+    // Winsock takes a sockaddr
     ASSERT_EQ(getsockname(receiver.get(), reinterpret_cast<sockaddr*>(&address), &length), 0) << WSAGetLastError();
     const DWORD receiveTimeoutMs = 2000;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - setsockopt takes the option as bytes
+    // setsockopt takes the option as bytes
     setsockopt(receiver.get(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&receiveTimeoutMs), sizeof(receiveTimeoutMs));
 
     std::wstring session;
@@ -420,8 +420,7 @@ TEST_F(CiRealSystemUdpTraceTest, TheSessionCountsThisProcesssLoopbackUdpAndIsGon
     {
         return false;
     }
-    const auto* privileges = reinterpret_cast<const TOKEN_PRIVILEGES*>(
-        buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - the token's TOKEN_PRIVILEGES
+    const auto* privileges = reinterpret_cast<const TOKEN_PRIVILEGES*>(buffer.data()); // the token's TOKEN_PRIVILEGES
     const std::span<const LUID_AND_ATTRIBUTES> held(&privileges->Privileges[0], privileges->PrivilegeCount);
     return std::ranges::any_of(held,
                                [&debug](const LUID_AND_ATTRIBUTES& privilege)
@@ -705,7 +704,7 @@ class FileAccessGrant
         entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
         entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
         // TRUSTEE_IS_SID: ptstrName holds the SID, as the API documents.
-        entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(m_Sid.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(m_Sid.data());
         PACL updated = nullptr;
         DWORD result = SetEntriesInAclW(1, &entry, existing, &updated);
         if (result == ERROR_SUCCESS)

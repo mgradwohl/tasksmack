@@ -568,6 +568,8 @@ add_test(NAME CheckDllLoadsScript
 # tools/check-utf8.py refuses text that isn't UTF-8 or was encoded twice (#1648, #2529).
 add_test(NAME CheckUtf8Script
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_utf8.py)
+add_test(NAME CheckDisabledNolintScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_disabled_nolint.py)
 
 # src/main.cpp enables SeDebugPrivilege on Windows before the Application and its probes exist (#2128).
 add_test(NAME StartupWiringScript
@@ -648,7 +650,7 @@ endif()
 # their own limit too, so a busy runner can't trip the CI steps' 60 s --timeout on them (#2054).
 set_tests_properties(BenchmarkRegressionGateScript TidyCacheScript TidyFindingsScript MergeGtestResultsScript
     CoverageMismatchesScript LcovExcludeScript CheckCachePruneTriggersScript CheckDllLoadsScript CachePruneStaleScript CheckUtf8Script
-    StartupWiringScript PROPERTIES TIMEOUT 120)
+    StartupWiringScript CheckDisabledNolintScript PROPERTIES TIMEOUT 120)
 
 # Test sources. Every list is defined on every platform, so the registration check below can see
 # all of them; the platform branch then picks its own.

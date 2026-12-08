@@ -234,7 +234,7 @@ template<typename Body> void withStdioClosed(const Body& body)
     std::array<int, 3> saved{-1, -1, -1};
     for (int fd = 0; fd <= STDERR_FILENO; ++fd)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX fcntl() is variadic by definition
+        // POSIX fcntl() is variadic by definition
         saved.at(static_cast<std::size_t>(fd)) = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
     }
     for (int fd = 0; fd <= STDERR_FILENO; ++fd)

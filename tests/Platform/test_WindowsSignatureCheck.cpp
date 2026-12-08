@@ -253,7 +253,7 @@ BOOL WINAPI fakeCalcHash(HCATADMIN /*admin*/, HANDLE file, DWORD* size, BYTE* ha
     }
     for (DWORD i = 0; i < needed; ++i)
     {
-        hash[i] = static_cast<BYTE>(sha256 ? 0xAB : 0x01); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        hash[i] = static_cast<BYTE>(sha256 ? 0xAB : 0x01);
     }
     *size = needed;
     return TRUE;
@@ -323,8 +323,7 @@ BOOL WINAPI fakeFileInfo(HANDLE /*file*/, FILE_INFO_BY_HANDLE_CLASS type, LPVOID
         id->VolumeSerialNumber = 0xC0FFEE;
         for (std::size_t i = 0; i < std::size(id->FileId.Identifier); ++i)
         {
-            id->FileId.Identifier[i] =
-                fake().zeroId ? 0 : static_cast<BYTE>(i + 1); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
+            id->FileId.Identifier[i] = fake().zeroId ? 0 : static_cast<BYTE>(i + 1);
         }
         return TRUE;
     }

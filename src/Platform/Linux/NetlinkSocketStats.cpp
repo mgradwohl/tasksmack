@@ -133,7 +133,6 @@ bool parseTcpInfo(const inet_diag_msg* diagMsg, std::size_t msgLen, SocketStats&
     // macros use char* internally and attributes are RTA_ALIGNTO (4-byte) aligned, which
     // satisfies rtattr's 2-byte alignment. Payloads with stricter alignment (tcp_info) are
     // copied out with memcpy rather than accessed in place.
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-align"
     // Stepped by hand, not with RTA_OK/RTA_NEXT (#4387): those subtract from an unsigned remainder, which a last
@@ -178,7 +177,6 @@ bool parseTcpInfo(const inet_diag_msg* diagMsg, std::size_t msgLen, SocketStats&
         }
     }
 #pragma clang diagnostic pop
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     return false;
 }
 
@@ -292,7 +290,7 @@ class SockDiagTransport final : public INetlinkTransport
                                            buffer.data(),
                                            buffer.size(),
                                            nonBlocking ? MSG_DONTWAIT : 0,
-                                           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the sockets API
+                                           // the sockets API
                                            reinterpret_cast<sockaddr*>(&from),
                                            &fromLen);
             if (len < 0 || (fromLen >= sizeof(from) && from.nl_pid == 0))
@@ -410,7 +408,6 @@ template<std::invocable<const void*, std::size_t> OnSocket>
         // Parse netlink messages
         // Suppress alignment warning - the caller's buffer is aligned for nlmsghdr and kernel
         // netlink protocol guarantees proper alignment of messages
-        // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-align"
         // Stepped by hand, not with NLMSG_OK/NLMSG_NEXT (#4387): those subtract from an unsigned remainder, which a
@@ -498,7 +495,6 @@ template<std::invocable<const void*, std::size_t> OnSocket>
             }
         }
 #pragma clang diagnostic pop
-        // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     }
 }
 
@@ -772,7 +768,7 @@ std::unordered_map<std::uint64_t, SocketOwner> buildInodeToPidMap(const std::fil
         // Open /proc/[pid] once and read both its fd links and its stat through that handle: it
         // stays bound to this process, so if the process exits and its PID is reused mid-scan the
         // reads fail rather than mixing the two processes (#1336).
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const Posix::FdGuard pidDirFd(::open(procEntry.path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (pidDirFd.get() == -1)
         {
