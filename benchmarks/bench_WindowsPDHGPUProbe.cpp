@@ -105,7 +105,7 @@ static void BM_PDHInstanceCache_FullKeyLookup(benchmark::State& state)
     {
         for (const auto& name : names)
         {
-            const auto it = cache.find(std::wstring_view(name));
+            auto it = cache.find(std::wstring_view(name)); // non-const for DoNotOptimize (#4350)
             benchmark::DoNotOptimize(it);
         }
     }
@@ -129,7 +129,7 @@ static void BM_PDHInstanceCache_TrimmedKeyLookup(benchmark::State& state)
             // trimmedKey() itself must scan for "_engtype_" on every call, same as real
             // production code would need to - this measures the net effect, not just the
             // hash cost in isolation.
-            const auto it = cache.find(trimmedKey(std::wstring_view(name)));
+            auto it = cache.find(trimmedKey(std::wstring_view(name))); // non-const for DoNotOptimize (#4350)
             benchmark::DoNotOptimize(it);
         }
     }
