@@ -29,7 +29,8 @@
     the same way and closes the Sandbox.
 
     -UpdateCheck also turns the update check on (a config.toml with [updates] check_daily = true, as #4860 did by
-    hand), runs TaskSmack for 30 s and reads its log for the check's result: "TaskSmack X is available" or "up to
+    hand, in the Sandbox user's own %APPDATA%\TaskSmack: TASKSMACK_CONFIG_DIR is a test hook, and TaskSmack makes
+    no update request while one is set), runs TaskSmack for 30 s and reads its log for the check's result: "TaskSmack X is available" or "up to
     date" passes, a failed check or none fails. It needs network in the Sandbox.
 
     Without -WinGet or -UpdateCheck the Sandbox has no network: the installer is local. The .wsb turns the vGPU on
@@ -121,12 +122,21 @@ __INSTALL__
         Add-Row 'Runs' 'SKIP' "SandboxTest.ps1's Sandbox has no vGPU, so TaskSmack can't start there (#4875); the check without -WinGet runs it"
     }
     elseif (Test-Path "$folder\TaskSmack.exe") {
-        # Its own config folder, and its log captured from stdout (#4875): a live process proves nothing, since one
-        # stuck on an OpenGL error dialog stays alive. The log says whether startup finished.
-        $configDir = Join-Path $outDir 'config'
+        # Its log is captured from stdout (#4875): a live process proves nothing, since one stuck on an OpenGL error
+        # dialog stays alive. The log says whether startup finished.
+        # The config folder: its own one, except for the update check. TASKSMACK_CONFIG_DIR is a test hook, and with
+        # a test hook set TaskSmack makes no HTTPS client (App/PanelPlatforms.cpp), so the check would never run.
+        # That run seeds the Sandbox user's own %APPDATA%\TaskSmack\config.toml instead: the Sandbox is thrown away.
+        if ($updateCheck) {
+            $configDir = Join-Path $env:APPDATA 'TaskSmack'
+            Remove-Item Env:TASKSMACK_CONFIG_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $configDir = Join-Path $outDir 'config'
+            $env:TASKSMACK_CONFIG_DIR = $configDir
+        }
         New-Item -ItemType Directory -Force -Path $configDir | Out-Null
         if ($updateCheck) { Set-Content -Path (Join-Path $configDir 'config.toml') -Value @('[updates]', 'check_daily = true') -Encoding ASCII }
-        $env:TASKSMACK_CONFIG_DIR = $configDir
         $env:TASKSMACK_LOG_LEVEL = 'debug'
         $logPath = Join-Path $outDir 'taskSmack.log'
         $runSeconds = if ($updateCheck) { 30 } else { 15 }

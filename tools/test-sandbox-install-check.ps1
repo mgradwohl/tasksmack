@@ -77,24 +77,35 @@ function Stop-Process { param([int]$Id, [switch]$Force, $ErrorAction) }
 function Start-Process {
     param([string]$FilePath, [switch]$PassThru, [string]$RedirectStandardOutput, [string]$RedirectStandardError)
     Set-Content -Path $RedirectStandardOutput -Value $fakeLog
+    $global:fakeSeenConfigDir = $env:TASKSMACK_CONFIG_DIR
     return [pscustomobject]@{ Handle = 1; HasExited = $fakeExited; ExitCode = 1; Id = 42 }
 }
 '@
         $block = [scriptblock]::Create($prelude + "`n" + $section + "`n" + 'return $rows')
-        $saved = @{ Config = $env:TASKSMACK_CONFIG_DIR; Level = $env:TASKSMACK_LOG_LEVEL }
+        # %APPDATA% points into the scratch folder, so the update check's config.toml never reaches the runner's own.
+        $saved = @{ Config = $env:TASKSMACK_CONFIG_DIR; Level = $env:TASKSMACK_LOG_LEVEL; AppData = $env:APPDATA }
+        $env:APPDATA = Join-Path $outDir 'AppData'
+        $env:TASKSMACK_CONFIG_DIR = 'left over from the caller'
+        $global:fakeSeenConfigDir = $null
         try {
             return & {
                 param($outDir, $folder, $runApp, $updateCheck, $fakeLog, $fakeExited, $block)
                 . $block
             } $outDir 'C:\Program Files\TaskSmack' '1' $UpdateCheckFlag $LogLines $Exited $block
         }
-        finally { $env:TASKSMACK_CONFIG_DIR = $saved.Config; $env:TASKSMACK_LOG_LEVEL = $saved.Level }
+        finally {
+            $script:lastAppData = $env:APPDATA
+            $script:lastConfig = if (Test-Path (Join-Path $env:APPDATA 'TaskSmack\config.toml')) { Get-Content -Raw (Join-Path $env:APPDATA 'TaskSmack\config.toml') } else { $null }
+            $env:TASKSMACK_CONFIG_DIR = $saved.Config; $env:TASKSMACK_LOG_LEVEL = $saved.Level; $env:APPDATA = $saved.AppData
+        }
     }
     finally { Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 $started = @('[2026-12-08 10:00:00.000] [TaskSmack] [info]   Renderer: Microsoft Basic Render Driver', '[2026-12-08 10:00:01.000] [TaskSmack] [info] Entering main loop')
 $glFailure = @('[2026-12-08 10:00:00.000] [TaskSmack] [critical] Failed to create OpenGL context: no driver')
 $rows = @(Invoke-RunSection -LogLines $started -Exited $false)
+Assert-True ($global:fakeSeenConfigDir -like '*config') "the plain run gets its own config folder: '$global:fakeSeenConfigDir'"
+Assert-True ($null -eq $script:lastConfig) 'the plain run writes no config.toml into %APPDATA%'
 Assert-True ($rows.Count -eq 1 -and $rows[0].Status -eq 'PASS' -and $rows[0].Detail -match 'main loop') "a started TaskSmack passes: $($rows | Out-String)"
 $rows = @(Invoke-RunSection -LogLines $glFailure -Exited $false)
 Assert-True ($rows[0].Status -eq 'FAIL' -and $rows[0].Detail -match 'Failed to create OpenGL context') "alive on an OpenGL error dialog fails with the log line: $($rows | Out-String)"
@@ -102,6 +113,9 @@ $rows = @(Invoke-RunSection -LogLines $glFailure -Exited $true)
 Assert-True ($rows[0].Status -eq 'FAIL' -and $rows[0].Detail -match 'exited') "an exit at startup fails: $($rows | Out-String)"
 $rows = @(Invoke-RunSection -LogLines ($started + '[2026-12-08 10:00:05.000] [TaskSmack] [info] Update check: TaskSmack 0.11.1 is available (https://github.com/mgradwohl/tasksmack/releases/tag/v0.11.1)') -Exited $false -UpdateCheckFlag '1')
 Assert-True ($rows.Count -eq 2 -and $rows[1].Check -eq 'Update check' -and $rows[1].Status -eq 'PASS') "an update found passes: $($rows | Out-String)"
+# TASKSMACK_CONFIG_DIR is a test hook that turns the HTTPS client off: the update check's run must not have it.
+Assert-True ($null -eq $global:fakeSeenConfigDir) "the update check runs without TASKSMACK_CONFIG_DIR: '$global:fakeSeenConfigDir'"
+Assert-True ($script:lastConfig -match 'check_daily = true') "the update check seeds %APPDATA%\TaskSmack\config.toml: '$script:lastConfig'"
 $rows = @(Invoke-RunSection -LogLines ($started + '[2026-12-08 10:00:05.000] [TaskSmack] [debug] Update check failed: timed out') -Exited $false -UpdateCheckFlag '1')
 Assert-True ($rows[1].Status -eq 'FAIL' -and $rows[1].Detail -match 'timed out') "a failed update check fails: $($rows | Out-String)"
 $rows = @(Invoke-RunSection -LogLines $started -Exited $false -UpdateCheckFlag '1')
