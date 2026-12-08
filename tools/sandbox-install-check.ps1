@@ -13,19 +13,27 @@
         refusal of #4669/#4850; 32 means TaskSmack was running);
       - checks C:\Program Files\TaskSmack\TaskSmack.exe and the Uninstall entry (DisplayName TaskSmack,
         DisplayVersion X.Y.Z, Publisher TaskSmack Contributors);
-      - starts TaskSmack for 15 s (an OpenGL failure, the Sandbox having no vGPU, is a WARN, not a FAIL);
+      - starts TaskSmack for 15 s, with its own config folder and its log captured to taskSmack.log in the results
+        folder, and passes only if the log reaches "Entering main loop" (Application::run) with TaskSmack still
+        running: a process waiting on an OpenGL error dialog is a FAIL, with the log's [critical] line (#4875);
       - runs Uninstall.exe /S, waits up to 60 s for the folder to go, and checks the entry is gone.
     results.md ends with a RESULT: PASS or RESULT: FAIL line, and this script exits 0 or 1 to match
     (2 when no result arrived in time).
 
-    -WinGet runs the check through SandboxTest.ps1 (pinned to the winget-pkgs commit docs/dev/release-process.md
+    -WinGet runs the check through SandboxTest.ps1, without running TaskSmack: SandboxTest.ps1's .wsb has no vGPU, so
+    TaskSmack would stop at an OpenGL error dialog (#4875), and the check without -WinGet runs it. It (pinned to the winget-pkgs commit docs/dev/release-process.md
     pins) with the manifests tools/winget-manifest.ps1 writes for the release, so winget does the install and
     the uninstall. It needs network in the Sandbox. SandboxTest.ps1 asks to confirm a mapped folder outside a
     winget-pkgs clone unless given -WarningAction, so this script passes -WarningAction Continue and is
     non-interactive too; it opens its own Sandbox window with a console, and this script waits for the result
     the same way and closes the Sandbox.
 
-    Without -WinGet the Sandbox has no network: the installer is local.
+    -UpdateCheck also turns the update check on (a config.toml with [updates] check_daily = true, as #4860 did by
+    hand), runs TaskSmack for 30 s and reads its log for the check's result: "TaskSmack X is available" or "up to
+    date" passes, a failed check or none fails. It needs network in the Sandbox.
+
+    Without -WinGet or -UpdateCheck the Sandbox has no network: the installer is local. The .wsb turns the vGPU on
+    either way: without it TaskSmack has no OpenGL 3.3 driver and stops at an error dialog (#4875).
 
     DO NOT RUN IT IN CI, and agents must not run it in the daytime without the maintainer's OK: it opens a
     Sandbox window on the desktop. Needs Windows Pro, Enterprise or Education with the Sandbox feature on, and
@@ -39,6 +47,8 @@
     is read from its name.
 .PARAMETER WinGet
     Run the check through SandboxTest.ps1 and winget with the release's generated manifests (needs -Version).
+.PARAMETER UpdateCheck
+    Also check that the installed TaskSmack's update check reaches GitHub and reads the latest release (network on).
 .PARAMETER WorkDir
     The folder to map into the Sandbox. Default: a new folder under TEMP. Its path can't contain ' " < > or &.
 .PARAMETER TimeoutMinutes
@@ -51,12 +61,15 @@
     pwsh tools/sandbox-install-check.ps1 -Installer C:\build\TaskSmack-0.11.1-win64.exe
 .EXAMPLE
     pwsh tools/sandbox-install-check.ps1 -Version 0.11.0 -WinGet
+.EXAMPLE
+    pwsh tools/sandbox-install-check.ps1 -Version 0.11.0 -UpdateCheck
 #>
 [CmdletBinding()]
 param(
     [string]$Version,
     [string]$Installer,
     [switch]$WinGet,
+    [switch]$UpdateCheck,
     [string]$WorkDir,
     [ValidateRange(1, 120)]
     [int]$TimeoutMinutes = 15,
@@ -73,14 +86,16 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 # The check that runs inside the Sandbox, as text. Windows PowerShell 5.1 runs it (the Sandbox has no pwsh),
 # as the signed-in administrator. __INSTALLER__ (a file name beside the script, or empty for -WinGet),
-# __VERSION__ (empty to skip the version check) and __OUTDIR__ (a PowerShell expression for the results
-# folder) are filled in by New-CheckScript.
+# __VERSION__ (empty to skip the version check), __UPDATECHECK__ ('1' for -UpdateCheck, else empty) and __OUTDIR__
+# (a PowerShell expression for the results folder) are filled in by New-CheckScript.
 $CheckScriptTemplate = @'
 # TaskSmack Sandbox install check (tools/sandbox-install-check.ps1). Runs in Windows PowerShell 5.1.
 $ErrorActionPreference = 'Continue'
 $outDir = __OUTDIR__
 $installerName = '__INSTALLER__'
 $expectedVersion = '__VERSION__'
+$updateCheck = '__UPDATECHECK__'
+$runApp = '__RUNAPP__'
 $folder = Join-Path $env:ProgramFiles 'TaskSmack'
 $arpKey = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\TaskSmack'
 $rows = New-Object System.Collections.ArrayList
@@ -102,12 +117,36 @@ __INSTALL__
     }
     else { Add-Row 'Uninstall entry' 'FAIL' "$arpKey is missing" }
 
-    if (Test-Path "$folder\TaskSmack.exe") {
-        $app = Start-Process "$folder\TaskSmack.exe" -PassThru
-        Start-Sleep -Seconds 15
-        if (-not $app.HasExited) { Add-Row 'Runs for 15 s' 'PASS' ''; Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
-        else { Add-Row 'Runs for 15 s' 'WARN' "exited with $($app.ExitCode) (the Sandbox has no vGPU, so an OpenGL failure is expected)" }
-        Start-Sleep -Seconds 2
+    if (-not $runApp) {
+        Add-Row 'Runs' 'SKIP' "SandboxTest.ps1's Sandbox has no vGPU, so TaskSmack can't start there (#4875); the check without -WinGet runs it"
+    }
+    elseif (Test-Path "$folder\TaskSmack.exe") {
+        # Its own config folder, and its log captured from stdout (#4875): a live process proves nothing, since one
+        # stuck on an OpenGL error dialog stays alive. The log says whether startup finished.
+        $configDir = Join-Path $outDir 'config'
+        New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+        if ($updateCheck) { Set-Content -Path (Join-Path $configDir 'config.toml') -Value @('[updates]', 'check_daily = true') -Encoding ASCII }
+        $env:TASKSMACK_CONFIG_DIR = $configDir
+        $env:TASKSMACK_LOG_LEVEL = 'debug'
+        $logPath = Join-Path $outDir 'taskSmack.log'
+        $runSeconds = if ($updateCheck) { 30 } else { 15 }
+        $app = Start-Process "$folder\TaskSmack.exe" -PassThru -RedirectStandardOutput $logPath -RedirectStandardError (Join-Path $outDir 'taskSmack-stderr.log')
+        $null = $app.Handle  # cache the handle, or ExitCode is empty once the process has gone
+        Start-Sleep -Seconds $runSeconds
+        $exited = $app.HasExited
+        if (-not $exited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
+        $log = @(Get-Content -Path $logPath -ErrorAction SilentlyContinue)
+        $critical = $log | Where-Object { $_ -match '\[critical\]' } | Select-Object -First 1
+        $detail = if ($critical) { ($critical -replace '\|', '/') } else { "see $logPath" }
+        if ($exited) { Add-Row "Runs for $runSeconds s" 'FAIL' "exited with $($app.ExitCode): $detail" }
+        elseif (-not ($log -match '\]\s+Entering main loop')) { Add-Row "Runs for $runSeconds s" 'FAIL' "running, but its log never reached 'Entering main loop' (stuck at startup, such as on an OpenGL error dialog): $detail" }
+        else { Add-Row "Runs for $runSeconds s" 'PASS' "reached its main loop$(($log | Where-Object { $_ -match '\]\s+Renderer:' } | Select-Object -First 1) -replace '^.*\]\s+Renderer:\s*', ' on ' -replace '\|', '/')" }
+        if ($updateCheck) {
+            $found = $log | Where-Object { $_ -match 'Update check: (TaskSmack \S+ is available|up to date)|Update check failed' } | Select-Object -First 1
+            if ($found -match 'Update check: (TaskSmack \S+ is available|up to date)') { Add-Row 'Update check' 'PASS' (($found -replace '^.*\]\s+', '') -replace '\|', '/') }
+            elseif ($found) { Add-Row 'Update check' 'FAIL' (($found -replace '^.*\]\s+', '') -replace '\|', '/') }
+            else { Add-Row 'Update check' 'FAIL' "no update check result in $runSeconds s; see $logPath" }
+        }
     }
     # Nothing to uninstall after a failed install: the rows above already say why.
     if ((Test-Path "$folder\TaskSmack.exe") -or (Get-Arp)) {
@@ -154,19 +193,23 @@ $UninstallWinGet = @'
 function New-CheckScript {
     # The in-Sandbox script text. -OutDirExpression is PowerShell source for the results folder as the
     # Sandbox sees it ('$here' beside the script, or the mapped desktop folder under -WinGet).
-    param([string]$InstallerName, [string]$ExpectedVersion, [switch]$ViaWinGet, [string]$OutDirExpression)
+    param([string]$InstallerName, [string]$ExpectedVersion, [switch]$ViaWinGet, [switch]$WithUpdateCheck, [string]$OutDirExpression)
     $install = if ($ViaWinGet) { $InstallWinGet } else { $InstallDirect }
     $uninstall = if ($ViaWinGet) { $UninstallWinGet } else { $UninstallDirect }
     return $CheckScriptTemplate.Replace('__OUTDIR__', $OutDirExpression).Replace('__INSTALLER__', $InstallerName).
-        Replace('__VERSION__', $ExpectedVersion).Replace('__INSTALL__', $install).Replace('__UNINSTALL__', $uninstall)
+        Replace('__VERSION__', $ExpectedVersion).Replace('__UPDATECHECK__', $(if ($WithUpdateCheck) { '1' } else { '' })).
+        Replace('__RUNAPP__', $(if ($ViaWinGet) { '' } else { '1' })).
+        Replace('__INSTALL__', $install).Replace('__UNINSTALL__', $uninstall)
 }
 
 function New-SandboxConfig {
-    # The .wsb text. The installer is local, so networking is off unless winget needs it.
+    # The .wsb text. The installer is local, so networking is off unless winget or the update check needs it. The
+    # vGPU is on: without it TaskSmack gets no OpenGL 3.3 driver and stops at an error dialog (#4875).
     param([string]$HostFolder, [string]$ScriptName, [switch]$Network)
     $networking = if ($Network) { 'Enable' } else { 'Disable' }
     return @"
 <Configuration>
+  <vGPU>Enable</vGPU>
   <Networking>$networking</Networking>
   <MappedFolders>
     <MappedFolder>
@@ -183,11 +226,12 @@ function New-SandboxConfig {
 }
 
 function Assert-SandboxArguments {
-    param([string]$Version, [string]$Installer, [switch]$WinGet, [string]$WorkDir)
+    param([string]$Version, [string]$Installer, [switch]$WinGet, [switch]$UpdateCheck, [string]$WorkDir)
     if ($Version -and $Installer) { throw 'Give -Version or -Installer, not both.' }
     if (-not $Version -and -not $Installer) { throw 'Give -Version X.Y.Z (a published release) or -Installer <path to TaskSmack-X.Y.Z-win64.exe>.' }
     if ($Version -and $Version -notmatch '^\d+\.\d+\.\d+$') { throw "-Version must be X.Y.Z with no leading v, not '$Version'." }
     if ($WinGet -and -not $Version) { throw '-WinGet needs -Version: the manifests are made from the published release.' }
+    if ($WinGet -and $UpdateCheck) { throw "-UpdateCheck can't run with -WinGet: SandboxTest.ps1's Sandbox has no vGPU, so TaskSmack can't start there (#4875)." }
     if ($Installer) {
         if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) { throw "-Installer '$Installer' does not exist." }
         if ((Split-Path -Leaf $Installer) -notmatch '^TaskSmack-\d+\.\d+\.\d+-win64\.exe$') { throw "-Installer must be named TaskSmack-X.Y.Z-win64.exe (the x64 installer), not '$(Split-Path -Leaf $Installer)'." }
@@ -216,7 +260,7 @@ function Wait-ForResult {
 # Dot-sourcing (the tests) loads the functions without running anything.
 if ($MyInvocation.InvocationName -eq '.') { return }
 
-Assert-SandboxArguments -Version $Version -Installer $Installer -WinGet:$WinGet -WorkDir $WorkDir
+Assert-SandboxArguments -Version $Version -Installer $Installer -WinGet:$WinGet -UpdateCheck:$UpdateCheck -WorkDir $WorkDir
 if (-not $WriteOnly) {
     if (-not $IsWindows) { throw 'Windows Sandbox needs Windows.' }
     if (-not (Get-Command WindowsSandbox -ErrorAction SilentlyContinue)) { throw 'Windows Sandbox is not installed (Enable-WindowsOptionalFeature -FeatureName Containers-DisposableClientVM -All -Online, then restart).' }
@@ -256,11 +300,11 @@ if ($WinGet) {
     $checkText = New-CheckScript -InstallerName "winget manifest $expectedVersion" -ExpectedVersion $expectedVersion -ViaWinGet -OutDirExpression $outExpr
 }
 else {
-    $checkText = New-CheckScript -InstallerName $installerName -ExpectedVersion $expectedVersion -OutDirExpression '(Split-Path -Parent $MyInvocation.MyCommand.Path)'
+    $checkText = New-CheckScript -InstallerName $installerName -ExpectedVersion $expectedVersion -WithUpdateCheck:$UpdateCheck -OutDirExpression '(Split-Path -Parent $MyInvocation.MyCommand.Path)'
 }
 Set-Content -LiteralPath (Join-Path $WorkDir $scriptName) -Value $checkText -Encoding utf8
 if (-not $WinGet) {
-    Set-Content -LiteralPath (Join-Path $WorkDir 'check.wsb') -Value (New-SandboxConfig -HostFolder $WorkDir -ScriptName $scriptName) -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $WorkDir 'check.wsb') -Value (New-SandboxConfig -HostFolder $WorkDir -ScriptName $scriptName -Network:$UpdateCheck) -Encoding utf8
 }
 Write-Host "Work folder: $WorkDir"
 if ($WriteOnly) { Write-Host 'Wrote the check script and the .wsb; not starting anything (-WriteOnly).'; return }

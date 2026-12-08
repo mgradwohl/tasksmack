@@ -125,9 +125,11 @@ local Linux coverage figure (`tools/coverage.sh`) before it merges.
      and an uninstall while TaskSmack.exe is in use, which must exit with 32 and change nothing (#4436). The
      install, run and uninstall part is `pwsh tools/sandbox-install-check.ps1 -Version X.Y.Z` (or `-Installer
      <path>` for a candidate's build): it writes the Sandbox file, starts the Sandbox, waits, closes it and prints
-     `results.md` with a `RESULT: PASS` or `RESULT: FAIL` line. It needs no typing in the Sandbox. Run it when
-     nobody is using the desktop, never from CI. `-WinGet` runs it through `SandboxTest.ps1` and winget (see
-     "Testing in Windows Sandbox"). The Sandbox enforces Smart App Control, which GitHub's runners don't: it is
+     `results.md` with a `RESULT: PASS` or `RESULT: FAIL` line. It needs no typing in the Sandbox. Its Sandbox has
+     the vGPU on, and the run passes only when TaskSmack's log reaches its main loop: one stuck at an OpenGL error
+     dialog fails (#4875). `-UpdateCheck` also checks the update check finds the latest release (network on). Run
+     it when nobody is using the desktop, never from CI. `-WinGet` runs it through `SandboxTest.ps1` and winget
+     (see "Testing in Windows Sandbox"), without running TaskSmack: that Sandbox has no vGPU. The Sandbox enforces Smart App Control, which GitHub's runners don't: it is
      the check that the installer's NSIS plugins load, which needs them signed (`sign-nsis-plugins`, #4864).
    - WSL installs the Linux packages on the supported distros.
 5. **Manual checks** by the maintainer: UAC elevation, lock and virtual-desktop behaviour, and a real install of
@@ -614,7 +616,8 @@ manifest there with `winget install --manifest`, which downloads each installer 
 `pwsh tools/sandbox-install-check.ps1 -Version X.Y.Z -WinGet` does the first check below with no typing: it
 downloads that pinned `SandboxTest.ps1`, writes the release's manifests with `tools/winget-manifest.ps1`, and runs
 a check script in the Sandbox through `-Script`. `SandboxTest.ps1` has no confirmation prompt, so it runs
-unattended, and the script waits for the result file, closes the Sandbox and prints it. The commands below are
+unattended, and the script waits for the result file, closes the Sandbox and prints it. `SandboxTest.ps1`'s Sandbox
+has no vGPU, so this check skips running TaskSmack (#4875); the check without `-WinGet` runs it. The commands below are
 what it replaces, and the upgrade and by-ID checks still use them.
 
 **Before publication, check by what's installed, not by package ID.** Until `TaskSmack.TaskSmack` is merged into
