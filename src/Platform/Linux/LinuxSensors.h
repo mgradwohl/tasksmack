@@ -263,6 +263,14 @@ readScaled(const std::filesystem::path& dir, const InputFamily& family, unsigned
     return isPciAddress(name) ? name : std::string{};
 }
 
+/// Where a hwmon chip's `device` link at @p dir points, as written, or empty without one (#4876).
+[[nodiscard]] inline std::string hwmonDeviceTarget(const std::filesystem::path& dir)
+{
+    std::error_code ec;
+    const std::filesystem::path target = std::filesystem::read_symlink(dir / "device", ec);
+    return ec ? std::string{} : target.string();
+}
+
 /// The class code of the PCI function a hwmon chip at @p dir drives, from its device's `class` ("0x030000"), or 0.
 [[nodiscard]] inline std::uint32_t hwmonPciClass(const std::filesystem::path& dir)
 {
@@ -356,6 +364,9 @@ struct SensorLinkFacts
     {
         std::string address;
         std::uint32_t pciClass = 0;
+        /// Where the chip's `device` link pointed when read: a hwmonN number a new chip reuses within the rescan
+        /// interval points elsewhere, so the links are read again rather than given to the wrong component.
+        std::string device;
     };
     std::map<std::string, std::vector<std::string>> hwmonDisks; ///< By hwmon directory ("hwmon2")
     std::map<std::string, Pci> hwmonPci;                        ///< By hwmon directory; every chip read, linked or not
@@ -394,7 +405,11 @@ struct SensorLinkFacts
     {
         const std::string pciAddress = hwmonPciAddress(dir);
         links.hwmonPci.emplace(dir.filename().string(),
-                               SensorLinkFacts::Pci{.address = pciAddress, .pciClass = pciAddress.empty() ? 0U : hwmonPciClass(dir)});
+                               SensorLinkFacts::Pci{
+                                   .address = pciAddress,
+                                   .pciClass = pciAddress.empty() ? 0U : hwmonPciClass(dir),
+                                   .device = hwmonDeviceTarget(dir),
+                               });
     }
     links.cpus = readCpuLocations(root);
     return links;
@@ -404,7 +419,13 @@ struct SensorLinkFacts
 /// hotplugged) has them read again at once rather than at the next rescan.
 [[nodiscard]] inline bool linksCover(const SensorLinkFacts& links, std::span<const std::pair<unsigned, std::filesystem::path>> chipDirs)
 {
-    return std::ranges::all_of(chipDirs, [&links](const auto& chip) { return links.hwmonPci.contains(chip.second.filename().string()); });
+    return std::ranges::all_of(chipDirs,
+                               [&links](const auto& chip)
+                               {
+                                   const auto it = links.hwmonPci.find(chip.second.filename().string());
+                                   // The same chip, not just the same number: one readlink per chip per sample.
+                                   return it != links.hwmonPci.end() && it->second.device == hwmonDeviceTarget(chip.second);
+                               });
 }
 
 /// The facts under @p root into @p info, tied to their components by @p links (readSensorLinkFacts()).
@@ -454,7 +475,10 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
                     .pciAddress = std::move(pci.address),
                     .pciClass = pci.pciClass,
                     .disks = std::move(disks),
-                    .battery = LinuxOsInfo::readLine(dir / "device/type") == "Battery",
+                    // A system battery: a peripheral's (scope "Device": a mouse, a pen) isn't, as the power probe
+                    // decides too, and its sensors stay on the System tab.
+                    .battery =
+                        LinuxOsInfo::readLine(dir / "device/type") == "Battery" && LinuxOsInfo::readLine(dir / "device/scope") != "Device",
                 },
         });
     }

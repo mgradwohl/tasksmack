@@ -1169,6 +1169,11 @@ TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
     root.write("sys/class/hwmon/hwmon3/name", "ucsi_source_psy_USBC000:001\n");
     root.write("sys/class/hwmon/hwmon3/in0_input", "15000\n");
     root.write("sys/class/hwmon/hwmon3/device/type", "USB\n");
+    // A wireless mouse's battery: scope "Device", not the system's, so its sensors stay on the System tab.
+    root.write("sys/class/hwmon/hwmon6/name", "hidpp_battery_0\n");
+    root.write("sys/class/hwmon/hwmon6/in0_input", "3900\n");
+    root.write("sys/class/hwmon/hwmon6/device/type", "Battery\n");
+    root.write("sys/class/hwmon/hwmon6/device/scope", "Device\n");
     // Two processors of core 4, and one of core 8, in package 0; cpu3 is offline (no topology).
     for (const auto& [cpu, core] : {std::pair{"cpu0", "4"}, std::pair{"cpu1", "4"}, std::pair{"cpu2", "8"}})
     {
@@ -1182,7 +1187,7 @@ TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
 
     SensorsInfo info;
     LinuxSensors::readSensorFacts(root.path(), info);
-    ASSERT_EQ(info.devices.size(), 5U + GPU_DEVICES);
+    ASSERT_EQ(info.devices.size(), 6U + GPU_DEVICES);
     const auto device = [&info](std::string_view name) -> const SensorDevice&
     {
         const auto it = std::ranges::find(info.devices, name, &SensorDevice::name);
@@ -1193,6 +1198,7 @@ TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
     EXPECT_TRUE(device("BAT0").links.battery);
     EXPECT_TRUE(device("BAT0").links.pciAddress.empty());
     EXPECT_FALSE(device("ucsi_source_psy_USBC000:001").links.battery);
+    EXPECT_FALSE(device("hidpp_battery_0").links.battery);
     EXPECT_EQ(device("nvme").links.disks, std::vector<std::string>{"nvme0n1"});
     EXPECT_TRUE(device("nvme").links.pciAddress.empty());
     EXPECT_EQ(device("drivetemp").links.disks, std::vector<std::string>{"sda"});
@@ -1229,6 +1235,21 @@ TEST(LinuxSensorsTest, KeptLinksCoverOnlyTheChipsTheyWereReadWith)
     LinuxSensors::readSensorFacts(root.path(), info, links);
     ASSERT_EQ(info.devices.size(), 1U);
     EXPECT_EQ(info.devices[0].links.disks, std::vector<std::string>{"nvme0n1"});
+
+#ifndef _WIN32 // a symlink needs privileges on Windows
+    // The same hwmonN number reused by another chip (the drive unplugged, a GPU's chip in its place): its device
+    // link points elsewhere, so the kept links don't cover it.
+    const FixtureRoot reused;
+    reused.write("sys/class/hwmon/hwmon2/name", "nvme\n");
+    std::filesystem::create_directory_symlink(reused.path() / "sys/devices/nvme0", reused.path() / "sys/class/hwmon/hwmon2/device");
+    reused.write("sys/devices/nvme0/class", "0x010802\n");
+    const LinuxSensors::SensorLinkFacts before = LinuxSensors::readSensorLinkFacts(reused.path());
+    EXPECT_TRUE(LinuxSensors::linksCover(before, LinuxSensors::hwmonChipDirs(reused.path(), listed)));
+    std::filesystem::remove(reused.path() / "sys/class/hwmon/hwmon2/device");
+    reused.write("sys/devices/gpu0/class", "0x030000\n");
+    std::filesystem::create_directory_symlink(reused.path() / "sys/devices/gpu0", reused.path() / "sys/class/hwmon/hwmon2/device");
+    EXPECT_FALSE(LinuxSensors::linksCover(before, LinuxSensors::hwmonChipDirs(reused.path(), listed)));
+#endif
 
     // A second drive plugged in: its chip isn't in the kept links, so the probe reads them again.
     root.write("sys/class/hwmon/hwmon7/name", "drivetemp\n");

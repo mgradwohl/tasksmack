@@ -479,6 +479,14 @@ void renderGpuSection(RenderContext& ctx)
             {
                 ImGui::Indent();
                 ImGui::TextColored(theme.scheme().textMuted, "No reading");
+                // Its hwmon sensors are sampled on their own, so they still show here, with their GPU (#4876).
+                if (const std::vector<Domain::HomedSensor>* sensors = gpuSensors(ctx.sensorHomes, entry.info);
+                    sensors != nullptr && !sensors->empty())
+                {
+                    const std::string line = SensorOverlay::summaryLine(*sensors);
+                    ImGui::TextColored(
+                        theme.scheme().textMuted, ICON_FA_TEMPERATURE_HALF "  %s: %s", sensors->front().deviceName.c_str(), line.c_str());
+                }
                 ImGui::Unindent();
                 ImGui::Spacing();
             }

@@ -214,6 +214,18 @@ TEST(SensorHomesTest, OnlyALabelThatNamesTheCpuPlacesABoardReading)
     EXPECT_EQ(homes.cpu[1].reading.label, "cpu_fan");
 }
 
+// A CPU thermal zone the kernel exports as a hwmon chip (its zone is then left out) is the CPU's, after its own sensors.
+TEST(SensorHomesTest, AHwmonChipNamedForACpuZoneIsTheCpus)
+{
+    Platform::SensorsInfo info;
+    info.devices.push_back(device("x86_pkg_temp", "hwmon9", {reading("temp1", "temp1", 55.0)}, driver("x86_pkg_temp")));
+    info.devices.push_back(device("coretemp", "hwmon8", {reading("Package id 0", "temp1", 59.0)}, driver("coretemp")));
+    const Domain::SensorHomes homes = Domain::placeSensors(info, {}, {});
+    ASSERT_EQ(homes.cpu.size(), 2U);
+    EXPECT_EQ(homes.cpu[0].deviceName, "coretemp");
+    EXPECT_EQ(homes.cpu[1].deviceName, "x86_pkg_temp");
+}
+
 TEST(SensorHomesTest, NothingPlacedWithoutLinks)
 {
     // Windows' ACPI thermal zones, and any source that links nothing: every sensor stays on the System tab.
@@ -237,10 +249,18 @@ TEST(SensorHomesTest, MatchesAGpuByItsPciAddress)
     EXPECT_TRUE(Domain::isGpuAt(nvml, "0000:01:00.0"));
     EXPECT_FALSE(Domain::isGpuAt(nvml, "0000:02:00.0"));
 
+    // Two GPUs at the same bus in different PCI domains keep their own sensors.
+    Platform::GPUInfo rocm;
+    rocm.id = "amd_0";
+    rocm.pciLocation = Platform::PciLocation{.bus = 3, .device = 0, .function = 0, .domain = 1};
+    EXPECT_TRUE(Domain::isGpuAt(rocm, "0001:03:00.0"));
+    EXPECT_FALSE(Domain::isGpuAt(rocm, "0000:03:00.0"));
+
     const std::optional<Platform::PciLocation> vmd = Domain::parsePciAddress("10000:e1:00.0");
     ASSERT_TRUE(vmd.has_value());
     EXPECT_EQ(vmd->bus, 0xE1U);
     EXPECT_EQ(vmd->function, std::optional<std::uint32_t>(0));
+    EXPECT_EQ(vmd->domain, std::optional<std::uint32_t>(0x10000));
     EXPECT_FALSE(Domain::parsePciAddress("nvme0").has_value());
     EXPECT_FALSE(Domain::parsePciAddress("0000:03:00:0").has_value());
 }

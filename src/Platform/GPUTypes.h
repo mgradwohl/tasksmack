@@ -63,6 +63,10 @@ struct PciLocation
     std::uint32_t bus = 0;
     std::uint32_t device = 0;
     std::optional<std::uint32_t> function;
+    /// The PCI domain (segment), where the source reads it: Linux's sysfs addresses, ROCm SMI and NVML on Linux
+    /// (#4876), so two GPUs at the same bus in different domains stay apart. Windows' sources leave it unknown.
+    // NOLINTNEXTLINE(readability-redundant-member-init) - the "= {}" lets a designated initializer leave it out
+    std::optional<std::uint32_t> domain = {};
     bool operator==(const PciLocation&) const = default;
 };
 
@@ -72,7 +76,8 @@ struct PciLocation
 /// device; the stricter operator== is for comparing fully read locations.
 [[nodiscard]] constexpr bool samePciLocation(const PciLocation& a, const PciLocation& b) noexcept
 {
-    return a.bus == b.bus && a.device == b.device && (!a.function.has_value() || !b.function.has_value() || *a.function == *b.function);
+    return a.bus == b.bus && a.device == b.device && (!a.function.has_value() || !b.function.has_value() || *a.function == *b.function) &&
+           (!a.domain.has_value() || !b.domain.has_value() || *a.domain == *b.domain);
 }
 
 /// What kind of adapter a GPUInfo describes (#1799). GPUs and the compute-only accelerators Windows

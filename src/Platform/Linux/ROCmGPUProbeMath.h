@@ -199,6 +199,7 @@ using DeviceIdLookupFn = std::uint32_t (*)(std::uint32_t, std::uint64_t*);
 /// amdgpu hwmon chip on the GPU tab (#4876).
 [[nodiscard]] constexpr PciLocation pciLocation(std::uint64_t bdfId) noexcept
 {
+    constexpr unsigned DOMAIN_SHIFT = 32U;
     constexpr unsigned BUS_SHIFT = 8U;
     constexpr unsigned DEVICE_SHIFT = 3U;
     constexpr std::uint64_t BUS_MASK = 0xFFU;
@@ -208,6 +209,7 @@ using DeviceIdLookupFn = std::uint32_t (*)(std::uint32_t, std::uint64_t*);
         .bus = static_cast<std::uint32_t>((bdfId >> BUS_SHIFT) & BUS_MASK),
         .device = static_cast<std::uint32_t>((bdfId >> DEVICE_SHIFT) & DEVICE_MASK),
         .function = static_cast<std::uint32_t>(bdfId & FUNCTION_MASK),
+        .domain = static_cast<std::uint32_t>(bdfId >> DOMAIN_SHIFT),
     };
 }
 

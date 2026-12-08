@@ -545,8 +545,9 @@ TEST(ROCmGPUProbeMathTest, SysfsPciAddressUnpacksTheBdfId)
 // The same id as GPUInfo::pciLocation, which ties a ROCm GPU to its amdgpu hwmon chip (#4876).
 TEST(ROCmGPUProbeMathTest, PciLocationUnpacksTheBdfId)
 {
-    EXPECT_EQ(ROCmGPUProbeMath::pciLocation(9001ULL), (PciLocation{.bus = 0x23, .device = 5, .function = 1}));
-    EXPECT_EQ(ROCmGPUProbeMath::pciLocation((1ULL << 32U) | 0xC100ULL), (PciLocation{.bus = 0xC1, .device = 0, .function = 0}));
+    EXPECT_EQ(ROCmGPUProbeMath::pciLocation(9001ULL), (PciLocation{.bus = 0x23, .device = 5, .function = 1, .domain = 0}));
+    EXPECT_EQ(ROCmGPUProbeMath::pciLocation((1ULL << 32U) | 0xC100ULL),
+              (PciLocation{.bus = 0xC1, .device = 0, .function = 0, .domain = 1}));
 }
 
 // =============================================================================

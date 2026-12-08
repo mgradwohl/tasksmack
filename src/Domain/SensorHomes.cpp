@@ -183,6 +183,15 @@ SensorHomes placeSensors(const Platform::SensorsInfo& sensors,
                 homes.cpu.push_back(placer.make(device, reading));
             }
         }
+        else if (contains(CPU_ZONES, device.links.driver))
+        {
+            // A CPU thermal zone the kernel also exports as a hwmon chip (x86_pkg_temp, TCPU): readThermalZones()
+            // then leaves the zone out, so the chip stands in for it, with the zones' priority.
+            for (const Platform::SensorReading& reading : device.readings)
+            {
+                placer.m_CpuZones.push_back(placer.make(device, reading));
+            }
+        }
         else if (device.links.driver == "thermal")
         {
             for (const Platform::SensorReading& reading : device.readings)
@@ -280,11 +289,12 @@ std::optional<Platform::PciLocation> parsePciAddress(std::string_view pciAddress
     const std::optional<std::uint32_t> bus = hexAt(domainLength + 1, 2);
     const std::optional<std::uint32_t> device = hexAt(domainLength + 4, 2);
     const std::optional<std::uint32_t> function = hexAt(domainLength + 7, 1);
-    if (!hexAt(0, domainLength).has_value() || !bus.has_value() || !device.has_value() || !function.has_value())
+    const std::optional<std::uint32_t> domain = hexAt(0, domainLength);
+    if (!domain.has_value() || !bus.has_value() || !device.has_value() || !function.has_value())
     {
         return std::nullopt;
     }
-    return Platform::PciLocation{.bus = *bus, .device = *device, .function = *function};
+    return Platform::PciLocation{.bus = *bus, .device = *device, .function = *function, .domain = *domain};
 }
 
 bool isGpuAt(const Platform::GPUInfo& gpu, std::string_view pciAddress)
