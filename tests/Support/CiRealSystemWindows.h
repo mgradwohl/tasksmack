@@ -94,8 +94,7 @@ inline constexpr std::chrono::milliseconds POLL_INTERVAL{50};
     {
         return {};
     }
-    const auto* user =
-        reinterpret_cast<const TOKEN_USER*>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - the token's TOKEN_USER
+    const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data()); // the token's TOKEN_USER
     const DWORD length = GetLengthSid(user->User.Sid);
     const auto* first = static_cast<const std::byte*>(user->User.Sid);
     return {first, first + length};
@@ -138,7 +137,7 @@ class Acl
             entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
             entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
             // TRUSTEE_IS_SID: ptstrName holds the SID, as the API documents.
-            entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(grant.sid.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(grant.sid.data());
             entries.push_back(entry);
         }
         if (SetEntriesInAclW(static_cast<ULONG>(entries.size()), entries.data(), nullptr, &m_Acl) != ERROR_SUCCESS)
@@ -242,7 +241,7 @@ inline bool letIn(HANDLE object, std::vector<std::byte> sid, DWORD rights)
     entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
     entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
     // TRUSTEE_IS_SID: ptstrName holds the SID, as the API documents.
-    entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(sid.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(sid.data());
     PACL updated = nullptr;
     const DWORD merged = SetEntriesInAclW(1, &entry, existing, &updated);
     const DWORD set = (merged == ERROR_SUCCESS)
@@ -618,7 +617,7 @@ class ThrowawayAccount
         user.usri1_priv = USER_PRIV_USER;
         user.usri1_flags = UF_SCRIPT | UF_DONT_EXPIRE_PASSWD;
         DWORD badField = 0;
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - NetUserAdd takes its USER_INFO_1 as bytes
+        // NetUserAdd takes its USER_INFO_1 as bytes
         auto* userBytes = reinterpret_cast<LPBYTE>(&user);
         const NET_API_STATUS added = NetUserAdd(nullptr, 1, userBytes, &badField);
         if (added != NERR_Success)

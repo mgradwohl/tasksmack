@@ -103,7 +103,7 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
     // O_CLOEXEC: a program TaskSmack starts (a file manager, say) mustn't inherit the descriptor
     // and so hold the lock after TaskSmack exits. O_NOFOLLOW: never lock, or create, a link's target. Relative to the
     // folder opened above, never by its path again (#4156).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int fd = ::openat(folder->fd.get(), lockPath.filename().c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
     if (fd < 0)
     {
@@ -180,8 +180,7 @@ InstanceLock::InstanceLock(const Platform::IHandedOverFolder& folder, const std:
         return;
     }
     // The handle is the descriptor, as a void* (IHandedOverFolder's handle type).
-    static_cast<void>(
-        lockFd(static_cast<int>(reinterpret_cast<std::intptr_t>(*handle)))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    static_cast<void>(lockFd(static_cast<int>(reinterpret_cast<std::intptr_t>(*handle))));
 }
 #endif
 

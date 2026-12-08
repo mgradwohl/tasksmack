@@ -70,29 +70,27 @@ class FakeResolver
         int length = 0;
         if (v6)
         {
-            auto* in6 = reinterpret_cast<sockaddr_in6*>(&bound); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+            auto* in6 = reinterpret_cast<sockaddr_in6*>(&bound); // sockaddr API
             in6->sin6_family = AF_INET6;
             in6->sin6_addr = in6addr_loopback;
             length = sizeof(sockaddr_in6);
         }
         else
         {
-            auto* in4 = reinterpret_cast<sockaddr_in*>(&bound); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+            auto* in4 = reinterpret_cast<sockaddr_in*>(&bound); // sockaddr API
             in4->sin_family = AF_INET;
             in4->sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
             length = sizeof(sockaddr_in);
         }
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+        // sockaddr API
         if (::bind(m_Socket, reinterpret_cast<sockaddr*>(&bound), length) != 0 ||
-            ::getsockname(m_Socket, reinterpret_cast<sockaddr*>(&bound), &length) !=
-                0) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            ::getsockname(m_Socket, reinterpret_cast<sockaddr*>(&bound), &length) != 0)
         {
             ::closesocket(m_Socket);
             m_Socket = INVALID_SOCKET;
             return;
         }
-        m_Port = ::ntohs(v6 ? reinterpret_cast<sockaddr_in6*>(&bound)->sin6_port // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-                            : reinterpret_cast<sockaddr_in*>(&bound)->sin_port); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        m_Port = ::ntohs(v6 ? reinterpret_cast<sockaddr_in6*>(&bound)->sin6_port : reinterpret_cast<sockaddr_in*>(&bound)->sin_port);
         m_Thread = std::thread([this] { serve(); });
     }
 
@@ -147,12 +145,12 @@ class FakeResolver
             }
             sockaddr_storage from{};
             int fromLength = sizeof(from);
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API and char buffers
+            // sockaddr API and char buffers
             const int received = ::recvfrom(m_Socket,
                                             reinterpret_cast<char*>(buffer.data()),
                                             static_cast<int>(buffer.size()),
                                             0,
-                                            reinterpret_cast<sockaddr*>(&from), // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+                                            reinterpret_cast<sockaddr*>(&from),
                                             &fromLength);
             if (received <= 12) // also an earlier reply's ICMP refusal (WSAECONNRESET)
             {
@@ -162,12 +160,12 @@ class FakeResolver
             const Bytes query(buffer.begin(), buffer.begin() + received);
             const auto send = [&](const Bytes& bytes)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API and char buffers
+                // sockaddr API and char buffers
                 ::sendto(m_Socket,
                          reinterpret_cast<const char*>(bytes.data()),
                          static_cast<int>(bytes.size()),
                          0,
-                         reinterpret_cast<sockaddr*>(&from), // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+                         reinterpret_cast<sockaddr*>(&from),
                          fromLength);
             };
             const auto otherId = [&]

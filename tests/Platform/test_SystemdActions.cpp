@@ -305,7 +305,7 @@ class SystemdActionsFakeTest : public ::testing::Test
                                    return sd_bus_reply_method_errorf(call, "org.freedesktop.DBus.Error.InvalidArgs", "bad");
                                }
                                record(std::string(method) + " " + files[0]);
-                               // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) - a C strv
+                               // a C strv
                                for (char* const* entry = files; *entry != nullptr; ++entry)
                                {
                                    std::free(*entry); // NOLINT(cppcoreguidelines-no-malloc, cppcoreguidelines-owning-memory)

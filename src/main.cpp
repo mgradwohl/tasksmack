@@ -1021,7 +1021,7 @@ auto main(int argc, char** argv) -> int
     // machine code; a setcap session would run either with its capabilities.
     Platform::SdlEnvironment::keepPrivilegedLoadersOutOfThisProcess(lessPrivilegedEnvironment());
 #endif
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) - argv is argc C strings, as the C++ standard gives them
+    // argv is argc C strings, as the C++ standard gives them
     const std::vector<std::string> arguments(argv, argv + std::max(argc, 0));
     return runAppGuarded(App::parseLaunchOptions(arguments));
 }

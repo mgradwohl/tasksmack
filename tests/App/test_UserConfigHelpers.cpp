@@ -1,4 +1,3 @@
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers, readability-magic-numbers)
 
 #include "App/UserConfigHelpers.h"
 #include "Domain/SamplingConfig.h"
@@ -305,5 +304,3 @@ TEST(UserConfigHelpersTest, ARelativeHomeFallsBackToTheCurrentDirectoryWithAWarn
 
 } // namespace
 } // namespace App
-
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers, readability-magic-numbers)

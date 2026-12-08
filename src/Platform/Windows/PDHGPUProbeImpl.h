@@ -768,7 +768,7 @@ struct PDHGPUProbe::Impl
         auto bufferSize = static_cast<DWORD>(arrayBuffer.size());
         for (int attempt = 0; attempt < 3; ++attempt)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - PDH writes item structs into a raw byte buffer
+            // PDH writes item structs into a raw byte buffer
             auto* items = arrayBuffer.empty() ? nullptr : reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(arrayBuffer.data());
             const PDH_STATUS status = pdhGetFormattedCounterArray(counter, format, &bufferSize, &itemCount, items);
             if (status == ERROR_SUCCESS)

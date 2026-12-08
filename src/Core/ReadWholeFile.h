@@ -107,7 +107,7 @@ class ClosesFd
             return std::nullopt;
         }
 #endif
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     }
     if (fd < 0)

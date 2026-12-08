@@ -54,9 +54,9 @@ void logDialogFailure(const char* what, const char* reason) noexcept
     {
         result.error = SDL_GetError();
     }
-    else if (fileList[0] != nullptr) // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic): SDL's null-terminated list
+    else if (fileList[0] != nullptr) // SDL's null-terminated list
     {
-        result.path = fileList[0]; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        result.path = fileList[0];
         result.filter = filter;
     }
     return result;

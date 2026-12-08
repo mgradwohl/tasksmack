@@ -1,4 +1,3 @@
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
 #include "App/ConfigFileProblem.h"
 #include "App/ProcessColumnConfig.h"
 #include "App/UserConfig.h"
@@ -899,4 +898,3 @@ TEST(UserConfigParseSettingsTest, InvalidTomlReturnsFalseAndLeavesSettingsAlone)
 
 } // namespace
 } // namespace App
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

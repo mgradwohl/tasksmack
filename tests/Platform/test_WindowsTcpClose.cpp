@@ -436,7 +436,7 @@ class OwnedSocket
     {
         sockaddr_in address{};
         int length = sizeof(address);
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock takes the generic sockaddr
+        // Winsock takes the generic sockaddr
         if (::getsockname(m_Socket, reinterpret_cast<sockaddr*>(&address), &length) != 0)
         {
             return 0;
@@ -469,7 +469,7 @@ TEST_F(CiRealSystemWindowsCloseConnectionTest, ResetsThisProcesssLoopbackConnect
     const OwnedSocket listener(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     ASSERT_TRUE(listener.valid());
     const sockaddr_in any = loopback(0);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock takes the generic sockaddr
+    // Winsock takes the generic sockaddr
     ASSERT_EQ(::bind(listener.get(), reinterpret_cast<const sockaddr*>(&any), sizeof(any)), 0);
     ASSERT_EQ(::listen(listener.get(), 4), 0);
     const std::uint16_t serverPort = listener.localPort();
@@ -477,14 +477,14 @@ TEST_F(CiRealSystemWindowsCloseConnectionTest, ResetsThisProcesssLoopbackConnect
     const OwnedSocket client(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     ASSERT_TRUE(client.valid());
     const sockaddr_in server = loopback(serverPort);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock takes the generic sockaddr
+    // Winsock takes the generic sockaddr
     ASSERT_EQ(::connect(client.get(), reinterpret_cast<const sockaddr*>(&server), sizeof(server)), 0);
     const OwnedSocket accepted(::accept(listener.get(), nullptr, nullptr));
     ASSERT_TRUE(accepted.valid());
     const std::uint16_t clientPort = client.localPort();
     ASSERT_NE(clientPort, 0);
     const DWORD timeoutMs = 5000; // a reset that never comes fails the test rather than hang it
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - setsockopt takes the option as bytes
+    // setsockopt takes the option as bytes
     ASSERT_EQ(::setsockopt(client.get(), SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs)), 0);
 
     WindowsProcessActions actions;

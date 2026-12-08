@@ -329,6 +329,9 @@ The hooks (configured in `.pre-commit-config.yaml`) include:
 - **check-utf8**: Fail on text files that aren't valid UTF-8, or that hold double-encoded text, such as an
   em dash read as Windows-1252 and saved again as U+00E2 U+20AC U+201D (#2529) (`tools/check-utf8.py`)
   -- see [Text encoding and locale](#text-encoding-and-locale)
+- **check-disabled-nolint**: Fail on a `NOLINT` that names a check `.clang-tidy` disables, which suppresses
+  nothing (`tools/check-disabled-nolint.py`, #4372). `--fix` drops the dead names and keeps the reason as a
+  plain comment
 - **check-guidance-sync**: Fail when the AI-agent guidance drifts (`tools/check-guidance-sync.py`): the
   `.claude/skills/tasksmack-review/SKILL.md` body must match `.github/skills/code-review/SKILL.md`
   (frontmatter ignored), and `CLAUDE.md` must import [AGENTS.md](AGENTS.md) with an `@AGENTS.md` line

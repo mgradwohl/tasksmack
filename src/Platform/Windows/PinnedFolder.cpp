@@ -453,11 +453,10 @@ std::expected<std::vector<std::filesystem::path>, std::string> PinnedFolder::lis
             return std::unexpected(std::format("couldn't list {}: {}", utf8(m_Path / name), lastErrorText()));
         }
         what = FileFullDirectoryInfo;
-        const auto* bytes =
-            reinterpret_cast<const std::byte*>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - Win32 records
+        const auto* bytes = reinterpret_cast<const std::byte*>(buffer.data()); // Win32 records
         for (std::size_t offset = 0;;)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-bounds-pointer-arithmetic) - Win32 records
+            // Win32 records
             const auto* entry = reinterpret_cast<const FILE_FULL_DIR_INFO*>(bytes + offset);
             if ((entry->FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0)
             {

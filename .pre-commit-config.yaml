@@ -53,6 +53,13 @@ repos:
         # out by extension; a new binary type fails here as "not valid UTF-8" until it is added.
         types_or: [text, binary]
         exclude: '^tests/fuzz/corpus/|\.(png|webp|ico|ttf|bin|jpg|jpeg|gif|zst|gz|zip|pdf)$'
+      # A NOLINT naming a check .clang-tidy disables suppresses nothing, and clang-tidy doesn't say so (#4372):
+      # keep the reason as a plain comment. `python tools/check-disabled-nolint.py --fix <files>` rewrites them.
+      - id: check-disabled-nolint
+        name: No NOLINT naming a check .clang-tidy disables
+        entry: python -I -X utf8 tools/check-disabled-nolint.py
+        language: python
+        files: '\.(cpp|h|hpp)$'
       # Win32 error text comes from FormatMessageW as UTF-8 (#4308): std::system_category().message() is
       # FormatMessageA in the ANSI code page on Windows. Use Platform::WinString::win32ErrorText(), or
       # Core::errorCodeText() for an std::error_code.

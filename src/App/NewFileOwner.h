@@ -62,7 +62,7 @@ struct FileOwner
 /// with O_NOFOLLOW, so a symlink swapped in for it can't make root hand some other directory over.
 [[nodiscard]] inline bool chownCreatedDirectory(const std::filesystem::path& dir, const FileOwner& owner)
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0)
     {
@@ -170,7 +170,7 @@ openDirectoryForUser(const std::filesystem::path& dir, bool lessPrivileged, uid_
     }
     // O_PATH: each step needs only search permission on the folder above it, as a by-path open does, not read.
     constexpr int WALK = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     DirectoryFd at(::open(dir.is_absolute() ? "/" : ".", O_PATH | O_DIRECTORY | O_CLOEXEC));
     if (at.get() < 0)
     {
@@ -192,7 +192,7 @@ openDirectoryForUser(const std::filesystem::path& dir, bool lessPrivileged, uid_
         if (part == "..")
         {
             // Not root for a user (refused above otherwise): resolved as a by-path walk would.
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+            // POSIX openat() is variadic
             const int up = ::openat(at.get(), "..", O_PATH | O_DIRECTORY | O_CLOEXEC);
             if (up < 0)
             {
@@ -207,7 +207,7 @@ openDirectoryForUser(const std::filesystem::path& dir, bool lessPrivileged, uid_
             inAUsersFolder = true;
         }
         walked /= part;
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         int next = ::openat(at.get(), part.c_str(), WALK);
         if (next < 0 && errno == ENOENT)
         {
@@ -226,7 +226,7 @@ openDirectoryForUser(const std::filesystem::path& dir, bool lessPrivileged, uid_
             {
                 return std::unexpected(walked.string() + " can't be made: " + std::system_category().message(errno));
             }
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+            // POSIX openat() is variadic
             next = ::openat(at.get(), part.c_str(), WALK);
             // Given to its user only when this walk made it and it's still that folder, this process's. One renamed in
             // its place after mkdirat (another account's) refuses; one that was there already (EEXIST) is left as it is.
@@ -265,7 +265,7 @@ openDirectoryForUser(const std::filesystem::path& dir, bool lessPrivileged, uid_
                     return std::unexpected(walked.string() + " is a link of a user's, which TaskSmack run as root doesn't create through");
                 }
             }
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+            // POSIX openat() is variadic
             next = ::openat(at.get(), part.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC); // root's own link, or ours
         }
         if (next < 0)

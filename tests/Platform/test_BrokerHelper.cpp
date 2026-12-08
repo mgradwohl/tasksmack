@@ -1437,8 +1437,7 @@ TEST(BrokerHelperTest, AParentRunningAsAServiceOrSystemIsRefusedAsAParent)
         PSID sid = nullptr;
         ASSERT_NE(ConvertStringSidToSidW(text, &sid), FALSE);
         const auto* const first = static_cast<const std::byte*>(sid);
-        const BrokerPipe::Sid bytes(
-            first, first + GetLengthSid(sid)); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - the SID's own length
+        const BrokerPipe::Sid bytes(first, first + GetLengthSid(sid)); // the SID's own length
         LocalFree(sid);
         const std::wstring name = freshName();
         EXPECT_EQ(BrokerHelper::serveParent(self.get(), bytes, bytes, name, handler, WAIT, WAIT, {}), BrokerHelper::Exit::NoParent);
@@ -1658,7 +1657,7 @@ TEST(BrokerHelperTest, ASessionSentAnOversizedFrameEndsAsAFailure)
     }
     const auto* const first = static_cast<const std::byte*>(sid);
     BrokerPipe::Sid bytes(first,
-                          first + GetLengthSid(sid)); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - the SID's own length
+                          first + GetLengthSid(sid)); // the SID's own length
     LocalFree(sid);
     return bytes;
 }
@@ -2224,7 +2223,7 @@ class Started
             SIZE_T size = 0;
             InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
             attributes.resize(size);
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the opaque list lives in a byte buffer of the size asked for
+            // the opaque list lives in a byte buffer of the size asked for
             startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
             if (InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size) == FALSE)
             {

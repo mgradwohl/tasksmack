@@ -1,4 +1,3 @@
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
 #include "App/NewFileOwner.h"
 #include "App/Panels/ProcessColumnAvailability.h"
 #include "App/Panels/ProcessRowMeter.h"
@@ -3684,4 +3683,3 @@ TEST_F(UserConfigSaveLoadFixture, UnreadableConfigDirectoryFallsBackToDefaults)
 
 } // namespace
 } // namespace App
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

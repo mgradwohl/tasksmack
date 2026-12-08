@@ -198,7 +198,7 @@ struct RequestState
 
 void CALLBACK onStatus(HINTERNET /*handle*/, DWORD_PTR context, DWORD status, LPVOID info, DWORD infoLength)
 {
-    // NOLINTNEXTLINE(performance-no-int-to-ptr, cppcoreguidelines-pro-type-reinterpret-cast) - the context AsyncRequest bound
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) - the context AsyncRequest bound
     auto* const state = reinterpret_cast<RequestState*>(context);
     if (state == nullptr)
     {
@@ -265,8 +265,7 @@ class AsyncRequest
     /// What WinHTTP hands the callback as its context: the state.
     [[nodiscard]] DWORD_PTR context() const noexcept
     {
-        return reinterpret_cast<DWORD_PTR>(
-            m_State.get()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - WinHTTP's context is an integer
+        return reinterpret_cast<DWORD_PTR>(m_State.get()); // WinHTTP's context is an integer
     }
 
     /// Binds the state as the handle's context and installs the callback. @return false, with GetLastError()

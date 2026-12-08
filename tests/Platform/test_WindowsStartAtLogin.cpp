@@ -187,7 +187,7 @@ DWORD WINAPI fakeModule(HMODULE /*module*/, LPWSTR path, DWORD size)
     if (module.size() >= size)
     {
         std::memcpy(path, module.data(), (size - 1) * sizeof(wchar_t));
-        path[size - 1] = L'\0'; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic): the caller's buffer
+        path[size - 1] = L'\0'; // the caller's buffer
         return size;            // truncated, as GetModuleFileNameW reports it
     }
     std::memcpy(path, module.c_str(), (module.size() + 1) * sizeof(wchar_t));
@@ -488,20 +488,9 @@ TEST(WindowsStartAtLoginRealTest, TheUninstallMarkIsTakenOnce)
     ASSERT_EQ(RegCreateKeyExW(HKEY_CURRENT_USER, scratch.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr), ERROR_SUCCESS);
     const DWORD one = 1;
     const DWORD other = 7;
-    EXPECT_EQ(RegSetValueExW(key,
-                             Windows::UNINSTALL_MARK_VALUE,
-                             0,
-                             REG_DWORD,
-                             reinterpret_cast<const BYTE*>(&one),
-                             sizeof(one)), // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    EXPECT_EQ(RegSetValueExW(key, Windows::UNINSTALL_MARK_VALUE, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), sizeof(one)),
               ERROR_SUCCESS);
-    EXPECT_EQ(RegSetValueExW(key,
-                             L"Other",
-                             0,
-                             REG_DWORD,
-                             reinterpret_cast<const BYTE*>(&other),
-                             sizeof(other)), // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-              ERROR_SUCCESS);
+    EXPECT_EQ(RegSetValueExW(key, L"Other", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&other), sizeof(other)), ERROR_SUCCESS);
     RegCloseKey(key);
 
     mark = real.takeUninstallMark();

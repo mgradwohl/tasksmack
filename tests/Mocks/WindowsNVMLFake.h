@@ -435,7 +435,7 @@ inline void* fakeModule()
 /// A fake as the untyped procedure GetProcAddress returns.
 template<typename Fn> NVMLLibraryFunctions::Proc asProc(Fn fn)
 {
-    return reinterpret_cast<NVMLLibraryFunctions::Proc>(fn); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - as GetProcAddress does
+    return reinterpret_cast<NVMLLibraryFunctions::Proc>(fn); // as GetProcAddress does
 }
 
 /// The fake each NVML export resolves to.

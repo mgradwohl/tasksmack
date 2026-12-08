@@ -120,7 +120,7 @@ constexpr std::string_view TEST_FOLDER_SECURITY = "D:P(A;OICI;FA;;;BA)(A;OICI;FA
         return {};
     }
     LPWSTR text = nullptr;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - GetTokenInformation fills a TOKEN_USER
+    // GetTokenInformation fills a TOKEN_USER
     if (ConvertSidToStringSidW(reinterpret_cast<const TOKEN_USER*>(buffer.data())->User.Sid, &text) == FALSE)
     {
         return {};
@@ -339,14 +339,14 @@ TEST(WindowsDumpFolderTest, AnAllowAceTypeItDoesntReadIsFlagged)
     // ACCESS_ALLOWED_ACE's layout under another type: header, mask, then the SID.
     const DWORD aceSize = static_cast<DWORD>(offsetof(ACCESS_ALLOWED_ACE, SidStart)) + sidSize;
     std::vector<BYTE> ace(aceSize);
-    auto* allowed = reinterpret_cast<ACCESS_ALLOWED_ACE*>(ace.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    auto* allowed = reinterpret_cast<ACCESS_ALLOWED_ACE*>(ace.data());
     allowed->Header.AceType = ACCESS_ALLOWED_COMPOUND_ACE_TYPE;
     allowed->Header.AceFlags = OBJECT_INHERIT_ACE;
     allowed->Header.AceSize = static_cast<WORD>(aceSize);
     allowed->Mask = FILE_GENERIC_WRITE; // nothing the hint measures: still flagged, as the type isn't read at all
     ASSERT_NE(CopySid(sidSize, &allowed->SidStart, users.get()), FALSE);
     std::vector<BYTE> aclBuffer(sizeof(ACL) + aceSize + 64);
-    auto* acl = reinterpret_cast<PACL>(aclBuffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    auto* acl = reinterpret_cast<PACL>(aclBuffer.data());
     ASSERT_NE(InitializeAcl(acl, static_cast<DWORD>(aclBuffer.size()), ACL_REVISION3), FALSE) << GetLastError();
     ASSERT_NE(AddAce(acl, ACL_REVISION3, MAXDWORD, ace.data(), aceSize), FALSE) << GetLastError();
     SECURITY_DESCRIPTOR descriptor{};

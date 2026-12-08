@@ -92,7 +92,7 @@ std::optional<uid_t> invokingUid()
 /// (4294967295: no PAM login, as in containers) doesn't refuse.
 bool loginUidAllows(uid_t uid)
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int file = ::open("/proc/self/loginuid", O_RDONLY | O_CLOEXEC);
     if (file < 0)
     {
@@ -264,7 +264,7 @@ int openAsUser(const std::string& path, uid_t uid)
     static_cast<void>(::setfsgid(entry.pw_gid));
     static_cast<void>(::setfsuid(uid));
     const bool switched = ::setfsuid(static_cast<uid_t>(-1)) == static_cast<int>(uid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int file = switched ? ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1;
     static_cast<void>(::setfsuid(static_cast<uid_t>(previousUid)));
     static_cast<void>(::setfsgid(static_cast<gid_t>(previousGid)));
@@ -368,7 +368,7 @@ std::vector<std::string> applyTo(const char* const* environment, const RootValue
     std::vector<std::string> names;
     if (environment != nullptr)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) - environ is a null-terminated array, as POSIX gives it
+        // environ is a null-terminated array, as POSIX gives it
         for (const char* const* entry = environment; *entry != nullptr; ++entry)
         {
             const std::string_view text(*entry);

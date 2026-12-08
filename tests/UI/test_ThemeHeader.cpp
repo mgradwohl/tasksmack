@@ -47,10 +47,8 @@ TEST(ThemeHeaderTest, StubSchemeDrawsEveryColour)
 
     // The walk ends at the last declared field, so it covers every colour.
     const std::size_t count = TestColorScheme::colorCount(scheme);
-    const auto* const first =
-        reinterpret_cast<const std::byte*>(scheme.accents.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    const auto* const last =
-        reinterpret_cast<const std::byte*>(&scheme.modalWindowDimBg); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto* const first = reinterpret_cast<const std::byte*>(scheme.accents.data());
+    const auto* const last = reinterpret_cast<const std::byte*>(&scheme.modalWindowDimBg);
     EXPECT_EQ(static_cast<std::size_t>(last - first), (count - 1) * sizeof(ImVec4));
 
     std::size_t index = 0;

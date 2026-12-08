@@ -132,12 +132,12 @@ class FakeAdapter
         SOCKADDR_STORAGE& storage = m_Sockaddrs.emplace_back();
         if (std::strchr(text, ':') != nullptr)
         {
-            auto* v6 = reinterpret_cast<sockaddr_in6*>(&storage); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            auto* v6 = reinterpret_cast<sockaddr_in6*>(&storage);
             v6->sin6_family = AF_INET6;
             EXPECT_EQ(inet_pton(AF_INET6, text, &v6->sin6_addr), 1) << text;
             return {.lpSockaddr = reinterpret_cast<LPSOCKADDR>(v6), .iSockaddrLength = sizeof(sockaddr_in6)}; // NOLINT
         }
-        auto* v4 = reinterpret_cast<sockaddr_in*>(&storage); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        auto* v4 = reinterpret_cast<sockaddr_in*>(&storage);
         v4->sin_family = AF_INET;
         EXPECT_EQ(inet_pton(AF_INET, text, &v4->sin_addr), 1) << text;
         return {.lpSockaddr = reinterpret_cast<LPSOCKADDR>(v4), .iSockaddrLength = sizeof(sockaddr_in)}; // NOLINT
@@ -253,7 +253,7 @@ DWORD WINAPI fakeOpen(DWORD /*version*/, PVOID /*reserved*/, PDWORD negotiated, 
     }
     ++g_State.opens;
     *negotiated = 2;
-    *client = reinterpret_cast<HANDLE>(0x1234); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+    *client = reinterpret_cast<HANDLE>(0x1234); // NOLINT(performance-no-int-to-ptr)
     return ERROR_SUCCESS;
 }
 
@@ -326,9 +326,9 @@ DWORD WINAPI fakeBssList(HANDLE /*client*/,
     head.dwNumberOfItems = 2;
     auto* value = static_cast<PWLAN_BSS_LIST>(allocate(head, bytes));
     WLAN_BSS_ENTRY* entries = &value->wlanBssEntries[0];
-    entries[0].ulChCenterFrequency = 2'412'000;                  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    std::ranges::copy(BSSID, std::begin(entries[1].dot11Bssid)); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    entries[1].ulChCenterFrequency = g_State.bssFrequencyKhz;    // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    entries[0].ulChCenterFrequency = 2'412'000;
+    std::ranges::copy(BSSID, std::begin(entries[1].dot11Bssid));
+    entries[1].ulChCenterFrequency = g_State.bssFrequencyKhz;
     *list = value;
     return ERROR_SUCCESS;
 }

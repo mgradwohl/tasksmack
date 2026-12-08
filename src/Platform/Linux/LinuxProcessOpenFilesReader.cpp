@@ -84,7 +84,7 @@ OpenFilesReadResult LinuxProcessOpenFilesReader::readOpenFiles(const ProcessTarg
 
     // One handle on the process's /proc directory: once open it keeps naming this process.
     const std::string dirPath = m_ProcRoot + "/" + std::to_string(target.pid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const FdGuard dir(::open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (dir.get() < 0)
     {
@@ -94,18 +94,18 @@ OpenFilesReadResult LinuxProcessOpenFilesReader::readOpenFiles(const ProcessTarg
     {
         return openFilesFailure(ESRCH); // gone, or the PID now names another process
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const FdGuard fdDir(::openat(dir.get(), "fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (fdDir.get() < 0)
     {
         return openFilesFailure(errno); // EACCES: another user's process
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const FdGuard fdinfoDir(::openat(dir.get(), "fdinfo", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     // A second descriptor for the listing: fdopendir() takes it over and the DirGuard closes it. Close-on-exec like
     // every other descriptor TaskSmack makes (#4348): dup() doesn't set it, and fdopendir() doesn't add it, so a
     // child started from another thread meanwhile would inherit another process's /proc/<pid>/fd.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX fcntl() is variadic
+    // POSIX fcntl() is variadic
     const int listFd = ::fcntl(fdDir.get(), F_DUPFD_CLOEXEC, 0);
     const DirGuard listing(listFd >= 0 ? ::fdopendir(listFd) : nullptr);
     if (listing.get() == nullptr)

@@ -296,13 +296,12 @@ bool NVMLGPUProbe::Impl::loadSymbols()
     LOAD_NVML_FUNC_OPTIONAL(nvmlDeviceGetDecoderUtilization);
     // Without it the probe reports no per-process utilization (#2589).
     LOAD_NVML_FUNC_OPTIONAL(nvmlDeviceGetProcessUtilization);
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) - dlsym returns void* by POSIX definition
+    // dlsym returns void* by POSIX definition
     nvmlDeviceGetPciInfo = reinterpret_cast<decltype(nvmlDeviceGetPciInfo)>(dlsym(nvmlHandle, "nvmlDeviceGetPciInfo_v3"));
     if (nvmlDeviceGetPciInfo == nullptr)
     {
         nvmlDeviceGetPciInfo = reinterpret_cast<decltype(nvmlDeviceGetPciInfo)>(dlsym(nvmlHandle, "nvmlDeviceGetPciInfo_v2"));
     }
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     computeProcesses = loadRunningProcessesQuery("nvmlDeviceGetComputeRunningProcesses");
     graphicsProcesses = loadRunningProcessesQuery("nvmlDeviceGetGraphicsRunningProcesses");
     if (computeProcesses.fn == nullptr || graphicsProcesses.fn == nullptr)
@@ -646,7 +645,6 @@ NVMLGPUProbe::Impl::RunningProcessesQuery NVMLGPUProbe::Impl::loadRunningProcess
     }
     spdlog::debug("NVMLGPUProbe: using {} ({}-byte entries)", symbol.name, symbol.entrySize);
     // dlsym returns void* by POSIX definition; the cast to the known NVML signature is required.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     return {.fn = reinterpret_cast<RunningProcessesFn>(symbol.address), .entrySize = symbol.entrySize};
 }
 

@@ -436,7 +436,7 @@ TEST(RootEnvironmentRootTest, OpenAsUserOpensOnlyWhatThatUserCould)
     // root pass refused it (the #4286 run) for a reason the test can't see; then the switch is untestable here, and the
     // errno says why. When the kernel allows it, openAsUser() must too, or the test fails.
     static_cast<void>(::setfsuid(account));
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int direct = ::open(nobodys.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     const int directError = errno;
     static_cast<void>(::setfsuid(0));

@@ -1461,7 +1461,7 @@ bool UserConfig::writeSettings(const UserSettings& settings)
     for (int attempt = 0; attempt < 8 && fd < 0; ++attempt)
     {
         tempPath = nextTempPath();
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         fd = saveStepFails(SaveStep::CreateStaging) ? -1
                                                     : ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if (fd < 0 && errno != EEXIST)
@@ -1648,7 +1648,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
     std::optional<mode_t> mode;
     std::optional<std::vector<char>> accessAcl;
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         const int existingFd = ::openat(folderFd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (existingFd < 0 && errno != ENOENT)
         {
@@ -1732,7 +1732,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
     for (int attempt = 0; attempt < 8 && fd < 0; ++attempt)
     {
         tempName = std::format(".tasksmack-config.{:08x}.tmp", m_TempNameSource ? m_TempNameSource() : random());
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         fd = saveStepFails(SaveStep::CreateStaging)
                ? -1
                : ::openat(folderFd, tempName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
@@ -1772,7 +1772,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
         return false;
     }
     // The rename itself on disk too. The folder descriptor is O_PATH, which fsync() can't use: reopen it for reading.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     if (const NewFileOwner::DirectoryFd folder(::openat(folderFd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)); folder.get() >= 0)
     {
         ::fsync(folder.get());

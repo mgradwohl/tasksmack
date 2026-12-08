@@ -393,8 +393,7 @@ LONG writeProcessList(PVOID buffer, ULONG length, PULONG returned, bool withIdle
     }
     if (withCompression)
     {
-        auto* name =
-            reinterpret_cast<wchar_t*>(at + sizeof(SYSTEM_PROCESS_INFORMATION)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        auto* name = reinterpret_cast<wchar_t*>(at + sizeof(SYSTEM_PROCESS_INFORMATION));
         std::memcpy(name, NAME.data(), NAME.size() * sizeof(wchar_t));
         SYSTEM_PROCESS_INFORMATION compression{};
         compression.ImageName.Length = static_cast<USHORT>(NAME.size() * sizeof(wchar_t));

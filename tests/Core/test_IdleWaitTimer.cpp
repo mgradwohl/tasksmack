@@ -77,7 +77,7 @@ HANDLE fakeTimerHandle()
 PTP_WAIT fakeWaitHandle()
 {
     static int waitObject = 0;
-    return reinterpret_cast<PTP_WAIT>(&waitObject); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - an opaque handle
+    return reinterpret_cast<PTP_WAIT>(&waitObject); // an opaque handle
 }
 
 HANDLE WINAPI fakeCreateTimer(LPSECURITY_ATTRIBUTES /*attributes*/, LPCWSTR /*name*/, DWORD flags, DWORD /*access*/)

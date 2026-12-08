@@ -223,7 +223,7 @@ TEST(ProcPrivilegesTest, EverySupplementaryGroupIsReadHoweverMany)
         }
         for (int i = 0; i < GROUPS; ++i)
         {
-            list[i] = static_cast<gid_t>(1000 + i); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - getgroups' C array
+            list[i] = static_cast<gid_t>(1000 + i); // getgroups' C array
         }
         return GROUPS;
     };
@@ -400,7 +400,7 @@ TEST(LinuxProcessProbeTest, ARealProcessNameThatIsntUtf8ArrivesByteForByte)
     if (pid == 0)
     {
         // The child: async-signal-safe calls only (the test binary has other threads).
-        ::prctl(PR_SET_NAME, NOT_UTF8_CSTR, 0, 0, 0); // NOLINT(cppcoreguidelines-pro-type-vararg) - prctl is variadic
+        ::prctl(PR_SET_NAME, NOT_UTF8_CSTR, 0, 0, 0); // prctl is variadic
         const char byte = 1;
         static_cast<void>(::write(ready[1], &byte, 1));
         while (true)

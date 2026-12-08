@@ -1,4 +1,3 @@
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
 // Tests for benchmarks/ProcessTreeFixture.h: the forest bench_ProcessTree.cpp times is a tree several
 // levels deep, not the one-level star its old parent formula always made (#2976).
 #include "App/Panels/ProcessTreeFlatten.h"
@@ -123,4 +122,3 @@ TEST(ProcessTreeFixtureTest, FilteredMatchesHaveAncestorsAtSeveralLevels)
 
 } // namespace
 } // namespace BenchmarkUtils
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

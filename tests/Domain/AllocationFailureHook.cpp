@@ -86,8 +86,7 @@ void noteArmedTest() noexcept
     [[maybe_unused]] const auto written = ::_write(file, line.data(), static_cast<unsigned int>(size));
     ::_close(file);
 #else
-    const int file = ::open(
-        path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg) - POSIX open
+    const int file = ::open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644); // NOLINT(hicpp-vararg) - POSIX open
     if (file < 0)
     {
         return;

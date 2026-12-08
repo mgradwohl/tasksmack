@@ -992,13 +992,12 @@ class LoopbackListener
         address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
         address.sin_port = 0;
         int length = sizeof(address);
-        // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock's sockaddr casts
+        // Winsock's sockaddr casts
         if (::bind(m_Socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 || ::listen(m_Socket, SOMAXCONN) != 0 ||
             ::getsockname(m_Socket, reinterpret_cast<sockaddr*>(&address), &length) != 0)
         {
             return;
         }
-        // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
         // Non-blocking, so the accept loop polls with a short timeout and sees a stop: a socket is never
         // closed while that thread is blocked in a call on it.
         u_long nonBlocking = 1;

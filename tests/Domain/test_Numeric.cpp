@@ -1,4 +1,3 @@
-// NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
 #include "Domain/Numeric.h"
 
 #include <gtest/gtest.h>
@@ -210,4 +209,3 @@ TEST(NumericTest, WrappingCounterDeltaRejectsIncreasingReadingsTooBigForTheWidth
 
 } // namespace
 } // namespace Domain::Numeric
-// NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

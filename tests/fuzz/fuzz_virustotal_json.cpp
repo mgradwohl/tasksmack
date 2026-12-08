@@ -9,7 +9,7 @@
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) // NOLINT(readability-identifier-naming)
 {
     namespace VirusTotal = Domain::VirusTotal;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): the fuzzer's bytes as text
+    // the fuzzer's bytes as text
     const std::string_view text(reinterpret_cast<const char*>(data), size);
     static_cast<void>(VirusTotal::readFileReport(text));
     for (const int status : {200, 404, 429, 500})

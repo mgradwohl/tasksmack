@@ -145,7 +145,7 @@ struct FakeProcess
             return FALSE;
         }
         std::ranges::copy(imagePath, path);
-        path[imagePath.size()] = L'\0'; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - the API's buffer
+        path[imagePath.size()] = L'\0'; // the API's buffer
         *size = static_cast<DWORD>(imagePath.size());
         return TRUE;
     }

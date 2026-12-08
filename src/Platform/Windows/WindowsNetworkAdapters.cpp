@@ -657,13 +657,13 @@ std::string formatSocketAddress(const SOCKET_ADDRESS& address)
     const ADDRESS_FAMILY family = address.lpSockaddr->sa_family;
     if (family == AF_INET && std::cmp_greater_equal(address.iSockaddrLength, sizeof(sockaddr_in)))
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - sa_family says which sockaddr it is
+        // sa_family says which sockaddr it is
         const auto* v4 = reinterpret_cast<const sockaddr_in*>(address.lpSockaddr);
         return inet_ntop(AF_INET, &v4->sin_addr, text.data(), text.size()) == nullptr ? std::string{} : std::string(text.data());
     }
     if (family == AF_INET6 && std::cmp_greater_equal(address.iSockaddrLength, sizeof(sockaddr_in6)))
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - sa_family says which sockaddr it is
+        // sa_family says which sockaddr it is
         const auto* v6 = reinterpret_cast<const sockaddr_in6*>(address.lpSockaddr);
         return inet_ntop(AF_INET6, &v6->sin6_addr, text.data(), text.size()) == nullptr ? std::string{} : std::string(text.data());
     }

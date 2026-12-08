@@ -210,13 +210,12 @@ void writeSnapshot(std::span<std::byte> out, const std::vector<FakeProcess>& pro
         SYSTEM_PROCESS_INFORMATION entry{};
         const bool last = i + 1 == processes.size();
         entry.NextEntryOffset = last ? 0 : static_cast<ULONG>(entryBytes(process));
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr) - a PID is a HANDLE-sized integer
+        // NOLINTNEXTLINE(performance-no-int-to-ptr) - a PID is a HANDLE-sized integer
         entry.UniqueProcessId = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(process.pid));
         std::byte* name = out.subspan(offset + sizeof(SYSTEM_PROCESS_INFORMATION)).data();
         entry.ImageName.Length = static_cast<USHORT>(process.name.size() * sizeof(wchar_t));
         entry.ImageName.MaximumLength = entry.ImageName.Length;
-        entry.ImageName.Buffer =
-            process.name.empty() ? nullptr : reinterpret_cast<PWSTR>(name); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        entry.ImageName.Buffer = process.name.empty() ? nullptr : reinterpret_cast<PWSTR>(name);
         std::memcpy(out.subspan(offset).data(), &entry, sizeof(entry));
         const LARGE_INTEGER createTime{.QuadPart = static_cast<LONGLONG>(process.createTime)};
         std::memcpy(out.subspan(offset + 32).data(), &createTime, sizeof(createTime));
@@ -718,8 +717,7 @@ class OwnedSocket
     {
         sockaddr_in address{};
         int length = sizeof(address);
-        if (::getsockname(m_Socket, reinterpret_cast<sockaddr*>(&address), &length) !=
-            0) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        if (::getsockname(m_Socket, reinterpret_cast<sockaddr*>(&address), &length) != 0)
         {
             return 0;
         }
@@ -765,7 +763,7 @@ TEST_F(CiRealSystemWindowsConnectionsTest, SeesThisProcesssLoopbackListenerAndCl
     const OwnedSocket listener(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     ASSERT_TRUE(listener.valid());
     const sockaddr_in any = loopback(0);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock takes the generic sockaddr
+    // Winsock takes the generic sockaddr
     ASSERT_EQ(::bind(listener.get(), reinterpret_cast<const sockaddr*>(&any), sizeof(any)), 0);
     ASSERT_EQ(::listen(listener.get(), 4), 0);
     const std::uint16_t serverPort = listener.localPort();
@@ -774,7 +772,7 @@ TEST_F(CiRealSystemWindowsConnectionsTest, SeesThisProcesssLoopbackListenerAndCl
     const OwnedSocket client(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     ASSERT_TRUE(client.valid());
     const sockaddr_in server = loopback(serverPort);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Winsock takes the generic sockaddr
+    // Winsock takes the generic sockaddr
     ASSERT_EQ(::connect(client.get(), reinterpret_cast<const sockaddr*>(&server), sizeof(server)), 0);
     const OwnedSocket accepted(::accept(listener.get(), nullptr, nullptr));
     ASSERT_TRUE(accepted.valid());

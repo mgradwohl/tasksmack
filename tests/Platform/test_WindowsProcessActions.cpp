@@ -1084,7 +1084,7 @@ struct FakeWin
     static BOOL WINAPI setProcessDefaultCpuSets(HANDLE /*process*/, const ULONG* ids, ULONG count)
     {
         ++cpuSetCalls;
-        lastCpuSets.assign(ids, ids + count); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - the API's array
+        lastCpuSets.assign(ids, ids + count); // the API's array
         if (setError != 0)
         {
             SetLastError(setError);
