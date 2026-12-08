@@ -2556,7 +2556,13 @@ jobs:
             echo "The upgraded TaskSmack didn't keep the theme set in $PREVIOUS_TAG's config.toml (dracula)." >&2
             exit 1
           fi
-          echo "The upgraded TaskSmack started from $PREVIOUS_TAG's config.toml, kept its theme, quit by itself and saved it."
+          # The file alone can't show the theme was used: a save keeps a key the app left at its default. The log's
+          # "Applying theme" line (UI/Theme.cpp) names the theme the window was drawn with.
+          if ! grep -Eq "\][[:space:]]+Applying theme 'Dracula' " /tmp/upgrade-run.log; then
+            echo "The upgraded TaskSmack's log doesn't say it applied the Dracula theme $PREVIOUS_TAG's config.toml set." >&2
+            exit 1
+          fi
+          echo "The upgraded TaskSmack started from $PREVIOUS_TAG's config.toml, applied and kept its theme, quit by itself and saved it."
 
   validate-linux-administrator:
     name: Validate the TaskSmack (Administrator) Launcher Through pkexec (x64)
