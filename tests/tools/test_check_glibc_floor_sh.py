@@ -109,8 +109,10 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "2.34")
 
     def test_no_versioned_symbol_gives_nothing(self):
-        result = self.call("max_glibc_version", dynsym("Base", "GLIBC_PRIVATE"))
-        self.assertEqual(result.stdout.strip(), "")
+        # Under the script's set -e: grep finding nothing must not end it (code review of #4443)
+        result = self.call("set -euo pipefail; v=$(max_glibc_version); echo \"[$v]\"", dynsym("Base", "GLIBC_PRIVATE"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "[]")
 
     def test_version_le(self):
         for low, high, expected in [("2.38", "2.38", 0), ("2.9", "2.38", 0), ("2.39", "2.38", 1), ("2.38.1", "2.38", 1)]:
@@ -135,6 +137,14 @@ class BinaryTest(unittest.TestCase):
         self.assertIn("needs GLIBC_2.39, above the GLIBC_2.38 floor", result.stderr)
         self.assertIn("(GLIBC_2.39) sym2", result.stderr)
         self.assertNotIn("sym1", result.stderr)
+
+    def test_a_binary_with_no_versioned_symbol_passes_and_the_next_file_is_still_checked(self):
+        first = self.box.binary("first", dynsym("GLIBC_PRIVATE"))
+        second = self.box.binary("second", dynsym("GLIBC_2.39"))
+        result = self.box.run(first, second)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("first: needs no versioned glibc symbol", result.stdout)
+        self.assertIn("second: needs GLIBC_2.39, above", result.stderr)
 
     def test_a_file_that_is_not_a_package_or_an_elf_binary_fails(self):
         script = self.box.binary("TaskSmack", dynsym("GLIBC_2.34"), elf=False)
@@ -171,6 +181,35 @@ class TarballTest(unittest.TestCase):
         result = self.box.run(self.box.tgz("new.tar.gz", self.members(dynsym("GLIBC_2.41"))))
         self.assertEqual(result.returncode, 1)
         self.assertIn("needs GLIBC_2.41, above", result.stderr)
+
+    def test_only_files_directly_in_a_bin_directory_are_checked(self):
+        # A TMPDIR with bin/ in its path must not make every packaged file count (code review of #4443)
+        tmpdir = self.box.dir / "bin" / "tmp"
+        tmpdir.mkdir(parents=True)
+        members = self.members(dynsym("GLIBC_2.38"))
+        members["TaskSmack-1.0-Linux/lib/libnew.so"] = b"\x7fELF" + b"\x00" * 60
+        members["TaskSmack-1.0-Linux/lib/libnew.so.dynsym"] = dynsym("GLIBC_2.41").encode()
+        members["TaskSmack-1.0-Linux/bin/sub/helper"] = b"\x7fELF" + b"\x00" * 60
+        members["TaskSmack-1.0-Linux/bin/sub/helper.dynsym"] = dynsym("GLIBC_2.41").encode()
+        tgz = self.box.tgz("lib.tar.gz", members)
+        result = subprocess.run(
+            [BASH, str(SCRIPT), str(tgz)], capture_output=True, text=True, env=dict(self.box.env, TMPDIR=str(tmpdir)), check=False
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("libnew", result.stdout)
+        self.assertNotIn("helper", result.stdout)
+        self.assertEqual(list(tmpdir.iterdir()), [], "the extraction directory is removed")
+
+    def test_a_corrupt_tarball_fails_and_leaves_no_extraction_directory(self):
+        tmpdir = self.box.dir / "tmp"
+        tmpdir.mkdir()
+        bad = self.box.dir / "bad.tar.gz"
+        bad.write_bytes(b"not gzip")
+        result = subprocess.run(
+            [BASH, str(SCRIPT), str(bad)], capture_output=True, text=True, env=dict(self.box.env, TMPDIR=str(tmpdir)), check=False
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(tmpdir.iterdir()), [])
 
     def test_a_tarball_without_a_binary_fails(self):
         result = self.box.run(self.box.tgz("empty.tar.gz", {"TaskSmack-1.0-Linux/share/readme.txt": b"x"}))

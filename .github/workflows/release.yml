@@ -357,12 +357,6 @@ jobs:
           cd build/release
           cpack -G "TGZ;DEB"
 
-      - name: Check the glibc floor
-        # The packages need no newer glibc than the docs promise (#4443): each binary's highest GLIBC_x.y symbol and
-        # the .deb's libc6 dependency must be at most tools/check-glibc-floor.sh's GLIBC_FLOOR. This image's glibc
-        # is newer than the floor, so a code, dependency or image change can raise it silently.
-        run: bash tools/check-glibc-floor.sh dist/*.deb dist/*.tar.gz
-
       - name: Upload artifacts
         # Only the packages: dist/ is also CPACK_PACKAGE_DIRECTORY, so it holds CPack's
         # _CPack_Packages staging tree too, which doubled the artifact and made `gh run download`
@@ -375,6 +369,13 @@ jobs:
             dist/*.tar.gz
           if-no-files-found: error
           retention-days: 90
+
+      - name: Check the glibc floor
+        # The packages need no newer glibc than the docs promise (#4443): each binary's highest GLIBC_x.y symbol and
+        # the .deb's libc6 dependency must be at most tools/check-glibc-floor.sh's GLIBC_FLOOR. This image's glibc
+        # is newer than the floor, so a code, dependency or image change can raise it silently. After the upload, so
+        # a package that fails here can be downloaded and inspected; the failed job still stops the release.
+        run: bash tools/check-glibc-floor.sh dist/*.deb dist/*.tar.gz
 
   verify-reproducibility:
     name: Verify Linux Build Reproducibility (${{ matrix.arch }})

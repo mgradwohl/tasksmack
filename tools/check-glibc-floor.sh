@@ -32,7 +32,7 @@ usage() {
 # The highest GLIBC_x.y[.z] version in `objdump -T` output on stdin, or nothing when there is none.
 # GLIBC_PRIVATE and other names without a version number are ignored.
 max_glibc_version() {
-  grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV | tail -n 1
+  { grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' || true; } | sed 's/^GLIBC_//' | sort -uV | tail -n 1
 }
 
 # True when version $1 is at most version $2.
@@ -45,6 +45,20 @@ is_elf() {
 }
 
 failed=0
+# Every extraction directory, removed however the script ends
+tmp_dirs=()
+cleanup() {
+  if [[ ${#tmp_dirs[@]} -gt 0 ]]; then
+    rm -rf "${tmp_dirs[@]}"
+  fi
+}
+trap cleanup EXIT
+
+# Sets tmp_dir to a new directory. Not called in $(...): a subshell's tmp_dirs would be lost.
+new_tmp_dir() {
+  tmp_dir="$(mktemp -d)"
+  tmp_dirs+=("$tmp_dir")
+}
 
 check_elf() {
   local label="$1" file="$2" symbols highest
@@ -60,20 +74,21 @@ check_elf() {
     echo "$label: needs GLIBC_$highest, within the GLIBC_$GLIBC_FLOOR floor."
   else
     echo "$label: needs GLIBC_$highest, above the GLIBC_$GLIBC_FLOOR floor the docs promise. These symbols:" >&2
-    grep -E "GLIBC_$highest([^.0-9]|\$)" <<<"$symbols" | sed 's/^/  /' >&2 || true
+    grep -F "(GLIBC_$highest)" <<<"$symbols" | sed 's/^/  /' >&2 || true
     failed=1
   fi
 }
 
-# Checks every ELF file directly in a bin/ directory under $2; $1 labels the package.
+# Checks every ELF file directly in a bin/ directory under $2; $1 labels the package. The paths are
+# matched relative to $2, so a bin/ in the temporary directory's own path doesn't count.
 check_tree() {
   local label="$1" root="$2" found=0 file
   while IFS= read -r -d '' file; do
-    if is_elf "$file"; then
+    if is_elf "$root/$file"; then
       found=1
-      check_elf "$label: ${file#"$root"/}" "$file"
+      check_elf "$label: $file" "$root/$file"
     fi
-  done < <(find "$root" -type f -path '*/bin/*' -print0 | sort -z)
+  done < <(cd "$root" && find . -type f -regex '\./\(.*/\)?bin/[^/]*' -printf '%P\0' | sort -z)
   if [[ "$found" -eq 0 ]]; then
     echo "$label: no ELF binary under a bin/ directory." >&2
     failed=1
@@ -81,7 +96,7 @@ check_tree() {
 }
 
 check_deb() {
-  local deb="$1" depends libc6 version tmp
+  local deb="$1" depends libc6 version
   depends="$(dpkg-deb -f "$deb" Depends)"
   libc6="$(tr ',' '\n' <<<"$depends" | grep -oE '^[[:space:]]*libc6[[:space:]]*\(>=[[:space:]]*[^)]+\)' || true)"
   if [[ -z "$libc6" ]]; then
@@ -97,18 +112,16 @@ check_deb() {
       failed=1
     fi
   fi
-  tmp="$(mktemp -d)"
-  dpkg-deb -x "$deb" "$tmp"
-  check_tree "$deb" "$tmp"
-  rm -rf "$tmp"
+  new_tmp_dir
+  dpkg-deb -x "$deb" "$tmp_dir"
+  check_tree "$deb" "$tmp_dir"
 }
 
 check_tgz() {
-  local tgz="$1" tmp
-  tmp="$(mktemp -d)"
-  tar -xzf "$tgz" -C "$tmp"
-  check_tree "$tgz" "$tmp"
-  rm -rf "$tmp"
+  local tgz="$1"
+  new_tmp_dir
+  tar -xzf "$tgz" -C "$tmp_dir"
+  check_tree "$tgz" "$tmp_dir"
 }
 
 main() {
