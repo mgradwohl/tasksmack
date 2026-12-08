@@ -596,9 +596,10 @@ struct RenderContext
 
 /// Why a GPU has no temperature, power or fan reading at all (#4892), said after the GPU tab's "This system does
 /// not report GPU temperature, power draw or fan speed", where it can be said: for an integrated GPU, which shares
-/// the CPU's package. Empty otherwise. @p onLinux: the Linux build, where the CPU package's temperature is on the
-/// Overview's CPU chart (#4876).
-[[nodiscard]] inline std::string_view noThermalSensorsReason(const Platform::GPUInfo* info, bool onLinux) noexcept
+/// the CPU's package. Empty otherwise. @p onLinux: the Linux build. @p cpuTemperatureCharted: the Overview's CPU
+/// chart draws the CPU package's temperature (Domain::cpuTemperature() found one, #4876), so the text points there.
+[[nodiscard]] inline std::string_view
+noThermalSensorsReason(const Platform::GPUInfo* info, bool onLinux, bool cpuTemperatureCharted) noexcept
 {
     if (info == nullptr || !info->isIntegrated)
     {
@@ -606,13 +607,16 @@ struct RenderContext
     }
     if (onLinux && info->vendor == "Intel")
     {
-        return "Linux's Intel drivers (i915, xe) expose no temperature, power or fan sensor for an integrated GPU. It "
-               "shares the CPU's package, whose temperature is on the Overview's CPU chart.";
+        return cpuTemperatureCharted ? "Linux's Intel drivers (i915, xe) expose no temperature, power or fan sensor for an integrated "
+                                       "GPU. It shares the CPU's package, whose temperature is on the Overview's CPU chart."
+                                     : "Linux's Intel drivers (i915, xe) expose no temperature, power or fan sensor for an integrated "
+                                       "GPU. It shares the CPU's package.";
     }
     if (onLinux)
     {
-        return "Its driver exposes no such sensor for this integrated GPU. It shares the CPU's package, whose temperature "
-               "is on the Overview's CPU chart.";
+        return cpuTemperatureCharted ? "Its driver exposes no such sensor for this integrated GPU. It shares the CPU's package, "
+                                       "whose temperature is on the Overview's CPU chart."
+                                     : "Its driver exposes no such sensor for this integrated GPU. It shares the CPU's package.";
     }
     return "Windows reports none for this integrated GPU, as in Task Manager.";
 }

@@ -1402,6 +1402,12 @@ TEST_F(SystemMetricsPanelRenderTest, SensorsAreDrawnWithTheirComponents)
                      .id = "hwmon2",
                      .readings = {temperature("Composite", "temp1", 42.0)},
                      .links = {.driver = "nvme", .pciAddress = {}, .pciClass = 0, .disks = {"nvme0n1"}, .battery = false}});
+                // A drive the storage probe doesn't list: no card, so its line under the chart.
+                info.devices.push_back(
+                    {.name = "drivetemp",
+                     .id = "hwmon5",
+                     .readings = {temperature("temp1", "temp1", 35.0)},
+                     .links = {.driver = "drivetemp", .pciAddress = {}, .pciClass = 0, .disks = {"sda"}, .battery = false}});
                 info.cpus = {{.cpu = 0, .package = 0, .core = 0}};
                 return info;
             };
@@ -1424,7 +1430,8 @@ TEST_F(SystemMetricsPanelRenderTest, SensorsAreDrawnWithTheirComponents)
     ASSERT_TRUE(selectTab("Network and I/O"));
     static_cast<void>(renderAndCapture(*panel));
     text = renderAndCapture(*panel);
-    EXPECT_TRUE(text.contains("Temperature 42\u00B0C")) << text; // the one disk's, on its chart's heading
+    EXPECT_TRUE(text.contains("Temperature 42\u00B0C")) << text;            // the one disk's, on its chart's heading
+    EXPECT_TRUE(text.contains("sda (drivetemp): temp1 35\u00B0C")) << text; // a disk with no chart isn't lost
 
     // The sampler gone (the System Information tab detached): nothing of its sensors is drawn.
     sensors.reset();

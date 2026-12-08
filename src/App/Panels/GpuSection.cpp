@@ -5,6 +5,7 @@
 #include "Domain/GPUSnapshot.h"
 #include "Domain/SensorHomes.h"
 #include "Platform/GPUTypes.h"
+#include "Platform/ISystemInfoProbe.h"
 #include "UI/Card.h"
 #include "UI/ChartWidgets.h"
 #include "UI/ChromeWidgets.h"
@@ -160,22 +161,51 @@ void renderGpuSensorNotes(const Platform::GPUInfo* info,
                           const Domain::SensorHomes* homes,
                           const UI::Theme& theme)
 {
+    // What the GPU's own hwmon chip reports, so the note below doesn't deny a reading listed here.
+    bool hwmonTemperature = false;
+    bool hwmonPower = false;
+    bool hwmonFan = false;
     if (const std::vector<Domain::HomedSensor>* sensors = gpuSensors(homes, info); sensors != nullptr && !sensors->empty())
     {
         const std::string line = SensorOverlay::summaryLine(*sensors);
         ImGui::TextColored(
             theme.scheme().textMuted, ICON_FA_TEMPERATURE_HALF "  %s: %s", sensors->front().deviceName.c_str(), line.c_str());
+        for (const Domain::HomedSensor& sensor : *sensors)
+        {
+            hwmonTemperature = hwmonTemperature || sensor.reading.kind == Platform::SensorKind::Temperature;
+            hwmonPower = hwmonPower || sensor.reading.kind == Platform::SensorKind::Power;
+            hwmonFan = hwmonFan || sensor.reading.kind == Platform::SensorKind::Fan;
+        }
     }
     if (caps.hasTemperature || caps.hasPowerMetrics || caps.hasFanSpeed)
     {
         return; // the Thermal & Power chart says which of them it lacks
     }
     UnavailableMetrics missing;
-    missing.add("temperature");
-    missing.add("power draw");
-    missing.add("fan speed");
+    if (!hwmonTemperature)
+    {
+        missing.add("temperature");
+    }
+    if (!hwmonPower)
+    {
+        missing.add("power draw");
+    }
+    if (!hwmonFan)
+    {
+        missing.add("fan speed");
+    }
+    if (missing.names().empty())
+    {
+        return;
+    }
     renderUnavailableMetricsNote(missing.names(), theme.scheme().textMuted);
-    if (const std::string_view reason = noThermalSensorsReason(info, LINUX_BUILD); !reason.empty())
+    if (hwmonTemperature || hwmonPower || hwmonFan)
+    {
+        return; // the reason is for a GPU that reports none of them
+    }
+    if (const std::string_view reason =
+            noThermalSensorsReason(info, LINUX_BUILD, homes != nullptr && Domain::cpuTemperature(*homes) != nullptr);
+        !reason.empty())
     {
         ImGui::PushTextWrapPos(0.0F);
         ImGui::TextColored(theme.scheme().textMuted, "%.*s", static_cast<int>(reason.size()), reason.data());
@@ -355,6 +385,7 @@ void renderGpuSection(RenderContext& ctx)
     case EmptyReason::Unavailable:
         UI::Widgets::renderEmptyState(ICON_FA_TRIANGLE_EXCLAMATION "  GPU monitoring is not available",
                                       "TaskSmack could not read GPU data on this system.");
+        renderUnmatchedGpuSensors({}, ctx.sensorHomes, UI::Theme::get()); // a GPU chip's sensors still show (#4876)
         return;
     case EmptyReason::NoDevices:
         // Not an error and not transient: the probe ran and reported no device. Saying so, and that
@@ -362,6 +393,7 @@ void renderGpuSection(RenderContext& ctx)
         UI::Widgets::renderEmptyState(ICON_FA_MICROCHIP "  No GPU detected",
                                       "No GPU device was found. This is expected in most virtual machines and under WSL2, "
                                       "where no GPU device is exposed to the system.");
+        renderUnmatchedGpuSensors({}, ctx.sensorHomes, UI::Theme::get()); // e.g. nouveau's, which no GPU probe reads (#4876)
         return;
     case EmptyReason::NoReadings:
     {

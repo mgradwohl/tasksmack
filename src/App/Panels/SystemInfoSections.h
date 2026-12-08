@@ -93,6 +93,9 @@ struct Row
     /// row. The "= {}" lets a designated initializer leave it out.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string rawHex = {};
+    /// A sensor drawn on its component's tab (#4876): kept in Copy all and the saved report, so they still hold
+    /// every reading, but not drawn on the System tab (visibleSections() leaves it out).
+    bool reportOnly = false;
 
     [[nodiscard]] bool available() const noexcept
     {

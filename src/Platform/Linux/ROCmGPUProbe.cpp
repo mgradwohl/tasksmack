@@ -158,6 +158,7 @@ struct ROCmGPUProbe::Impl
     // Each device's sysfs directory, parallel to devices, whose power/runtime_status says whether it
     // is asleep (#1117); empty when ROCm SMI can't report its PCI address (it is then always read).
     std::vector<std::string> sysfsPaths;
+    std::vector<std::optional<PciLocation>> pciLocations; ///< From the BDF id, beside sysfsPaths
     // The last VRAM total read while each device was awake, reported while it sleeps (#1117).
     std::vector<std::uint64_t> lastMemoryTotalBytes;
     // Each device's name, read at load, so a repeat enumerateGPUs() needn't ask again.
@@ -417,12 +418,14 @@ bool ROCmGPUProbe::Impl::startROCmSMI()
     }
     // PCI addresses, looked up after every id so a failing lookup here can't change an id.
     sysfsPaths.assign(deviceCount, std::string{});
+    pciLocations.assign(deviceCount, std::nullopt);
     lastMemoryTotalBytes.assign(deviceCount, 0);
     for (std::uint32_t i = 0; i < deviceCount; ++i)
     {
         if (std::uint64_t bdfId = 0; rsmi_dev_pci_id_get(i, &bdfId) == RSMI_STATUS_SUCCESS)
         {
             sysfsPaths[i] = pciDevicesRoot + "/" + ROCmGPUProbeMath::sysfsPciAddress(bdfId);
+            pciLocations[i] = ROCmGPUProbeMath::pciLocation(bdfId);
         }
     }
     names.assign(deviceCount, std::string{});
@@ -485,6 +488,7 @@ void ROCmGPUProbe::Impl::restartROCmSMI()
     devices.clear();
     deviceIds.clear();
     sysfsPaths.clear();
+    pciLocations.clear();
     lastMemoryTotalBytes.clear();
     names.clear();
     sensors.clear();
@@ -599,6 +603,7 @@ std::vector<GPUInfo> ROCmGPUProbe::enumerateGPUs()
         // The id resolved once at load (uniqueId → pciId → "amd_N", #1162); readGPUCounters() uses
         // the same cached value, so GPUInfo::id and GPUCounters::gpuId always match.
         info.id = m_Impl->deviceIds[deviceIdx];
+        info.pciLocation = m_Impl->pciLocations[deviceIdx]; // Ties it to its amdgpu hwmon chip (#4876)
 
         // Driver version: ROCm SMI doesn't directly expose driver version
         // We could read from /sys/module/amdgpu/version, but keeping it simple for now

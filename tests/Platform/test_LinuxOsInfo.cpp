@@ -1206,6 +1206,29 @@ TEST(LinuxSensorsTest, LinksChipsToTheirComponents)
     EXPECT_EQ(info.cpus[2].package, 0U);
 }
 
+// The links are read once and kept (#4876): a chip they don't know (one hotplugged since) is what has them read again.
+TEST(LinuxSensorsTest, KeptLinksCoverOnlyTheChipsTheyWereReadWith)
+{
+    const FixtureRoot root;
+    root.write("sys/class/hwmon/hwmon2/name", "nvme\n");
+    root.write("sys/class/hwmon/hwmon2/temp1_input", "41850\n");
+    root.write("sys/block/nvme0n1/device/hwmon2/name", "nvme\n");
+    const LinuxSensors::SensorLinkFacts links = LinuxSensors::readSensorLinkFacts(root.path());
+
+    bool listed = false;
+    EXPECT_TRUE(LinuxSensors::linksCover(links, LinuxSensors::hwmonChipDirs(root.path(), listed)));
+    EXPECT_TRUE(listed);
+    SensorsInfo info;
+    LinuxSensors::readSensorFacts(root.path(), info, links);
+    ASSERT_EQ(info.devices.size(), 1U);
+    EXPECT_EQ(info.devices[0].links.disks, std::vector<std::string>{"nvme0n1"});
+
+    // A second drive plugged in: its chip isn't in the kept links, so the probe reads them again.
+    root.write("sys/class/hwmon/hwmon7/name", "drivetemp\n");
+    root.write("sys/class/hwmon/hwmon7/temp1_input", "35000\n");
+    EXPECT_FALSE(LinuxSensors::linksCover(links, LinuxSensors::hwmonChipDirs(root.path(), listed)));
+}
+
 TEST(LinuxSensorsTest, PciAddressShape)
 {
     EXPECT_TRUE(LinuxSensors::isPciAddress("0000:03:00.0"));

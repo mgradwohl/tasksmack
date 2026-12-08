@@ -1282,7 +1282,9 @@ std::string sensorsElsewhereText(const Domain::SensorHomes& homes)
     }
     if (!homes.cpu.empty())
     {
-        places.emplace_back("the CPU's on CPU Cores and the Overview's CPU chart");
+        // The Overview's CPU chart draws only a temperature (Domain::cpuTemperature()): a fan alone is on CPU Cores.
+        places.emplace_back(Domain::cpuTemperature(homes) != nullptr ? "the CPU's on CPU Cores and the Overview's CPU chart"
+                                                                     : "the CPU's on CPU Cores");
     }
     if (!homes.gpus.empty())
     {
@@ -1328,10 +1330,7 @@ Section buildSensorsSection(const Platform::SensorsInfo& sensors, const std::map
         for (const Platform::SensorReading& reading : device.readings)
         {
             std::string key = Domain::sensorKey(device, reading);
-            if (homes.placed.contains(key))
-            {
-                continue;
-            }
+            const bool placed = homes.placed.contains(key);
             std::string value = formatSensorReading(reading);
             // Since the page first read it, while it shows (#1522); kept by the sensor's identity, not its
             // label (#2340).
@@ -1345,14 +1344,17 @@ Section buildSensorsSection(const Platform::SensorsInfo& sensors, const std::map
             Row item = row(std::format("{}: {}", device.name, reading.label), std::move(value));
             item.sensorKind = reading.kind; // its history is charted beside it (#1522)
             item.sensorKey = std::move(key);
+            item.reportOnly = placed;
             section.rows.push_back(std::move(item));
         }
     }
     const bool windows = sensors.family == Platform::OsFamily::Windows;
     const std::string elsewhere = sensorsElsewhereText(homes);
-    if (section.rows.empty() && !elsewhere.empty())
+    const bool anyShown = std::ranges::any_of(section.rows, [](const Row& item) { return !item.reportOnly; });
+    if (!anyShown && !elsewhere.empty())
     {
-        section.rows.push_back(row("Sensors", "None besides those shown with their components"));
+        // First, above the report-only rows, so the saved report reads in order.
+        section.rows.insert(section.rows.begin(), row("Sensors", "None besides those shown with their components"));
     }
     else if (section.rows.empty())
     {
@@ -2676,7 +2678,7 @@ std::vector<VisibleSection> visibleSections(std::span<const Section> sections, s
         for (std::size_t r = 0; r < section.rows.size(); ++r)
         {
             const Row& item = section.rows[r];
-            if (item.isIdentifier && !showIdentifiers)
+            if ((item.isIdentifier && !showIdentifiers) || item.reportOnly)
             {
                 continue;
             }

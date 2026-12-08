@@ -1023,21 +1023,48 @@ TEST(SystemInfoSectionsTest, SensorsWithAHomeAreLeftToTheirTabs)
                                .links = {.driver = "dell_smm", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
     sensors.cpus = {{.cpu = 0, .package = 0, .core = 0}};
 
+    // The placed sensors stay in the section for Copy all and the saved report, but only the others are drawn.
     const Section section = SystemInfo::buildSensorsSection(sensors);
-    ASSERT_EQ(section.rows.size(), 2U);
-    EXPECT_EQ(section.rows[0].label, "dell_smm: fan1");
-    EXPECT_EQ(section.rows[1].label, "Shown with their components");
-    EXPECT_EQ(section.rows[1].value,
+    const auto shownLabels = [](const Section& built)
+    {
+        std::vector<std::string> labels;
+        for (const auto& visible : SystemInfo::visibleSections(std::span(&built, 1), "", false))
+        {
+            for (const std::size_t index : visible.rows)
+            {
+                labels.push_back(built.rows[index].label);
+            }
+        }
+        return labels;
+    };
+    EXPECT_EQ(shownLabels(section), (std::vector<std::string>{"dell_smm: fan1", "Shown with their components"}));
+    const auto elsewhere = std::ranges::find(section.rows, std::string("Shown with their components"), &SystemInfoRow::label);
+    ASSERT_NE(elsewhere, section.rows.end());
+    EXPECT_EQ(elsewhere->value,
               "Core temperatures on CPU Cores, the CPU's on CPU Cores and the Overview's CPU chart, and disk temperatures on "
               "their cards on Network and I/O");
+    const std::string report = SystemInfo::allSectionsText(std::span(&section, 1), false);
+    EXPECT_TRUE(report.contains("coretemp: Package id 0: 59")) << report;
+    EXPECT_TRUE(report.contains("nvme: Composite: 41.9")) << report;
+    // Filtering for a placed sensor finds nothing on the System tab: it is drawn on its component's tab.
+    EXPECT_TRUE(SystemInfo::visibleSections(std::span(&section, 1), "Composite", false).empty());
 
     // Every sensor with a home: one row saying there are none besides, then where they are.
     sensors.devices.pop_back();
     const Section allHomed = SystemInfo::buildSensorsSection(sensors);
-    ASSERT_EQ(allHomed.rows.size(), 2U);
-    EXPECT_EQ(allHomed.rows[0].label, "Sensors");
-    EXPECT_TRUE(allHomed.rows[0].available());
-    EXPECT_EQ(allHomed.rows[1].label, "Shown with their components");
+    EXPECT_EQ(shownLabels(allHomed), (std::vector<std::string>{"Sensors", "Shown with their components"}));
+    EXPECT_TRUE(allHomed.rows.front().available());
+
+    // A fan alone on the CPU (no temperature): the Overview's CPU chart isn't promised.
+    Platform::SensorsInfo fanOnly;
+    fanOnly.available = true;
+    fanOnly.listed = true;
+    fanOnly.devices.push_back({.name = "dell_ddv",
+                               .id = "hwmon5",
+                               .readings = {reading("CPU Fan", "fan1", 3600.0, SensorKind::Fan)},
+                               .links = {.driver = "dell_ddv", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
+    const Section fan = SystemInfo::buildSensorsSection(fanOnly);
+    EXPECT_EQ(fan.rows.back().value, "The CPU's on CPU Cores");
 }
 
 TEST(SystemInfoSectionsTest, NetworkAdapterRows)

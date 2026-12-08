@@ -1,8 +1,11 @@
 #pragma once
 
 #include "Platform/ISystemInfoProbe.h"
+#include "Platform/Linux/LinuxSensors.h"
 
+#include <chrono>
 #include <filesystem>
+#include <optional>
 #include <utility>
 
 namespace Platform
@@ -49,6 +52,10 @@ class LinuxSystemInfoProbe final : public ISystemInfoProbe
 
   private:
     std::filesystem::path m_Root;
+    /// What ties each sensor to its component (#4876), re-read every SENSOR_LINKS_RESCAN_INTERVAL_SECONDS or when a
+    /// hwmon chip appears. Unsynchronized: each sampler owns its own probe and calls readSensors() from one thread.
+    std::optional<LinuxSensors::SensorLinkFacts> m_SensorLinks;
+    std::chrono::steady_clock::time_point m_SensorLinksReadAt;
 };
 
 } // namespace Platform

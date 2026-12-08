@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -68,6 +69,17 @@ struct RenderContext
     }
     const auto it = homes->disks.find(disk);
     return it == homes->disks.end() ? nullptr : Domain::firstTemperature(it->second);
+}
+
+/// Every sensor of @p disk's drive from @p homes (an NVMe drive's "Composite", "Sensor 1", "Sensor 2"), or none.
+[[nodiscard]] inline std::span<const Domain::HomedSensor> diskSensors(const Domain::SensorHomes* homes, std::string_view disk)
+{
+    if (homes == nullptr)
+    {
+        return {};
+    }
+    const auto it = homes->disks.find(disk);
+    return it == homes->disks.end() ? std::span<const Domain::HomedSensor>{} : std::span<const Domain::HomedSensor>(it->second);
 }
 
 /// Whether the section shows one chart per disk in a grid that fills the remaining height, rather

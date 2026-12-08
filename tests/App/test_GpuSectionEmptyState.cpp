@@ -171,18 +171,20 @@ TEST(GpuSectionSensorsTest, AnIntegratedGpuWithoutThermalSensorsSaysWhy)
     Platform::GPUInfo intel;
     intel.vendor = "Intel";
     intel.isIntegrated = true;
-    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, true).contains("i915"));
-    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, true).contains("Overview's CPU chart"));
-    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, false).contains("Task Manager"));
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, true, true).contains("i915"));
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, true, true).contains("Overview's CPU chart"));
+    // No CPU temperature to point at (a VM, no coretemp): the text doesn't promise one.
+    EXPECT_FALSE(GpuSection::noThermalSensorsReason(&intel, true, false).contains("Overview"));
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&intel, false, false).contains("Task Manager"));
     Platform::GPUInfo amdApu;
     amdApu.vendor = "AMD";
     amdApu.isIntegrated = true;
-    EXPECT_FALSE(GpuSection::noThermalSensorsReason(&amdApu, true).contains("i915"));
-    EXPECT_FALSE(GpuSection::noThermalSensorsReason(&amdApu, true).empty());
+    EXPECT_FALSE(GpuSection::noThermalSensorsReason(&amdApu, true, true).contains("i915"));
+    EXPECT_FALSE(GpuSection::noThermalSensorsReason(&amdApu, true, true).empty());
     Platform::GPUInfo discrete;
     discrete.vendor = "NVIDIA";
-    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&discrete, true).empty());
-    EXPECT_TRUE(GpuSection::noThermalSensorsReason(nullptr, true).empty());
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(&discrete, true, true).empty());
+    EXPECT_TRUE(GpuSection::noThermalSensorsReason(nullptr, true, true).empty());
 }
 
 // #4876: a GPU's own hwmon sensors are found by its PCI address.

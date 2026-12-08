@@ -2,6 +2,7 @@
 
 #include "App/Panels/ChartSourceGenerations.h"
 #include "App/Panels/SensorOverlay.h"
+#include "App/Panels/SensorText.h"
 #include "Domain/SensorHomes.h"
 #include "Domain/StorageModel.h"
 #include "Domain/StorageSnapshot.h"
@@ -131,6 +132,54 @@ constexpr float MIN_DISK_CELL_WIDTH_EM = 30.0F;
     };
 }
 
+/// The one disk's sensors (#4876): those of its drive, or with no per-disk history yet the one disk any sensor
+/// names; none otherwise.
+std::span<const Domain::HomedSensor> singleDiskSensors(const RenderContext& ctx)
+{
+    if (ctx.sensorHomes == nullptr)
+    {
+        return {};
+    }
+    if (ctx.publication != nullptr && ctx.publication->perDiskHistory.size() == 1)
+    {
+        return diskSensors(ctx.sensorHomes, ctx.publication->perDiskHistory.front().deviceName);
+    }
+    if (ctx.sensorHomes->disks.size() == 1)
+    {
+        return ctx.sensorHomes->disks.begin()->second;
+    }
+    return {};
+}
+
+/// The sensors of a disk this tab draws no chart for (#4876), one muted line each, so they aren't lost: one the
+/// storage model doesn't list, or a second disk while the one-disk chart shows.
+void renderUnlistedDiskSensors(const RenderContext& ctx, const UI::Theme& theme)
+{
+    if (ctx.sensorHomes == nullptr || ctx.publication == nullptr)
+    {
+        return;
+    }
+    const auto& listed = ctx.publication->perDiskHistory;
+    if (listed.empty() && ctx.sensorHomes->disks.size() == 1)
+    {
+        return; // the one-disk chart draws it
+    }
+    for (const auto& [disk, sensors] : ctx.sensorHomes->disks)
+    {
+        const bool drawn = std::ranges::any_of(listed, [&disk](const auto& history) { return history.deviceName == disk; });
+        if (drawn || sensors.empty())
+        {
+            continue;
+        }
+        const std::string line = SensorOverlay::summaryLine(sensors);
+        ImGui::TextColored(theme.scheme().textMuted,
+                           ICON_FA_TEMPERATURE_HALF "  %s (%s): %s",
+                           disk.c_str(),
+                           sensors.front().deviceName.c_str(),
+                           line.c_str());
+    }
+}
+
 /// The temperature the one-disk chart draws (#4876): its disk's, or with no per-disk history yet the one disk
 /// any sensor names; nullptr otherwise.
 const Domain::HomedSensor* singleDiskTemperature(const RenderContext& ctx)
@@ -227,7 +276,8 @@ void renderDiskCell(const std::string& deviceName,
                     UI::Widgets::CellOverheadCache& overheadCache,
                     const UI::Widgets::CellStyleMetrics& styleMetrics,
                     std::uint64_t dataGeneration,
-                    const Domain::HomedSensor* temperature)
+                    const Domain::HomedSensor* temperature,
+                    std::span<const Domain::HomedSensor> sensors)
 {
     // The cell has no legend, so its value strip is the chart's key: each bar carries its series'
     // marker, so Read (the filled primary) and Write (a secondary's marker) differ by more than colour.
@@ -271,7 +321,9 @@ void renderDiskCell(const std::string& deviceName,
     {
         ImGui::SameLine(0.0F, 0.0F);
         ImGui::TextColored(theme.scheme().gpuTemperature, "%s", temperatureText.c_str());
-        ImGui::SetItemTooltip("%s: %s", temperature->deviceName.c_str(), temperature->reading.label.c_str());
+        // Every sensor the drive reports, the one drawn first (#4876): an NVMe drive's "Sensor 1" and "Sensor 2" too.
+        const std::string all = SensorOverlay::summaryLine(sensors);
+        ImGui::SetItemTooltip("%s: %s", temperature->deviceName.c_str(), all.c_str());
     }
     // The disk's current rates, readable without hovering (#1193), on their own line under its name
     // and centred under it. Compact: exactly one line of "Read: 1.2 MiB/s" / "Read: N/A", never
@@ -597,7 +649,8 @@ void renderStorageSection(RenderContext& ctx)
                                cellTemperature != nullptr
                                    ? ChartSourceGenerations::combined(ctx.chartDataGeneration, ctx.sensorDataGeneration)
                                    : ctx.chartDataGeneration,
-                               cellTemperature);
+                               cellTemperature,
+                               diskSensors(ctx.sensorHomes, perDisk[diskIdx].deviceName));
             },
             // Disks can be unplugged mid-session, shifting later indices in perDisk -- key each
             // cell's ImGui/ImPlot state by the stable device name instead of position (#823 review).
@@ -708,9 +761,17 @@ void renderStorageSection(RenderContext& ctx)
         (void) UI::Widgets::beginChartCard("##DiskIoHistoryCard", plotHeight);
         // The disk's temperature now on the heading's line (#4876): a third bar would leave this chart's bars out of
         // line with the Network Throughput chart's above.
-        const std::string temperatureNow = (temperature != nullptr)
-                                             ? std::format("{} {}", DISK_TEMPERATURE_LABEL, SensorOverlay::currentCelsius(temperature))
-                                             : std::string();
+        // A drive with more than one sensor lists them all ("Composite 42°C · Sensor 1 45°C · Sensor 2 39°C").
+        const std::span<const Domain::HomedSensor> allSensors = singleDiskSensors(ctx);
+        std::string temperatureNow;
+        if (allSensors.size() > 1)
+        {
+            temperatureNow = SensorOverlay::summaryLine(allSensors);
+        }
+        else if (temperature != nullptr)
+        {
+            temperatureNow = std::format("{} {}", DISK_TEMPERATURE_LABEL, SensorOverlay::currentCelsius(temperature));
+        }
         (void) UI::Widgets::sectionHeader(ICON_FA_HARD_DRIVE, "Disk I/O History", temperatureNow, alignedDisk);
         renderHistoryWithNowBars(
             "SystemDiskHistoryLayout", plotHeight, diskPlot, {readBar, writeBar}, {.minBarColumns = STORAGE_NOW_BAR_COLUMNS});
@@ -720,6 +781,7 @@ void renderStorageSection(RenderContext& ctx)
             ctx.fill->addPlot(); // After the card: the fill layout counts its chrome as non-chart height
         }
     }
+    renderUnlistedDiskSensors(ctx, theme);
 }
 
 } // namespace App::StorageSection

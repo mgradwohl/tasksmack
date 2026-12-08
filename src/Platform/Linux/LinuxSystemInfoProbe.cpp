@@ -1,5 +1,6 @@
 #include "LinuxSystemInfoProbe.h"
 
+#include "Domain/SamplingConfig.h"
 #include "LinuxBootTimes.h"
 #include "LinuxCommitPaging.h"
 #include "LinuxCoredumps.h"
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 // NOLINTNEXTLINE(misc-include-cleaner) - cstdlib provides secure_getenv when _GNU_SOURCE is defined
 #include <cstdlib>
@@ -231,7 +233,17 @@ PlatformSecurityInfo LinuxSystemInfoProbe::readPlatformSecurity()
 SensorsInfo LinuxSystemInfoProbe::readSensors()
 {
     SensorsInfo info;
-    LinuxSensors::readSensorFacts(m_Root, info);
+    const auto now = std::chrono::steady_clock::now();
+    bool listed = false;
+    const auto chipDirs = LinuxSensors::hwmonChipDirs(m_Root, listed);
+    if (!m_SensorLinks.has_value() ||
+        now - m_SensorLinksReadAt >= std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS) ||
+        !LinuxSensors::linksCover(*m_SensorLinks, chipDirs))
+    {
+        m_SensorLinks = LinuxSensors::readSensorLinkFacts(m_Root);
+        m_SensorLinksReadAt = now;
+    }
+    LinuxSensors::readSensorFacts(m_Root, info, *m_SensorLinks);
     return info;
 }
 

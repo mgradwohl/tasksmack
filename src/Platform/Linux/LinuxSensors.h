@@ -19,6 +19,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -346,15 +347,27 @@ readScaled(const std::filesystem::path& dir, const InputFamily& family, unsigned
     return cpus;
 }
 
-/// The facts under @p root into @p info.
-inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info)
+/// The links that tie sensors to their components (#4876), which change only on hotplug: the disks under each hwmon
+/// chip, each chip's PCI function, and each logical processor's package and core. Read every
+/// SENSOR_LINKS_RESCAN_INTERVAL_SECONDS (Domain/SamplingConfig.h) by the probe that keeps them, not on every sample.
+struct SensorLinkFacts
 {
-    info.available = true;
+    struct Pci
+    {
+        std::string address;
+        std::uint32_t pciClass = 0;
+    };
+    std::map<std::string, std::vector<std::string>> hwmonDisks; ///< By hwmon directory ("hwmon2")
+    std::map<std::string, Pci> hwmonPci;                        ///< By hwmon directory; every chip read, linked or not
+    std::vector<SensorCpuLocation> cpus;
+};
+
+/// The hwmon directories under @p root, sorted by index ("hwmon0", "hwmon1", ... "hwmon10").
+[[nodiscard]] inline std::vector<std::pair<unsigned, std::filesystem::path>> hwmonChipDirs(const std::filesystem::path& root, bool& listed)
+{
     std::error_code ec;
     std::filesystem::directory_iterator chips(root / "sys/class/hwmon", ec);
-    info.listed = !ec;
-
-    // Listed first and sorted by hwmon index, so devices of the same name are numbered in a stable order.
+    listed = !ec;
     std::vector<std::pair<unsigned, std::filesystem::path>> chipDirs;
     for (; !ec && chips != std::filesystem::directory_iterator{}; chips.increment(ec))
     {
@@ -368,10 +381,41 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
         }
     }
     std::ranges::sort(chipDirs, {}, &std::pair<unsigned, std::filesystem::path>::first);
+    return chipDirs;
+}
+
+/// The link facts under @p root (#4876).
+[[nodiscard]] inline SensorLinkFacts readSensorLinkFacts(const std::filesystem::path& root)
+{
+    SensorLinkFacts links;
+    links.hwmonDisks = diskHwmons(root);
+    bool listed = false;
+    for (const auto& [index, dir] : hwmonChipDirs(root, listed))
+    {
+        const std::string pciAddress = hwmonPciAddress(dir);
+        links.hwmonPci.emplace(dir.filename().string(),
+                               SensorLinkFacts::Pci{.address = pciAddress, .pciClass = pciAddress.empty() ? 0U : hwmonPciClass(dir)});
+    }
+    links.cpus = readCpuLocations(root);
+    return links;
+}
+
+/// Whether @p links knows every hwmon chip in @p chipDirs: a chip added since they were read (a drive or GPU
+/// hotplugged) has them read again at once rather than at the next rescan.
+[[nodiscard]] inline bool linksCover(const SensorLinkFacts& links, std::span<const std::pair<unsigned, std::filesystem::path>> chipDirs)
+{
+    return std::ranges::all_of(chipDirs, [&links](const auto& chip) { return links.hwmonPci.contains(chip.second.filename().string()); });
+}
+
+/// The facts under @p root into @p info, tied to their components by @p links (readSensorLinkFacts()).
+inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info, const SensorLinkFacts& links)
+{
+    info.available = true;
+    // Listed first and sorted by hwmon index, so devices of the same name are numbered in a stable order.
+    const std::vector<std::pair<unsigned, std::filesystem::path>> chipDirs = hwmonChipDirs(root, info.listed);
 
     std::set<std::string> hwmonNames;
     std::map<std::string, unsigned> seen;
-    const std::map<std::string, std::vector<std::string>> hwmonDisks = diskHwmons(root);
     for (const auto& [index, dir] : chipDirs)
     {
         std::string name = LinuxOsInfo::readLine(dir / "name");
@@ -387,10 +431,14 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
         }
         const unsigned count = ++seen[name];
         std::string id = dir.filename().string();
-        const std::string pciAddress = hwmonPciAddress(dir);
         // What the chip is part of (#4876): a PCI function (a GPU's own hwmon), disks, or a battery.
+        SensorLinkFacts::Pci pci;
+        if (const auto it = links.hwmonPci.find(id); it != links.hwmonPci.end())
+        {
+            pci = it->second;
+        }
         std::vector<std::string> disks;
-        if (const auto it = hwmonDisks.find(id); it != hwmonDisks.end())
+        if (const auto it = links.hwmonDisks.find(id); it != links.hwmonDisks.end())
         {
             disks = it->second;
         }
@@ -403,8 +451,8 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
             .links =
                 {
                     .driver = name,
-                    .pciAddress = pciAddress,
-                    .pciClass = pciAddress.empty() ? 0U : hwmonPciClass(dir),
+                    .pciAddress = std::move(pci.address),
+                    .pciClass = pci.pciClass,
                     .disks = std::move(disks),
                     .battery = LinuxOsInfo::readLine(dir / "device/type") == "Battery",
                 },
@@ -429,7 +477,13 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
                 },
         });
     }
-    info.cpus = readCpuLocations(root);
+    info.cpus = links.cpus;
+}
+
+/// The facts under @p root into @p info, with the link facts read now: for a one-off read.
+inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info)
+{
+    readSensorFacts(root, info, readSensorLinkFacts(root));
 }
 
 } // namespace Platform::LinuxSensors

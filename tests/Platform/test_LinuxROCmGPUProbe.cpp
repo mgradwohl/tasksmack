@@ -542,6 +542,13 @@ TEST(ROCmGPUProbeMathTest, SysfsPciAddressUnpacksTheBdfId)
     EXPECT_EQ(ROCmGPUProbeMath::sysfsPciAddress((1ULL << 32U) | 0xC100ULL), "0001:c1:00.0");
 }
 
+// The same id as GPUInfo::pciLocation, which ties a ROCm GPU to its amdgpu hwmon chip (#4876).
+TEST(ROCmGPUProbeMathTest, PciLocationUnpacksTheBdfId)
+{
+    EXPECT_EQ(ROCmGPUProbeMath::pciLocation(9001ULL), (PciLocation{.bus = 0x23, .device = 5, .function = 1}));
+    EXPECT_EQ(ROCmGPUProbeMath::pciLocation((1ULL << 32U) | 0xC100ULL), (PciLocation{.bus = 0xC1, .device = 0, .function = 0}));
+}
+
 // =============================================================================
 // APU classification (#1266), shared with DRMGPUProbe through AmdApu.h (#1344)
 // =============================================================================
