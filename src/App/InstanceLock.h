@@ -29,6 +29,11 @@ namespace App
  * The lock is an exclusive, non-blocking lock on a file beside the config: flock() on Linux,
  * LockFileEx() on Windows. The operating system drops it when the process exits, however it
  * exits, so a crash never leaves a stale lock behind. The file itself is left in place.
+ *
+ * Deleting the lock file mustn't let a second instance in (#4756). On Windows the file is opened without
+ * FILE_SHARE_DELETE, so it can't be deleted while held. On Linux an unlinked file's lock is on an inode no
+ * path names any more, so the folder itself is flock()ed too: a second instance finds that held whatever
+ * happened to the file.
  */
 /// The lock file for the config directory @p configDir: one TaskSmack per config directory, so a
 /// launch with its own TASKSMACK_CONFIG_DIR (#1596) gets its own lock.
@@ -99,7 +104,8 @@ class InstanceLock
 #ifdef _WIN32
     void* m_Handle = nullptr; // HANDLE; nullptr when not held
 #else
-    int m_Fd = -1; // -1 when not held
+    int m_Fd = -1;       // -1 when not held
+    int m_FolderFd = -1; // the settings folder, flock()ed (#4756); -1 when not held
 #endif
 
 #ifdef _WIN32
@@ -109,6 +115,10 @@ class InstanceLock
     /// Takes flock(LOCK_EX | LOCK_NB) on @p fd, an open lock file this object now owns: Acquired, or why not (another
     /// instance holds it, or the lock failed), with @p fd closed. True when it was taken.
     bool lockFd(int fd);
+    /// Takes flock(LOCK_EX | LOCK_NB) on a fresh descriptor of the folder @p folderFd names (#4756). False, with the
+    /// status HeldByAnotherInstance, when another process holds it. A folder that can't be opened or locked otherwise
+    /// (a file system without flock) leaves the file's lock to decide, as before: true.
+    bool lockFolder(int folderFd);
 #endif
 };
 

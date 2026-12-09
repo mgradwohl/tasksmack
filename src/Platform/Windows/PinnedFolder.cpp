@@ -175,13 +175,14 @@ std::expected<void*, std::string> PinnedFolder::openLockFile(const std::filesyst
     {
         return std::unexpected(std::move(held.error()));
     }
-    // Shared, as InstanceLock opens it by path: its byte-range lock is what excludes a second instance.
+    // Shared as InstanceLock opens it by path: read and write, so its byte-range lock is what excludes a second
+    // instance, but not delete, so it can't be deleted from under a running instance (#4756).
     auto file = openIn(m_Handle.get(),
                        m_FinalPath,
                        components->front(),
                        Open{
                            .access = GENERIC_READ | GENERIC_WRITE,
-                           .share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           .share = FILE_SHARE_READ | FILE_SHARE_WRITE,
                            .disposition = FILE_OPEN_IF,
                            .directory = false,
                        });
