@@ -104,6 +104,24 @@ jobs:
         # validate-linux-tarball then proves that list is enough to run the .tar.gz.
         run: bash repo/tools/check-linux-guide-deps.sh repo/docs/guide/user-guide.md "$(dpkg-deb -f dist/*.deb Depends)"
 
+      - name: Check the .deb offers the optional tools TaskSmack runs
+        # xdg-utils (xdg-open: Open folder, Edit Config File, Open Themes Folder) is recommended, and strace (Trace) and
+        # gdb (gcore: Dump) are suggested, so apt offers them on a minimal desktop (#4463; cmake/Packaging.cmake).
+        run: |
+          set -euo pipefail
+          recommends=$(dpkg-deb -f dist/*.deb Recommends)
+          suggests=$(dpkg-deb -f dist/*.deb Suggests)
+          echo "Recommends: $recommends"
+          echo "Suggests: $suggests"
+          fail=0
+          for tool in xdg-utils; do
+            grep -Eq "(^|, )${tool}(,|$| )" <<<"$recommends" || { echo "::error::the .deb doesn't recommend $tool"; fail=1; }
+          done
+          for tool in strace gdb; do
+            grep -Eq "(^|, )${tool}(,|$| )" <<<"$suggests" || { echo "::error::the .deb doesn't suggest $tool"; fail=1; }
+          done
+          exit "$fail"
+
       - name: Verify the .deb's architecture
         # CPackDeb takes Architecture from the build runner's dpkg, so a leg that built for the
         # other architecture fails here rather than on a user's machine.
