@@ -177,7 +177,8 @@ inline constexpr std::int32_t REALTIME_PRIORITY_NICE = Domain::Priority::classNi
 inline constexpr float AUTHORIZE_RESULT_SECONDS = 30.0F;
 
 /// @p action on @p target as an administrator would redo it (#2308): "Authenticate and retry" after a
-/// permission refusal. Nullopt for None.
+/// permission refusal. Nullopt for None, and for a POSIX signal, which only Linux sends and which has no helper to
+/// retry it (#3784, #4433).
 [[nodiscard]] inline std::optional<Platform::AuthorizedAction> authorizedActionFor(ProcessAction action,
                                                                                    const Platform::ProcessTarget& target)
 {
@@ -203,12 +204,6 @@ inline constexpr float AUTHORIZE_RESULT_SECONDS = 30.0F;
     case ProcessAction::SignalQuit:
     case ProcessAction::SignalUser1:
     case ProcessAction::SignalUser2:
-        if (const std::optional<Platform::ProcessSignal> signal = signalFor(action))
-        {
-            authorized.kind = Kind::SendSignal;
-            authorized.signal = *signal;
-            return authorized;
-        }
         break;
     case ProcessAction::EfficiencyModeOn:
     case ProcessAction::EfficiencyModeOff:

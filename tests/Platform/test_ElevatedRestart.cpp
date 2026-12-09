@@ -171,7 +171,7 @@ TEST(ElevatedRestartTest, TheRestartObjectHandsOverThisProcessAndItsOwnStart)
     EXPECT_EQ(restarter.prompt(), AdministratorPrompt::Credentials);
     EXPECT_EQ(restarter.restart(CONFIG_DIR).outcome, ElevatedRestartResult::Outcome::Declined);
     EXPECT_EQ(shell.window, OWNER);
-    const std::optional<std::uint64_t> ownTicks = BrokerHelper::startTicksOf(GetCurrentProcess());
+    const std::expected<std::uint64_t, DWORD> ownTicks = BrokerHelper::startTicksOf(GetCurrentProcess());
     ASSERT_TRUE(ownTicks.has_value());
     EXPECT_EQ(shell.parameters, parameters(GetCurrentProcessId(), ownTicks.value_or(0), CONFIG_DIR).value_or(L""))
         << "on behalf of this process";

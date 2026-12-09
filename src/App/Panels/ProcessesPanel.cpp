@@ -2629,11 +2629,6 @@ size_t ProcessesPanel::processCount() const
     return m_ProcessModel ? m_ProcessModel->processCount() : 0;
 }
 
-bool ProcessesPanel::hasReducedPrivileges() const
-{
-    return processCapabilities().hasReducedPrivileges;
-}
-
 void ProcessesPanel::setGpuModel(const std::shared_ptr<const Domain::GPUModel>& gpuModel)
 {
     m_GpuModel = gpuModel;

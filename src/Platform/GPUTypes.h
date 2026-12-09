@@ -199,7 +199,7 @@ struct GPUCounters
 
     // Utilization (instantaneous snapshot, 0-100, provided by hardware/driver)
     double utilizationPercent = 0.0; // GPU usage reported by hardware
-    // Note: memoryUtilPercent computed by Domain layer from memoryUsedBytes/memoryTotalBytes
+    // Note: memoryUsedPercent computed by Domain layer from memoryUsedBytes/memoryTotalBytes
 
     // Memory (bytes - raw counters)
     std::uint64_t memoryUsedBytes = 0;

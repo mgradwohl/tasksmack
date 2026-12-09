@@ -176,7 +176,7 @@ launch(const std::wstring& pipeName, const std::stop_token& stopToken, const Fun
     const auto image = BrokerHelper::ownImage(functions.getModuleFileName);
     if (!image.has_value())
     {
-        return std::unexpected(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(image.error())));
     }
     const std::wstring helper = BrokerHelper::besidePath(*image, HELPER_FILE_NAME);
     if (helper.empty())

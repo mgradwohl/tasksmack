@@ -750,8 +750,7 @@ TEST_F(ProcessesPanelRenderTest, TerminateAndEndProcessTreeFromTheRowMenuAreConf
     panel->onDetach();
 }
 
-// #3221: a panel that was never attached has no snapshot to find, no first sample to wait for, and no
-// reduced privileges to report.
+// #3221: a panel that was never attached has no snapshot to find and no first sample to wait for.
 TEST_F(ProcessesPanelRenderTest, APanelThatWasNeverAttachedHasNothingToReport)
 {
     const ProcessesPanel panel(
@@ -759,7 +758,6 @@ TEST_F(ProcessesPanelRenderTest, APanelThatWasNeverAttachedHasNothingToReport)
         { return ProcessesPanelPlatform{.probe = std::make_unique<TestMocks::MockProcessProbe>(), .actions = nullptr, .icons = nullptr}; },
         [](Core::Event&) {});
     EXPECT_EQ(panel.findSnapshot(1), nullptr);
-    EXPECT_FALSE(panel.hasReducedPrivileges());
     ProcessesPanel unattached(
         []
         { return ProcessesPanelPlatform{.probe = std::make_unique<TestMocks::MockProcessProbe>(), .actions = nullptr, .icons = nullptr}; },

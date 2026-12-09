@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
@@ -55,15 +56,14 @@ TEST(WindowsStartupImpactLiveTest, EachFileReadsOrFailsWithAHandledError)
     ASSERT_NE(fns.readFile, nullptr);
     for (int index = WindowsStartupImpact::FIRST_FILE; index <= WindowsStartupImpact::LAST_FILE; ++index)
     {
-        std::vector<std::uint8_t> bytes;
-        std::uint32_t error = 99999;
-        if (fns.readFile(index, bytes, error))
+        const std::expected<std::vector<std::uint8_t>, std::uint32_t> bytes = fns.readFile(index);
+        if (bytes.has_value())
         {
-            EXPECT_EQ(error, 0U) << "file " << index;
-            EXPECT_LE(bytes.size(), WindowsStartupImpact::MAX_FILE_BYTES);
+            EXPECT_LE(bytes->size(), WindowsStartupImpact::MAX_FILE_BYTES);
         }
         else
         {
+            const std::uint32_t error = bytes.error();
             // Not there (a user who hasn't signed in five times, or a runner with no sign-ins), or not ours to read.
             EXPECT_TRUE(error == WindowsStartupImpact::ERROR_FILE_NOT_FOUND_CODE ||
                         error == WindowsStartupImpact::ERROR_PATH_NOT_FOUND_CODE || error == WindowsStartupImpact::ERROR_ACCESS_DENIED_CODE)

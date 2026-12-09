@@ -315,14 +315,12 @@ struct AuthorizedAction
         SetPriority,       ///< nice
         SetIoPriority,     ///< ioClass and level
         SetAffinity,       ///< cpus
-        SendSignal,        ///< signal (#3063)
         SetEfficiencyMode, ///< efficiencyMode (#3071)
         CloseConnection,   ///< tcpConnection (#3358); the helper closes by IPv4 TCP endpoints only
         ThreadAction,      ///< tid and threadAction (#3069)
     };
     Kind kind = Kind::Terminate;
     ProcessTarget target;
-    ProcessSignal signal = ProcessSignal::Hangup;
     bool efficiencyMode = false;   ///< SetEfficiencyMode: on (true) or off
     std::uint64_t socketInode = 0; ///< CloseConnection, Linux (#3066): the socket, by inode. Never sent to the helper (#3784).
     /// CloseConnection on Windows (#3358): the IPv4 TCP connection, by its endpoints, which is all the helper closes

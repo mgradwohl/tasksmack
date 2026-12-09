@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -49,14 +50,14 @@ inline constexpr std::string_view DRIVER_AMDGPU = "amdgpu";
 inline constexpr std::uint32_t PCI_BASE_CLASS_DISPLAY = 0x03U;
 inline constexpr unsigned PCI_BASE_CLASS_SHIFT = 16U;
 
-/// Reads a sysfs hex attribute ("0x10de\n") into `value`; false if it can't be read or isn't hex.
-[[nodiscard]] inline bool readHexAttribute(const std::filesystem::path& path, std::uint32_t& value)
+/// A sysfs hex attribute ("0x10de\n"), or nullopt if it can't be read or isn't hex.
+[[nodiscard]] inline std::optional<std::uint32_t> readHexAttribute(const std::filesystem::path& path)
 {
     std::ifstream file(path);
     std::string text;
     if (!file.is_open() || !std::getline(file, text))
     {
-        return false;
+        return std::nullopt;
     }
     std::string_view digits(text);
     while (!digits.empty() && (digits.back() == '\n' || digits.back() == '\r' || digits.back() == ' '))
@@ -67,8 +68,13 @@ inline constexpr unsigned PCI_BASE_CLASS_SHIFT = 16U;
     {
         digits.remove_prefix(2);
     }
+    std::uint32_t value = 0;
     const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value, 16);
-    return error == std::errc{} && end == digits.data() + digits.size() && !digits.empty();
+    if (error != std::errc{} || end != digits.data() + digits.size() || digits.empty())
+    {
+        return std::nullopt;
+    }
+    return value;
 }
 
 /// The display-class devices of `vendorId` under `pciDevicesRoot` (normally /sys/bus/pci/devices),
@@ -87,10 +93,8 @@ inline constexpr unsigned PCI_BASE_CLASS_SHIFT = 16U;
     for (const auto& entry : entries)
     {
         const auto& dir = entry.path();
-        std::uint32_t vendor = 0;
-        std::uint32_t pciClass = 0;
-        if (!readHexAttribute(dir / "vendor", vendor) || vendor != vendorId || !readHexAttribute(dir / "class", pciClass) ||
-            (pciClass >> PCI_BASE_CLASS_SHIFT) != PCI_BASE_CLASS_DISPLAY)
+        if (readHexAttribute(dir / "vendor") != vendorId ||
+            (readHexAttribute(dir / "class").value_or(0) >> PCI_BASE_CLASS_SHIFT) != PCI_BASE_CLASS_DISPLAY)
         {
             continue;
         }

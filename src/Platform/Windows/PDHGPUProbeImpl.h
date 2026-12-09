@@ -47,30 +47,6 @@
 namespace Platform::PDHGPUProbeImplDetail
 {
 
-/// @brief Convert wstring to UTF-8 string using WinString helper
-/// Note: PDH counter instance names are typically ASCII-safe (PIDs, engine types),
-/// but proper UTF-8 conversion is used for robustness and consistency.
-/// If conversion fails, falls back to truncation with data loss warning.
-inline std::string wideToUtf8Fallback(const std::wstring& wide)
-{
-    try
-    {
-        return Platform::WinString::wideToUtf8(wide);
-    }
-    catch (const std::exception& e)
-    {
-        // Fallback: truncate non-ASCII (data loss but prevents crash)
-        spdlog::warn("PDHGPUProbe: Failed to convert wide string to UTF-8, truncating non-ASCII: {}", e.what());
-        std::string result;
-        result.reserve(wide.size());
-        for (const wchar_t wc : wide)
-        {
-            result.push_back(static_cast<char>(wc));
-        }
-        return result;
-    }
-}
-
 /// @brief Parse a GPU Engine or GPU Process Memory instance name to extract PID and engine type
 /// GPU Engine format: pid_1234_luid_0x00000000_0x0000D3A0_phys_0_eng_0_engtype_3D
 /// GPU Process Memory format: pid_1234_luid_0x00000000_0x0000D3A0_phys_0
@@ -653,7 +629,7 @@ struct PDHGPUProbe::Impl
         }
 
         std::wstring wide(name);
-        const auto parsed = PDHGPUProbeImplDetail::parseInstanceName(PDHGPUProbeImplDetail::wideToUtf8Fallback(wide));
+        const auto parsed = PDHGPUProbeImplDetail::parseInstanceName(Platform::WinString::wideToUtf8(wide));
         CachedInstance cached;
         cached.pid = parsed.pid;
         cached.engineType = parsed.engineType.empty() ? std::string{} : PDHGPUProbeImplDetail::normalizeEngineType(parsed.engineType);

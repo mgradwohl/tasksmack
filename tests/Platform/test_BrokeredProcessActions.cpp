@@ -237,25 +237,16 @@ TEST(BrokeredProcessActionsTest, ReadsAndOtherCallsAreTheInProcessOnes)
 // #3778: a kind the mapping doesn't know (one added later, its case missed) is no request at all, never a Terminate the
 // elevated helper would carry out, and runAuthorized() refuses it before any prompt. So is a POSIX signal and a
 // connection named only by its socket inode (#3784): what only the Linux helper did, and Linux has none (#3580).
-TEST(BrokeredProcessActionsTest, AnUnknownKindASignalOrAnInodeIsNoRequestNeverATerminate)
+TEST(BrokeredProcessActionsTest, AnUnknownKindOrAnInodeIsNoRequestNeverATerminate)
 {
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) - the out-of-range value is the point
     const auto unknownKind = static_cast<AuthorizedAction::Kind>(0xFF);
-    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) - the out-of-range value is the point
-    const auto unknownSignal = static_cast<ProcessSignal>(0xFF);
     EXPECT_FALSE(brokerRequestFor({.kind = unknownKind, .target = TARGET}).has_value());
-    for (const ProcessSignal signal :
-         {ProcessSignal::Hangup, ProcessSignal::Interrupt, ProcessSignal::Quit, ProcessSignal::User1, ProcessSignal::User2, unknownSignal})
-    {
-        EXPECT_FALSE(brokerRequestFor({.kind = AuthorizedAction::Kind::SendSignal, .target = TARGET, .signal = signal}).has_value());
-    }
     EXPECT_FALSE(brokerRequestFor({.kind = AuthorizedAction::Kind::CloseConnection, .target = TARGET, .socketInode = 9}).has_value());
 
     const Fixture f(/*connected=*/false);
     for (const AuthorizedAction& action : {
              AuthorizedAction{.kind = unknownKind, .target = TARGET},
-             AuthorizedAction{.kind = AuthorizedAction::Kind::SendSignal, .target = TARGET, .signal = ProcessSignal::Hangup},
-             AuthorizedAction{.kind = AuthorizedAction::Kind::SendSignal, .target = TARGET, .signal = unknownSignal},
              AuthorizedAction{.kind = AuthorizedAction::Kind::CloseConnection, .target = TARGET, .socketInode = 9},
          })
     {

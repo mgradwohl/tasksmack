@@ -299,7 +299,7 @@ void PDHGPUProbe::readAdapterMemory()
                 continue;
             }
             const std::string luid =
-                PDHGPUProbeImplDetail::parseAdapterInstanceLuid(PDHGPUProbeImplDetail::wideToUtf8Fallback(std::wstring(item.szName)));
+                PDHGPUProbeImplDetail::parseAdapterInstanceLuid(Platform::WinString::wideToUtf8(std::wstring(item.szName)));
             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access) - PDH_FMT_LARGE selects largeValue
             const LONGLONG bytes = item.FmtValue.largeValue;
             if (luid.empty() || bytes < 0)

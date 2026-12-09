@@ -15,6 +15,7 @@
 #include "Platform/ThreadName.h"
 
 #include <chrono>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -113,13 +114,13 @@ class SystemInfoPanel : public Panel
     std::shared_ptr<Domain::CrashHistory> m_CrashHistory;
     std::shared_ptr<Domain::SystemInfoModel> m_Model;
     /// The Failed result of a read that threw or couldn't start: its message.
-    [[nodiscard]] static std::optional<std::string> failedRead(std::string detail)
+    [[nodiscard]] static std::expected<void, std::string> failedRead(std::string detail)
     {
-        return detail;
+        return std::unexpected(std::move(detail));
     }
 
     // The read in flight, if any; it hands back only a failed read's message, copied on the worker.
-    BackgroundTask<std::optional<std::string>> m_Pending{Platform::SYSTEM_INFO_READ_THREAD_NAME, &failedRead, "unknown error"};
+    BackgroundTask<std::expected<void, std::string>> m_Pending{Platform::SYSTEM_INFO_READ_THREAD_NAME, &failedRead, "unknown error"};
     // "Show Wi-Fi details" (#1782) or "Show public IP" (#1518) was clicked and its read hasn't started yet
     // (another read was in flight).
     bool m_OptInReadDue = false;
