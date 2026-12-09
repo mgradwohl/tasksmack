@@ -1182,9 +1182,9 @@ bool UserConfig::writeSettings(const UserSettings& settings)
 #ifndef _WIN32
         // Run as root for a user, the folder held is theirs (App::LinuxHeldFolder, #4167): saved through its descriptor
         // by writeIntoFolderFd(), which keeps the old config.toml's owner, mode and access control list (#4546).
-        if (const int folderFd = held->posixFolderFd(); folderFd >= 0)
+        if (const std::optional<int> folderFd = held->posixFolderFd(); folderFd.has_value())
         {
-            return writeIntoFolderFd(folderFd, settings, std::nullopt);
+            return writeIntoFolderFd(*folderFd, settings, std::nullopt);
         }
 #endif
         return writeIntoHandedOver(*held, settings);
