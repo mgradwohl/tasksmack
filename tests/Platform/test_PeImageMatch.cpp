@@ -3,6 +3,7 @@
 /// rewritten after the image was made from it (Process Herpaderping) is refused. On a synthetic PE32+ image, mapped
 /// into a buffer as the loader maps it.
 
+#include "Platform/ImageReadRefusal.h"
 #include "Platform/PeImageMatch.h"
 
 #include <gtest/gtest.h>
@@ -485,4 +486,24 @@ TEST(PeImageMatchTest, ALoadConfigPointerOutsideNtdllIsUnreadable)
     EXPECT_EQ(compareMappedImage(reader(file), file.size(), reader(image), PREFERRED_BASE, NTDLL).verdict, Verdict::Unreadable);
     put64(image, SLOT_RVA, get64(file, rawOf(SLOT_RVA))); // CFG off: the file's own value
     EXPECT_EQ(compareMappedImage(reader(file), file.size(), reader(image), PREFERRED_BASE, NTDLL).verdict, Verdict::Matches);
+}
+
+// #4022 review: Windows hides a service's, the system's and another user's token from a standard session, so a hidden
+// token in another session is Windows' refusal (checked as its file, with a note), and one in TaskSmack's own session is
+// the process's own (unconfirmed).
+TEST(ImageReadRefusalTest, WhoRefusedTheRead)
+{
+    using Platform::ReadRefusalEvidence;
+    using Platform::readRefusedByPrivilege;
+    EXPECT_FALSE(readRefusedByPrivilege(ReadRefusalEvidence{.tokenShowsPrivilege = std::nullopt, .theirSession = 1, .ourSession = 1}))
+        << "same session, token hidden: the process refused itself";
+    EXPECT_TRUE(readRefusedByPrivilege(ReadRefusalEvidence{.tokenShowsPrivilege = std::nullopt, .theirSession = 0, .ourSession = 1}))
+        << "a service in session 0, token hidden";
+    EXPECT_TRUE(readRefusedByPrivilege(ReadRefusalEvidence{.tokenShowsPrivilege = true, .theirSession = 1, .ourSession = 1}))
+        << "another account, or a higher integrity level";
+    EXPECT_FALSE(readRefusedByPrivilege(ReadRefusalEvidence{.tokenShowsPrivilege = false, .theirSession = 0, .ourSession = 1}))
+        << "a readable token showing the same account decides, whatever the session";
+    EXPECT_FALSE(
+        readRefusedByPrivilege(ReadRefusalEvidence{.tokenShowsPrivilege = std::nullopt, .theirSession = std::nullopt, .ourSession = 1}))
+        << "nothing readable is no evidence";
 }

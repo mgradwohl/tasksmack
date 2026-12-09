@@ -1,5 +1,6 @@
 #include "WindowsImageFile.h"
 
+#include "Platform/ImageReadRefusal.h"
 #include "Platform/PeImageMatch.h"
 #include "WinString.h"
 #include "WindowsHandles.h"
@@ -244,13 +245,19 @@ std::optional<FileIdentity> fileIdentity(HANDLE file)
 namespace
 {
 
-/// Whether Windows, not the process itself, keeps TaskSmack from reading @p process: its token, read through the limited
-/// handle, shows another account (a service's, the system's, another user's) or a higher integrity level than TaskSmack.
-/// A token it hides isn't evidence: a process owns its token and can deny the query, as it can its memory. A process can deny
-/// PROCESS_VM_READ in its own DACL, so a refusal alone doesn't say which
-/// (#4022 review): a launcher hiding a rewritten image would do just that.
-[[nodiscard]] bool readDeniedByPrivilege(HANDLE process)
+/// What TaskSmack can learn about why @p process (PID @p pid) refused it a reader handle (Platform/ImageReadRefusal.h):
+/// whether its token, if TaskSmack may read it, shows another account or more privilege, and both processes' sessions.
+[[nodiscard]] ReadRefusalEvidence readRefusalEvidence(HANDLE process, std::int32_t pid)
 {
+    ReadRefusalEvidence evidence;
+    if (DWORD session = 0; ProcessIdToSessionId(static_cast<DWORD>(pid), &session) != 0)
+    {
+        evidence.theirSession = session;
+    }
+    if (DWORD session = 0; ProcessIdToSessionId(GetCurrentProcessId(), &session) != 0)
+    {
+        evidence.ourSession = session;
+    }
     const auto openToken = [](HANDLE of) -> UniqueHandle
     {
         HANDLE token = nullptr;
@@ -260,7 +267,7 @@ namespace
     const UniqueHandle ours = openToken(GetCurrentProcess());
     if (!theirs || !ours)
     {
-        return false; // a token it hides from TaskSmack isn't evidence of privilege
+        return evidence; // hidden: the sessions decide
     }
     const auto information = [](HANDLE token, TOKEN_INFORMATION_CLASS kind) -> std::vector<std::byte>
     {
@@ -279,7 +286,7 @@ namespace
     const std::vector<std::byte> ourLabel = information(ours.get(), TokenIntegrityLevel);
     if (theirUser.empty() || ourUser.empty() || theirLabel.empty() || ourLabel.empty())
     {
-        return false;
+        return evidence;
     }
     // GetTokenInformation's buffers hold these structures
     PSID const theirSid = reinterpret_cast<const TOKEN_USER*>(theirUser.data())->User.Sid;
@@ -290,7 +297,8 @@ namespace
         const UCHAR count = *GetSidSubAuthorityCount(sid);
         return count == 0 ? 0 : *GetSidSubAuthority(sid, count - 1U);
     };
-    return EqualSid(theirSid, ourSid) == 0 || level(theirLabel) > level(ourLabel);
+    evidence.tokenShowsPrivilege = EqualSid(theirSid, ourSid) == 0 || level(theirLabel) > level(ourLabel);
+    return evidence;
 }
 
 /// The held @p file compared with the image @p process (PID @p pid) runs from @p entryPoint (#4022,
@@ -318,14 +326,15 @@ namespace
         if (!reader)
         {
             const DWORD error = GetLastError();
-            if (error == ERROR_ACCESS_DENIED && readDeniedByPrivilege(process))
+            if (error == ERROR_ACCESS_DENIED && readRefusedByPrivilege(readRefusalEvidence(process, pid)))
             {
                 return std::string("its image in memory wasn't compared with its file: it runs as another account or "
                                    "with more privilege, which only an administrator can read");
             }
             if (error == ERROR_ACCESS_DENIED)
             {
-                // Same account, same or lower integrity: the process refuses to be read itself.
+                // Same account at the same or a lower level, or a hidden token in TaskSmack's own session: the process
+                // refuses to be read itself.
                 return std::unexpected(unconfirmed("the process refuses to let its memory be read", notDone));
             }
             return std::unexpected(unconfirmed(std::format("its memory can't be opened: {}", describe(error)), notDone));
