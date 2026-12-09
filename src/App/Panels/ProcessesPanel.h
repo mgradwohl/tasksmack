@@ -963,8 +963,10 @@ class ProcessesPanel : public Panel
     void adoptNewerSnapshots();
 
     /// Offers the adopted generation to @p pending (the startup or the requested selection); selects its
-    /// process when it appears and, with @p showDetails, opens Process Details. @p what names it in the log.
-    void applyPendingSelection(SelectOverride::Pending& pending, bool showDetails, std::string_view what);
+    /// process when it appears and, with @p showDetails, opens Process Details. With @p sendsTab (the startup
+    /// selection's TASKSMACK_DETAILS_TAB), the Process Details tab its target names goes in the same event (#4603); a
+    /// requested selection (a demo's select=) leaves the shown tab alone. @p what names it in the log.
+    void applyPendingSelection(SelectOverride::Pending& pending, bool showDetails, bool sendsTab, std::string_view what);
 
     /// Feeds this frame's keyboard and window state to m_DisplayFreeze (#928). Must be called inside
     /// the window the pane renders into, since it asks ImGui whether that window is hovered/focused.

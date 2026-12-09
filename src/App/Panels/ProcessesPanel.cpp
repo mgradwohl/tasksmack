@@ -1576,11 +1576,11 @@ void ProcessesPanel::onUpdate(float deltaTime)
     // each until it fires or gives up.
     if (m_StartupSelection.pending())
     {
-        applyPendingSelection(m_StartupSelection, m_StartupSelectionShowsDetails, "startup selection");
+        applyPendingSelection(m_StartupSelection, m_StartupSelectionShowsDetails, true, "startup selection");
     }
     if (m_RequestedSelection.pending())
     {
-        applyPendingSelection(m_RequestedSelection, false, "requested selection");
+        applyPendingSelection(m_RequestedSelection, false, false, "requested selection");
     }
 }
 
@@ -1595,7 +1595,10 @@ void ProcessesPanel::requestSelection(SelectOverride::Target target)
     m_RequestedSelection = SelectOverride::Pending(std::move(target));
 }
 
-void ProcessesPanel::applyPendingSelection(SelectOverride::Pending& pending, const bool showDetails, const std::string_view what)
+void ProcessesPanel::applyPendingSelection(SelectOverride::Pending& pending,
+                                           const bool showDetails,
+                                           const bool sendsTab,
+                                           const std::string_view what)
 {
     const std::vector<Domain::ProcessSnapshot>& snapshots = *m_CachedRenderSnapshots;
     const SelectOverride::Pending::Step step = pending.onSnapshot(m_CachedSnapshotVersion, snapshots);
@@ -1608,7 +1611,8 @@ void ProcessesPanel::applyPendingSelection(SelectOverride::Pending& pending, con
         selectProcess(id);
         // The Process Details tab it asked for (TASKSMACK_DETAILS_TAB, #1559) rides on the same event (#4603): with
         // showDetails, as the row menu's Details; without (TASKSMACK_TAB named another tab), it only picks the tab.
-        if (const std::optional<SelectOverride::DetailsTab> tab = pending.takeFiredTab(); showDetails || tab.has_value())
+        const std::optional<SelectOverride::DetailsTab> fired = pending.takeFiredTab();
+        if (const std::optional<SelectOverride::DetailsTab> tab = sendsTab ? fired : std::nullopt; showDetails || tab.has_value())
         {
             Core::ShowProcessDetailsEvent event(tab, showDetails);
             raiseEvent(event);
