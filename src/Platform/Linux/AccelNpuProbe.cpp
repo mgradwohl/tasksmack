@@ -29,16 +29,6 @@ namespace Platform
 namespace AccelNpu
 {
 
-std::optional<double> busyPercent(std::uint64_t previousBusyUs, std::uint64_t busyUs, std::uint64_t wallDeltaNs) noexcept
-{
-    if (wallDeltaNs == 0 || busyUs < previousBusyUs)
-    {
-        return std::nullopt;
-    }
-    const double percent = (static_cast<double>(busyUs - previousBusyUs) * 1000.0 * 100.0) / static_cast<double>(wallDeltaNs);
-    return std::clamp(percent, 0.0, 100.0);
-}
-
 std::string displayName(const std::string& driver)
 {
     if (driver == "intel_vpu")
@@ -284,16 +274,6 @@ bool AccelNpuProbe::rescanGPUs(GPURescan depth)
     {
         return false;
     }
-    // Keep a persisting device's last busy sample, so its utilization carries on.
-    for (Device& device : found)
-    {
-        const auto old = std::ranges::find(m_Devices, device.info.id, [](const Device& d) { return d.info.id; });
-        if (old != m_Devices.end())
-        {
-            device.previousBusyUs = old->previousBusyUs;
-            device.previousNs = old->previousNs;
-        }
-    }
     m_Devices = std::move(found);
     // The clients' device indices were into the old list: look for them again on the next read.
     m_Clients.clear();
@@ -305,7 +285,7 @@ std::vector<GPUCounters> AccelNpuProbe::readGPUCounters()
 {
     std::vector<GPUCounters> counters;
     counters.reserve(m_Devices.size());
-    for (Device& device : m_Devices)
+    for (const Device& device : m_Devices)
     {
         GPUCounters c;
         c.gpuId = device.info.id;
@@ -320,21 +300,16 @@ std::vector<GPUCounters> AccelNpuProbe::readGPUCounters()
         c.encoderAvailable = false;
         c.decoderAvailable = false;
         c.utilizationAvailable = false;
-        const std::optional<std::uint64_t> busyUs = readCounter(device.deviceDir / "npu_busy_time_us");
-        const std::uint64_t now = nowNs();
-        if (busyUs.has_value())
+        // The raw busy time, against the wall clock it was read at, in one unit (ns): Domain turns two samples into a
+        // utilization, as it does a DRM card's engines (#4388). One client on the Compute class stands for the device.
+        if (const std::optional<std::uint64_t> busyUs = readCounter(device.deviceDir / "npu_busy_time_us"); busyUs.has_value())
         {
-            // The first sample only sets the baseline: a rate needs two.
-            if (device.previousBusyUs.has_value())
-            {
-                if (const std::optional<double> percent = AccelNpu::busyPercent(*device.previousBusyUs, *busyUs, now - device.previousNs))
-                {
-                    c.utilizationAvailable = true;
-                    c.utilizationPercent = *percent;
-                }
-            }
-            device.previousBusyUs = busyUs;
-            device.previousNs = now;
+            constexpr std::uint64_t NS_PER_US = 1'000;
+            GPUEngineClientCounters npu;
+            npu.engines.at(static_cast<std::size_t>(GPUEngineClass::Compute)) =
+                GPUEngineBusyCounter{.available = true, .busy = *busyUs * NS_PER_US, .total = nowNs(), .capacity = 1};
+            c.engineBusyAvailable = true;
+            c.engineClients.push_back(npu);
         }
         counters.push_back(std::move(c));
     }

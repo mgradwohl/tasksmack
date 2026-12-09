@@ -213,12 +213,12 @@ TEST(NetlinkSocketStatsCacheTest, InvalidateCacheWorks)
     auto result1 = stats.queryAllSockets();
 
     // Invalidate cache
-    stats.invalidateCache();
+    stats.invalidateCacheForTesting();
 
     // Next query should hit the kernel again. Direct verification would require
     // mocking kernel calls, but cache behavior is thoroughly tested by
     // CachedQueryReturnsSameResults, CacheInvalidationAfterTTLExpiry, and
-    // EmptyResultsAreCached tests. Here we verify invalidateCache() doesn't break.
+    // EmptyResultsAreCached tests. Here we verify invalidateCacheForTesting() doesn't break.
     auto result2 = stats.queryAllSockets();
 
     // Both should return valid results (may differ if sockets changed)
@@ -252,23 +252,16 @@ TEST(NetlinkSocketStatsCacheTest, CachedQueryReturnsSameResults)
     }
 }
 
-TEST(NetlinkSocketStatsCacheTest, UncachedQueryBypassesCache)
+// #4392: a new TTL is set on the instance itself, no second one built: a long TTL caches, and dropped to 0 the next
+// query reads afresh.
+TEST(NetlinkSocketStatsCacheTest, ANewTtlIsSetOnTheInstance)
 {
     using namespace std::chrono_literals;
-    NetlinkSocketStats stats(5000ms); // Long TTL
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-
-    // First cached query
-    auto cached = stats.queryAllSockets();
-
-    // Uncached query should always hit kernel
-    auto uncached = stats.queryAllSocketsUncached();
-
-    // Both should return valid results (may differ slightly if sockets changed)
-    // Test passes implicitly if no exception is thrown
+    NetlinkSocketStats stats(nullptr, 5000ms);
+    stats.setCacheTtl(0ms);
+    EXPECT_EQ(stats.cacheTtl(), 0ms);
+    stats.setCacheTtl(750ms);
+    EXPECT_EQ(stats.cacheTtl(), 750ms);
 }
 
 TEST(NetlinkSocketStatsCacheTest, CacheInvalidationAfterTTLExpiry)
@@ -318,7 +311,7 @@ TEST(NetlinkSocketStatsCacheTest, EmptyResultsAreCached)
 
     // Invalidate and immediately re-query twice
     // If empty results weren't cached, every call would hit the kernel
-    stats.invalidateCache();
+    stats.invalidateCacheForTesting();
     auto result2 = stats.queryAllSockets();
     auto result3 = stats.queryAllSockets();
 
@@ -477,6 +470,7 @@ TEST(NetlinkSocketStatsScriptedTest, EachRequestCarriesAFreshSequenceNumber)
     [[maybe_unused]] const auto second = scripted.stats->queryAllSockets();
 
     ASSERT_EQ(scripted.transport->requests.size(), 4U);
+    EXPECT_EQ(scripted.transport->requests.front().sequence, 1U) << "no warm-up dump before the first reading (#4392)";
     std::vector<std::uint32_t> sequences;
     sequences.reserve(scripted.transport->requests.size());
     for (const auto& request : scripted.transport->requests)
@@ -655,23 +649,6 @@ TEST(NetlinkSocketStatsScriptedTest, AnInterruptedDumpIsAFailedReading)
         {doneDatagram(0, ScriptedNetlinkTransport::PORT_ID, 0, static_cast<std::uint16_t>(NLM_F_MULTI | NLM_F_DUMP_INTR))});
 }
 
-// #1891: a failed reading is empty through queryAllSocketsUncached() as well as the cached query.
-TEST(NetlinkSocketStatsScriptedTest, AFailedReadingIsEmptyOnTheUncachedPathToo)
-{
-    using namespace std::chrono_literals;
-    ScriptedStats scripted(0ms);
-    const std::array ipv4{FakeSocket{.inode = 11, .bytesSent = 5}};
-    scripted.transport->onRequest = [&](const ScriptedNetlinkTransport::Request& request)
-    {
-        if (request.family == AF_INET6)
-        {
-            return ScriptedNetlinkTransport::Reply{errorDatagram(request.sequence, ScriptedNetlinkTransport::PORT_ID, -EBUSY)};
-        }
-        return completeDump(request, ipv4);
-    };
-    EXPECT_TRUE(scripted.stats->queryAllSocketsUncached().empty()) << "half a reading is no reading";
-}
-
 TEST(NetlinkSocketStatsScriptedTest, AnAckIsNotTheEndOfTheDump)
 {
     // A zero-error NLMSG_ERROR is an ACK: the dump continues to NLMSG_DONE, and the sockets after it
@@ -761,7 +738,6 @@ TEST(NetlinkSocketStatsScriptedTest, NullTransportIsUnavailable)
     NetlinkSocketStats stats(nullptr, 0ms);
     EXPECT_FALSE(stats.isAvailable());
     EXPECT_TRUE(stats.queryAllSockets().empty());
-    EXPECT_TRUE(stats.queryAllSocketsUncached().empty()); // #1891: the uncached path too
 }
 
 /// A transport whose send throws, as an allocation failure while collecting results would (#773).

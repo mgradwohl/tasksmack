@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -53,14 +54,6 @@ void addDevice(const std::filesystem::path& root,
     std::filesystem::create_directory_symlink(pci, accel / "device");
 }
 
-TEST(AccelNpuTest, BusyPercentIsTheBusyShareOfTheWallTime)
-{
-    EXPECT_DOUBLE_EQ(AccelNpu::busyPercent(1'000, 251'000, 1'000'000'000).value_or(-1.0), 25.0);
-    EXPECT_DOUBLE_EQ(AccelNpu::busyPercent(0, 2'000'000, 1'000'000'000).value_or(-1.0), 100.0) << "held to 100";
-    EXPECT_FALSE(AccelNpu::busyPercent(5, 4, 1'000'000'000).has_value()) << "a reset counter";
-    EXPECT_FALSE(AccelNpu::busyPercent(1, 2, 0).has_value()) << "no time between samples";
-}
-
 TEST(AccelNpuTest, NamesAndKindsFollowTheDriver)
 {
     EXPECT_EQ(AccelNpu::displayName("intel_vpu"), "Intel NPU");
@@ -91,7 +84,8 @@ TEST(AccelNpuProbeTest, ListsTheDevicesAndSamplesIntelsBusyTime)
     EXPECT_EQ(devices[1].vendor, "AMD");
     EXPECT_EQ(devices[1].deviceIndex, 1U);
 
-    // The first sample only sets the baseline.
+    // Raw counters only (#4388): the busy time in ns, against the probe's clock, as one Compute-class client. The
+    // probe keeps no baseline and computes no percent; Domain does (GPUModelTest.AnNpusBusyTimeBecomesItsUtilization).
     std::vector<GPUCounters> counters = probe.readGPUCounters();
     ASSERT_EQ(counters.size(), 2U);
     EXPECT_EQ(counters[0].gpuId, devices[0].id);
@@ -99,19 +93,23 @@ TEST(AccelNpuProbeTest, ListsTheDevicesAndSamplesIntelsBusyTime)
     EXPECT_FALSE(counters[0].utilizationAvailable);
     EXPECT_FALSE(counters[0].temperatureAvailable);
     EXPECT_FALSE(counters[0].memoryAvailable);
+    ASSERT_TRUE(counters[0].engineBusyAvailable);
+    ASSERT_EQ(counters[0].engineClients.size(), 1U);
+    const GPUEngineBusyCounter& busy = counters[0].engineClients[0].engines.at(static_cast<std::size_t>(GPUEngineClass::Compute));
+    EXPECT_TRUE(busy.available);
+    EXPECT_EQ(busy.busy, 1'000'000U) << "1000 us";
+    EXPECT_EQ(busy.total, now);
+    EXPECT_EQ(busy.capacity, 1U);
+    // AMD has no counter: no engine busyness, so no utilization at all.
+    EXPECT_FALSE(counters[1].engineBusyAvailable);
+    EXPECT_TRUE(counters[1].engineClients.empty());
 
-    // A second, a second later, 400 ms busier: 40 %. AMD has no counter, so no utilization at all.
+    // A second read is the counter as it is now, not a change since the first.
     writeFile(dir.path / "pci" / "0000:00:0b.0" / "npu_busy_time_us", "401000\n");
     now += 1'000'000'000;
     counters = probe.readGPUCounters();
-    EXPECT_TRUE(counters[0].utilizationAvailable);
-    EXPECT_DOUBLE_EQ(counters[0].utilizationPercent, 40.0);
-    EXPECT_FALSE(counters[1].utilizationAvailable);
-
-    // A counter that went backwards (the device reset) gives no reading, then a new baseline.
-    writeFile(dir.path / "pci" / "0000:00:0b.0" / "npu_busy_time_us", "10\n");
-    now += 1'000'000'000;
-    EXPECT_FALSE(probe.readGPUCounters()[0].utilizationAvailable);
+    EXPECT_FALSE(counters[0].utilizationAvailable);
+    EXPECT_EQ(counters[0].engineClients.at(0).engines.at(static_cast<std::size_t>(GPUEngineClass::Compute)).busy, 401'000'000U);
 
     EXPECT_TRUE(probe.readProcessGPUCounters().empty());
     EXPECT_TRUE(probe.capabilities().supportsMultiGPU);

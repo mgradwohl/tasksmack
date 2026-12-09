@@ -22,7 +22,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <exception>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -544,44 +543,7 @@ NetlinkSocketStats::NetlinkSocketStats(std::unique_ptr<INetlinkTransport> transp
         return;
     }
 
-    // Issue a best-effort INET_DIAG query as a warm-up / sanity check.
-    // Note: availability is currently based solely on successful socket creation/bind;
-    // a failure in this initial query does NOT change m_Available. Caught rather than
-    // propagated: an exception here (e.g. std::bad_alloc while collecting results) must not
-    // escape the constructor (#773).
-    try
-    {
-        std::vector<SocketStats> testResults;
-        [[maybe_unused]] const bool complete = queryTcpSockets(testResults);
-    }
-    catch (const std::exception& e)
-    {
-        // The logging call itself can allocate (message formatting) and thus throw under the
-        // same OOM condition this guard exists for; catching it here too, instead of just the
-        // query above, keeps this whole catch path non-throwing.
-        try
-        {
-            spdlog::debug("Netlink warm-up query threw: {}", e.what());
-        }
-        catch (...) // NOLINT(bugprone-empty-catch) -- intentional: logging is best-effort here,
-                    // must not throw
-        {}
-    }
-    catch (...)
-    {
-        // Non-std::exception throw (unlikely, but the surrounding try/catch's entire purpose
-        // is to guarantee this constructor can't throw).
-        try
-        {
-            spdlog::debug("Netlink warm-up query threw a non-standard exception");
-        }
-        catch (...) // NOLINT(bugprone-empty-catch) -- intentional: logging is best-effort here,
-                    // must not throw
-        {}
-    }
-
-    // Set available - the socket is considered functional if it was created and bound,
-    // even if there are no TCP sockets yet or the warm-up query fails.
+    // Available once the socket is created and bound. No warm-up dump (#4392): the first reading is the first query.
     m_Available = true;
     spdlog::info("Netlink INET_DIAG available for per-process network monitoring (cache TTL: {}ms)", m_CacheTtl.count());
 }
@@ -647,29 +609,19 @@ std::vector<SocketStats> NetlinkSocketStats::queryAllSockets(std::chrono::steady
     return m_CachedResults;
 }
 
-std::vector<SocketStats> NetlinkSocketStats::queryAllSocketsUncached()
+void NetlinkSocketStats::setCacheTtl(std::chrono::milliseconds cacheTtl)
 {
-    if (!m_Available || !m_Transport)
-    {
-        return {};
-    }
-
-    // Lock for thread-safe socket operations
-    // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) - intentional: socket must be protected
     const std::scoped_lock lock(m_SocketMutex);
-
-    std::vector<SocketStats> results;
-    results.reserve(256);
-    if (!queryTcpSockets(results))
-    {
-        return {};
-    }
-
-    // Intentionally NOT updating cache - this is a true bypass for benchmarks/testing
-    return results;
+    m_CacheTtl = cacheTtl;
 }
 
-void NetlinkSocketStats::invalidateCache() noexcept
+std::chrono::milliseconds NetlinkSocketStats::cacheTtl() const
+{
+    const std::scoped_lock lock(m_SocketMutex);
+    return m_CacheTtl;
+}
+
+void NetlinkSocketStats::invalidateCacheForTesting() noexcept
 {
     const std::scoped_lock lock(m_SocketMutex);
     m_CachedResults.clear();

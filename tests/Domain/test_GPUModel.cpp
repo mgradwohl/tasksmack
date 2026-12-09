@@ -942,6 +942,30 @@ TEST(GPUModelTest, UtilizationIsTheBusiestEngineClassAcrossClients)
     EXPECT_DOUBLE_EQ(snaps[0].utilizationPercent, 45.0);
 }
 
+// #4388: an NPU's busy-time counter arrives raw, as one Compute-class client with the wall clock it was read at (ns), and
+// its utilization is Domain's: 400 ms busier over a second is 40%, and more busy time than wall time holds at 100%.
+TEST(GPUModelTest, AnNpusBusyTimeBecomesItsUtilization)
+{
+    constexpr auto COMPUTE = static_cast<std::size_t>(Platform::GPUEngineClass::Compute);
+    auto probe = std::make_unique<MockGPUProbe>();
+    auto* rawProbe = probe.get();
+    rawProbe->withGPU("GPU0", "Intel NPU", "Intel")
+        .withGPUCounters("GPU0", engineCounters({engineClient(0, COMPUTE, 1'000'000, 5'000'000'000)}));
+    Domain::GPUModel model(std::move(probe));
+    const auto start = std::chrono::steady_clock::now();
+    model.refreshAt(start);
+    EXPECT_FALSE(model.snapshots()[0].utilizationAvailable) << "the first sample only sets the baseline";
+
+    rawProbe->withGPUCounters("GPU0", engineCounters({engineClient(0, COMPUTE, 401'000'000, 6'000'000'000)}));
+    model.refreshAt(start + std::chrono::seconds(1));
+    EXPECT_TRUE(model.snapshots()[0].utilizationAvailable);
+    EXPECT_DOUBLE_EQ(model.snapshots()[0].utilizationPercent, 40.0);
+
+    rawProbe->withGPUCounters("GPU0", engineCounters({engineClient(0, COMPUTE, 3'401'000'000, 7'000'000'000)}));
+    model.refreshAt(start + std::chrono::seconds(2));
+    EXPECT_DOUBLE_EQ(model.snapshots()[0].utilizationPercent, 100.0) << "held to 100";
+}
+
 TEST(GPUModelTest, EngineUtilizationIgnoresClientsSeenOnceAndCountersThatWentBack)
 {
     auto probe = std::make_unique<MockGPUProbe>();

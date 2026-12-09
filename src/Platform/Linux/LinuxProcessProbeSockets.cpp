@@ -35,10 +35,7 @@ SocketTrafficReading LinuxProcessProbe::readSocketTraffic() const
     {
         return {};
     }
-    // Copy out a stable local reference: if setSocketStatsCacheTtl() swaps m_SocketStats
-    // concurrently, this call keeps using the instance it started with (kept alive by
-    // this shared_ptr) rather than racing the reassignment.
-    const auto stats = socketStats();
+    NetlinkSocketStats* const stats = socketStats();
     if (!stats)
     {
         return {};
