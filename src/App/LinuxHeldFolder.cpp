@@ -305,8 +305,7 @@ std::expected<std::vector<std::filesystem::path>, std::string> LinuxHeldFolder::
         return std::unexpected(name.string() + " can't be listed");
     }
     std::vector<std::filesystem::path> names;
-    for (const dirent* entry = ::readdir(dir.get()); entry != nullptr;
-         entry = ::readdir(dir.get())) // NOLINT(concurrency-mt-unsafe) - a DIR of its own
+    while (const dirent* entry = ::readdir(dir.get())) // NOLINT(concurrency-mt-unsafe) - a DIR of its own
     {
         const std::string_view entryName(static_cast<const char*>(entry->d_name));
         if (entryName == "." || entryName == "..")

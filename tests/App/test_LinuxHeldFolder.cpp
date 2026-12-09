@@ -11,13 +11,12 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <sys/stat.h>
@@ -89,7 +88,7 @@ TEST_F(LinuxHeldFolderTest, RefusesALinkAHardLinkAFifoAndAnOversizedFile)
     EXPECT_FALSE(m_Held->readFile("fifo.toml").has_value()) << "a FIFO is refused at once, not read";
 
     {
-        std::ofstream big(in("big.toml"));
+        const std::ofstream big(in("big.toml"));
     }
     std::filesystem::resize_file(in("big.toml"), LinuxHeldFolder::MAX_FILE_BYTES + 1);
     EXPECT_FALSE(m_Held->readFile("big.toml").has_value()) << "too large";
