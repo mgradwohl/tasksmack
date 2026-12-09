@@ -63,6 +63,7 @@
 #else
 #include "App/NewFileOwner.h"
 #include "Platform/ConfigDirectory.h"
+#include "Platform/Linux/PosixGuards.h"
 #include "Platform/Linux/SessionUser.h"
 #include "Platform/Linux/UserNameLookup.h"
 #include "Platform/Linux/UserPermissionsOnly.h"
@@ -924,8 +925,9 @@ constexpr std::size_t MAX_CONFIG_FILE_BYTES = std::size_t{4} * 1024U * 1024U;
 /// would otherwise take the directory's group, whose members could then read it (#1222 review).
 using NewFileOwner::FileOwner;
 
-/// @p fails(step): whether a test made that step fail (UserConfig::failSaveStepForTesting(); sets errno).
-[[nodiscard]] bool writeAllAndClose(int fd,
+/// @p fails(step): whether a test made that step fail (UserConfig::failSaveStepForTesting(); sets errno). @p fd is owned
+/// here (#4414), so a caller holds it in an FdGuard from the moment it is opened.
+[[nodiscard]] bool writeAllAndClose(Platform::Posix::FdGuard fd,
                                     std::string_view contents,
                                     std::optional<FileOwner> owner,
                                     std::optional<mode_t> mode,
@@ -937,7 +939,7 @@ using NewFileOwner::FileOwner;
     bool ok = true;
     while (ok && !contents.empty())
     {
-        const auto n = fails(SaveStep::Write) ? -1 : ::write(fd, contents.data(), contents.size());
+        const auto n = fails(SaveStep::Write) ? -1 : ::write(fd.get(), contents.data(), contents.size());
         if (n < 0)
         {
             ok = (errno == EINTR);
@@ -946,7 +948,7 @@ using NewFileOwner::FileOwner;
         contents.remove_prefix(static_cast<std::size_t>(n));
     }
     // Owner first: changing it can clear mode bits, and the ACL's owning-group entry refers to it.
-    if (ok && owner.has_value() && (fails(SaveStep::Chown) || ::fchown(fd, owner->uid, owner->gid) != 0))
+    if (ok && owner.has_value() && (fails(SaveStep::Chown) || ::fchown(fd.get(), owner->uid, owner->gid) != 0))
     {
         ok = false;
     }
@@ -959,9 +961,9 @@ using NewFileOwner::FileOwner;
     {
         if (!accessAcl->empty())
         {
-            ok = !fails(SaveStep::Acl) && ::fsetxattr(fd, POSIX_ACL_ACCESS_XATTR, accessAcl->data(), accessAcl->size(), 0) == 0;
+            ok = !fails(SaveStep::Acl) && ::fsetxattr(fd.get(), POSIX_ACL_ACCESS_XATTR, accessAcl->data(), accessAcl->size(), 0) == 0;
         }
-        else if (fails(SaveStep::Acl) || ::fremovexattr(fd, POSIX_ACL_ACCESS_XATTR) != 0)
+        else if (fails(SaveStep::Acl) || ::fremovexattr(fd.get(), POSIX_ACL_ACCESS_XATTR) != 0)
         {
             ok = (errno == ENODATA || errno == ENOTSUP);
         }
@@ -969,17 +971,17 @@ using NewFileOwner::FileOwner;
 #else
     (void) accessAcl;
 #endif
-    if (ok && mode.has_value() && (fails(SaveStep::Chmod) || ::fchmod(fd, *mode) != 0))
+    if (ok && mode.has_value() && (fails(SaveStep::Chmod) || ::fchmod(fd.get(), *mode) != 0))
     {
         ok = false;
     }
     // On disk before it is renamed over the config (#4542), so a crash can't leave an empty config.toml in its place.
-    if (ok && syncBeforeClose && ::fsync(fd) != 0)
+    if (ok && syncBeforeClose && ::fsync(fd.get()) != 0)
     {
         ok = false;
     }
-    // Closed whatever a test asks for, so the descriptor never leaks.
-    if (::close(fd) != 0 || fails(SaveStep::Close))
+    // Closed here, whatever a test asks for, so its close() can fail the save.
+    if (::close(fd.release()) != 0 || fails(SaveStep::Close))
     {
         ok = false;
     }
@@ -1457,26 +1459,28 @@ bool UserConfig::writeSettings(const UserSettings& settings)
         accessAcl = std::vector<char>{}; // no extended ACL: an empty one removes any the file had or inherits (#3094)
     }
 #endif
-    int fd = -1;
-    for (int attempt = 0; attempt < 8 && fd < 0; ++attempt)
+    Platform::Posix::FdGuard fd;
+    for (int attempt = 0; attempt < 8 && !fd.valid(); ++attempt)
     {
         tempPath = nextTempPath();
         // POSIX open() is variadic
-        fd = saveStepFails(SaveStep::CreateStaging) ? -1
-                                                    : ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
-        if (fd < 0 && errno != EEXIST)
+        fd = Platform::Posix::FdGuard(saveStepFails(SaveStep::CreateStaging)
+                                          ? -1
+                                          : ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR));
+        if (!fd.valid() && errno != EEXIST)
         {
             break;
         }
     }
-    if (fd < 0)
+    if (!fd.valid())
     {
         spdlog::error(
             "Failed to create a temporary file beside {}: {}", Core::pathToUtf8(m_ConfigPath), std::system_category().message(errno));
         return false;
     }
     stagingGuard.created(tempPath);
-    const bool written = writeAllAndClose(fd, contents, owner, mode, accessAcl, [this](SaveStep step) { return saveStepFails(step); });
+    const bool written =
+        writeAllAndClose(std::move(fd), contents, owner, mode, accessAcl, [this](SaveStep step) { return saveStepFails(step); });
 #else
     std::ofstream file;
     for (int attempt = 0; attempt < 8 && !file.is_open(); ++attempt)
@@ -1728,20 +1732,21 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
     // The staging file: made here, exclusively, owner-only, never through a link, and written through its descriptor.
     std::random_device random;
     std::string tempName;
-    int fd = -1;
-    for (int attempt = 0; attempt < 8 && fd < 0; ++attempt)
+    Platform::Posix::FdGuard fd;
+    for (int attempt = 0; attempt < 8 && !fd.valid(); ++attempt)
     {
         tempName = std::format(".tasksmack-config.{:08x}.tmp", m_TempNameSource ? m_TempNameSource() : random());
         // POSIX openat() is variadic
-        fd = saveStepFails(SaveStep::CreateStaging)
-               ? -1
-               : ::openat(folderFd, tempName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
-        if (fd < 0 && errno != EEXIST)
+        fd = Platform::Posix::FdGuard(
+            saveStepFails(SaveStep::CreateStaging)
+                ? -1
+                : ::openat(folderFd, tempName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR));
+        if (!fd.valid() && errno != EEXIST)
         {
             break;
         }
     }
-    if (fd < 0)
+    if (!fd.valid())
     {
         spdlog::error("Failed to create a temporary file beside {}: {}", shown, std::system_category().message(errno));
         return false;
@@ -1752,14 +1757,14 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
     };
     // Theirs from the start (the #4542 review): a staging file they moved aside while it was root's would stay root's if
     // the write then failed. writeAllAndClose() sets the owner again after writing, which changes nothing.
-    if (owner.has_value() && (saveStepFails(SaveStep::Chown) || ::fchown(fd, owner->uid, owner->gid) != 0))
+    if (owner.has_value() && (saveStepFails(SaveStep::Chown) || ::fchown(fd.get(), owner->uid, owner->gid) != 0))
     {
         spdlog::error("Not saving settings: the new {} can't be given to its user: {}", shown, std::system_category().message(errno));
-        ::close(fd);
+        fd = Platform::Posix::FdGuard(); // closed before it is removed, as before
         discard();
         return false;
     }
-    if (!writeAllAndClose(fd, *rendered, owner, mode, accessAcl, [this](SaveStep step) { return saveStepFails(step); }, true))
+    if (!writeAllAndClose(std::move(fd), *rendered, owner, mode, accessAcl, [this](SaveStep step) { return saveStepFails(step); }, true))
     {
         spdlog::error("Not saving settings: couldn't write the new {} or give it the old one's owner and permissions", shown);
         discard();

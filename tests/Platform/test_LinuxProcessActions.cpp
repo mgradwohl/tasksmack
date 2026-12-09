@@ -5,6 +5,7 @@
 /// of process actions. We avoid actually terminating processes to keep
 /// tests safe and non-destructive.
 
+#include "Domain/AllocationFailureHook.h"
 #include "Platform/CommandWords.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/Factory.h"
@@ -14,6 +15,7 @@
 #include "Platform/Linux/LinuxCoreDump.h"
 #include "Platform/Linux/LinuxEfficiencyMode.h"
 #include "Platform/Linux/LinuxProcessActions.h"
+#include "Platform/Linux/LinuxProcessActionsDetail.h"
 #include "Platform/Linux/LinuxProcessControl.h"
 #include "Platform/Linux/PosixGuards.h"
 #include "Platform/Linux/ProcParsing.h"
@@ -42,6 +44,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <sstream>
 #include <stop_token>
@@ -1495,6 +1498,49 @@ TEST(LinuxProcessActionsDumpTest, AGcoreThatFailsSaysWhyAndLeavesNothing)
     EXPECT_TRUE(none.error().contains("exit status 0")) << none.error();
 }
 
+// #4402: an exception while gcore runs (what it writes on stderr is kept, which allocates) kills its whole group and
+// reaps it, as runForOutput() does its child (CommandOutputTest.AnAllocationFailureLeavesNoChildBehind): no gdb is left
+// attached to the target, and no zombie behind.
+TEST(LinuxProcessActionsDumpTest, AnAllocationFailureLeavesNoToolBehind)
+{
+#ifdef TASKSMACK_NO_ALLOCATOR_HOOK
+    GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
+#else
+    const LinuxProcessSyscalls syscalls = realProcessSyscalls();
+    const std::vector<std::string> argv{"/bin/sh", "-c", "head -c 200000 /dev/zero >&2; exit 1"};
+    const std::stop_source stop;
+    int failures = 0;
+    for (std::int64_t nth = 0; nth < 64; ++nth)
+    {
+        bool threw = false;
+        {
+            const ::TestSupport::FailAllocationAfter failing(nth);
+            try
+            {
+                static_cast<void>(LinuxProcessDetail::runCancellable(syscalls, argv, stop.get_token()));
+            }
+            catch (const std::bad_alloc&)
+            {
+                threw = true;
+            }
+            if (!threw && ::TestSupport::allocationFailurePending())
+            {
+                break; // the run made fewer than nth allocations: every one has been failed in turn
+            }
+        }
+        if (threw)
+        {
+            ++failures;
+            int status = 0;
+            errno = 0;
+            EXPECT_EQ(::waitpid(-1, &status, WNOHANG), -1) << "allocation " << nth << " left a child behind";
+            EXPECT_EQ(errno, ECHILD) << "allocation " << nth;
+        }
+    }
+    EXPECT_GT(failures, 1) << "the arguments before the spawn, and at least one stderr append after it";
+#endif
+}
+
 TEST(LinuxProcessActionsDumpTest, ACancelledDumpKillsGcoreAndDeletesThePartialFile)
 {
     const TestSupport::ScopedTempDir work("tasksmack_dump_cancel_tools");
@@ -1895,6 +1941,42 @@ TEST_F(LinuxProcessActionsFaultTest, AProcessWhoseStartTimeCantBeReadIsNotFound)
     const ProcessTarget gone{.pid = 0x3FFFFFFF, .startTimeTicks = 12345};
     EXPECT_EQ(m_Actions.kill(gone).errorMessage, "Process not found - may have already exited");
     EXPECT_EQ(plan().sendCalls, 0);
+}
+
+/// How many descriptors this process has open now (the listing's own included, the same each time).
+[[nodiscard]] std::size_t openDescriptorCount()
+{
+    std::size_t count = 0;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator entry("/proc/self/fd", ec), end; !ec && entry != end; entry.increment(ec))
+    {
+        ++count;
+    }
+    return count;
+}
+
+// #4401: the one open-then-verify every action uses. The pidfd comes first, then the identity check; each refusal says
+// why, and the descriptor is owned from the start, so neither refusal leaks it.
+TEST_F(LinuxProcessActionsFaultTest, OpenVerifiedTargetOpensThePidfdThenChecksTheTarget)
+{
+    const LinuxProcessSyscalls syscalls{.pidfdOpen = &fakePidfdOpen};
+    const std::size_t before = openDescriptorCount();
+
+    plan().openErrno = ENOSYS;
+    const auto noPidfd = LinuxProcessDetail::openVerifiedTarget(syscalls, ownTarget());
+    ASSERT_FALSE(noPidfd.has_value());
+    EXPECT_TRUE(noPidfd.error().errorMessage.contains("pidfd")) << noPidfd.error().errorMessage;
+
+    // The pidfd opens (the fake's /dev/null), but the PID is above any pid_max: not the target, and closed again.
+    plan().openErrno = 0;
+    const auto notTarget = LinuxProcessDetail::openVerifiedTarget(syscalls, ProcessTarget{.pid = 0x3FFFFFFF, .startTimeTicks = 12345});
+    ASSERT_FALSE(notTarget.has_value());
+    EXPECT_EQ(notTarget.error().errorMessage, "Process not found - may have already exited");
+    EXPECT_EQ(openDescriptorCount(), before) << "the refused pidfd was closed";
+
+    const auto verified = LinuxProcessDetail::openVerifiedTarget(syscalls, ownTarget());
+    ASSERT_TRUE(verified.has_value()) << verified.error().errorMessage;
+    EXPECT_TRUE(verified->valid());
 }
 
 TEST_F(LinuxProcessActionsFaultTest, AnIoPriorityClassOutOfRangeIsRefused)

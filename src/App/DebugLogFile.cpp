@@ -4,6 +4,7 @@
 #include "Domain/Worker.h"
 #include "Platform/ThreadName.h"
 #ifdef __linux__
+#include "Platform/Linux/PosixGuards.h"
 #include "Platform/Linux/SessionUser.h"
 #endif
 
@@ -167,49 +168,7 @@ class HandleFileSink final : public spdlog::sinks::base_sink<std::mutex>
 #endif
 
 #ifndef _WIN32
-/// A descriptor closed with its owner.
-class OwnedFd
-{
-  public:
-    explicit OwnedFd(int fd) noexcept : m_Fd(fd)
-    {}
-    OwnedFd(const OwnedFd&) = delete;
-    OwnedFd& operator=(const OwnedFd&) = delete;
-    OwnedFd(OwnedFd&& other) noexcept : m_Fd(std::exchange(other.m_Fd, -1))
-    {}
-    OwnedFd& operator=(OwnedFd&& other) noexcept
-    {
-        if (this != &other)
-        {
-            reset();
-            m_Fd = std::exchange(other.m_Fd, -1);
-        }
-        return *this;
-    }
-    ~OwnedFd()
-    {
-        reset();
-    }
-    [[nodiscard]] int get() const noexcept
-    {
-        return m_Fd;
-    }
-    [[nodiscard]] bool valid() const noexcept
-    {
-        return m_Fd >= 0;
-    }
-
-  private:
-    void reset() noexcept
-    {
-        if (m_Fd >= 0)
-        {
-            ::close(m_Fd);
-            m_Fd = -1;
-        }
-    }
-    int m_Fd = -1;
-};
+using Platform::Posix::FdGuard; // the one owner of a descriptor (#4414)
 
 [[nodiscard]] std::string errnoText(int error)
 {
@@ -220,7 +179,7 @@ class OwnedFd
 class FdFileSink final : public spdlog::sinks::base_sink<std::mutex>
 {
   public:
-    explicit FdFileSink(OwnedFd file) : m_File(std::move(file))
+    explicit FdFileSink(FdGuard file) : m_File(std::move(file))
     {}
 
   protected:
@@ -251,7 +210,7 @@ class FdFileSink final : public spdlog::sinks::base_sink<std::mutex>
     {}
 
   private:
-    OwnedFd m_File;
+    FdGuard m_File;
 };
 
 /// Whether @p info is a plain folder that the process's own user owns and no one else may write.
@@ -265,7 +224,7 @@ class FdFileSink final : public spdlog::sinks::base_sink<std::mutex>
 {
     const std::filesystem::path& parent = functions.linuxLogParent;
     // POSIX open() is variadic
-    const OwnedFd parentFd(::open(parent.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    const FdGuard parentFd(::open(parent.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     struct stat info = {};
     if (!parentFd.valid())
     {
@@ -281,7 +240,7 @@ class FdFileSink final : public spdlog::sinks::base_sink<std::mutex>
         return std::unexpected(std::format("{}/{} can't be made: {}", parent.string(), FOLDER, errnoText(errno)));
     }
     // POSIX openat() is variadic
-    const OwnedFd folderFd(::openat(parentFd.get(), FOLDER, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    const FdGuard folderFd(::openat(parentFd.get(), FOLDER, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!folderFd.valid())
     {
         return std::unexpected(std::format("{}/{} isn't a plain folder: {}", parent.string(), FOLDER, errnoText(errno)));
@@ -302,7 +261,7 @@ class FdFileSink final : public spdlog::sinks::base_sink<std::mutex>
         return std::unexpected(std::format("the old {} can't be removed: {}", fileName, errnoText(errno)));
     }
     // POSIX openat() is variadic
-    OwnedFd file(::openat(folderFd.get(), fileName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR));
+    FdGuard file(::openat(folderFd.get(), fileName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR));
     if (!file.valid())
     {
         return std::unexpected(std::format("{} can't be made fresh: {}", fileName, errnoText(errno)));
