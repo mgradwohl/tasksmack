@@ -1,5 +1,7 @@
 #include "NetlinkSocketStats.h"
 
+#include "ErrnoText.h"
+
 // Linux only: parseable elsewhere (Windows clangd), where it is empty.
 #if defined(__linux__)
 
@@ -22,19 +24,17 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
-#include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <system_error>
-#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-// NOLINTBEGIN(misc-include-cleaner) - POSIX/Linux headers: include-cleaner lacks mappings for ssize_t, strerror_r, IPPROTO_*
+// NOLINTBEGIN(misc-include-cleaner) - POSIX/Linux headers: include-cleaner lacks mappings for ssize_t, IPPROTO_*
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/inet_diag.h>
@@ -61,37 +61,6 @@ constexpr std::size_t NETLINK_BUFFER_SIZE = 65536;
 // thread. Without this, a kernel dump that never emits its multipart terminator (memory
 // pressure, a namespace/container quirk) would hang the sampler thread indefinitely.
 constexpr long NETLINK_RECV_TIMEOUT_MS = 2000;
-
-/// Thread-safe strerror wrapper using strerror_r
-/// Handles both GNU (returns char*) and POSIX (returns int) versions using compile-time detection
-[[nodiscard]] std::string safeStrerror(int errnum)
-{
-    std::array<char, 256> buffer{};
-
-    // NOLINTNEXTLINE(concurrency-mt-unsafe,misc-include-cleaner,misc-const-correctness) - thread-safe strerror_r; include-cleaner false positive for POSIX; not const, as the branches below test decltype(result)
-    auto* result = strerror_r(errnum, buffer.data(), buffer.size());
-
-    // Handle both GNU (returns char*) and POSIX (returns int) variants
-    if constexpr (std::is_same_v<decltype(result), char*>)
-    {
-        // GNU variant: returns char* (may return static string or use buffer)
-        if (result != nullptr)
-        {
-            return {result};
-        }
-    }
-    else if constexpr (std::is_same_v<decltype(result), int>)
-    {
-        // POSIX/XSI variant: returns int, string is in buffer
-        // NOLINTNEXTLINE(modernize-use-nullptr) - POSIX variant: result is int, not pointer
-        if (result == 0)
-        {
-            return {buffer.data()};
-        }
-    }
-
-    return std::format("Unknown error {}", errnum);
-}
 
 // Request structure for inet_diag with extensions
 // Note: nlmsghdr and inet_diag_req_v2 are kernel structures with well-defined layouts.
@@ -210,7 +179,7 @@ class SockDiagTransport final : public INetlinkTransport
     {
         if (m_Socket < 0)
         {
-            spdlog::debug("Failed to create NETLINK_SOCK_DIAG socket: {}", safeStrerror(errno));
+            spdlog::debug("Failed to create NETLINK_SOCK_DIAG socket: {}", Posix::errnoText(errno));
             return;
         }
 
@@ -224,7 +193,7 @@ class SockDiagTransport final : public INetlinkTransport
         // NOLINTNEXTLINE(misc-include-cleaner) - SOL_SOCKET/SO_RCVTIMEO are provided by <sys/socket.h> (already included)
         if (setsockopt(m_Socket, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, sizeof(recvTimeout)) < 0)
         {
-            spdlog::debug("Failed to set SO_RCVTIMEO on netlink socket, not using it: {}", safeStrerror(errno));
+            spdlog::debug("Failed to set SO_RCVTIMEO on netlink socket, not using it: {}", Posix::errnoText(errno));
             closeSocket();
             return;
         }
@@ -237,7 +206,7 @@ class SockDiagTransport final : public INetlinkTransport
 
         if (bind(m_Socket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0)
         {
-            spdlog::debug("Failed to bind netlink socket: {}", safeStrerror(errno));
+            spdlog::debug("Failed to bind netlink socket: {}", Posix::errnoText(errno));
             closeSocket();
             return;
         }
@@ -378,7 +347,7 @@ template<std::invocable<const void*, std::size_t> OnSocket>
     const NetlinkIoResult sent = transport.send(std::as_bytes(std::span{&req, 1}));
     if (sent.bytes < 0)
     {
-        spdlog::debug("Failed to send inet_diag request for family {}: {}", family, safeStrerror(sent.error));
+        spdlog::debug("Failed to send inet_diag request for family {}: {}", family, Posix::errnoText(sent.error));
         return InetDumpOutcome::Failed;
     }
 
@@ -396,7 +365,7 @@ template<std::invocable<const void*, std::size_t> OnSocket>
             spdlog::debug("{} inet_diag response for family {}: {}",
                           isWouldBlock(received.error) ? "Timed out waiting for" : "Failed to receive",
                           family,
-                          safeStrerror(received.error));
+                          Posix::errnoText(received.error));
             return InetDumpOutcome::Failed;
         }
         if (received.bytes == 0)
@@ -456,7 +425,7 @@ template<std::invocable<const void*, std::size_t> OnSocket>
                     std::memcpy(&status, NLMSG_DATA(nlh), sizeof(status));
                     if (status < 0)
                     {
-                        spdlog::debug("inet_diag dump for family {} failed: {}", family, safeStrerror(-status));
+                        spdlog::debug("inet_diag dump for family {} failed: {}", family, Posix::errnoText(-status));
                         return InetDumpOutcome::Failed;
                     }
                 }
@@ -485,7 +454,7 @@ template<std::invocable<const void*, std::size_t> OnSocket>
                 // Any other error (EBUSY, ENOMEM, ...) is a failed reading, not an empty one: taken as
                 // complete it would drop every socket's baseline and credit their lifetime bytes when
                 // they reappear.
-                spdlog::debug("Netlink error for family {}: {}", family, safeStrerror(-errorCode));
+                spdlog::debug("Netlink error for family {}: {}", family, Posix::errnoText(-errorCode));
                 return InetDumpOutcome::Failed;
             }
 

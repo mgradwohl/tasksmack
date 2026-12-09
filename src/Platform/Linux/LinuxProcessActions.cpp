@@ -1,6 +1,7 @@
 #include "LinuxProcessActions.h"
 
 #include "DetachedSpawn.h"
+#include "ErrnoText.h"
 #include "FileManagerReveal.h"
 #include "LinuxCoreDump.h"
 #include "LinuxProcessActionsDetail.h"
@@ -436,8 +437,7 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
     int result = sd_bus_open_user(bus.out());
     if (result < 0)
     {
-        spdlog::debug("Open file location: no session bus ({})",
-                      std::strerror(-result)); // NOLINT(concurrency-mt-unsafe) - one worker thread
+        spdlog::debug("Open file location: no session bus ({})", Posix::errnoText(-result));
         return false;
     }
     (void) sd_bus_set_method_call_timeout(bus.get(), SystemdBus::CALL_TIMEOUT_USEC);

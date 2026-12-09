@@ -1,5 +1,6 @@
 // Each disk's SMART data from udisks2 (org.freedesktop.UDisks2). Split out of SystemdBus.cpp (#2171).
 
+#include "ErrnoText.h"
 #include "Platform/Linux/LinuxDiskSmart.h"
 #include "Platform/Linux/SystemdBus.h"
 
@@ -169,8 +170,7 @@ void readNvmeAttributes(sd_bus* bus, const std::string& drive, LinuxDiskSmart::D
     }
     if (result < 0)
     {
-        smart.attributesError =
-            std::string("its reply couldn't be read: ") + std::strerror(-result); // NOLINT(concurrency-mt-unsafe) - as above
+        smart.attributesError = std::string("its reply couldn't be read: ") + Posix::errnoText(-result);
         return;
     }
     smart.attributesRead = true;
@@ -211,8 +211,7 @@ void readNvmeAttributes(sd_bus* bus, const std::string& drive, LinuxDiskSmart::D
     }
     if (session.openResult < 0)
     {
-        read.error = std::string("The system bus couldn't be reached: ") +
-                     std::strerror(-session.openResult); // NOLINT(concurrency-mt-unsafe) - as above
+        read.error = std::string("The system bus couldn't be reached: ") + Posix::errnoText(-session.openResult);
         return read;
     }
     sd_bus* bus = session.bus.get();

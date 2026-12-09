@@ -9,6 +9,7 @@
 
 #ifdef TASKSMACK_HAS_SDBUS
 
+#include "ErrnoText.h"
 #include "Platform/Linux/SystemdBus.h"
 
 #include <cerrno>
@@ -127,8 +128,7 @@ class BusError
     /// The error's message, or @p result's errno text when the bus gave none.
     [[nodiscard]] std::string text(int result) const
     {
-        return (m_Error.message != nullptr) ? std::string(m_Error.message)
-                                            : std::string(std::strerror(-result)); // NOLINT(concurrency-mt-unsafe) - one worker thread
+        return (m_Error.message != nullptr) ? std::string(m_Error.message) : Posix::errnoText(-result);
     }
 
   private:

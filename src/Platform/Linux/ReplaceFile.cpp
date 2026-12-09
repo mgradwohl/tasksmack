@@ -1,5 +1,6 @@
 #include "ReplaceFile.h"
 
+#include "ErrnoText.h"
 #include "PosixGuards.h"
 
 #include <cerrno>
@@ -25,11 +26,6 @@ namespace
 
 /// How many unpredictable names are tried before giving up: each collision is someone else's file.
 constexpr int NAME_ATTEMPTS = 8;
-
-[[nodiscard]] std::string errnoText(int error)
-{
-    return std::system_category().message(error);
-}
 
 /// A staging name beside @p path no one can guess in advance: ".<name>.tasksmack-<64 random bits>.tmp".
 [[nodiscard]] std::filesystem::path stagingName(const std::filesystem::path& path, std::random_device& random)
@@ -80,7 +76,7 @@ std::string replace(const std::filesystem::path& path, std::string_view text)
         fd = ::open(staging.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
         if (fd < 0 && errno != EEXIST)
         {
-            return std::format("couldn't create {}: {}", staging.string(), errnoText(errno));
+            return std::format("couldn't create {}: {}", staging.string(), Posix::errnoText(errno));
         }
     }
     if (fd < 0)
@@ -90,7 +86,7 @@ std::string replace(const std::filesystem::path& path, std::string_view text)
     const auto fail = [&staging](std::string_view what, int error)
     {
         ::unlink(staging.c_str());
-        return std::format("couldn't {} {}: {}", what, staging.string(), errnoText(error));
+        return std::format("couldn't {} {}: {}", what, staging.string(), Posix::errnoText(error));
     };
     {
         // Closed at the end of this block, before the rename: once fsync() has succeeded the data is on disk.

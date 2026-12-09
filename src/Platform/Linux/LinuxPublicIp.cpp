@@ -1,5 +1,6 @@
 #include "LinuxPublicIp.h"
 
+#include "ErrnoText.h"
 #include "Platform/DnsMessage.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/PublicIpLookup.h"
@@ -48,11 +49,6 @@ struct Query : PublicIpLookup::Outcome
         }
     }
 };
-
-[[nodiscard]] std::string errnoText(int errorNumber)
-{
-    return std::strerror(errorNumber); // NOLINT(concurrency-mt-unsafe): read from one thread at a time
-}
 
 /// Opens a UDP socket connected to @p resolver (so only its replies arrive) and sends @p query a
 /// query for @p name. Sets query.done with a reason on failure.
@@ -162,7 +158,7 @@ std::string Detail::networkError(int errorNumber, bool v6)
     case ECONNREFUSED:
         return "The resolver refused the query";
     default:
-        return std::format("Couldn't reach the resolver: {}", errnoText(errorNumber));
+        return std::format("Couldn't reach the resolver: {}", Posix::errnoText(errorNumber));
     }
 }
 

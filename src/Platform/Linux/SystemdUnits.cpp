@@ -1,6 +1,7 @@
 // systemd over D-Bus: its units (the services and their unit files) and the Manager's boot timestamps (#2006, #1525). Split
 // out of SystemdBus.cpp (#2171); starting, stopping and start types are in SystemdUnitActions.cpp (#2728).
 
+#include "ErrnoText.h"
 #include "Platform/Linux/SystemdBus.h"
 #include "Platform/Linux/SystemdServices.h"
 
@@ -72,8 +73,7 @@ BootTimestampsRead readBootTimestamps()
     Bus bus;
     if (const int result = openSystemBus(bus); result < 0)
     {
-        read.error =
-            std::string("The system bus couldn't be reached: ") + std::strerror(-result); // NOLINT(concurrency-mt-unsafe) - as above
+        read.error = std::string("The system bus couldn't be reached: ") + Posix::errnoText(-result);
         return read;
     }
     struct Property
@@ -312,8 +312,7 @@ ServicesRead readServices(UnitFileCache* cache, std::chrono::steady_clock::time_
     Bus bus;
     if (const int result = openSystemBus(bus); result < 0)
     {
-        read.error = std::string("The system bus couldn't be reached: ") +
-                     std::strerror(-result); // NOLINT(concurrency-mt-unsafe) - one worker thread
+        read.error = std::string("The system bus couldn't be reached: ") + Posix::errnoText(-result);
         return read;
     }
     {
@@ -327,7 +326,7 @@ ServicesRead readServices(UnitFileCache* cache, std::chrono::steady_clock::time_
         }
         if (result = readUnits(reply.get(), read.listing.units); result < 0)
         {
-            read.error = std::string("systemd's unit list couldn't be read: ") + std::strerror(-result); // NOLINT(concurrency-mt-unsafe)
+            read.error = std::string("systemd's unit list couldn't be read: ") + Posix::errnoText(-result);
             return read;
         }
     }
@@ -347,7 +346,7 @@ ServicesRead readServices(UnitFileCache* cache, std::chrono::steady_clock::time_
         }
         if (result = readUnitFiles(reply.get(), read.listing.unitFiles); result < 0)
         {
-            read.error = std::string("systemd's unit files couldn't be read: ") + std::strerror(-result); // NOLINT(concurrency-mt-unsafe)
+            read.error = std::string("systemd's unit files couldn't be read: ") + Posix::errnoText(-result);
             return read;
         }
         if (cache != nullptr)
