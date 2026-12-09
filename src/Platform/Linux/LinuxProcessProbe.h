@@ -175,20 +175,14 @@ class LinuxProcessProbe : public IProcessProbe
     };
     std::vector<OtherPackageCounter> m_OtherPackages;
 
-    // Per-process network monitoring via Netlink INET_DIAG. m_SocketStatsMutex guards
-    // m_SocketStats so setSocketStatsCacheTtl() can publish a new instance concurrently
-    // with enumerate() running on the background sampler thread: socketStats() copies out
-    // a stable shared_ptr under the lock, so a concurrent TTL change can never race a
-    // reader's in-flight dereference or destroy the object out from under it. (libc++ 22
-    // does not yet implement the std::atomic<std::shared_ptr<T>> specialization, so a
-    // plain mutex is used instead.)
-    mutable std::mutex m_SocketStatsMutex;
     mutable std::mutex m_UdpCollectorMutex;               // guards the three below (#3366)
     std::shared_ptr<IUdpTrafficCollector> m_UdpCollector; // root's UDP counter (#3580); null without root
     // The UDP rows added to the last socket reading, and its time: a cached reading (the same time) gets the same rows,
     // so each UDP sample goes with exactly one reading Domain folds in (it skips a reading it has seen).
     mutable std::uint64_t m_UdpReadingTimeNs = 0;
     mutable std::vector<UdpProcessTraffic> m_UdpRows;
+    // Per-process network monitoring via Netlink INET_DIAG: one instance for the probe's life (#4392), set in the
+    // constructor (or by setSocketStatsForTesting() before any reading); a new TTL is set on it, under its own lock.
     std::shared_ptr<NetlinkSocketStats> m_SocketStats;
     bool m_HasNetworkCounters = false;
     std::string m_OwnNetNamespace; // "net:[...]" of this process; empty when unreadable (#2398)
@@ -422,8 +416,8 @@ class LinuxProcessProbe : public IProcessProbe
     /// couldn't be listed: the map is then published empty, which keeps the last one).
     void rebuildInodeMapWithFdCounts(int procDirFd, std::vector<ProcessCounters>& processes) const;
 
-    /// Thread-safe copy of the current NetlinkSocketStats instance (see m_SocketStats).
-    [[nodiscard]] std::shared_ptr<NetlinkSocketStats> socketStats() const;
+    /// The NetlinkSocketStats instance (see m_SocketStats); null without one.
+    [[nodiscard]] NetlinkSocketStats* socketStats() const noexcept;
     /// The UDP collector, if one is set (#3366).
     [[nodiscard]] std::shared_ptr<IUdpTrafficCollector> udpCollector() const;
     /// Adds the UDP collector's counters to a complete @p reading, while it delivers (#3366).
