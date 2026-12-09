@@ -116,8 +116,12 @@ elseif(UNIX)
         # and the GL context is created through GLX or EGL, so those are hard dependencies. The
         # rest SDL3 uses when present: the other X11 extensions, Wayland, and Mesa's drivers.
         set(CPACK_DEBIAN_PACKAGE_DEPENDS "libx11-6, libxext6, libgl1, libegl1")
+        # xdg-utils: xdg-open, which Open folder, Edit Config File and Open Themes Folder run (#4463).
         set(CPACK_DEBIAN_PACKAGE_RECOMMENDS
-            "libxcursor1, libxi6, libxrandr2, libxfixes3, libxkbcommon0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libdecor-0-0, libgl1-mesa-dri, libegl-mesa0, pkexec | policykit-1")
+            "libxcursor1, libxi6, libxrandr2, libxfixes3, libxkbcommon0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libdecor-0-0, libgl1-mesa-dri, libegl-mesa0, pkexec | policykit-1, xdg-utils")
+        # What Process Details' Trace (strace) and Dump (gcore, from gdb) run: offered by apt, never installed with
+        # TaskSmack, since few people use them and both are unavailable, saying why, without (#4463).
+        set(CPACK_DEBIAN_PACKAGE_SUGGESTS "strace, gdb")
     endif()
     # Check for rpmbuild (Red Hat/Fedora)
     find_program(RPMBUILD_PROGRAM rpmbuild)
