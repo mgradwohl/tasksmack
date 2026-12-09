@@ -116,7 +116,8 @@ TEST_F(ProcessesPanelRenderTest, OnAttachLeavesThePlatformFactoryToTheSamplerThr
             auto actions = std::make_unique<TestMocks::MockProcessActions>();
             actions->setCapabilities({.canTerminate = true, .canKill = true});
             return ProcessesPanelPlatform{.probe = std::move(probe), .actions = std::move(actions), .icons = nullptr};
-        });
+        },
+        ignoreEvents());
     panel->onAttach();
     EXPECT_NE(panel->processModel(), nullptr) << "the model exists from onAttach(), for the shell to wire";
     EXPECT_FALSE(panel->firstSnapshotAdopted());
@@ -149,7 +150,8 @@ TEST_F(ProcessesPanelRenderTest, TheFirstFrameDrawsWithoutASnapshot)
                 .actions = std::make_unique<TestMocks::MockProcessActions>(),
                 .icons = nullptr,
             };
-        });
+        },
+        ignoreEvents());
     panel->onAttach();
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -258,7 +260,8 @@ class ProcessesPanelExitingRowsTest : public ProcessesPanelRenderTest
                     .actions = std::make_unique<TestMocks::MockProcessActions>(),
                     .icons = nullptr,
                 };
-            });
+            },
+            ignoreEvents());
         attachAndSeed(*panel);
         Core::ActiveTabChangedEvent shown("Processes");
         panel->onEvent(shown);
@@ -356,7 +359,8 @@ TEST_F(ProcessesPanelRenderTest, RunNewTaskStartsTheCommandAndRemembersIt)
             mock->setCapabilities({.canRunProgram = true, .canRunProgramAsAdministrator = true});
             actions = mock.get();
             return ProcessesPanelPlatform{.probe = std::move(probe), .actions = std::move(mock), .icons = nullptr};
-        });
+        },
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -405,7 +409,8 @@ TEST_F(ProcessesPanelRenderTest, ACancelledRunNewTaskShowsInTheNormalTextColour)
             mock->setCapabilities({.canRunProgram = true, .canRunProgramAsAdministrator = true});
             actions = mock.get();
             return ProcessesPanelPlatform{.probe = std::move(probe), .actions = std::move(mock), .icons = nullptr};
-        });
+        },
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -484,7 +489,8 @@ TEST_F(ProcessesPanelRenderTest, GroupByContainerShowsHeadersWithTotalsAndCollap
                 .actions = std::make_unique<TestMocks::MockProcessActions>(),
                 .icons = nullptr,
             };
-        });
+        },
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -555,7 +561,8 @@ TEST_F(ProcessesPanelRenderTest, GroupHeadersAreFormattedOncePerRebuildNotEveryF
                 .actions = std::make_unique<TestMocks::MockProcessActions>(),
                 .icons = nullptr,
             };
-        });
+        },
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -1030,7 +1037,8 @@ TEST_F(ProcessesPanelRenderTest, AppMembershipFollowsTheTablesAppGroupFromTheWho
                 .actions = std::make_unique<TestMocks::MockProcessActions>(),
                 .icons = nullptr,
             };
-        });
+        },
+        ignoreEvents());
     // onAttach() alone, not attachAndSeed(): waitForFirstSample() and onUpdate() adopt the seed into the table's
     // render cache. The seed's publication is waited for through the model (findSnapshot()), so the cache stays
     // empty and appMembership() can only answer from the model's generation.
@@ -1112,7 +1120,8 @@ TEST_F(ProcessesPanelRenderTest, AFindHandlesReaderThatThrowsEndsTheSearchAndSay
                 .icons = nullptr,
                 .openFiles = std::make_unique<ThrowingOpenFiles>(),
             };
-        });
+        },
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -1177,7 +1186,8 @@ TEST_F(ProcessesPanelRenderTest, FindHandlesListsTheProcessesHoldingAFile)
                 .icons = nullptr,
                 .openFiles = std::move(files),
             };
-        });
+        },
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);

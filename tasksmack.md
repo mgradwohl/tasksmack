@@ -168,6 +168,33 @@ The key distinction is **construction-time wiring** (allowed in App panels) vs *
 - **UserSessionsFeed:** the signed-in sessions, which Processes › Group: User shows under each account (#3377), with their own sampler (`ts-sampler-user`) while the Processes tab is shown grouped by User. ShellPanels owns it; it isn't a tab.
 - **SystemInfoPanel:** System Information, read on demand off the UI thread.
 
+## Application Events
+
+One component tells another that something happened, or asks it to do something, with a `Core` event
+(`src/Core/Event.h`, `src/Core/ApplicationEvents.h`, `src/Core/WindowEvents.h`): it raises the event, and
+`Core::Application::raiseEvent()` hands it to every layer, top of the stack first, on the UI thread, before it
+returns. `ShellLayer` passes each event on to its panels (`PanelTabs::onEvent`). A handler returns `false`
+unless it means to stop the layers below from hearing the event, so several can act on one message. A message
+travels one way only: an event, not an event for one listener and a direct call for another (#4603). Events
+carry plain data, so `Core` stays below `App`; an App type an event needs is Core's type under an App name
+(`SelectOverride::DetailsTab` is `Core::ProcessDetailsTab`, `TitleBarButtons::UpdateButton` is
+`Core::UpdateButtonState`).
+
+These coordinate some other way, each for its reason:
+
+| What | How | Why not an event |
+|---|---|---|
+| A sampler's new data | Immutable, versioned publications the UI reads each frame (#2731) | Data, not a message, and it crosses threads; Domain can't depend on Core |
+| Waking the main loop | An SDL user event, or a synthetic `SDL_EVENT_WINDOW_EXPOSED` (`Core/Application.cpp`, `Core/Window.cpp`) | It wakes a sleeping loop from another thread and carries no app message |
+| Keyboard commands aimed at a tab (sort menu, priority step, kill, tree view) | `KeyboardShortcuts::FrameRequest` flags the drawn panel takes, expired at frame end | Meant for the tab drawn this frame only (#170), which a broadcast event can't express. F1 and F2 go out as events |
+| Theme, font size and interface scale | Applied to `UI::Theme` at a frame boundary; readers compare its generation | Font atlas and GPU state rebuilt between frames, and UI holds no Core event types |
+| Per-frame data from the shell to a panel (capabilities, accelerator, selection count, minimum size), and settings a panel reads from `UserConfig` as it draws (process icons, new-process highlight) | Setters called each frame; reads of the settings | Data for this frame, not a notification |
+| A file or folder dialog's answer | Its callback, delivered to the caller that opened it | It can arrive on another thread, and only its caller wants it |
+| Closing the window | `Window::requestClose()` | Core turns it into the vetoable `WindowCloseEvent` |
+| A component deferring its own work (a pending flag set in its own event handler) | A member flag | Internal to one component |
+| The demo script's tab, selection, machine-tab and section steps (`DemoLayer`) | Calls into `ShellLayer` | Its `requestMainTab()` answers whether the tab exists, which an event can't return. Its Open, Close and Details steps are events |
+| config.toml's problem (#4318) | `UserConfig::fileProblemVersion()`, compared each frame | Set from the save worker's thread |
+
 ## Process Scalability
 
 To keep the UI responsive with thousands of processes, TaskSmack applies the following constraints:

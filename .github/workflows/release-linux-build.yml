@@ -1,0 +1,187 @@
+# release-linux-build.yml: the Linux packages, built on both architectures.
+#
+# Called by release.yml only (#3832), which gates it: its calling job's `needs:` and `if:` decide whether it
+# runs, as they decided for these jobs when they were in release.yml, and pass what they read from other jobs
+# and from release.yml's `env:` (which a called workflow doesn't inherit) as inputs. A called workflow runs
+# in the caller's run, so the artifacts its jobs upload and download are the release run's own. It is
+# rehearsed by release.yml's dry run: `gh workflow run release.yml --ref <branch> -f dry_run=true`.
+
+name: 'Release: Linux build'
+
+on:
+  workflow_call:
+    inputs:
+      llvm_linux_release:
+        description: "LLVM_LINUX_RELEASE in release.yml: the upstream LLVM release the Linux legs must install."
+        type: string
+        required: true
+      llvm_version:
+        description: "LLVM_VERSION in release.yml: the LLVM major the Linux legs install."
+        type: string
+        required: true
+
+permissions: {}
+
+# release.yml's own values, under the names these jobs have always read.
+env:
+  LLVM_VERSION: ${{ inputs.llvm_version }}
+  LLVM_LINUX_RELEASE: ${{ inputs.llvm_linux_release }}
+
+jobs:
+  build-linux:
+    name: Build Linux Packages (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      # One architecture failing must not cancel the other's build: its log is still worth having.
+      fail-fast: false
+      matrix:
+        include:
+          # x64: 45 minutes. Its build alone grew from about 16 to over 25 minutes (about 1,580 to
+          # 1,670 Ninja steps; run 39285215761 was cancelled at 30 while linking the tests). ccache
+          # can't cover that: under 15% of its compiles are cacheable.
+          - arch: x64
+            runner: ubuntu-24.04
+            timeout: 45
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            timeout: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set deterministic build timestamp
+        # Reproducible-builds.org SOURCE_DATE_EPOCH, derived from the tagged
+        # commit rather than wall-clock time. CMake's generated version.h and
+        # CPack's archive entry timestamps both honor it (see CMakeLists.txt),
+        # so two independent builds of the same tag produce identical output.
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Setup LLVM
+        id: llvm
+        uses: ./.github/actions/setup-llvm
+        with:
+          llvm-version: ${{ env.LLVM_VERSION }}
+          # The pinned release (#3393; documented in the env block at the top).
+          expect-release: ${{ env.LLVM_LINUX_RELEASE }}
+
+      - name: Save the LLVM package cache (main and release/* only)
+        # setup-llvm staged the release's .debs after a cache miss. Only main and release/* save, as
+        # the repo's other caches (#1406): a tag run reads its branch's entry (a tag can't read a
+        # release branch's, so a tag cut from release/X.Y reads main's), and a PR branch's dry run
+        # restores only. verify-reproducibility restores the same entry, so both builds of a tag
+        # install the same snapshot whenever one is cached.
+        if: >-
+          steps.llvm.outputs.package-cache-staged == 'true' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.llvm.outputs.package-cache-path }}
+          key: ${{ steps.llvm.outputs.package-cache-key }}
+
+      - name: Setup Python for GLAD
+        uses: ./.github/actions/setup-python-glad
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          # The action's pinned, SHA-256-verified ccache (4.13.6): Ubuntu's 4.9.1 lacks the
+          # --evict-older-than that evict-old-files uses, and Windows images ship 4.9.1 via Perl.
+          install: binary
+          # x64 keeps its existing key; another architecture's carries the architecture after the
+          # prefix, so cache-prune keeps each architecture's newest entry (#2528).
+          key: linux-release-package-${{ matrix.arch != 'x64' && format('{0}-', matrix.arch) || '' }}llvm${{ env.LLVM_VERSION }}
+          max-size: 500M
+          # Main-only saving, as in every other workflow (#1406): a cache saved by a tag run can only
+          # be restored by that same tag, so tag runs only restore.
+          save: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Record toolchain versions
+        # The exact release environment, including the apt.llvm.org build string of every LLVM package
+        # installed (setup-llvm pins only the release, #3393), for verify-reproducibility to compare
+        # and for cross-run investigation.
+        env:
+          PACKAGE_CACHE_HIT: ${{ steps.llvm.outputs.package-cache-hit }}
+        run: |
+          echo "=== Release toolchain versions (Linux) ==="
+          echo "LLVM installed from the package cache: ${PACKAGE_CACHE_HIT:-false}"
+          # Outside the checkout: an untracked file there would make version.h say "dirty".
+          bash .github/actions/setup-llvm/record-build-inputs.sh \
+            "$RUNNER_TEMP/build-inputs/linux-${{ matrix.arch }}-build-inputs.txt" "$LLVM_LINUX_RELEASE" "$LLVM_VERSION"
+
+      - name: Upload the build-inputs record
+        # A workflow artifact only, not a release asset: verify-reproducibility downloads it by this name.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-build-inputs-${{ matrix.arch }}
+          path: ${{ runner.temp }}/build-inputs/linux-${{ matrix.arch }}-build-inputs.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Configure
+        # Every release build, dry runs included, passes an empty TASKSMACK_VERSION_SUFFIX, so it reads
+        # exactly X.Y.Z (About, logs, the update check) whether or not the checkout has the tag; any
+        # other build reads X.Y.Z-dev (#3371, CMakeLists.txt). Package names use the plain
+        # PROJECT_VERSION either way. All four configure steps here pass it; keep them in step.
+        run: cmake --preset release -DPython3_EXECUTABLE="$(which python)" -DTASKSMACK_VERSION_SUFFIX=
+
+      - name: Build
+        run: cmake --build --preset release
+
+      - name: Test
+        env:
+          # libsystemd-dev and dbus-daemon are installed (setup-llvm), so the D-Bus fake suites must run, as in CI:
+          # SystemdBusFakeEnvironmentTest fails if they would skip or were compiled out (#2133). A release built
+          # without sd-bus (no Services tab, sessions or crash history) fails here (#4458).
+          TASKSMACK_REQUIRE_SDBUS: '1'
+        run: ctest --preset release -j "$(nproc)" --output-on-failure --timeout 60
+
+      # The BPF root suites, run as root on the release build (#4462): UdpByteCounterRootTest loads and attaches the
+      # BPF object this release ships, in each attach mode, and UdpTrafficCollectorRootTest counts through it as a
+      # root TaskSmack does. That object comes from this run's clang and this image's libbpf, which no other
+      # workflow builds with. Only these suites: CI's "Root tests (Linux)" (reusable-build-test.yml) runs the rest of
+      # root_test_filter on ubuntu-26.04, and some of those skip on a kernel that lacks what they test, which
+      # mustn't block a release. These two skip only when not root, so any skip fails the step. The runner's
+      # passwordless sudo is the only root here, and the runner is thrown away afterwards
+      # (tests/Support/CiRealSystem.h).
+      - name: BPF root tests
+        env:
+          TASKSMACK_CI_REAL_SYSTEM: '1'
+        run: |
+          set -o pipefail
+          # Named, not -E: this runner's sudo ignores -E. The real-system guard reads these three.
+          filter='*/UdpByteCounterRootTest.*:UdpTrafficCollectorRootTest.*'
+          listed="$(build/release/tests/TaskSmackTests --gtest_filter="$filter" --gtest_list_tests | grep -c '^  ')"
+          sudo --preserve-env=TASKSMACK_CI_REAL_SYSTEM,GITHUB_ACTIONS,RUNNER_ENVIRONMENT \
+            build/release/tests/TaskSmackTests --gtest_filter="$filter" 2>&1 | tee root-test.log
+          if [[ "$listed" -eq 0 ]] || grep -q '\[  SKIPPED \]' root-test.log || ! grep -q "\[  PASSED  \] $listed tests" root-test.log; then
+            echo "::error title=BPF root tests::the $listed BPF root tests ($filter) didn't all run and pass as root on the release build"
+            exit 1
+          fi
+          rm -f root-test.log
+
+      - name: Package
+        run: |
+          cd build/release
+          cpack -G "TGZ;DEB"
+
+      - name: Upload artifacts
+        # Only the packages: dist/ is also CPACK_PACKAGE_DIRECTORY, so it holds CPack's
+        # _CPack_Packages staging tree too, which doubled the artifact and made `gh run download`
+        # refuse it ("would result in path traversal", #2799).
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Check the glibc floor
+        # The packages need no newer glibc than the docs promise (#4443): each binary's highest GLIBC_x.y symbol and
+        # the .deb's libc6 dependency must be at most tools/check-glibc-floor.sh's GLIBC_FLOOR. This image's glibc
+        # is newer than the floor, so a code, dependency or image change can raise it silently. After the upload, so
+        # a package that fails here can be downloaded and inspected; the failed job still stops the release.
+        run: bash tools/check-glibc-floor.sh dist/*.deb dist/*.tar.gz

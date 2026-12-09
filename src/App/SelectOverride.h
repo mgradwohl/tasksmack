@@ -24,6 +24,7 @@
 // (tests/App/test_SelectOverride.cpp); SelectOverride.cpp holds the platform name comparisons and
 // active(), the only part that reads the environment and logs.
 
+#include "Core/ApplicationEvents.h"
 #include "Core/EnvUtils.h"
 #include "Domain/ProcessSnapshot.h"
 #include "Platform/AsciiCase.h"
@@ -62,13 +63,8 @@ static_assert(Core::isKnownEnvHook(PID_ENV_VAR) && Core::isKnownEnvHook(NAME_ENV
 inline constexpr int MAX_SNAPSHOTS = 20;
 
 /// The Process Details tab to bring forward.
-enum class DetailsTab : std::uint8_t
-{
-    Overview,
-    Gpu,
-    Npu, ///< Shown only on a machine with an NPU or compute accelerator (#1869); otherwise nothing is selected
-    Network,
-};
+/// Core's type, so a ShowProcessDetailsEvent can carry it (#4603).
+using DetailsTab = Core::ProcessDetailsTab;
 
 /// A collapsed section of Process Details' Overview, in the order the Overview draws them: what
 /// TASKSMACK_DEMO's section= step expands (#2827).

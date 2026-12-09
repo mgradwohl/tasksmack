@@ -97,8 +97,10 @@ namespace
 // loads the counter), the panel tells Settings what counting needs, and keeps the setting on offer.
 TEST_F(ProcessesPanelRenderTest, AnAdoptedPlatformWithNoUdpCollectorSaysCountingNeedsAdministrator)
 {
-    const auto panel = attachedPanel();
-    const App::UdpCountingStatus status = App::udpCountingStatus();
+    SelectionSink events;
+    const auto panel = attachedPanel(events.sink());
+    ASSERT_EQ(events.udpStatus.size(), 1U) << "raised once, for Settings (#4603)";
+    const App::UdpCountingStatus& status = events.udpStatus.front();
     EXPECT_FALSE(status.unsupported) << "the setting stays on offer for the next Administrator session";
     EXPECT_FALSE(status.delivering);
     EXPECT_NE(status.problem.find("TaskSmack (Administrator)"), std::string::npos) << status.problem;
@@ -698,10 +700,12 @@ TEST_F(ProcessesPanelRenderTest, WithoutAKeyThereIsNoVirusTotalLookup)
     panel->onDetach();
 }
 
-// #3221: a selection requested by PID (a demo script's, #2827) is applied once its process is listed.
+// #3221: a selection requested by PID (a demo script's, #2827) is applied once its process is listed. It leaves Process
+// Details' tab alone (#4603): its target's tab is the default, not one the script asked for.
 TEST_F(ProcessesPanelRenderTest, ARequestedSelectionSelectsItsProcessOnceListed)
 {
-    const auto panel = attachedPanel([](Core::Event& /*event*/) {}); // the selection's event, unread here
+    SelectionSink events;
+    const auto panel = attachedPanel(events.sink());
     panel->requestSelection(SelectOverride::Target{.pid = 100, .name = {}});
     updateUntilLoaded(*panel);
     for (int frame = 0; frame < 5 && panel->selectedPid() != 100; ++frame)
@@ -710,6 +714,7 @@ TEST_F(ProcessesPanelRenderTest, ARequestedSelectionSelectsItsProcessOnceListed)
         static_cast<void>(renderAndCapture(*panel));
     }
     EXPECT_EQ(panel->selectedPid(), 100);
+    EXPECT_TRUE(events.detailsTabs.empty()) << "a requested selection raises no ShowProcessDetailsEvent";
     panel->onDetach();
 }
 

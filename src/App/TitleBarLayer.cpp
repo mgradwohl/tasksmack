@@ -6,6 +6,7 @@
 #include "Core/Application.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/EnvRead.h"
+#include "Core/Event.h"
 #include "Core/Layer.h"
 #include "Core/ResizePerfOperation.h"
 #include "Core/Utf8Path.h"
@@ -223,6 +224,17 @@ void TitleBarLayer::onUpdate([[maybe_unused]] float deltaTime)
 void TitleBarLayer::onPostRender()
 {
     updateResizeCursor();
+}
+
+void TitleBarLayer::onEvent(Core::Event& event)
+{
+    Core::EventDispatcher dispatcher(event);
+    dispatcher.dispatch<Core::UpdateCheckStatusEvent>(
+        [this](Core::UpdateCheckStatusEvent& e)
+        {
+            m_UpdateButton = e.button();
+            return false;
+        });
 }
 
 void TitleBarLayer::onSDLEvent(SDL_Event* event)

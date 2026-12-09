@@ -98,5 +98,7 @@
   - changed-files:
     - any-glob-to-any-file:
       - ".github/workflows/release.yml"
+      - ".github/workflows/release-linux-*.yml"
+      - ".github/workflows/release-windows-*.yml"
       - "assets/app.manifest.in"
       - "assets/tasksmack.rc.in"

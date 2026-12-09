@@ -992,7 +992,7 @@ class WindowsReproducibilityCompareTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        step = find_step(WORKFLOWS / "release.yml", "Compare digests", job="verify-reproducibility-windows")
+        step = find_step(WORKFLOWS / "release-windows-reproduce.yml", "Compare digests", job="verify-reproducibility-windows")
         self.script = step.run
         comparator = self.tmp / ".github" / "actions" / "windows-build-inputs" / self.COMPARATOR.name
         comparator.parent.mkdir(parents=True)
@@ -1430,7 +1430,7 @@ class StageInstallerFirstPassTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        self.script = find_step(WORKFLOWS / "release.yml", "Stage the installer's first pass", job="build-windows").run
+        self.script = find_step(WORKFLOWS / "release-windows-build.yml", "Stage the installer's first pass", job="build-windows").run
         self.nsis = self.tmp / "dist" / "_CPack_Packages" / "win64" / "NSIS"
         self.nsis.mkdir(parents=True)
 
@@ -1989,6 +1989,10 @@ class NsisPluginSigningTests(unittest.TestCase):
     place first and checks them after; with signing off nothing of that runs and the pipeline is as before."""
 
     WORKFLOW = WORKFLOWS / "release.yml"
+    # The workflows release.yml calls for the Windows build, its rebuild and its validation (#3832).
+    BUILD = WORKFLOWS / "release-windows-build.yml"
+    REPRODUCE = WORKFLOWS / "release-windows-reproduce.yml"
+    VALIDATE = WORKFLOWS / "release-windows-validate.yml"
     SCRIPT = REPO / "tools" / "use-signed-nsis-plugins.ps1"
     DOWNLOAD = "Download the signed NSIS plugins"
     USE = "Use the signed NSIS plugins"
@@ -2042,8 +2046,7 @@ class NsisPluginSigningTests(unittest.TestCase):
         return results
 
     def test_signing_on_signs_the_plugins_first_and_off_skips_only_that(self):
-        windows = ("build-windows", "build-windows-installer", "verify-reproducibility-windows",
-                   "validate-windows-package")
+        windows = ("build-windows", "build-windows-installer", "verify-reproducibility-windows", "validate-windows")
         on = self.simulate("true")
         self.assertEqual(on["sign-nsis-plugins"], "success")
         for job in windows + ("sign-windows", "sign-windows-installer"):
@@ -2060,35 +2063,37 @@ class NsisPluginSigningTests(unittest.TestCase):
             self.assertFalse(condition_holds(jobs["build-windows"].condition, scope), result)
 
     def test_every_makensis_run_embeds_the_signed_plugins_when_signing(self):
-        jobs = workflow_jobs(self.WORKFLOW)
+        # A called workflow's job waits for what its calling job in release.yml needs: the calling job has its name.
+        callers = workflow_jobs(self.WORKFLOW)
         found = []
-        for key, job in jobs.items():
-            names = step_names(self.WORKFLOW, key)
-            runs = [i for i, name in enumerate(names)
-                    if any(marker in find_step(self.WORKFLOW, name, job=key).run for marker in self.MAKENSIS_RUNS)]
-            if not runs:
-                continue
-            found.append(key)
-            with self.subTest(job=key):
-                self.assertIn("sign-nsis-plugins", job.needs)
-                setup = names.index("Setup NSIS")
-                self.assertLess(setup, names.index(self.DOWNLOAD))
-                self.assertLess(names.index(self.DOWNLOAD), names.index(self.USE))
-                self.assertLess(names.index(self.USE), min(runs))
-                self.assertGreater(names.index(self.CHECK), max(runs))
-                for name in (self.DOWNLOAD, self.USE, self.CHECK):
-                    self.assertEqual(find_step(self.WORKFLOW, name, job=key).condition, self.SIGNED_ONLY, name)
-                self.assertIn("tools/use-signed-nsis-plugins.ps1 -SignedDir", find_step(self.WORKFLOW, self.USE, job=key).run)
-                self.assertIn("tools/use-signed-nsis-plugins.ps1 -Check", find_step(self.WORKFLOW, self.CHECK, job=key).run)
+        for path in (self.WORKFLOW, self.BUILD, self.REPRODUCE, self.VALIDATE):
+            for key in workflow_jobs(path):
+                names = step_names(path, key)
+                runs = [i for i, name in enumerate(names)
+                        if any(marker in find_step(path, name, job=key).run for marker in self.MAKENSIS_RUNS)]
+                if not runs:
+                    continue
+                found.append(key)
+                with self.subTest(job=key):
+                    self.assertIn("sign-nsis-plugins", callers[key].needs)
+                    setup = names.index("Setup NSIS")
+                    self.assertLess(setup, names.index(self.DOWNLOAD))
+                    self.assertLess(names.index(self.DOWNLOAD), names.index(self.USE))
+                    self.assertLess(names.index(self.USE), min(runs))
+                    self.assertGreater(names.index(self.CHECK), max(runs))
+                    for name in (self.DOWNLOAD, self.USE, self.CHECK):
+                        self.assertEqual(find_step(path, name, job=key).condition, self.SIGNED_ONLY, name)
+                    self.assertIn("tools/use-signed-nsis-plugins.ps1 -SignedDir", find_step(path, self.USE, job=key).run)
+                    self.assertIn("tools/use-signed-nsis-plugins.ps1 -Check", find_step(path, self.CHECK, job=key).run)
         self.assertEqual(sorted(found), ["build-windows", "build-windows-installer", "verify-reproducibility-windows"])
 
     def test_the_shipped_installer_and_uninstaller_are_checked_for_signed_plugins(self):
-        step = find_step(self.WORKFLOW, "Verify the installer and uninstaller embed signed NSIS plugins",
+        step = find_step(self.VALIDATE, "Verify the installer and uninstaller embed signed NSIS plugins",
                          job="validate-windows-package")
         self.assertEqual(step.condition, self.SIGNED_ONLY)
         for text in ("$env:TASKSMACK_INSTALLER", "expected-uninstaller/Uninstall.exe", "'nsExec.dll', 'UserInfo.dll'"):
             self.assertIn(text, step.run)
-        names = step_names(self.WORKFLOW, "validate-windows-package")
+        names = step_names(self.VALIDATE, "validate-windows-package")
         self.assertLess(names.index(step.name), names.index("Install silently into Program Files"))
 
     @unittest.skipUnless(_signed_stand_ins(), "needs Windows pwsh and two signed DLLs beside it")

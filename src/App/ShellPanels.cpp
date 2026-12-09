@@ -293,12 +293,6 @@ void ShellPanels::connectModels()
 
 void ShellPanels::update(float deltaTime)
 {
-    // TASKSMACK_DETAILS_TAB (#1559): handed over only once the startup selection fired, so a selection
-    // that gave up leaves no stale tab request behind.
-    if (const std::optional<SelectOverride::DetailsTab> startupTab = m_Impl->m_Processes.takeStartupDetailsTab(); startupTab.has_value())
-    {
-        m_Impl->m_ProcessDetails.requestTab(*startupTab);
-    }
 
     // The details pane follows the capabilities published with the latest generation (#1254): a
     // plain copy of what ProcessesPanel fetched with its snapshots, so no lock is taken here.
