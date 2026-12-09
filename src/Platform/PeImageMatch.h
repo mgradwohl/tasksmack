@@ -14,9 +14,13 @@
 //   relocated, the file's bytes get the base relocations the loader applied (HIGHLOW and DIR64) first; the
 //   relocation table must lie in a compared section, and duplicate, overlapping or section-crossing ones are refused.
 //
-// Skipped: only what the loader writes into the image, worked out from tables that are themselves compared: each
-// import's and delay import's thunk slots (from the name tables, never the IAT directory's size), a delay import's
-// module handle, the load configuration's function pointers and security cookie, and the TLS index.
+// Skipped: only what the loader writes into the image: each import's and delay import's thunk slots (from the name
+// tables, never the IAT directory's size), a delay import's module handle, the load configuration's function pointers
+// and security cookie, and the TLS index. Never one in an executable section; a table they come from must itself be
+// compared wherever a slot it names is in a compared section; and a skipped pointer slot must still hold its file's
+// value (relocated) or point out of the image, as a resolved import or ntdll's CFG routine does. One pointing elsewhere
+// into the image is a mismatch. (Not caught: a slot pointed at another module's code, which only the loader's own
+// bookkeeping could tell apart.)
 //
 // Not compared, so refused as unreadable: a low-alignment image and a 32-bit one without NX_COMPAT, whose data can
 // run. An image Windows may patch itself (dynamic relocations, hot patches) is compared, but a mismatch there is

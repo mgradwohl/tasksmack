@@ -134,6 +134,7 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
     pids.resize(bytes / sizeof(DWORD));
     int matched = 0;
     int notCompared = 0;
+    int unconfirmedCount = 0;
     std::string unconfirmed;
     for (const DWORD pid : pids)
     {
@@ -160,9 +161,12 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
         if (opened.error().find("couldn't be confirmed") != std::string::npos)
         {
             unconfirmed += std::format("\n  PID {}: {}", pid, opened.error());
+            ++unconfirmedCount;
         }
     }
     EXPECT_GE(matched, 10) << "too few processes were compared to mean anything";
+    // A comparison that refuses ordinary programs isn't one: most of what the runner can read must compare and match.
+    EXPECT_LT(unconfirmedCount, matched) << "more processes couldn't be confirmed than matched:" << unconfirmed;
     std::cout << "compared and matched: " << matched << "; not compared (no read access): " << notCompared
               << "; unconfirmed:" << (unconfirmed.empty() ? " none" : unconfirmed) << '\n';
 }

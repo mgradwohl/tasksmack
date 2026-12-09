@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace Platform::Windows
 {
@@ -243,6 +244,58 @@ std::optional<FileIdentity> fileIdentity(HANDLE file)
 namespace
 {
 
+/// Whether Windows, not the process itself, keeps TaskSmack from reading @p process (PID @p pid; the verified handle
+/// keeps that PID its): it runs in session 0 (a service's or the system's), as another account, or at a higher integrity
+/// level than TaskSmack. A process can deny PROCESS_VM_READ in its own DACL, so a refusal alone doesn't say which
+/// (#4022 review): a launcher hiding a rewritten image would do just that.
+[[nodiscard]] bool readDeniedByPrivilege(HANDLE process, std::int32_t pid)
+{
+    if (DWORD session = 0; ProcessIdToSessionId(static_cast<DWORD>(pid), &session) != 0 && session == 0)
+    {
+        return true;
+    }
+    const auto openToken = [](HANDLE of) -> UniqueHandle
+    {
+        HANDLE token = nullptr;
+        return UniqueHandle(OpenProcessToken(of, TOKEN_QUERY, &token) != 0 ? token : nullptr);
+    };
+    const UniqueHandle theirs = openToken(process);
+    const UniqueHandle ours = openToken(GetCurrentProcess());
+    if (!theirs || !ours)
+    {
+        return false; // a token it hides from TaskSmack isn't evidence of privilege
+    }
+    const auto information = [](HANDLE token, TOKEN_INFORMATION_CLASS kind) -> std::vector<std::byte>
+    {
+        DWORD size = 0;
+        static_cast<void>(GetTokenInformation(token, kind, nullptr, 0, &size));
+        std::vector<std::byte> buffer(size);
+        if (size == 0 || GetTokenInformation(token, kind, buffer.data(), size, &size) == 0)
+        {
+            buffer.clear();
+        }
+        return buffer;
+    };
+    const std::vector<std::byte> theirUser = information(theirs.get(), TokenUser);
+    const std::vector<std::byte> ourUser = information(ours.get(), TokenUser);
+    const std::vector<std::byte> theirLabel = information(theirs.get(), TokenIntegrityLevel);
+    const std::vector<std::byte> ourLabel = information(ours.get(), TokenIntegrityLevel);
+    if (theirUser.empty() || ourUser.empty() || theirLabel.empty() || ourLabel.empty())
+    {
+        return false;
+    }
+    // GetTokenInformation's buffers hold these structures
+    PSID const theirSid = reinterpret_cast<const TOKEN_USER*>(theirUser.data())->User.Sid;
+    PSID const ourSid = reinterpret_cast<const TOKEN_USER*>(ourUser.data())->User.Sid;
+    const auto level = [](const std::vector<std::byte>& label) -> DWORD
+    {
+        PSID const sid = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(label.data())->Label.Sid;
+        const UCHAR count = *GetSidSubAuthorityCount(sid);
+        return count == 0 ? 0 : *GetSidSubAuthority(sid, count - 1U);
+    };
+    return EqualSid(theirSid, ourSid) == 0 || level(theirLabel) > level(ourLabel);
+}
+
 /// The held @p file compared with the image @p process (PID @p pid) runs from @p entryPoint (#4022,
 /// Platform/PeImageMatch.h): an empty string when they match, why not when the comparison wasn't allowed
 /// (HeldImageFile::notCompared), or the refusal when they differ or can't be compared. Leaves @p file read from its
@@ -268,10 +321,15 @@ namespace
         if (!reader)
         {
             const DWORD error = GetLastError();
-            if (error == ERROR_ACCESS_DENIED)
+            if (error == ERROR_ACCESS_DENIED && readDeniedByPrivilege(process, pid))
             {
                 return std::string("its image in memory wasn't compared with its file: Windows lets only an administrator "
                                    "read this process");
+            }
+            if (error == ERROR_ACCESS_DENIED)
+            {
+                // Same account, same or lower integrity: the process refuses to be read itself.
+                return std::unexpected(unconfirmed("the process refuses to let its memory be read", notDone));
             }
             return std::unexpected(unconfirmed(std::format("its memory can't be opened: {}", describe(error)), notDone));
         }

@@ -401,3 +401,65 @@ TEST(PeImageMatchTest, AnImportTableWithNoEndIsUnreadable)
     }
     EXPECT_EQ(compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Unreadable);
 }
+
+// The second review of #4022.
+
+TEST(PeImageMatchTest, AFilledSlotThatPointsBackIntoTheImageDiffers)
+{
+    // A thunk slot is skipped, but what it holds isn't: resolved, it points out of the image to a DLL.
+    const auto file = makeFile();
+    auto image = mapImage(file, PREFERRED_BASE);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches) << "0xEE... is outside the image";
+    put64(image, IAT_RVA + 8, PREFERRED_BASE + TEXT_RVA + 0x40); // into its own code
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Differs);
+    EXPECT_NE(result.why.find("slot"), std::string::npos) << result.why;
+}
+
+TEST(PeImageMatchTest, AnUnresolvedSlotStillHoldingItsFilesValueMatches)
+{
+    // A delay import's slot, not resolved yet, still holds what the file says (here an address in the image).
+    auto file = makeFile();
+    put64(file, rawOf(IAT_RVA), PREFERRED_BASE + TEXT_RVA + 0x40);
+    auto image = mapImage(file, PREFERRED_BASE);
+    put64(image, IAT_RVA, PREFERRED_BASE + TEXT_RVA + 0x40);
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+TEST(PeImageMatchTest, ASlotInTheCodeIsUnreadable)
+{
+    // Thunk slots aimed into .text would skip code that runs.
+    auto file = makeFile();
+    put32(file, rawOf(IMPORTS_RVA) + 16, TEXT_RVA + 0x100); // FirstThunk
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("code"), std::string::npos) << result.why;
+}
+
+TEST(PeImageMatchTest, ImportTablesInAWritableSectionAreFine)
+{
+    // MinGW, Go and Delphi put the whole import table in a writable .idata: tables and slots alike aren't compared.
+    auto file = makeFile();
+    put32(file, SECTION_TABLE + 40 + 36, 0xC0000040U); // .rdata made writable
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+TEST(PeImageMatchTest, TheSameLoadConfigSlotNamedTwiceIsOneSlot)
+{
+    // /OPT:ICF can fold identical read-only pointers: the CFG check and the XFG check pointer at one address.
+    constexpr std::uint32_t CONFIG_RVA = RDATA_RVA + 0x100;
+    constexpr std::uint32_t CONFIG_SIZE = 0xF8;
+    constexpr std::uint32_t SLOT_RVA = RDATA_RVA + 0x1F8;
+    auto file = makeFile();
+    std::fill_n(file.begin() + static_cast<std::ptrdiff_t>(rawOf(CONFIG_RVA)), CONFIG_SIZE + 8, std::byte{0});
+    put32(file, rawOf(CONFIG_RVA), CONFIG_SIZE);
+    put64(file, rawOf(CONFIG_RVA) + 0x70, PREFERRED_BASE + SLOT_RVA); // GuardCFCheckFunctionPointer
+    put64(file, rawOf(CONFIG_RVA) + 0xE8, PREFERRED_BASE + SLOT_RVA); // GuardRFVerifyStackPointerFunctionPointer
+    directory(file, 10, CONFIG_RVA, CONFIG_SIZE);
+    auto image = mapImage(file, PREFERRED_BASE);
+    put64(image, SLOT_RVA, 0x7FFE00001000ULL); // the loader's: ntdll's check routine
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}

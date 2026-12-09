@@ -80,6 +80,17 @@ struct Range
 {
     std::uint64_t begin = 0;
     std::uint64_t end = 0;
+    bool pointers = true; ///< A loader write: pointer-size slots whose value is checked (the TLS index isn't)
+
+    friend bool operator==(const Range&, const Range&) = default;
+};
+
+/// A table the loader's writes were worked out from, and which of them ([firstWrite, endWrite) in the list).
+struct Table
+{
+    Range range;
+    std::size_t firstWrite = 0;
+    std::size_t endWrite = 0;
 };
 
 [[nodiscard]] bool overlaps(const Range& a, const Range& b) noexcept
@@ -299,7 +310,11 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
 [[nodiscard]] std::expected<std::vector<Range>, Unreadable> loaderWrites(Layout& layout, const ReadAt& file)
 {
     std::vector<Range> writes;
-    std::vector<Range> tables;
+    std::vector<Table> tables;
+    const auto table = [&](Range range, std::size_t firstWrite)
+    {
+        tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size()});
+    };
     const auto pointerAt = [&](std::uint64_t va) -> std::optional<Unreadable>
     {
         if (va == 0)
@@ -317,6 +332,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
     if (const Directory& imports = layout.directories[DIRECTORY_IMPORT]; imports.rva != 0 && imports.size != 0)
     {
         constexpr std::uint64_t DESCRIPTOR = 20;
+        const std::size_t first = writes.size();
         for (std::uint64_t at = imports.rva;; at += DESCRIPTOR)
         {
             if (at - imports.rva > MAX_DESCRIPTORS * DESCRIPTOR)
@@ -332,7 +348,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
             const std::uint64_t firstThunk = u32(*descriptor, 16);
             if (nameTable == 0 && firstThunk == 0)
             {
-                tables.push_back({.begin = imports.rva, .end = at + DESCRIPTOR});
+                table({.begin = imports.rva, .end = at + DESCRIPTOR}, first);
                 break;
             }
             auto slots = thunkSlots(layout, file, nameTable, firstThunk);
@@ -343,13 +359,14 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
             writes.push_back(*slots);
             if (nameTable != 0)
             {
-                tables.push_back({.begin = nameTable, .end = nameTable + (slots->end - slots->begin) + layout.pointerSize});
+                table({.begin = nameTable, .end = nameTable + (slots->end - slots->begin) + layout.pointerSize}, writes.size() - 1);
             }
         }
     }
     if (const Directory& delay = layout.directories[DIRECTORY_DELAY_IMPORT]; delay.rva != 0 && delay.size != 0)
     {
         constexpr std::uint64_t DESCRIPTOR = 32;
+        const std::size_t first = writes.size();
         for (std::uint64_t at = delay.rva;; at += DESCRIPTOR)
         {
             if (at - delay.rva > MAX_DESCRIPTORS * DESCRIPTOR)
@@ -366,7 +383,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
             const std::uint64_t nameTable = u32(*descriptor, 16);
             if (iat == 0 && nameTable == 0)
             {
-                tables.push_back({.begin = delay.rva, .end = at + DESCRIPTOR});
+                table({.begin = delay.rva, .end = at + DESCRIPTOR}, first);
                 break;
             }
             auto slots = thunkSlots(layout, file, nameTable, iat);
@@ -374,7 +391,12 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
             {
                 return std::unexpected(std::move(slots.error()));
             }
+            const std::size_t slotsAt = writes.size();
             writes.push_back(*slots);
+            if (nameTable != 0)
+            {
+                table({.begin = nameTable, .end = nameTable + (slots->end - slots->begin) + layout.pointerSize}, slotsAt);
+            }
             if (moduleHandle != 0)
             {
                 writes.push_back({.begin = moduleHandle, .end = moduleHandle + layout.pointerSize});
@@ -394,7 +416,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         {
             return std::unexpected(std::move(bytes.error()));
         }
-        tables.push_back({.begin = config.rva, .end = config.rva + size});
+        const std::size_t first = writes.size();
         const unsigned p = layout.pointerSize;
         const auto field = [&](std::uint64_t offset) -> std::uint64_t
         {
@@ -415,14 +437,20 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         {
             layout.patchedBy = "hot patches";
         }
-        for (const std::uint64_t offset : wide ? std::vector<std::uint64_t>{0x58, 0x70, 0x78, 0xD8, 0xE8, 0x118, 0x120, 0x128, 0x138}
-                                               : std::vector<std::uint64_t>{0x3C, 0x48, 0x4C, 0x84, 0x90, 0xAC, 0xB0, 0xB4, 0xBC})
+        else if (field(wide ? 0xC8 : 0x7C) != 0)
+        {
+            layout.patchedBy = "ARM64X metadata"; // the ARM64 loader fills its __os_arm64x_* slots
+        }
+        // The security cookie, the CFG and XFG function pointers, CastGuard's failure mode and the memcpy guard.
+        for (const std::uint64_t offset : wide ? std::vector<std::uint64_t>{0x58, 0x70, 0x78, 0xD8, 0xE8, 0x118, 0x120, 0x128, 0x130, 0x138}
+                                               : std::vector<std::uint64_t>{0x3C, 0x48, 0x4C, 0x84, 0x90, 0xAC, 0xB0, 0xB4, 0xB8, 0xBC})
         {
             if (std::optional<Unreadable> outside = pointerAt(field(offset)); outside.has_value())
             {
                 return std::unexpected(std::move(*outside));
             }
         }
+        table({.begin = config.rva, .end = config.rva + size}, first);
     }
     if (const Directory& tls = layout.directories[DIRECTORY_TLS]; tls.rva != 0 && tls.size != 0)
     {
@@ -432,7 +460,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         {
             return std::unexpected(std::move(bytes.error()));
         }
-        tables.push_back({.begin = tls.rva, .end = tls.rva + size});
+        const std::size_t first = writes.size();
         // AddressOfIndex: the loader writes the module's TLS index there.
         const std::uint64_t index = readLe(*bytes, layout.pe32Plus ? 16 : 8, layout.pointerSize);
         if (index != 0)
@@ -441,12 +469,53 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
             {
                 return std::unexpected(Unreadable{.why = "its TLS index is outside its image"});
             }
-            writes.push_back({.begin = index - layout.preferredBase, .end = index - layout.preferredBase + 4});
+            writes.push_back({.begin = index - layout.preferredBase, .end = index - layout.preferredBase + 4, .pointers = false});
+        }
+        table({.begin = tls.rva, .end = tls.rva + size}, first);
+    }
+
+    // A table need only be compared where something it says to skip lies in a compared section: a writable .idata
+    // (MinGW, Go, Delphi) holds both its tables and its slots, and neither is compared.
+    for (const Table& source : tables)
+    {
+        const bool steersAComparison = std::ranges::any_of(
+            std::span(writes).subspan(source.firstWrite, source.endWrite - source.firstWrite),
+            [&layout](const Range& write)
+            {
+                return std::ranges::any_of(
+                    layout.sections,
+                    [&write](const Section& section)
+                    {
+                        return section.compared() &&
+                               overlaps(write, {.begin = section.virtualAddress, .end = section.virtualAddress + section.length});
+                    });
+            });
+        if (steersAComparison)
+        {
+            if (std::optional<Unreadable> notCompared = mustBeCompared(layout, source.range, "import or configuration table");
+                notCompared.has_value())
+            {
+                return std::unexpected(std::move(*notCompared));
+            }
+        }
+    }
+    // Nothing the loader writes lies in code: a slot there would skip code that runs.
+    for (const Range& write : writes)
+    {
+        for (const Section& section : layout.sections)
+        {
+            if ((section.characteristics & SCN_MEM_EXECUTE) != 0 &&
+                overlaps(write, {.begin = section.virtualAddress, .end = section.virtualAddress + section.length}))
+            {
+                return std::unexpected(Unreadable{.why = "a slot its loader writes lies in its code"});
+            }
         }
     }
 
-    std::ranges::sort(writes, {}, &Range::begin);
+    std::ranges::sort(writes, {}, [](const Range& range) { return std::pair{range.begin, range.end}; });
     writes.erase(std::ranges::remove_if(writes, [](const Range& range) { return range.begin == range.end; }).begin(), writes.end());
+    // The same slot named twice (identical load-config pointers folded by /OPT:ICF) is one slot; a partial overlap isn't.
+    writes.erase(std::ranges::unique(writes).begin(), writes.end());
     for (std::size_t i = 0; i + 1 < writes.size(); ++i)
     {
         if (writes[i].end > writes[i + 1].begin)
@@ -454,15 +523,11 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
             return std::unexpected(Unreadable{.why = "the slots its loader writes overlap"});
         }
     }
-    for (const Range& table : tables)
+    for (const Table& source : tables)
     {
-        if (std::optional<Unreadable> notCompared = mustBeCompared(layout, table, "import or configuration table"); notCompared.has_value())
-        {
-            return std::unexpected(std::move(*notCompared));
-        }
         for (const Range& write : writes)
         {
-            if (overlaps(write, table))
+            if (overlaps(write, source.range))
             {
                 return std::unexpected(Unreadable{.why = "the slots its loader writes overlap the tables they come from"});
             }
@@ -620,6 +685,38 @@ Result compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const Read
             return unreadable(std::move(read.error().why));
         }
         fixups = std::move(*read);
+    }
+
+    // A slot the loader writes is skipped below, but not what it holds: still the file's value (relocated), as an
+    // unresolved delay import's is, or a pointer out of the image, to the DLL or ntdll routine it was resolved to. One
+    // that points elsewhere into the image was written by something else, and could steer calls into chosen code.
+    for (const Range& write : *writes)
+    {
+        const Section* section = sectionHolding(*layout, write);
+        if (!write.pointers || section == nullptr || !section->compared())
+        {
+            continue;
+        }
+        const unsigned width = layout->pointerSize;
+        for (std::uint64_t slot = write.begin; slot + width <= write.end; slot += width)
+        {
+            std::vector<std::byte> fileValue(width);
+            std::vector<std::byte> memoryValue(width);
+            if (!file(section->rawPointer + (slot - section->virtualAddress), fileValue) || !memory(slot, memoryValue))
+            {
+                return unreadable("a slot its loader fills can't be read");
+            }
+            if (const auto fixup = std::ranges::lower_bound(fixups, slot, {}, &Fixup::rva); fixup != fixups.end() && fixup->rva == slot)
+            {
+                addDelta(fileValue, 0, fixup->width, delta);
+            }
+            const std::uint64_t value = readLe(memoryValue, 0, width);
+            if (fileValue != memoryValue && value >= mappedBase && value - mappedBase < layout->sizeOfImage)
+            {
+                return differs(
+                    std::format("a slot its loader fills (RVA 0x{:X}) points into its own image, not where its file says", slot));
+            }
+        }
     }
 
     std::vector<std::byte> fromFile;
