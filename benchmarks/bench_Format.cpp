@@ -445,7 +445,7 @@ static void BM_Format_Grouped_AxisTick(benchmark::State& state)
     std::size_t idx = 0;
     for (auto _ : state)
     {
-        const std::size_t length = UI::Format::formatFixedLocalizedTo(buffer.data(), buffer.size(), pool[idx & kPoolMask], 1);
+        std::size_t length = UI::Format::formatFixedLocalizedTo(buffer.data(), buffer.size(), pool[idx & kPoolMask], 1);
         benchmark::DoNotOptimize(length);
         benchmark::DoNotOptimize(buffer.data());
         ++idx;

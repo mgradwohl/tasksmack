@@ -185,7 +185,8 @@ static void BM_HistoryBuffer_CopyTo(benchmark::State& state)
     Domain::HistoryBuffer<double> history = cacheAlignedHistory();
     const auto offset = storageOffset(history);
     std::vector<double> storage;
-    double* const buffer = placedDestination(storage, &history.ref(0));
+    // Not const: DoNotOptimize takes a non-const lvalue (Google Benchmark deprecates the const overload, #4350).
+    double* buffer = placedDestination(storage, &history.ref(0));
     fillHistory(history, kCapacity);
 
     for (auto _ : state)
@@ -207,7 +208,8 @@ static void BM_HistoryBuffer_CopyToWrapped(benchmark::State& state)
     Domain::HistoryBuffer<double> history = cacheAlignedHistory();
     const auto offset = storageOffset(history);
     std::vector<double> storage;
-    double* const buffer = placedDestination(storage, &history.ref(0));
+    // Not const: DoNotOptimize takes a non-const lvalue (Google Benchmark deprecates the const overload, #4350).
+    double* buffer = placedDestination(storage, &history.ref(0));
     // Push 1.5x capacity so the data wraps around
     fillHistory(history, kCapacity + (kCapacity / 2));
 

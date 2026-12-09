@@ -167,7 +167,7 @@ static void BM_ProcessModel_FindByPid(benchmark::State& state)
 
     for (auto _ : state)
     {
-        const auto found = model.findSnapshot(targetPid);
+        auto found = model.findSnapshot(targetPid);
         benchmark::DoNotOptimize(found);
     }
 }
