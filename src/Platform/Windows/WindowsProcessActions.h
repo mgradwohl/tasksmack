@@ -121,6 +121,10 @@ struct WindowsProcessFunctions
     /// loader mapped elsewhere (a .NET executable, one relocated from its preferred base) isn't hashed (#4057;
     /// WindowsImageFile.h says why). Null: the entry point is taken as the image.
     SIZE_T(WINAPI* virtualQueryEx)(HANDLE process, LPCVOID address, PMEMORY_BASIC_INFORMATION info, SIZE_T size) = nullptr;
+    /// ReadProcessMemory() and CompareObjectHandles(): the image in memory compared with its file before it is hashed
+    /// (#4022; Windows::ImageFileFunctions has the detail, and openProcess opens the reader). Null: not compared.
+    BOOL(WINAPI* readProcessMemory)(HANDLE process, LPCVOID address, LPVOID buffer, SIZE_T size, SIZE_T* read) = nullptr;
+    BOOL(WINAPI* compareObjectHandles)(HANDLE first, HANDLE second) = nullptr;
     /// The calls the image's file is opened by its NT name with (#4482; Windows::openLocalNtFile()): no link followed,
     /// no share's file opened. Null: nothing is opened, and the image isn't hashed.
     Windows::LocalFileFunctions localFile{};

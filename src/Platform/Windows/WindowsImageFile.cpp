@@ -250,7 +250,7 @@ namespace
 [[nodiscard]] std::expected<std::string, std::string> compareWithImage(const ImageFileFunctions& fns,
                                                                        HANDLE process,
                                                                        std::int32_t pid,
-                                                                       void* entryPoint,
+                                                                       const void* entryPoint,
                                                                        HANDLE file,
                                                                        LONGLONG fileSize,
                                                                        std::string_view notDone)

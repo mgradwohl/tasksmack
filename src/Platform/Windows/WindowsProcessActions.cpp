@@ -599,10 +599,14 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
 #ifdef TASKSMACK_NO_FILE_LOCATION
         .getMappedFileName = nullptr, // TaskSmackHelper.exe: no image hash (#3646)
         .virtualQueryEx = nullptr,
+        .readProcessMemory = nullptr,
+        .compareObjectHandles = nullptr,
         .localFile = {},
 #else
         .getMappedFileName = &GetMappedFileNameW,
         .virtualQueryEx = &VirtualQueryEx,
+        .readProcessMemory = &ReadProcessMemory,
+        .compareObjectHandles = &CompareObjectHandles,
         .localFile = Windows::systemLocalFileFunctions(),
 #endif
 #ifdef TASKSMACK_NO_FILE_LOCATION
@@ -1552,6 +1556,9 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
             .virtualQueryEx = m_Fns.virtualQueryEx,
             .getExitCodeProcess = m_Fns.getExitCodeProcess,
             .getProcessInformation = m_Fns.getProcessInformation,
+            .readProcessMemory = m_Fns.readProcessMemory,
+            .openProcess = m_Fns.readProcessMemory != nullptr ? m_Fns.openProcess : nullptr,
+            .compareObjectHandles = m_Fns.compareObjectHandles,
             .localFile = m_Fns.localFile,
         },
         process.handle.get(),
