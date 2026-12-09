@@ -347,6 +347,26 @@ TEST_F(LinuxStartupTest, ASymlinkedUserFileIsntReplaced)
     EXPECT_TRUE(std::filesystem::is_symlink(m_Dirs.user / "link.desktop"));
 }
 
+// #4432: a write that fails says why, not only that it failed: the reason ReplaceFile had in hand reaches the message.
+TEST_F(LinuxStartupTest, AFailedWriteNamesItsCause)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root writes into a read-only folder regardless";
+    }
+    writeText(m_Dirs.user / "own.desktop", "[Desktop Entry]\nName=Own\nExec=/bin/sh\nX-GNOME-Autostart-enabled=false\n");
+    LinuxStartupProbe probe(m_Dirs, "GNOME", SEARCH_PATH);
+    LinuxStartupActions actions(m_Dirs);
+    const std::vector<StartupEntry> entries = probe.enumerate();
+    ASSERT_NE(find(entries, "own.desktop"), nullptr);
+    std::filesystem::permissions(m_Dirs.user, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    const StartupActionResult result = actions.setEnabled(*find(entries, "own.desktop"), true);
+    std::filesystem::permissions(m_Dirs.user, std::filesystem::perms::owner_all);
+    EXPECT_FALSE(result.ok);
+    EXPECT_TRUE(result.message.contains("couldn't be written: couldn't create")) << result.message;
+    EXPECT_TRUE(result.message.contains("Permission denied")) << result.message;
+}
+
 TEST_F(LinuxStartupTest, ANameThatIsntAnAutostartFileIsRefused)
 {
     LinuxStartupActions actions(m_Dirs);

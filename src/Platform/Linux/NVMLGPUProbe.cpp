@@ -403,11 +403,12 @@ void NVMLGPUProbe::Impl::applySysfsPciIdentity(Device& device, const std::string
             PciLocation{.bus = fields->bus, .device = fields->device, .function = fields->function, .domain = fields->domain};
     }
     // sysfs caches the PCI ids; NVML encodes pciDeviceId as (device id << 16) | vendor id.
-    std::uint32_t deviceId = 0;
-    if (PciDisplayDevices::readHexAttribute(std::filesystem::path(device.sysfsPath) / "device", deviceId))
+    if (const std::optional<std::uint32_t> deviceId =
+            PciDisplayDevices::readHexAttribute(std::filesystem::path(device.sysfsPath) / "device");
+        deviceId.has_value())
     {
         constexpr unsigned DEVICE_ID_SHIFT = 16U;
-        device.pciDeviceId = (deviceId << DEVICE_ID_SHIFT) | PciDisplayDevices::PCI_VENDOR_NVIDIA;
+        device.pciDeviceId = (*deviceId << DEVICE_ID_SHIFT) | PciDisplayDevices::PCI_VENDOR_NVIDIA;
     }
 }
 
@@ -791,7 +792,7 @@ std::vector<GPUCounters> NVMLGPUProbe::readGPUCounters()
             counter.memoryUsedBytes = memInfo.used;
             counter.memoryTotalBytes = memInfo.total;
             dev.lastMemoryTotalBytes = memInfo.total;
-            // Note: memoryUtilPercent is computed in Domain layer from raw bytes
+            // Note: memoryUsedPercent is computed in Domain layer from raw bytes
         }
         else
         {

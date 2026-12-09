@@ -58,33 +58,6 @@ using Posix::FdGuard;
     return tid;
 }
 
-/// Owns a DIR*.
-class DirGuard
-{
-  public:
-    explicit DirGuard(DIR* dir) noexcept : m_Dir(dir)
-    {}
-    ~DirGuard()
-    {
-        if (m_Dir != nullptr)
-        {
-            ::closedir(m_Dir);
-        }
-    }
-    DirGuard(const DirGuard&) = delete;
-    DirGuard& operator=(const DirGuard&) = delete;
-    DirGuard(DirGuard&&) = delete;
-    DirGuard& operator=(DirGuard&&) = delete;
-
-    [[nodiscard]] DIR* get() const noexcept
-    {
-        return m_Dir;
-    }
-
-  private:
-    DIR* m_Dir = nullptr;
-};
-
 } // namespace
 
 bool LinuxProcessThreadsReader::hasThreads() const
@@ -123,7 +96,7 @@ ThreadsReadResult LinuxProcessThreadsReader::readThreads(const ProcessTarget& ta
         return threadsFailure(errno);
     }
     // fdopendir() takes the descriptor over: closedir() closes it.
-    const DirGuard task(::fdopendir(taskFd));
+    const Posix::DirGuard task(::fdopendir(taskFd));
     if (task.get() == nullptr)
     {
         const int err = errno;

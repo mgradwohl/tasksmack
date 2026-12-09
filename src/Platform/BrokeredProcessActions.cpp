@@ -60,8 +60,6 @@ std::optional<Broker::Request> brokerRequestFor(const AuthorizedAction& action)
         return Broker::IoPriorityRequest{.target = action.target, .ioClass = action.ioClass, .level = action.level};
     case Kind::SetAffinity:
         return Broker::AffinityRequest{.target = action.target, .cpus = action.cpus};
-    case Kind::SendSignal:
-        return std::nullopt; // a POSIX signal (#3063): Windows has none, so the helper never sends one (#3784)
     case Kind::SetEfficiencyMode:
         return Broker::EfficiencyModeRequest{.target = action.target, .on = action.efficiencyMode};
     case Kind::CloseConnection:
@@ -204,7 +202,8 @@ ProcessActionResult BrokeredProcessActions::resume(const ProcessTarget& target)
 
 ProcessActionResult BrokeredProcessActions::sendSignal(const ProcessTarget& target, ProcessSignal signal)
 {
-    return retried(m_Inner->sendSignal(target, signal), {.kind = AuthorizedAction::Kind::SendSignal, .target = target, .signal = signal});
+    // A POSIX signal (#3063) is Linux's, which has no helper (#3784): a refusal stands, with nothing to retry (#4433).
+    return m_Inner->sendSignal(target, signal);
 }
 
 ProcessActionResult BrokeredProcessActions::setPriority(const ProcessTarget& target, std::int32_t nice)

@@ -46,7 +46,7 @@ inline Platform::GPUCounters makeGPUCounters(const std::string& gpuId,
     Platform::GPUCounters c;
     c.gpuId = gpuId;
     c.utilizationPercent = utilization;
-    // memoryUtilPercent removed - computed by Domain layer
+    // memoryUsedPercent is computed by the Domain layer
     c.memoryUsedBytes = memoryUsed;
     c.memoryTotalBytes = memoryTotal;
     c.temperatureC = 60;

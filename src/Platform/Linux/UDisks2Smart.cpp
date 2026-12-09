@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <expected>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -93,8 +94,8 @@ getTrivial(sd_bus* bus, const std::string& path, const char* interface, const ch
            error.is("org.freedesktop.DBus.Error.InvalidArgs");
 }
 
-/// The drive's Drive.Ata properties into @p smart; false (and @p error) when one can't be read.
-[[nodiscard]] bool readAta(sd_bus* bus, const std::string& drive, LinuxDiskSmart::DriveSmart& smart, std::string& error)
+/// The drive's Drive.Ata properties into @p smart, or why one can't be read.
+[[nodiscard]] std::expected<void, std::string> readAta(sd_bus* bus, const std::string& drive, LinuxDiskSmart::DriveSmart& smart)
 {
     int enabled = 0;
     int failing = 0;
@@ -122,12 +123,11 @@ getTrivial(sd_bus* bus, const std::string& path, const char* interface, const ch
     }
     if (result < 0)
     {
-        error = udisksError(busError, result);
-        return false;
+        return std::unexpected(udisksError(busError, result));
     }
     smart.smartEnabled = enabled != 0;
     smart.failing = failing != 0;
-    return true;
+    return {};
 }
 
 /// The NVMe health log from SmartGetAttributes() into @p smart.
@@ -245,9 +245,13 @@ void readNvmeAttributes(sd_bus* bus, const std::string& drive, LinuxDiskSmart::D
     {
         smart.kind = LinuxDiskSmart::DriveSmart::Kind::Ata;
         smart.smartSupported = supported != 0;
-        if (smart.smartSupported && !readAta(bus, drive, smart, read.error))
+        if (smart.smartSupported)
         {
-            return read;
+            if (std::expected<void, std::string> ata = readAta(bus, drive, smart); !ata.has_value())
+            {
+                read.error = std::move(ata.error());
+                return read;
+            }
         }
     }
     else if (!isNotThisInterface(ataError))

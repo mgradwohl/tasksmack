@@ -497,7 +497,9 @@ TEST(BrokerHelperTest, TheOwnImageIsReadWithTheLongestBufferWhenMaxPathIsntEnoug
     EXPECT_EQ(fake.calls, 2) << "longer than the longest path: no third try";
 
     fake = {.path = L"C:\\Program Files\\TaskSmack\\TaskSmackHelper.exe", .failWith = ERROR_ACCESS_DENIED};
-    EXPECT_FALSE(BrokerHelper::ownImage(&fakeGetModuleFileName).has_value());
+    const std::expected<std::wstring, DWORD> denied = BrokerHelper::ownImage(&fakeGetModuleFileName);
+    ASSERT_FALSE(denied.has_value());
+    EXPECT_EQ(denied.error(), static_cast<DWORD>(ERROR_ACCESS_DENIED)) << "the call's own error, carried with the result (#4432)";
     EXPECT_EQ(fake.calls, 1) << "a failure that isn't the buffer's size is final";
 
     EXPECT_EQ(BrokerHelper::ownImage(), imageOf(GetCurrentProcess())) << "the real call, by default";
@@ -508,7 +510,9 @@ TEST(BrokerHelperTest, TheStartTimeIsTheProcessCreationTimeInFileTimeTicks)
     EXPECT_EQ(BrokerHelper::startTicksOf(GetCurrentProcess()), startTicksOf(GetCurrentProcess()));
     const SuspendedChild child;
     EXPECT_EQ(BrokerHelper::startTicksOf(child.process()), startTicksOf(child.process()));
-    EXPECT_FALSE(BrokerHelper::startTicksOf(nullptr).has_value()) << "no process: nothing to read";
+    const std::expected<std::uint64_t, DWORD> none = BrokerHelper::startTicksOf(nullptr);
+    ASSERT_FALSE(none.has_value()) << "no process: nothing to read";
+    EXPECT_EQ(none.error(), static_cast<DWORD>(ERROR_INVALID_HANDLE)) << "the call's own error (#4432)";
 }
 
 TEST(BrokerHelperTest, TheTaskSmackThatStartedTheHelperIsItsParent)

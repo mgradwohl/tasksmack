@@ -2911,9 +2911,6 @@ TEST_F(UserConfigSaveLoadFixture, ARootSessionSavesNothingThroughAUsersLinkOnThe
     std::filesystem::create_directory_symlink(real, link, ec);
     ASSERT_FALSE(ec) << ec.message();
 
-    EXPECT_EQ(NewFileOwner::userOwnedLinkOnPath(link / "tasksmack"), link) << "the user's link is found from below it";
-    EXPECT_EQ(NewFileOwner::userOwnedLinkOnPath(real / "tasksmack"), std::nullopt) << "no link on that way";
-
     // NOLINTNEXTLINE(performance-unnecessary-copy-initialization) - a copy: active() changes below
     const std::optional<std::filesystem::path> previous = Core::ConfigDirOverride::active();
     Core::ConfigDirOverride::markLessPrivilegedFolder();

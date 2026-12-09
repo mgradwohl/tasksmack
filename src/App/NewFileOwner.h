@@ -58,42 +58,6 @@ struct FileOwner
     return FileOwner{.uid = existing.st_uid, .gid = existing.st_gid};
 }
 
-/// Gives the directory @p dir, which the caller just created, to @p owner: through a descriptor opened
-/// with O_NOFOLLOW, so a symlink swapped in for it can't make root hand some other directory over.
-[[nodiscard]] inline bool chownCreatedDirectory(const std::filesystem::path& dir, const FileOwner& owner)
-{
-    // POSIX open() is variadic
-    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0)
-    {
-        return false;
-    }
-    const bool ok = ::fchown(fd, owner.uid, owner.gid) == 0;
-    ::close(fd);
-    return ok;
-}
-
-/// The first link on the way to @p dir (it included, or the nearest of its ancestors that exist) that a user other than
-/// root owns, or nullopt. Run as root for a user (#3759), such a link is theirs to point anywhere, so a write (the
-/// directory's creation included) would go where they chose; a link root owns is the system's own (/home on some
-/// systems) and is followed as usual. lstat, so a link is seen as itself.
-[[nodiscard]] inline std::optional<std::filesystem::path> userOwnedLinkOnPath(const std::filesystem::path& dir)
-{
-    for (std::filesystem::path at = dir; !at.empty(); at = at.parent_path())
-    {
-        struct stat entry = {};
-        if (::lstat(at.c_str(), &entry) == 0 && S_ISLNK(entry.st_mode) && entry.st_uid != 0)
-        {
-            return at;
-        }
-        if (at == at.parent_path())
-        {
-            break;
-        }
-    }
-    return std::nullopt;
-}
-
 /// A directory descriptor, closed with its owner.
 class DirectoryFd
 {

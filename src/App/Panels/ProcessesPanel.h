@@ -297,11 +297,6 @@ class ProcessesPanel : public Panel
         return m_IconView;
     }
 
-    /// Returns true if the process probe reports reduced privileges, as of the latest snapshot
-    /// generation this panel has fetched (#1254). Convenience accessor so ShellLayer does not need to
-    /// include Domain/ProcessModel.h. UI thread; takes no lock once a generation is cached.
-    [[nodiscard]] bool hasReducedPrivileges() const;
-
     /// Narrowest the toolbar row (filter, clear button, the paused indicator's icon-only form (#928),
     /// process count or a row action's result, the Columns button and the List | Tree control) can be
     /// without overlapping, at the current font and style, for the window's content minimum (#1207).

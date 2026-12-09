@@ -176,7 +176,7 @@ launch(const std::wstring& pipeName, const std::stop_token& stopToken, const Fun
     const auto image = BrokerHelper::ownImage(functions.getModuleFileName);
     if (!image.has_value())
     {
-        return std::unexpected(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(image.error())));
     }
     const std::wstring helper = BrokerHelper::besidePath(*image, HELPER_FILE_NAME);
     if (helper.empty())
@@ -187,7 +187,7 @@ launch(const std::wstring& pipeName, const std::stop_token& stopToken, const Fun
     const auto ticks = BrokerHelper::startTicksOf(GetCurrentProcess());
     if (!ticks.has_value())
     {
-        return std::unexpected(std::string("couldn't read TaskSmack's start time"));
+        return std::unexpected(std::format("couldn't read TaskSmack's start time: {}", Platform::WinString::win32ErrorText(ticks.error())));
     }
     const auto line = parameters({.pipeName = pipeName, .parentPid = GetCurrentProcessId(), .parentStartTicks = *ticks});
     if (!line.has_value())

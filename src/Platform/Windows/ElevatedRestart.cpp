@@ -163,18 +163,20 @@ restart(const std::filesystem::path& configDir, HWND owner, const Functions& fun
     {
         return ElevatedRestartResult{.outcome = ElevatedRestartResult::Outcome::Failed, .detail = std::move(detail)};
     };
-    const std::optional<std::wstring> image = BrokerHelper::ownImage(functions.getModuleFileName);
+    const std::expected<std::wstring, DWORD> image = BrokerHelper::ownImage(functions.getModuleFileName);
     if (!image.has_value())
     {
-        return failed(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(GetLastError())));
+        return failed(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(image.error())));
     }
     if (!startTicks.has_value())
     {
-        startTicks = BrokerHelper::startTicksOf(GetCurrentProcess()); // read as the elevated copy will read it
-    }
-    if (!startTicks.has_value())
-    {
-        return failed("couldn't read TaskSmack's start time");
+        // Read as the elevated copy will read it.
+        const std::expected<std::uint64_t, DWORD> ownTicks = BrokerHelper::startTicksOf(GetCurrentProcess());
+        if (!ownTicks.has_value())
+        {
+            return failed(std::format("couldn't read TaskSmack's start time: {}", Platform::WinString::win32ErrorText(ownTicks.error())));
+        }
+        startTicks = *ownTicks;
     }
     const auto line = parameters(pid, *startTicks, configDir);
     if (!line.has_value())
@@ -230,7 +232,8 @@ HandoffWait waitForHandoff(DWORD pid,
         // account approved the prompt: its process may not open the user's.
         return openError == ERROR_INVALID_PARAMETER ? HandoffWait::NotRunning : HandoffWait::Unopenable;
     }
-    if (BrokerHelper::startTicksOf(process.get()) != std::optional<std::uint64_t>{startTicks})
+    if (const std::expected<std::uint64_t, DWORD> ticks = BrokerHelper::startTicksOf(process.get());
+        !ticks.has_value() || *ticks != startTicks)
     {
         return HandoffWait::NotThatProcess; // the PID was reused, or isn't the one that restarted this copy
     }
