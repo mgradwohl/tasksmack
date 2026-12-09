@@ -3,6 +3,7 @@
 #include "Platform/GPUTypes.h"
 #include "Platform/Windows/PDHGPUProbeImpl.h"
 #include "Platform/Windows/PerfProviderApartment.h"
+#include "Platform/Windows/WinString.h"
 
 #include <spdlog/spdlog.h>
 
