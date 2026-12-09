@@ -101,6 +101,12 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
     }
     lock(handle);
 #else
+    // The folder's lock first (#4756), so a lock file deleted or swapped for something else while another instance runs
+    // can't read as merely unavailable here and let this one start beside it.
+    if (!lockFolder(folder->fd.get()))
+    {
+        return;
+    }
     // O_CLOEXEC: a program TaskSmack starts (a file manager, say) mustn't inherit the descriptor
     // and so hold the lock after TaskSmack exits. O_NOFOLLOW: never lock, or create, a link's target. Relative to the
     // folder opened above, never by its path again (#4156).
@@ -126,11 +132,6 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
     {
         ::close(fd);
         m_Error = lockPath.string() + " belongs to another account (uid " + std::to_string(lockInfo.st_uid) + "); not using it as the lock";
-        return;
-    }
-    if (!lockFolder(folder->fd.get()))
-    {
-        ::close(fd);
         return;
     }
     if (!lockFd(fd))
@@ -193,6 +194,13 @@ bool InstanceLock::lockFd(int fd)
     {
         const int lockError = errno;
         ::close(fd);
+        // Not this instance's after all: the folder goes too, or a rejected launch waiting on its "already running" box
+        // would hold it after an older TaskSmack (which locks only the file) exits.
+        if (m_FolderFd >= 0)
+        {
+            ::close(m_FolderFd);
+            m_FolderFd = -1;
+        }
         if (lockError == EWOULDBLOCK)
         {
             m_Status = Status::HeldByAnotherInstance;
@@ -212,16 +220,15 @@ InstanceLock::InstanceLock(const Platform::IHandedOverFolder& folder, const std:
 {
     // The folder is there (it was held at startup): nothing is created on the way to it, only the file itself, which the
     // folder gives to its user and checks is a plain file of its own (LinuxHeldFolder::openLockFile(), #4167).
+    // The folder's lock first (#4756), as the path constructor takes it.
+    if (!lockFolder(folder.posixFolderFd()))
+    {
+        return;
+    }
     auto handle = folder.openLockFile(name);
     if (!handle.has_value())
     {
         m_Error = std::move(handle.error());
-        return;
-    }
-    if (!lockFolder(folder.posixFolderFd()))
-    {
-        // The handle is the lock file's descriptor, as a void* (IHandedOverFolder's handle type).
-        ::close(static_cast<int>(reinterpret_cast<std::intptr_t>(*handle)));
         return;
     }
     // The handle is the descriptor, as a void* (IHandedOverFolder's handle type).

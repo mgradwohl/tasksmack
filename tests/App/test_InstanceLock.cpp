@@ -17,6 +17,8 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -124,6 +126,36 @@ TEST_F(InstanceLockTest, DeletingTheHeldLockFileDoesntLetASecondInstanceIn)
     const InstanceLock second(path);
     EXPECT_EQ(second.status(), InstanceLock::Status::HeldByAnotherInstance) << second.error();
 }
+
+#ifndef _WIN32
+// The #4916 review: the folder is locked before the file is even opened, so a lock file swapped for a folder while
+// another instance runs reads as that instance, not as a lock that's merely unavailable (which starts TaskSmack anyway).
+TEST_F(InstanceLockTest, ALockFileSwappedForSomethingElseStillFindsTheRunningInstance)
+{
+    const auto path = m_Dir / "tasksmack.lock";
+    const InstanceLock first(path);
+    ASSERT_EQ(first.status(), InstanceLock::Status::Acquired) << first.error();
+    ASSERT_TRUE(std::filesystem::remove(path));
+    ASSERT_TRUE(std::filesystem::create_directory(path));
+    const InstanceLock second(path);
+    EXPECT_EQ(second.status(), InstanceLock::Status::HeldByAnotherInstance) << second.error();
+}
+
+// The #4916 review: an older TaskSmack locks only the file. A launch it turns away mustn't keep the folder's lock while
+// its "already running" box is open, or the next launch is turned away after the older copy has gone.
+TEST_F(InstanceLockTest, ALaunchTurnedAwayByAnOlderInstanceKeepsNoLock)
+{
+    const auto path = m_Dir / "tasksmack.lock";
+    const int older = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    ASSERT_GE(older, 0);
+    ASSERT_EQ(::flock(older, LOCK_EX | LOCK_NB), 0);
+    const InstanceLock turnedAway(path);
+    EXPECT_EQ(turnedAway.status(), InstanceLock::Status::HeldByAnotherInstance);
+    ::close(older); // the older copy exits; the turned-away one is still showing its box
+    const InstanceLock next(path);
+    EXPECT_EQ(next.status(), InstanceLock::Status::Acquired) << next.error();
+}
+#endif
 
 TEST_F(InstanceLockTest, LockIsReleasedWhenTheInstanceEnds)
 {
