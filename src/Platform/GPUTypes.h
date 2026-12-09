@@ -168,6 +168,10 @@ struct GPUEngineClientCounters
     std::int32_t pid = 0;
     std::uint64_t dedicatedMemoryBytes = 0;
     std::uint64_t sharedMemoryBytes = 0;
+    // The busy counters restart from 0 when the device resets (an NPU's npu_busy_time_us, #4388), so a drop is a new
+    // baseline. False for DRM clients, whose usage-stats contract lets a counter dip briefly and asks userspace to keep
+    // the larger value until it catches up.
+    bool restartsOnReset = false;
 };
 
 // Raw GPU counters (Platform layer provides raw values only)
@@ -199,7 +203,7 @@ struct GPUCounters
 
     // Utilization (instantaneous snapshot, 0-100, provided by hardware/driver)
     double utilizationPercent = 0.0; // GPU usage reported by hardware
-    // Note: memoryUtilPercent computed by Domain layer from memoryUsedBytes/memoryTotalBytes
+    // Note: memoryUsedPercent computed by Domain layer from memoryUsedBytes/memoryTotalBytes
 
     // Memory (bytes - raw counters)
     std::uint64_t memoryUsedBytes = 0;

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <initializer_list>
 #include <optional>
 #include <span>
@@ -55,16 +56,14 @@ std::string g_BootXPath;       // NOLINT(cppcoreguidelines-avoid-non-const-globa
     g_BootError = error;
     g_BootXPath.clear();
     return {
-        .newestEventXml = [](const std::string& xpath, std::string& out, std::uint32_t& outError) -> bool
+        .newestEventXml = [](const std::string& xpath) -> std::expected<std::string, std::uint32_t>
         {
             g_BootXPath = xpath;
             if (g_BootError != 0)
             {
-                outError = g_BootError;
-                return false;
+                return std::unexpected(g_BootError);
             }
-            out = g_BootXml;
-            return true;
+            return g_BootXml;
         },
     };
 }
@@ -290,10 +289,17 @@ void answer(FakeSecurity& fake, std::uint32_t infoClass, std::vector<std::byte> 
     return {
         .secureBootEnabledValue = [] { return fakeState().secureBoot; },
         .bootedWithUefi = [] { return fakeState().uefi; },
-        .tpmDeviceInfo = [](std::uint32_t& version) -> std::optional<std::uint32_t>
+        .tpmDeviceInfo = []() -> std::optional<WindowsPlatformSecurity::TpmDeviceInfo>
         {
-            version = fakeState().tpmVersion;
-            return fakeState().tbsResult;
+            if (!fakeState().tbsResult.has_value())
+            {
+                return std::nullopt;
+            }
+            if (*fakeState().tbsResult != WindowsPlatformSecurity::TBS_SUCCESS_CODE)
+            {
+                return WindowsPlatformSecurity::TpmDeviceInfo(std::unexpected(*fakeState().tbsResult));
+            }
+            return WindowsPlatformSecurity::TpmDeviceInfo(fakeState().tpmVersion);
         },
         .querySystemInformation = [](std::uint32_t infoClass, std::span<std::byte> buffer) -> std::int32_t
         {

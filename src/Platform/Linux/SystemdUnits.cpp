@@ -6,6 +6,7 @@
 #include "Platform/Linux/SystemdServices.h"
 
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
@@ -194,18 +195,27 @@ namespace
     return sd_bus_message_exit_container(reply);
 }
 
-/// One of a service's string properties (User, Type) into @p value: false only when systemd didn't
-/// answer in time. Any other failure (an unknown property, say) leaves @p value empty.
-[[nodiscard]] bool readServiceString(sd_bus* bus, const char* object, const char* name, std::optional<std::string>& value)
+/// systemd didn't answer in time: readServiceString()'s one failure.
+struct TimedOut
+{};
+
+/// One of a service's string properties (User, Type), or TimedOut when systemd didn't answer in time.
+/// Any other failure (an unknown property, say) reads as nullopt (#4432: one result, not a flag beside
+/// an out-parameter).
+[[nodiscard]] std::expected<std::optional<std::string>, TimedOut> readServiceString(sd_bus* bus, const char* object, const char* name)
 {
     BusError error;
     MallocString text; // freed even if the copy below throws (#3338)
     const int result = sd_bus_get_property_string(bus, SYSTEMD, object, SYSTEMD_SERVICE, name, error.get(), std::out_ptr(text));
     if (result >= 0)
     {
-        value = (text.get() != nullptr) ? std::string(text.get()) : std::string{};
+        return (text.get() != nullptr) ? std::string(text.get()) : std::string{};
     }
-    return result >= 0 || !timedOut(error.raw(), result);
+    if (timedOut(error.raw(), result))
+    {
+        return std::unexpected(TimedOut{});
+    }
+    return std::nullopt;
 }
 
 /// The service's ExecStart, a(sasbttttuii) (#2590): each ExecStart= line's binary path, argv,
@@ -290,18 +300,23 @@ namespace
 /// property that couldn't be read otherwise is left empty.
 [[nodiscard]] bool readUnitConfig(sd_bus* bus, const char* object, SystemdServices::UnitConfig& config)
 {
-    if (!readServiceString(bus, object, "User", config.user))
+    std::expected<std::optional<std::string>, TimedOut> user = readServiceString(bus, object, "User");
+    if (!user.has_value())
     {
         return false;
     }
+    config.user = std::move(*user);
     if (config.user.has_value() && config.user->empty() && !readDynamicUser(bus, object, config.dynamicUser))
     {
         return false;
     }
-    std::optional<std::string> type;
-    const bool answered = readExecStart(bus, object, config.execStart) && readServiceString(bus, object, "Type", type);
-    config.type = type.value_or(std::string{});
-    return answered;
+    if (!readExecStart(bus, object, config.execStart))
+    {
+        return false;
+    }
+    const std::expected<std::optional<std::string>, TimedOut> type = readServiceString(bus, object, "Type");
+    config.type = type.value_or(std::nullopt).value_or(std::string{});
+    return type.has_value();
 }
 
 } // namespace

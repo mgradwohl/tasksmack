@@ -1100,7 +1100,8 @@ TEST(LinuxProcessProbeTest, SetSocketStatsCacheTtl_DoesNotCrash)
 
 // Regression test for a data race where setSocketStatsCacheTtl() reassigned the
 // NetlinkSocketStats instance with no synchronization while enumerate() (on another
-// thread, as it would be from the background sampler) concurrently dereferenced it.
+// thread, as it would be from the background sampler) concurrently dereferenced it. Since #4392 the TTL is set on the
+// one instance under its own lock; this keeps that change race-free too.
 // Under TSan this reliably flagged a race before the mutex-guarded shared_ptr fix;
 // without TSan it exercises the same interleaving without asserting on timing.
 TEST(LinuxProcessProbeTest, SetSocketStatsCacheTtlDoesNotRaceWithEnumerate)
@@ -1120,9 +1121,11 @@ TEST(LinuxProcessProbeTest, SetSocketStatsCacheTtlDoesNotRaceWithEnumerate)
             }
         });
 
-    for (int i = 0; i < 50; ++i)
+    // Setting the TTL is cheap now (#4392: on the one instance, no new socket), so keep at it until the reader has run.
+    for (int i = 0; i < 50 || enumerateCount.load(std::memory_order_relaxed) < 2; ++i)
     {
         probe.setSocketStatsCacheTtl(std::chrono::milliseconds(1 + (i % 20)));
+        std::this_thread::yield();
     }
 
     stop.store(true, std::memory_order_relaxed);
@@ -2654,13 +2657,13 @@ TEST(LinuxProcessProbeTest, AConnectionAttributedOnACachedSocketQueryKeepsItsHel
 
     // 12 opens with no fd visible yet; the early rebuild it asks for is rate-limited.
     current.push_back({.inode = 12, .bytesReceived = 100});
-    stats->invalidateCache();
+    stats->invalidateCacheForTesting();
     const auto unowned = probe.readSocketTraffic();
     ASSERT_EQ(ownerOf(unowned, 12), 0);
     accumulator.apply(unowned, processes);
 
     current.back().bytesReceived = 600; // 500 held for its future owner
-    stats->invalidateCache();
+    stats->invalidateCacheForTesting();
     const auto held = probe.readSocketTraffic();
     ASSERT_EQ(ownerOf(held, 12), 0);
     accumulator.apply(held, processes);
@@ -2679,7 +2682,7 @@ TEST(LinuxProcessProbeTest, AConnectionAttributedOnACachedSocketQueryKeepsItsHel
 
     // 12 closes before the next fresh query.
     current.pop_back();
-    stats->invalidateCache();
+    stats->invalidateCacheForTesting();
     accumulator.apply(probe.readSocketTraffic(), processes);
     EXPECT_EQ(processes[0].netReceivedBytes, 500U) << "the bytes 12 moved while unowned";
 }

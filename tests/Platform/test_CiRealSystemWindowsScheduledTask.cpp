@@ -79,7 +79,9 @@ class TestBstr
 class TaskRemover
 {
   public:
-    TaskRemover(ComPtr<ITaskFolder> root, std::wstring name) : m_Root(std::move(root)), m_Name(std::move(name))
+    /// @p root is borrowed (ComPtr is move-only, #4433): the folder must outlive the remover, as a local declared
+    /// before it does.
+    TaskRemover(ITaskFolder* root, std::wstring name) : m_Root(root), m_Name(std::move(name))
     {}
     ~TaskRemover()
     {
@@ -95,7 +97,7 @@ class TaskRemover
     TaskRemover& operator=(TaskRemover&&) = delete;
 
   private:
-    ComPtr<ITaskFolder> m_Root;
+    ITaskFolder* m_Root = nullptr;
     std::wstring m_Name;
 };
 
@@ -179,7 +181,7 @@ TEST_F(CiRealSystemScheduledTaskTest, AUserLogonTaskIsListedDisabledAndEnabled)
     const HRESULT made = root->RegisterTaskDefinition(
         taskName.get(), definition.get(), TASK_CREATE, none, none, TASK_LOGON_INTERACTIVE_TOKEN, none, registered.releaseAndGetAddressOf());
     ASSERT_TRUE(SUCCEEDED(made)) << "couldn't register the throwaway task: 0x" << std::hex << static_cast<unsigned long>(made);
-    const TaskRemover removed(root, name); // never deletes anything but this task
+    const TaskRemover removed(root.get(), name); // never deletes anything but this task
     registered.reset();
 
     const std::wstring widePath = L"\\" + name;

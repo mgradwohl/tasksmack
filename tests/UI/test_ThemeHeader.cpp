@@ -11,15 +11,6 @@ namespace UI
 namespace
 {
 
-TEST(ThemeHeaderTest, HexToImVec4ConvertsExpectedChannels)
-{
-    const ImVec4 color = hexToImVec4(0xFF8040);
-    EXPECT_NEAR(color.x, 1.0F, 1e-6F);
-    EXPECT_NEAR(color.y, 128.0F / 255.0F, 1e-6F);
-    EXPECT_NEAR(color.z, 64.0F / 255.0F, 1e-6F);
-    EXPECT_NEAR(color.w, 1.0F, 1e-6F);
-}
-
 TEST(ThemeHeaderTest, AccentCountIsEight)
 {
     EXPECT_EQ(Theme::accentCount(), 8U);

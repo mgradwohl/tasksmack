@@ -56,7 +56,6 @@ struct GPUSnapshot
 
     // Utilization (0-100)
     double utilizationPercent = 0.0;
-    double memoryUtilPercent = 0.0;
 
     // Memory
     std::uint64_t memoryUsedBytes = 0;

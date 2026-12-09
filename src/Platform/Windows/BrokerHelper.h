@@ -105,15 +105,15 @@ struct Arguments
 using GetModuleFileNameFn = DWORD(WINAPI*)(HMODULE module, LPWSTR path, DWORD size);
 
 /// This process's own image, as a Win32 path, read through @p getModuleFileName: a MAX_PATH buffer
-/// first, then the longest path's. nullopt when it fails, with GetLastError() saying why. The helper
-/// finds the TaskSmack beside it from this, and TaskSmack the helper beside it (#2772).
-[[nodiscard]] std::optional<std::wstring> ownImage(GetModuleFileNameFn getModuleFileName = &::GetModuleFileNameW);
+/// first, then the longest path's. Else the Win32 error, carried with the result (#4432) so no caller reads
+/// GetLastError() after its own work has changed it. The helper finds the TaskSmack beside it from this, and
+/// TaskSmack the helper beside it (#2772).
+[[nodiscard]] std::expected<std::wstring, DWORD> ownImage(GetModuleFileNameFn getModuleFileName = &::GetModuleFileNameW);
 
-/// @p process's creation time, in a FILETIME's ticks (Windows::fileTimeTicks()), or nullopt if it
-/// can't be read, with GetLastError() saying why. TaskSmack reads its own through this to name itself
-/// on the helper's command line, and the helper its own to check that against (#2772): one reading,
-/// so the two can't drift apart.
-[[nodiscard]] std::optional<std::uint64_t> startTicksOf(HANDLE process);
+/// @p process's creation time, in a FILETIME's ticks (Windows::fileTimeTicks()), or the Win32 error when it
+/// can't be read (#4432). TaskSmack reads its own through this to name itself on the helper's command line,
+/// and the helper its own to check that against (#2772): one reading, so the two can't drift apart.
+[[nodiscard]] std::expected<std::uint64_t, DWORD> startTicksOf(HANDLE process);
 
 /// @p fileName in the folder of @p exePath, an absolute path; empty when @p exePath isn't absolute or
 /// has no folder. TaskSmack finds the helper this way and the helper TaskSmack, never through a search

@@ -251,7 +251,7 @@ void SystemInfoPanel::startRead()
     // A failed read comes back as its message, copied on the worker (SystemInfoModel::tryRead()).
     if (const auto failed = m_Pending.start([model = m_Model](const std::stop_token& /*stop*/) { return model->tryRead(); }))
     {
-        spdlog::warn("System Information: couldn't start a read: {}", failed->value_or(std::string()));
+        spdlog::warn("System Information: couldn't start a read: {}", failed->has_value() ? std::string() : failed->error());
         return;
     }
 }
@@ -260,9 +260,9 @@ void SystemInfoPanel::finishRead(bool wait)
 {
     // Only building a failed read's message (bad_alloc) can fail past tryRead(): BackgroundTask makes
     // that "unknown error", never reading an exception thrown on the worker (#1685, #1706).
-    if (const auto finished = m_Pending.poll(wait); finished.has_value() && finished->has_value())
+    if (const auto finished = m_Pending.poll(wait); finished.has_value() && !finished->has_value())
     {
-        spdlog::warn("System Information: read failed: {}", **finished);
+        spdlog::warn("System Information: read failed: {}", finished->error());
     }
 }
 

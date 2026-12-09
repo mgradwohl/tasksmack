@@ -460,13 +460,18 @@ std::expected<UniqueHandle, std::string> openParent(DWORD pid, std::uint64_t sta
     return UniqueHandle(process->release());
 }
 
-std::optional<std::wstring> ownImage(GetModuleFileNameFn getModuleFileName)
+std::expected<std::wstring, DWORD> ownImage(GetModuleFileNameFn getModuleFileName)
 {
     // A path that doesn't fit comes back truncated, with the size tried: moduleImagePath() tries the longest.
-    return moduleImagePath(getModuleFileName);
+    std::optional<std::wstring> image = moduleImagePath(getModuleFileName);
+    if (!image.has_value())
+    {
+        return std::unexpected(GetLastError()); // read before anything else can change it
+    }
+    return std::move(*image);
 }
 
-std::optional<std::uint64_t> startTicksOf(HANDLE process)
+std::expected<std::uint64_t, DWORD> startTicksOf(HANDLE process)
 {
     FILETIME creation{};
     FILETIME exitTime{};
@@ -474,7 +479,7 @@ std::optional<std::uint64_t> startTicksOf(HANDLE process)
     FILETIME userTime{};
     if (GetProcessTimes(process, &creation, &exitTime, &kernelTime, &userTime) == FALSE)
     {
-        return std::nullopt;
+        return std::unexpected(GetLastError());
     }
     return fileTimeTicks(creation);
 }
@@ -601,7 +606,7 @@ std::expected<Self, std::string> readSelf()
     const auto image = ownImage();
     if (!image.has_value())
     {
-        return std::unexpected(std::format("couldn't read the helper's own path: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't read the helper's own path: {}", lastErrorText(image.error())));
     }
     std::wstring taskSmack = besidePath(*image, TASKSMACK_FILE_NAME);
     if (taskSmack.empty())
@@ -616,7 +621,7 @@ std::expected<Self, std::string> readSelf()
     const auto ticks = startTicksOf(GetCurrentProcess());
     if (!ticks.has_value())
     {
-        return std::unexpected(std::format("couldn't read the helper's start time: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't read the helper's start time: {}", lastErrorText(ticks.error())));
     }
     return Self{
         .taskSmackPath = std::move(taskSmack),
