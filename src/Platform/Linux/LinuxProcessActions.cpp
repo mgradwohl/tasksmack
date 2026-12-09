@@ -953,11 +953,34 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // Under umask 077, so a file gdb makes anew (one swapped out of a shared folder: bfd recreates a non-empty one) is
     // owner-only too (the second #4177 review). Process-wide for the run, which only narrows what anything else makes;
     // counted, so two dumps at once (the Processes panel's and Process Details') neither undo nor keep it (#4258).
-    const ToolRun run = [&]
+    // gdb was killed while attached (cancelled, TaskSmack lost track of gcore and killed it, #2751, or an exception
+    // while it ran, #4402): the kernel detaches it, but a process its attach stopped may stay stopped. Killing gcore's
+    // group doesn't wait for gdb (gcore's child) to exit, and until it has, the process shows 't' and its stop is still
+    // to come (#2122): wait for gdb to let go first. One that was running before is then woken, through the pidfd, so
+    // it is still the target.
+    const auto wakeTargetGdbLeftStopped = [&]
+    {
+        waitForDumperToDetach(syscalls(), target.pid, tracerBefore);
+        if (!wasStopped && processIsStopped(syscalls(), target.pid))
+        {
+            static_cast<void>(sendThroughPidfd(syscalls(), pidfd, SIGCONT));
+        }
+    };
+    ToolRun run;
+    try
     {
         const LinuxCoreDump::OwnerOnlyUmask ownerOnly;
-        return runCancellable(syscalls(), LinuxCoreDump::gcoreArgv(gcore, prefix.string(), target.pid), stopToken);
-    }();
+        run = runCancellable(syscalls(), LinuxCoreDump::gcoreArgv(gcore, prefix.string(), target.pid), stopToken);
+    }
+    catch (...)
+    {
+        // runCancellable() killed and reaped gcore's group on the way out; the target is put back as a cancel puts it,
+        // and the exception goes on. Should the cleanup throw too (it allocates), that one goes on instead.
+        std::filesystem::remove(written, ec);
+        releaseName();
+        wakeTargetGdbLeftStopped();
+        throw;
+    }
     if (run.spawnError)
     {
         std::filesystem::remove(written, ec);
@@ -968,15 +991,7 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     {
         std::filesystem::remove(written, ec);
         releaseName();
-        // gdb was killed while attached (cancelled, or TaskSmack lost track of gcore and killed it, #2751):
-        // the kernel detaches it, but a process its attach stopped may stay stopped. Killing gcore's group doesn't wait for gdb (gcore's
-        // child) to exit, and until it has, the process shows 't' and its stop is still to come (#2122): wait for gdb to let go first. One
-        // that was running before is then woken, through the pidfd, so it is still the target.
-        waitForDumperToDetach(syscalls(), target.pid, tracerBefore);
-        if (!wasStopped && processIsStopped(syscalls(), target.pid))
-        {
-            static_cast<void>(sendThroughPidfd(syscalls(), pidfd, SIGCONT));
-        }
+        wakeTargetGdbLeftStopped();
         if (run.waitError)
         {
             // TaskSmack's failure, not gcore's: say so rather than "gcore failed".

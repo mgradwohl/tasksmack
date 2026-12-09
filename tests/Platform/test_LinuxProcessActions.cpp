@@ -1510,7 +1510,9 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureLeavesNoToolBehind)
     const std::vector<std::string> argv{"/bin/sh", "-c", "head -c 200000 /dev/zero >&2; exit 1"};
     const std::stop_source stop;
     int failures = 0;
-    for (std::int64_t nth = 0; nth < 64; ++nth)
+    // Until the run makes fewer allocations than nth, however many come before the spawn (as root, the environment is
+    // copied first, one string per entry): so the ones after it, the guard's, are always reached.
+    for (std::int64_t nth = 0;; ++nth)
     {
         bool threw = false;
         {
@@ -1556,6 +1558,90 @@ TEST(LinuxProcessActionsDumpTest, ACancelledDumpKillsGcoreAndDeletesThePartialFi
     EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
     EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(20)) << "didn't wait for the sleep";
     EXPECT_TRUE(filesIn(dumps.path).empty());
+}
+
+// #4402 (the #4926 review): an exception while gcore runs puts the target back as a cancel does. One the dump left
+// stopped (gdb's attach stop, here sent by the fake gcore itself) is woken before the exception goes on.
+TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarget)
+{
+#ifdef TASKSMACK_NO_ALLOCATOR_HOOK
+    GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
+#else
+    const SleepingChild child;
+    ASSERT_TRUE(child.started());
+    const std::int32_t pid = child.target().pid;
+    const TestSupport::ScopedTempDir work("tasksmack_dump_oom_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_oom_out");
+    // Stops the target, then writes enough on stderr that the kept text grows (allocates) while it runs, and marks that
+    // it got to the end.
+    const std::filesystem::path finishedMark = work.path / "gcore-finished";
+    LinuxProcessActions actions(
+        fakeDumpTools(work.path, std::format("kill -STOP \"$3\"\nhead -c 200000 /dev/zero >&2\n: > '{}'\nexit 1\n", finishedMark.string())),
+        syscallsWithPtrace(&ptraceAllowed));
+    const auto stopped = [pid]
+    {
+        std::ifstream stat(std::format("/proc/{}/stat", pid));
+        const std::string line((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
+        return LinuxCoreDump::isStoppedState(LinuxCoreDump::stateFromStat(line).value_or('?'));
+    };
+    // Whether the fake gcore was still running when the allocation failed: started (it records its arguments first) but
+    // not finished. A throw before it starts is no test of the wake, nor one after it exits on its own, when the stop is
+    // the fake's alone (a real gdb's detach would have undone its own).
+    const auto gcoreWasRunning = [&work, &finishedMark]
+    {
+        std::error_code ec;
+        return std::filesystem::exists(work.path / "gcore-args.txt", ec) && !std::filesystem::exists(finishedMark, ec);
+    };
+    const std::stop_source stop;
+    int failures = 0;
+    int failuresWhileGcoreRan = 0;
+    for (std::int64_t nth = 0;; ++nth)
+    {
+        bool threw = false;
+        {
+            const ::TestSupport::FailAllocationAfter failing(nth);
+            try
+            {
+                static_cast<void>(actions.createDump(child.target(), dumps.path, stop.get_token()));
+            }
+            catch (const std::bad_alloc&)
+            {
+                threw = true;
+            }
+            if (!threw && ::TestSupport::allocationFailurePending())
+            {
+                break; // the dump made fewer than nth allocations: every one has been failed in turn
+            }
+        }
+        if (threw)
+        {
+            ++failures;
+            if (gcoreWasRunning())
+            {
+                ++failuresWhileGcoreRan;
+                EXPECT_FALSE(stopped()) << "allocation " << nth << " left the target stopped";
+            }
+        }
+        // A gcore that failed on its own leaves the fake's stop in place (gdb's own would be undone by its detach): woken
+        // here, so each run starts from a running target.
+        ::kill(pid, SIGCONT);
+        for (int wait = 0; wait < 100 && stopped(); ++wait)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        // And from an empty folder: a throw before gcore starts leaves the reserved name behind, and enough of those
+        // would use up every name, so no later run would reach gcore at all.
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(dumps.path, ec))
+        {
+            std::filesystem::remove(entry.path(), ec);
+        }
+        std::filesystem::remove(work.path / "gcore-args.txt", ec);
+        std::filesystem::remove(finishedMark, ec);
+    }
+    EXPECT_GT(failures, 1);
+    EXPECT_GT(failuresWhileGcoreRan, 0) << "at least one allocation failed while gcore ran, after its stop";
+#endif
 }
 
 // #2122: a cancelled dump wakes a target that was running before and that the dump left stopped (gdb's
