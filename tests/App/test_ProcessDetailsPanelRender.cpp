@@ -1504,6 +1504,23 @@ TEST_F(ProcessDetailsPanelRenderTest, ARequestedGpuTabIsSelected)
     EXPECT_TRUE(std::ranges::any_of(tabs, [](const std::string& label) { return label.contains("GPU"); }));
 }
 
+// #4603: the tab a ShowProcessDetailsEvent names (TASKSMACK_DETAILS_TAB, a demo's details= step) is the one shown; the
+// event isn't consumed, so the shell below still brings Process Details forward from it.
+TEST_F(ProcessDetailsPanelRenderTest, TheTabAShowProcessDetailsEventNamesIsSelected)
+{
+    const auto panel = activePanel();
+    panel->setSelectedPid(PID, START_TICKS);
+    const std::vector samples{sampleAt(0.0, 10.0), sampleAt(1.0, 11.0)};
+    panel->updateWithSamples(samples, 1.0F);
+    Core::ShowProcessDetailsEvent show(SelectOverride::DetailsTab::Gpu);
+    panel->onEvent(show);
+    EXPECT_FALSE(show.isHandled());
+    static_cast<void>(renderAndCapture(*panel));
+    const std::string text = renderAndCapture(*panel);
+    EXPECT_TRUE(text.contains("GPU")) << text;
+    EXPECT_FALSE(text.contains("Identity")) << text;
+}
+
 TEST_F(ProcessDetailsPanelRenderTest, ReselectingTheShownProcessKeepsItsHistoryAndAReusedPidDoesNot)
 {
     const auto panel = activePanel();

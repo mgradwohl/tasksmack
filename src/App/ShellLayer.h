@@ -109,10 +109,6 @@ class ShellLayer : public Core::Layer
     /// click does; the main tab stays (ProcessesPanel::requestSelection()).
     void requestSelection(const SelectOverride::Target& target);
 
-    /// Brings @p tab of Process Details forward the next time its tabs are drawn, as TASKSMACK_DETAILS_TAB
-    /// does; the Process Details main tab itself is selected by a ShowProcessDetailsEvent.
-    void requestDetailsTab(SelectOverride::DetailsTab tab);
-
     /// Brings @p tab of the machine (hostname) tab forward, asked for until it shows, as
     /// TASKSMACK_MACHINE_TAB does (#2869); the machine tab itself is requestMainTab("machine")'s.
     void requestMachineTab(SelectOverride::MachineTab tab);
@@ -303,10 +299,9 @@ class ShellLayer : public Core::Layer
     std::string m_UpdateNoticeVersion;
     std::optional<UpdateStatus> m_RaisedUpdateStatus;
     // The title bar's update button (#3373), and what it was last decided from: decided again only when
-    // a check starts or ends, the setting or the checking state moves, or the title bar is (re)set.
+    // a check starts or ends, or the setting or the checking state moves.
     struct UpdateButtonKey
     {
-        TitleBarLayer* titleBar = nullptr;
         bool enabled = false;
         bool checking = false;
 

@@ -57,11 +57,10 @@ class Issue
 
     void operator()(const DemoOverride::DetailsAction& action) const
     {
-        // The event the row menu's Details raises selects the Process Details tab (ShellLayer::onEvent);
-        // its own tab as TASKSMACK_DETAILS_TAB asks for one.
-        Core::ShowProcessDetailsEvent event;
+        // The event the row menu's Details raises selects the Process Details tab (ShellLayer::onEvent), and
+        // carries its own tab as TASKSMACK_DETAILS_TAB asks for one (#4603).
+        Core::ShowProcessDetailsEvent event(action.tab);
         Core::Application::get().raiseEvent(event);
-        m_Shell->requestDetailsTab(action.tab);
     }
 
     void operator()(const DemoOverride::MachineAction& action) const

@@ -677,6 +677,18 @@ void ProcessDetailsPanel::onEvent(Core::Event& event)
             return false;
         });
 
+    // The tab a ShowProcessDetailsEvent names (TASKSMACK_DETAILS_TAB, a demo's details= step, #4603); the shell brings
+    // the Process Details main tab forward from the same event.
+    dispatcher.dispatch<Core::ShowProcessDetailsEvent>(
+        [this](Core::ShowProcessDetailsEvent& e)
+        {
+            if (const std::optional<SelectOverride::DetailsTab> tab = e.tab(); tab.has_value())
+            {
+                requestTab(*tab);
+            }
+            return false;
+        });
+
     // Listen for process selection events
     dispatcher.dispatch<Core::ProcessSelectedEvent>(
         [this](Core::ProcessSelectedEvent& e)
