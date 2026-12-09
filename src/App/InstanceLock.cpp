@@ -28,6 +28,7 @@
 #include "App/NewFileOwner.h"
 #include "Core/ConfigDirOverride.h"
 #include "Platform/IHandedOverFolder.h"
+#include "Platform/Linux/PosixGuards.h"
 
 #include <cerrno>
 #include <cstdint>
@@ -111,8 +112,9 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
     // and so hold the lock after TaskSmack exits. O_NOFOLLOW: never lock, or create, a link's target. Relative to the
     // folder opened above, never by its path again (#4156).
     // POSIX openat() is variadic
-    const int fd = ::openat(folder->fd.get(), lockPath.filename().c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
-    if (fd < 0)
+    Platform::Posix::FdGuard fd(
+        ::openat(folder->fd.get(), lockPath.filename().c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR));
+    if (!fd.valid())
     {
         m_Error = std::system_category().message(errno);
         return;
@@ -120,9 +122,8 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
     // Only a plain file with no other name: a hard link to another file (where fs.protected_hardlinks is off) planted as
     // the lock would otherwise be locked, and handed to the user below (the #4166 review).
     struct stat lockInfo = {};
-    if (::fstat(fd, &lockInfo) != 0 || !S_ISREG(lockInfo.st_mode) || lockInfo.st_nlink != 1)
+    if (::fstat(fd.get(), &lockInfo) != 0 || !S_ISREG(lockInfo.st_mode) || lockInfo.st_nlink != 1)
     {
-        ::close(fd);
         m_Error = lockPath.string() + " isn't a plain file of its own (another name links to it); not using it as the lock";
         return;
     }
@@ -130,17 +131,18 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
     // file renamed in here is neither locked nor handed over.
     if (owner.has_value() && lockInfo.st_uid != 0 && lockInfo.st_uid != owner->uid)
     {
-        ::close(fd);
         m_Error = lockPath.string() + " belongs to another account (uid " + std::to_string(lockInfo.st_uid) + "); not using it as the lock";
         return;
     }
-    if (!lockFd(fd))
+    // lockFd() owns it from here: it keeps it as m_Fd, or closes it.
+    const int held = fd.release();
+    if (!lockFd(held))
     {
         return;
     }
     // The lock file too, whether this run made it or an older one left it root's: the user's next run
     // opens it read-write (#2437).
-    if (owner.has_value() && (testing.failChown || ::fchown(fd, owner->uid, owner->gid) != 0) && handOverError.empty())
+    if (owner.has_value() && (testing.failChown || ::fchown(held, owner->uid, owner->gid) != 0) && handOverError.empty())
     {
         handOverError =
             "couldn't give " + lockPath.string() + " to its user: " + std::system_category().message(testing.failChown ? EPERM : errno);
@@ -158,28 +160,26 @@ bool InstanceLock::lockFolder(int folderFd)
     }
     // A descriptor of its own: flock() belongs to the open file description, and the caller's may be O_PATH, which
     // can't be locked.
-    const int fd = ::openat(folderFd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
+    Platform::Posix::FdGuard fd(::openat(folderFd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (!fd.valid())
     {
         return true;
     }
-    int result = ::flock(fd, LOCK_EX | LOCK_NB);
+    int result = ::flock(fd.get(), LOCK_EX | LOCK_NB);
     while (result != 0 && errno == EINTR)
     {
-        result = ::flock(fd, LOCK_EX | LOCK_NB);
+        result = ::flock(fd.get(), LOCK_EX | LOCK_NB);
     }
     if (result != 0)
     {
-        const int lockError = errno;
-        ::close(fd);
-        if (lockError == EWOULDBLOCK)
+        if (errno == EWOULDBLOCK)
         {
             m_Status = Status::HeldByAnotherInstance;
             return false;
         }
         return true;
     }
-    m_FolderFd = fd;
+    m_FolderFd = fd.release();
     return true;
 }
 

@@ -8,6 +8,8 @@
 
 #ifndef _WIN32
 
+#include "Platform/Linux/PosixGuards.h"
+
 #include <cerrno>
 #include <expected>
 #include <filesystem>
@@ -58,51 +60,8 @@ struct FileOwner
     return FileOwner{.uid = existing.st_uid, .gid = existing.st_gid};
 }
 
-/// A directory descriptor, closed with its owner.
-class DirectoryFd
-{
-  public:
-    DirectoryFd() noexcept = default;
-    explicit DirectoryFd(int fd) noexcept : m_Fd(fd)
-    {}
-    DirectoryFd(const DirectoryFd&) = delete;
-    DirectoryFd& operator=(const DirectoryFd&) = delete;
-    DirectoryFd(DirectoryFd&& other) noexcept : m_Fd(std::exchange(other.m_Fd, -1))
-    {}
-    DirectoryFd& operator=(DirectoryFd&& other) noexcept
-    {
-        if (this != &other)
-        {
-            reset();
-            m_Fd = std::exchange(other.m_Fd, -1);
-        }
-        return *this;
-    }
-    ~DirectoryFd()
-    {
-        reset();
-    }
-    [[nodiscard]] int get() const noexcept
-    {
-        return m_Fd;
-    }
-    /// Gives up the descriptor without closing it: the caller owns it now.
-    [[nodiscard]] int release() noexcept
-    {
-        return std::exchange(m_Fd, -1);
-    }
-
-  private:
-    void reset() noexcept
-    {
-        if (m_Fd >= 0)
-        {
-            ::close(m_Fd);
-            m_Fd = -1;
-        }
-    }
-    int m_Fd = -1;
-};
+/// A directory descriptor, closed with its owner: Platform::Posix::FdGuard, the one owner of a descriptor (#4414).
+using DirectoryFd = Platform::Posix::FdGuard;
 
 /// openDirectoryForUser()'s answer: the folder, and why one it made couldn't be given to its user (empty when nothing
 /// failed). The folder is still made and usable then, as the instance lock and the config save have always treated it.
@@ -177,8 +136,8 @@ openDirectoryForUser(const std::filesystem::path& dir, bool lessPrivileged, uid_
         }
         walked /= part;
         // POSIX openat() is variadic
-        int next = ::openat(at.get(), part.c_str(), WALK);
-        if (next < 0 && errno == ENOENT)
+        DirectoryFd next(::openat(at.get(), part.c_str(), WALK));
+        if (!next.valid() && errno == ENOENT)
         {
             if (!ownerKnown)
             {
@@ -196,25 +155,24 @@ openDirectoryForUser(const std::filesystem::path& dir, bool lessPrivileged, uid_
                 return std::unexpected(walked.string() + " can't be made: " + std::system_category().message(errno));
             }
             // POSIX openat() is variadic
-            next = ::openat(at.get(), part.c_str(), WALK);
+            next = DirectoryFd(::openat(at.get(), part.c_str(), WALK));
             // Given to its user only when this walk made it and it's still that folder, this process's. One renamed in
             // its place after mkdirat (another account's) refuses; one that was there already (EEXIST) is left as it is.
-            if (next >= 0 && madeHere && owner.has_value())
+            if (next.valid() && madeHere && owner.has_value())
             {
                 struct stat made = {};
-                if (::fstat(next, &made) != 0 || made.st_uid != ::geteuid())
+                if (::fstat(next.get(), &made) != 0 || made.st_uid != ::geteuid())
                 {
-                    ::close(next);
                     return std::unexpected(walked.string() + " was replaced while TaskSmack made it");
                 }
-                if ((failChown || ::fchownat(next, "", owner->uid, owner->gid, AT_EMPTY_PATH) != 0) && handOverError.empty())
+                if ((failChown || ::fchownat(next.get(), "", owner->uid, owner->gid, AT_EMPTY_PATH) != 0) && handOverError.empty())
                 {
                     handOverError =
                         "couldn't give " + walked.string() + " to its user: " + std::system_category().message(failChown ? EPERM : errno);
                 }
             }
         }
-        else if (next < 0 && (errno == ELOOP || errno == ENOTDIR))
+        else if (!next.valid() && (errno == ELOOP || errno == ENOTDIR))
         {
             // O_NOFOLLOW met a link (ELOOP), or the entry isn't a folder: which, from the entry itself.
             struct stat entry = {};
@@ -235,13 +193,13 @@ openDirectoryForUser(const std::filesystem::path& dir, bool lessPrivileged, uid_
                 }
             }
             // POSIX openat() is variadic
-            next = ::openat(at.get(), part.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC); // root's own link, or ours
+            next = DirectoryFd(::openat(at.get(), part.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)); // root's own link, or ours
         }
-        if (next < 0)
+        if (!next.valid())
         {
             return std::unexpected(walked.string() + " can't be opened: " + std::system_category().message(errno));
         }
-        at = DirectoryFd(next);
+        at = std::move(next);
     }
     return OpenedDirectory{.fd = std::move(at), .handOverError = std::move(handOverError)};
 }

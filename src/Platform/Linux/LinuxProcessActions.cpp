@@ -10,6 +10,7 @@
 #include "Platform/IProcessActions.h"
 #include "Platform/Sha256.h"
 #include "PosixGuards.h"
+#include "PosixSpawn.h"
 #include "ProcParsing.h"
 #include "ProcPrivileges.h"
 #include "RootDumpFolder.h"
@@ -55,7 +56,6 @@
 #endif
 
 #include <fcntl.h>
-#include <features.h>
 
 // NOLINTNEXTLINE(modernize-deprecated-headers) - POSIX signal.h provides kill() function, csignal does not
 #include <signal.h>
@@ -76,10 +76,11 @@ namespace Platform
 namespace
 {
 
-using LinuxProcessDetail::openPidfd;
-using LinuxProcessDetail::PidfdOpen;
+using LinuxProcessDetail::openVerifiedTarget;
 using LinuxProcessDetail::readSmallFile;
+using LinuxProcessDetail::runCancellable;
 using LinuxProcessDetail::sendThroughPidfd;
+using LinuxProcessDetail::ToolRun;
 using LinuxProcessDetail::verifyIdentity;
 using Posix::FdGuard;
 
@@ -194,16 +195,6 @@ void waitForDumperToDetach(const LinuxProcessSyscalls& syscalls, std::int32_t pi
     }
 }
 
-/// How a tool run by runCancellable() ended.
-struct ToolRun
-{
-    std::error_code spawnError; ///< Set when it couldn't be started.
-    bool cancelled = false;     ///< Killed because the stop token was requested.
-    std::error_code waitError;  ///< Set when waiting on it failed, so it was killed (#2148, #2751).
-    int exitStatus = -1;        ///< Its exit status when it exited on its own; -1 when a signal ended it.
-    std::string stderrText;     ///< The last of what it wrote on stderr (MAX_STDERR_KEPT bytes at most).
-};
-
 constexpr std::size_t MAX_STDERR_KEPT = 4096;
 constexpr int TOOL_POLL_MS = 50;
 
@@ -224,11 +215,12 @@ bool readAvailable(int fd, std::string& text)
     return true;
 }
 
-/// Runs @p argv in a process group of its own, stdin and stdout on /dev/null and stderr kept, until it
-/// exits or @p stopToken is requested; then the whole group is killed (gcore runs gdb under it) and
-/// reaped, waited on through @p syscalls. Blocking: called on createDump()'s worker thread.
-[[nodiscard]] ToolRun
-runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::string>& argv, const std::stop_token& stopToken)
+} // namespace
+
+namespace LinuxProcessDetail
+{
+
+ToolRun runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::string>& argv, const std::stop_token& stopToken)
 {
     ToolRun run;
     std::array<int, 2> pipeFds{-1, -1};
@@ -240,27 +232,29 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
     const FdGuard readEnd(pipeFds[0]);
     FdGuard writeEnd(pipeFds[1]);
 
-    posix_spawn_file_actions_t actions{};
-    posix_spawnattr_t attributes{};
-    ::posix_spawn_file_actions_init(&actions);
-    ::posix_spawnattr_init(&attributes);
-    ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-    ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-    ::posix_spawn_file_actions_adddup2(&actions, writeEnd.get(), STDERR_FILENO);
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    // Owned from here (#4402): every allocation below can throw, and none leaks them.
+    Posix::SpawnFileActions actions;
+    Posix::SpawnAttributes attributes;
+    if (!actions.ready() || !attributes.ready())
+    {
+        run.spawnError = std::make_error_code(std::errc::not_enough_memory); // the only way either init fails
+        return run;
+    }
+    ::posix_spawn_file_actions_addopen(actions.get(), STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    ::posix_spawn_file_actions_addopen(actions.get(), STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    ::posix_spawn_file_actions_adddup2(actions.get(), writeEnd.get(), STDERR_FILENO);
     // Nothing else of TaskSmack's: a descriptor a driver or library opened without close-on-exec would
     // otherwise pass into gcore and the gdb it runs, which ptraces another process (#2148).
-    ::posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
-#endif
+    Posix::addCloseEverythingAboveStderr(actions.get());
     // Its own process group, so a cancel reaches the gdb gcore runs; an empty signal mask and default
     // dispositions, whatever this thread blocks or ignores.
     sigset_t signals{}; // NOLINT(misc-include-cleaner) - sigset_t is provided by <signal.h>
     sigemptyset(&signals);
-    ::posix_spawnattr_setsigmask(&attributes, &signals);
+    ::posix_spawnattr_setsigmask(attributes.get(), &signals);
     sigaddset(&signals, SIGPIPE);
-    ::posix_spawnattr_setsigdefault(&attributes, &signals);
-    ::posix_spawnattr_setpgroup(&attributes, 0);
-    ::posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    ::posix_spawnattr_setsigdefault(attributes.get(), &signals);
+    ::posix_spawnattr_setpgroup(attributes.get(), 0);
+    ::posix_spawnattr_setflags(attributes.get(), POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
 
     std::vector<char*> args;
     args.reserve(argv.size() + 1);
@@ -284,11 +278,9 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
         }
         envPointers.push_back(nullptr);
     }
-    pid_t child = -1; // NOLINT(misc-include-cleaner) - from <sys/types.h>, which clang-tidy 23 doesn't map
-    const int spawned =
-        ::posix_spawn(&child, argv.front().c_str(), &actions, &attributes, args.data(), root ? envPointers.data() : environ);
-    ::posix_spawn_file_actions_destroy(&actions);
-    ::posix_spawnattr_destroy(&attributes);
+    pid_t spawnedChild = -1; // NOLINT(misc-include-cleaner) - from <sys/types.h>, which clang-tidy 23 doesn't map
+    const int spawned = ::posix_spawn(
+        &spawnedChild, argv.front().c_str(), actions.get(), attributes.get(), args.data(), root ? envPointers.data() : environ);
     {
         const FdGuard closing(std::move(writeEnd)); // Only the child writes: end of file once it is gone.
     }
@@ -297,6 +289,9 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
         run.spawnError = std::error_code(spawned, std::generic_category());
         return run;
     }
+    // From here every way out, an exception included (the stderr kept below grows), kills its whole group and reaps it
+    // unless it was reaped below: gdb may be attached to the target, which would stay stopped (#2148, #4402).
+    Posix::ChildGuard child(spawnedChild, Posix::ChildGuard::Kill::Group, syscalls.waitPid);
 
     for (;;)
     {
@@ -307,9 +302,10 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
         }
         int status = 0;
         // NOLINTNEXTLINE(misc-include-cleaner) - WNOHANG is provided by <sys/wait.h>
-        const pid_t waited = syscalls.waitPid(child, &status, WNOHANG);
-        if (waited == child)
+        const pid_t waited = syscalls.waitPid(child.get(), &status, WNOHANG);
+        if (waited == child.get())
         {
+            child.release();
             // Whatever it wrote last, up to the end of the pipe (or until nothing more is ready).
             pollfd rest{.fd = readEnd.get(), .events = POLLIN, .revents = 0};
             while (::poll(&rest, 1, 0) > 0 && readAvailable(readEnd.get(), run.stderrText))
@@ -322,24 +318,22 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
         if (waited < 0 && errno != EINTR)
         {
             run.waitError = std::error_code(errno, std::generic_category());
-            // Not left running: gdb may be attached to the target, which would stay stopped (#2148).
-            ::kill(-child, SIGKILL);
-            while (syscalls.waitPid(child, &status, 0) < 0 && errno == EINTR)
-            {
-            }
+            child.killAndReap(); // not left running: gdb may be attached to the target
             return run;
         }
         if (stopToken.stop_requested())
         {
-            ::kill(-child, SIGKILL);
-            while (syscalls.waitPid(child, &status, 0) < 0 && errno == EINTR)
-            {
-            }
+            child.killAndReap();
             run.cancelled = true;
             return run;
         }
     }
 }
+
+} // namespace LinuxProcessDetail
+
+namespace
+{
 
 /// Where /proc/<pid>/exe points, or the errno readlink gave (#3064).
 [[nodiscard]] std::expected<std::string, int> executableLinkFromProc(std::int32_t pid)
@@ -600,19 +594,13 @@ ProcessActionResult LinuxProcessActions::launchSyscallTrace(const ProcessTarget&
     // moment later -- it has no pidfd form -- so a target that exits in that instant and whose PID is
     // reused at once could still be the one traced; tracing only observes, and strace names the
     // process it attached to.
-    const PidfdOpen opened = openPidfd(syscalls(), target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(syscalls(), target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Not tracing PID {}: {}", target.pid, opened.refusal);
-        return ProcessActionResult::error(opened.refusal);
+        spdlog::warn("Not tracing PID {}: {}", target.pid, verified.error().errorMessage);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        spdlog::warn("Not tracing PID {}: {}", target.pid, identity.errorMessage);
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
 
     const SyscallTrace::PtraceContext context = syscalls().ptraceContext(target.pid, m_TraceTools.tracerPath);
     if (const std::optional<std::string> refusal = SyscallTrace::ptraceRefusal(target.pid, context))
@@ -657,16 +645,12 @@ std::expected<std::string, std::string> LinuxProcessActions::imageSha256(const P
     }
     // The identity check every action makes, then the read, then the pidfd asked whether the process survived
     // it: if it did, its PID never changed hands, so /proc/<pid>/exe opened its own image.
-    const PidfdOpen opened = openPidfd(syscalls(), target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(syscalls(), target);
+    if (!verified.has_value())
     {
-        return std::unexpected(opened.refusal);
+        return std::unexpected(std::move(verified.error().errorMessage));
     }
-    const FdGuard pidfd(opened.fd);
-    if (ProcessActionResult identity = verifyIdentity(target); !identity.success)
-    {
-        return std::unexpected(std::move(identity.errorMessage));
-    }
+    const FdGuard pidfd = std::move(*verified);
     const std::filesystem::path image = std::filesystem::path("/proc") / std::to_string(target.pid) / "exe";
     // A kernel thread has no image: PF_KTHREAD in its stat, which anyone can read. Not by the exe link, whose check a
     // standard user fails with EACCES for a kernel thread and another user's process alike (#3723); another user's
@@ -718,17 +702,12 @@ ProcessActionResult LinuxProcessActions::openFileLocation(const ProcessTarget& t
     }
     // The identity check every action makes, then the link read, then the pidfd asked whether the
     // process survived the read: if it did, its PID never changed hands, so the link was its own.
-    const PidfdOpen opened = openPidfd(syscalls(), target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(syscalls(), target);
+    if (!verified.has_value())
     {
-        return ProcessActionResult::error(opened.refusal);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
     const std::expected<std::string, int> link = syscalls().executableLink(target.pid);
     // The link's text is the path in the process's mount namespace (#4397): check that it names the running file here
     // too, before the pidfd says the process lasted. A deleted or replaced file can't be compared, so its path counts
@@ -868,18 +847,13 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // The identity check every action makes. gcore then attaches by PID -- it has no pidfd form -- so, as
     // with strace, a target that exits in that instant and whose PID is reused at once could be the one
     // dumped; the core names the process it was taken from.
-    const PidfdOpen opened = openPidfd(syscalls(), target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(syscalls(), target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Not dumping PID {}: {}", target.pid, opened.refusal);
-        return std::unexpected(opened.refusal);
+        spdlog::warn("Not dumping PID {}: {}", target.pid, verified.error().errorMessage);
+        return std::unexpected(verified.error().errorMessage);
     }
-    const FdGuard pidfd(opened.fd);
-    if (const ProcessActionResult identity = verifyIdentity(target); !identity.success)
-    {
-        spdlog::warn("Not dumping PID {}: {}", target.pid, identity.errorMessage);
-        return std::unexpected(identity.errorMessage);
-    }
+    const FdGuard pidfd = std::move(*verified);
     if (const std::optional<std::string> refusal = SyscallTrace::ptraceRefusal(
             target.pid, syscalls().ptraceContext(target.pid, LinuxCoreDump::gcoreDebuggerPath(gcore)), SyscallTrace::GCORE_TOOL))
     {
@@ -979,11 +953,34 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // Under umask 077, so a file gdb makes anew (one swapped out of a shared folder: bfd recreates a non-empty one) is
     // owner-only too (the second #4177 review). Process-wide for the run, which only narrows what anything else makes;
     // counted, so two dumps at once (the Processes panel's and Process Details') neither undo nor keep it (#4258).
-    const ToolRun run = [&]
+    // gdb was killed while attached (cancelled, TaskSmack lost track of gcore and killed it, #2751, or an exception
+    // while it ran, #4402): the kernel detaches it, but a process its attach stopped may stay stopped. Killing gcore's
+    // group doesn't wait for gdb (gcore's child) to exit, and until it has, the process shows 't' and its stop is still
+    // to come (#2122): wait for gdb to let go first. One that was running before is then woken, through the pidfd, so
+    // it is still the target.
+    const auto wakeTargetGdbLeftStopped = [&]
+    {
+        waitForDumperToDetach(syscalls(), target.pid, tracerBefore);
+        if (!wasStopped && processIsStopped(syscalls(), target.pid))
+        {
+            static_cast<void>(sendThroughPidfd(syscalls(), pidfd, SIGCONT));
+        }
+    };
+    ToolRun run;
+    try
     {
         const LinuxCoreDump::OwnerOnlyUmask ownerOnly;
-        return runCancellable(syscalls(), LinuxCoreDump::gcoreArgv(gcore, prefix.string(), target.pid), stopToken);
-    }();
+        run = runCancellable(syscalls(), LinuxCoreDump::gcoreArgv(gcore, prefix.string(), target.pid), stopToken);
+    }
+    catch (...)
+    {
+        // runCancellable() killed and reaped gcore's group on the way out; the target is put back as a cancel puts it,
+        // and the exception goes on. Should the cleanup throw too (it allocates), that one goes on instead.
+        std::filesystem::remove(written, ec);
+        releaseName();
+        wakeTargetGdbLeftStopped();
+        throw;
+    }
     if (run.spawnError)
     {
         std::filesystem::remove(written, ec);
@@ -994,15 +991,7 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     {
         std::filesystem::remove(written, ec);
         releaseName();
-        // gdb was killed while attached (cancelled, or TaskSmack lost track of gcore and killed it, #2751):
-        // the kernel detaches it, but a process its attach stopped may stay stopped. Killing gcore's group doesn't wait for gdb (gcore's
-        // child) to exit, and until it has, the process shows 't' and its stop is still to come (#2122): wait for gdb to let go first. One
-        // that was running before is then woken, through the pidfd, so it is still the target.
-        waitForDumperToDetach(syscalls(), target.pid, tracerBefore);
-        if (!wasStopped && processIsStopped(syscalls(), target.pid))
-        {
-            static_cast<void>(sendThroughPidfd(syscalls(), pidfd, SIGCONT));
-        }
+        wakeTargetGdbLeftStopped();
         if (run.waitError)
         {
             // TaskSmack's failure, not gcore's: say so rather than "gcore failed".
