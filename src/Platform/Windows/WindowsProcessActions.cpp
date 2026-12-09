@@ -606,7 +606,7 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .getMappedFileName = &GetMappedFileNameW,
         .virtualQueryEx = &VirtualQueryEx,
         .readProcessMemory = &ReadProcessMemory,
-        .compareObjectHandles = &CompareObjectHandles,
+        .compareObjectHandles = Windows::compareObjectHandlesFunction(),
         .localFile = Windows::systemLocalFileFunctions(),
 #endif
 #ifdef TASKSMACK_NO_FILE_LOCATION

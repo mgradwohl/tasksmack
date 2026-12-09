@@ -7,6 +7,7 @@
 #include "WindowsHeldFileVersion.h"
 #include "WindowsLocalNtFile.h"
 #include "WindowsNtQuery.h"
+#include "WindowsProcAddress.h"
 
 // clang-format off
 #ifndef WIN32_LEAN_AND_MEAN
@@ -36,6 +37,13 @@
 
 namespace Platform::Windows
 {
+
+CompareObjectHandlesFn compareObjectHandlesFunction() noexcept
+{
+    // kernelbase.dll is in every process from Windows 7 on, so it's never loaded here, only found.
+    static const auto compare = getProcAddress<CompareObjectHandlesFn>(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles");
+    return compare;
+}
 
 // NOLINTBEGIN(misc-include-cleaner) - Windows APIs; Win32 types come from windows.h sub-headers
 namespace
@@ -200,7 +208,7 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .getProcessInformation = &GetProcessInformation,
         .readProcessMemory = &ReadProcessMemory,
         .openProcess = &OpenProcess,
-        .compareObjectHandles = &CompareObjectHandles,
+        .compareObjectHandles = compareObjectHandlesFunction(),
         .localFile = systemLocalFileFunctions(),
     };
 }

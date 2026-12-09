@@ -60,6 +60,11 @@ namespace Platform::Windows
 // NOLINTBEGIN(misc-include-cleaner) - Win32 types come from windows.h sub-headers
 
 /// The calls openProcessImageFile() makes: kernel32's and ntdll's, or a test's fakes.
+/// CompareObjectHandles(), looked up in kernelbase.dll at run time (#4022): the SDK ships no import library for it.
+/// Null where Windows lacks it (before Windows 10 1607), and then a reader handle isn't compared with the verified one.
+using CompareObjectHandlesFn = BOOL(WINAPI*)(HANDLE first, HANDLE second);
+[[nodiscard]] CompareObjectHandlesFn compareObjectHandlesFunction() noexcept;
+
 struct ImageFileFunctions
 {
     /// ntdll's NtQueryInformationProcess, for ProcessImageInformation (the entry point and the image's size).
