@@ -1,0 +1,283 @@
+# release-windows-build.yml: the Windows packages, built on both architectures.
+#
+# Called by release.yml only (#3832), which gates it: its calling job's `needs:` and `if:` decide whether it
+# runs, as they decided for these jobs when they were in release.yml, and pass what they read from other jobs
+# and from release.yml's `env:` (which a called workflow doesn't inherit) as inputs. A called workflow runs
+# in the caller's run, so the artifacts its jobs upload and download are the release run's own. It is
+# rehearsed by release.yml's dry run: `gh workflow run release.yml --ref <branch> -f dry_run=true`.
+
+name: 'Release: Windows build'
+
+on:
+  workflow_call:
+    inputs:
+      expected_signer:
+        description: "WINDOWS_EXPECTED_SIGNER in release.yml: the signer common name the signatures must carry."
+        type: string
+        required: true
+      llvm_semver_version:
+        description: "LLVM_SEMVER_VERSION in release.yml: the LLVM release the Windows legs install."
+        type: string
+        required: true
+      signing:
+        description: "validate's `signing` output (SIGNING_ENABLED in release.yml): 'true' when this run signs."
+        type: string
+        required: true
+
+permissions: {}
+
+# release.yml's own values, under the names these jobs have always read.
+env:
+  LLVM_SEMVER_VERSION: ${{ inputs.llvm_semver_version }}
+  SIGNING_ENABLED: ${{ inputs.signing }}
+  WINDOWS_EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+
+jobs:
+  build-windows:
+    name: Build Windows Packages (${{ matrix.arch }})
+    # sign-nsis-plugins first, with signing on, so the first pass and its Uninstall.exe embed signed NSIS
+    # plugins (#4864); with signing off it's skipped, and this runs as before.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    # windows-11-arm: setup-windows-llvm installs the pinned native woa64 LLVM (plain ARM64, not
+    # ARM64EC), and setup-mesa-llvmpipe fetches mmozeiko/build-mesa's ARM64 llvmpipe for the tests.
+    # With SIGNING_ENABLED, both legs package TaskSmackHelper.exe and hand their unsigned .zip to
+    # sign-windows (#2302); with signing off, every leg packages and uploads as before, without the helper.
+    # Each leg also makes the NSIS installer's first pass (cmake/CPackProjectConfig.cmake.in): its project
+    # and uninstaller go to build-windows-installer, which builds the installer that ships from the
+    # .zip that ships, and the uninstaller goes to sign-windows with the .zip.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x64 runs 45 minutes like the Linux legs (#2596): the build plus tests passed 30 in dry run 39314253661.
+          - arch: x64
+            runner: windows-2025
+            timeout: 45
+          - arch: arm64
+            runner: windows-11-arm
+            timeout: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set deterministic build timestamp
+        # Reproducible-builds.org SOURCE_DATE_EPOCH, derived from the tagged
+        # commit rather than wall-clock time. CMake's generated version.h and
+        # CPack's archive entry timestamps both honor it (see CMakeLists.txt),
+        # so two independent builds of the same tag produce identical output.
+        shell: pwsh
+        run: |
+          $epoch = git log -1 --format=%ct
+          "SOURCE_DATE_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Setup Python for GLAD
+        uses: ./.github/actions/setup-python-glad
+
+      - name: Setup Windows LLVM
+        uses: ./.github/actions/setup-windows-llvm
+        with:
+          llvm-version: ${{ env.LLVM_SEMVER_VERSION }}
+
+      - name: Setup NSIS
+        # The pinned, SHA-256-checked makensis the Package step's NSIS generator runs (MAKENSIS).
+        uses: ./.github/actions/setup-nsis
+
+      # With signing on, the plugins makensis embeds are sign-nsis-plugins' signed ones (#4864), here and in
+      # every other job that runs makensis; "Check makensis embedded the signed NSIS plugins" proves they
+      # were still in place after the Package step.
+      - name: Download the signed NSIS plugins
+        if: env.SIGNING_ENABLED == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nsis-plugins-signed
+          path: ${{ runner.temp }}/nsis-plugins-signed/
+
+      - name: Use the signed NSIS plugins
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          & tools/use-signed-nsis-plugins.ps1 -SignedDir (Join-Path $env:RUNNER_TEMP 'nsis-plugins-signed') -ExpectedSigner $env:WINDOWS_EXPECTED_SIGNER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          # Force the action's pinned, SHA-256-verified ccache binary; 'detect' would pick up
+          # Strawberry Perl's bundled ccache 4.9.1 already on the image PATH (#1406).
+          install: binary
+          # x64 keeps its existing key; see build-linux's.
+          key: windows-release-package-${{ matrix.arch != 'x64' && format('{0}-', matrix.arch) || '' }}llvm${{ env.LLVM_SEMVER_VERSION }}
+          max-size: 500M
+          # Main-only saving, as in every other workflow (#1406): a cache saved by a tag run can only
+          # be restored by that same tag, so tag runs only restore.
+          save: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Record toolchain versions
+        # Documents the exact release environment for cross-run investigation.
+        shell: pwsh
+        run: |
+          Write-Host "=== Release toolchain versions (Windows) ==="
+          clang --version
+          ld.lld --version
+          cmake --version
+          ninja --version
+          python --version
+          & $env:MAKENSIS /VERSION
+
+      - name: Configure
+        # With signing on, the .zip packages TaskSmackHelper.exe (#2550) for sign-windows to sign with
+        # TaskSmack.exe. TASKSMACK_SIGN_AFTER_PACKAGING moves cmake/VerifyWindowsSignatures.cmake's check
+        # from CPack, where the .zip and the installer's first pass aren't signed yet, to
+        # validate-windows-package, which runs it on the signed .zip, the signed installer and the files
+        # that installs, so an unsigned helper still can't be published. TASKSMACK_EXPECTED_SIGNER is the
+        # signer the certificate profile's certificates name, the one that check requires
+        # (WINDOWS_EXPECTED_SIGNER, from the workflow's env). verify-reproducibility-windows configures
+        # the same way; keep the two in step.
+        shell: pwsh
+        env:
+          LLVM_ROOT: C:\Program Files\LLVM
+          SIGNED: ${{ env.SIGNING_ENABLED }}
+        run: |
+          $signing = @()
+          if ($env:SIGNED -eq 'true') {
+            $signing = @(
+              '-DTASKSMACK_PACKAGE_WINDOWS_HELPER=ON',
+              '-DTASKSMACK_SIGN_AFTER_PACKAGING=ON',
+              "-DTASKSMACK_EXPECTED_SIGNER=$env:WINDOWS_EXPECTED_SIGNER"
+            )
+          }
+          # The empty suffix: a release reads exactly X.Y.Z (#3371; see build-linux's Configure).
+          cmake --preset win-release -DPython3_EXECUTABLE="$env:pythonLocation\python.exe" '-DTASKSMACK_VERSION_SUFFIX=' @signing
+
+      - name: Build
+        shell: pwsh
+        env:
+          LLVM_ROOT: C:\Program Files\LLVM
+        run: cmake --build --preset win-release
+
+      # The runner has no GPU (only GDI Generic OpenGL 1.1, below the 3.3 core the window, title
+      # bar, HWND and GL icon suites need), so without this the display suites skip on the build
+      # that ships (#2256). Mesa's llvmpipe goes only beside the test executables in
+      # build/win-release/tests: the Package step installs TaskSmack.exe and explicit files from
+      # cmake/InstallRules.cmake, never the tests directory, so the DLLs stay out of the zip.
+      # Same action and pins as reusable-build-test.yml (#2134); validate-windows-package's smoke
+      # check fetches the same pinned archives inline because that job has no checkout. On ARM64 the
+      # action takes mmozeiko/build-mesa's ARM64 llvmpipe (#2214), test-only like the x64 one.
+      - name: Software OpenGL for the display tests
+        uses: ./.github/actions/setup-mesa-llvmpipe
+        with:
+          copy-to: build/win-release/tests
+
+      - name: Test
+        shell: pwsh
+        env:
+          # llvmpipe gives the display suites a GL 3.3+ context, so they must fail rather than
+          # skip if it goes missing, as in reusable-build-test.yml (#2134).
+          TASKSMACK_REQUIRE_DISPLAY: '1'
+          GALLIUM_DRIVER: llvmpipe
+        run: ctest --preset win-release -j $env:NUMBER_OF_PROCESSORS --output-on-failure --timeout 60
+
+      - name: Package
+        # The .zip, and the NSIS installer's first pass (cmake/CPackProjectConfig.cmake.in), which also
+        # copies out the uninstaller makensis built. CPACK_NSIS_EXECUTABLE is setup-nsis' makensis, so
+        # NSIS from the runner image (windows-11-arm has 3.10) can't be picked instead.
+        shell: pwsh
+        run: |
+          cd build/win-release
+          cpack -G "ZIP;NSIS" -D "CPACK_NSIS_EXECUTABLE=$env:MAKENSIS"
+
+      - name: Check makensis embedded the signed NSIS plugins
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          & tools/use-signed-nsis-plugins.ps1 -Check -SignedDir (Join-Path $env:RUNNER_TEMP 'nsis-plugins-signed') -ExpectedSigner $env:WINDOWS_EXPECTED_SIGNER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage the installer's first pass
+        # nsis-project/: CPack's project.nsi and NSIS.InstallOptions.ini, the uninstaller makensis built
+        # (Uninstall.exe) and the first-pass installer, for build-windows-installer (and, the installer,
+        # for verify-reproducibility-windows to compare with). for-signing/: the .zip and the
+        # uninstaller, what sign-windows signs. Each file must be there exactly once.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-One([string]$Pattern) {
+            $found = @(Get-ChildItem -Path $Pattern -File)
+            if ($found.Count -ne 1) {
+              Write-Error "Expected one $Pattern, found $($found.Count): $(($found | ForEach-Object FullName) -join ', ')"
+              exit 1
+            }
+            return $found[0]
+          }
+          $zip = Get-One 'dist/*.zip'
+          $installer = Get-One 'dist/*.exe'
+          if ($installer.BaseName -ne $zip.BaseName) {
+            Write-Error "The first-pass installer ($($installer.Name)) and the .zip ($($zip.Name)) are named for different packages."
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path nsis-project, for-signing | Out-Null
+          foreach ($name in 'project.nsi', 'NSIS.InstallOptions.ini', 'Uninstall.exe') {
+            Copy-Item -LiteralPath (Get-One "dist/_CPack_Packages/*/NSIS/$name").FullName -Destination nsis-project/
+          }
+          Copy-Item -LiteralPath $installer.FullName -Destination nsis-project/
+          Copy-Item -LiteralPath $zip.FullName, nsis-project/Uninstall.exe -Destination for-signing/
+          Get-ChildItem nsis-project, for-signing -File | ForEach-Object {
+            Write-Host "$($_.Directory.Name)/$($_.Name) $($_.Length) bytes, SHA-256 $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
+          }
+
+      - name: Upload the installer's first pass
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-nsis-${{ matrix.arch }}
+          path: nsis-project/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Record build inputs
+        # build-inputs/<package>-build-inputs.json (#2802): the MSVC toolset, the SHA-256 of the
+        # CRT/UCRT libraries the link consumed, the Windows SDK, the runner image and the compiler.
+        # Two runs of one commit can link different bytes when the runner image's serviced CRT
+        # changes under an unchanged directory name (VS 18.10 vs 18.11, both VC\Tools\MSVC\14.51.36231),
+        # so a differing TaskSmack.exe is explained when the manifests differ and is a build problem
+        # only when they match. verify-reproducibility-windows compares against this one, and
+        # create-release ships it beside the .zip.
+        uses: ./.github/actions/windows-build-inputs
+        with:
+          job: build-windows
+
+      - name: Upload the build-inputs manifest
+        # Its own artifact, on every leg: with signing on, the .zip travels alone to sign-windows,
+        # which re-uploads only the signed .zip, so the manifest can't ride windows-packages-<arch>.
+        # verify-reproducibility-windows and create-release download it by this name.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-build-inputs-${{ matrix.arch }}
+          path: build-inputs/*-build-inputs.json
+          if-no-files-found: error
+          retention-days: 90
+
+      # With signing on, the .zip isn't a release package yet: it goes to sign-windows as
+      # windows-unsigned-<arch>, a name create-release's '*-packages-*' download never matches, and
+      # sign-windows uploads the signed .zip as windows-packages-<arch>. Only the .zip and the
+      # uninstaller, at the artifact's root, where sign-windows looks for them.
+      - name: Upload the unsigned .zip and uninstaller for signing
+        if: env.SIGNING_ENABLED == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-unsigned-${{ matrix.arch }}
+          path: for-signing/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload artifacts
+        # Only the .zip, never CPack's _CPack_Packages staging tree beside it (see build-linux's
+        # upload, #2799).
+        if: env.SIGNING_ENABLED != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-packages-${{ matrix.arch }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 90

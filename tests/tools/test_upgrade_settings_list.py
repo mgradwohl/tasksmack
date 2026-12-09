@@ -24,6 +24,10 @@ READERS = [
     ROOT / "tools" / "windows-upgrade-check.ps1",
 ]
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
+# The workflows release.yml calls for each platform's build and checks (#3832), where most jobs that check out the
+# fixture are.
+RELEASE_PARTS = sorted([*(ROOT / ".github" / "workflows").glob("release-linux-*.yml"),
+                        *(ROOT / ".github" / "workflows").glob("release-windows-*.yml")])
 
 
 def read(path: Path) -> str:
@@ -72,7 +76,7 @@ class UpgradeSettingsListTest(unittest.TestCase):
                 self.assertIsNone(toml_value(section, key), f"[{section}] {key} is in the fixture, so it is stable")
 
     def test_no_reader_keeps_a_list_of_its_own(self) -> None:
-        for path in [*READERS, RELEASE]:
+        for path in [*READERS, RELEASE, *RELEASE_PARTS]:
             text = read(path)
             for section, key, _, _ in expected_settings():
                 self.assertNotRegex(text, rf"['\"\(,]\s*{section}['\"]?,?\s+'?{key}", f"{path.name} lists [{section}] {key} itself")
@@ -83,7 +87,7 @@ class UpgradeSettingsListTest(unittest.TestCase):
 
     def test_every_job_that_checks_out_the_fixture_for_a_reader_also_checks_out_the_list(self) -> None:
         # A sparse checkout that names the fixture and a reader (or the upgrade step) must name the list too.
-        text = read(RELEASE)
+        text = "\n".join(read(path) for path in [RELEASE, *RELEASE_PARTS])
         blocks = re.findall(r"sparse-checkout: \|?\n?((?:\s+\S.*\n)+?)\s+sparse-checkout-cone-mode", text)
         needing = 0
         for block in blocks:
