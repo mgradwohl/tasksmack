@@ -107,6 +107,9 @@ struct BoundImage
 {
     OpenedImage image;
     std::string path;
+    /// Why its image in memory wasn't compared with the file (#4022, Windows::HeldImageFile::notCompared); empty when
+    /// it was. Added to the check's note, so the tooltip says the file was checked but not compared.
+    std::string notCompared;
 };
 
 /// Why a process's image couldn't be bound (#4021), and whether the process is protected, so it never can be.
@@ -482,7 +485,13 @@ struct ImageCheck
                 fns.closeImage(bound->image.file); // checkHeldImage() closes it from here on
                 throw;
             }
-            return checkHeldImage(fns, cache, bound->path, boundKey, bound->image, true);
+            const std::string notCompared = std::move(bound->notCompared);
+            ImageCheck held = checkHeldImage(fns, cache, bound->path, boundKey, bound->image, true);
+            if (!notCompared.empty())
+            {
+                held.check.note += held.check.note.empty() ? "I" + notCompared.substr(1) : "; " + notCompared;
+            }
+            return held;
         }
         if (!bound.error().protectedProcess)
         {

@@ -1545,7 +1545,7 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
         spdlog::warn("Not hashing the executable of PID {}: {}", target.pid, process.result.errorMessage);
         return std::unexpected(std::move(process.result.errorMessage));
     }
-    std::expected<Windows::UniqueHandle, std::string> image = Windows::openProcessImageFile(
+    std::expected<Windows::HeldImageFile, std::string> image = Windows::openProcessImageFile(
         {
             .ntQueryInformationProcess = m_Fns.ntQueryInformationProcess,
             .getMappedFileName = m_Fns.getMappedFileName,
@@ -1562,7 +1562,11 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
         spdlog::warn("Not hashing the executable of PID {}: {}", target.pid, image.error());
         return std::unexpected(std::move(image.error()));
     }
-    std::expected<Sha256::Digest, std::string> digest = hashOpenFile(image->get(), stop);
+    if (!image->notCompared.empty())
+    {
+        spdlog::info("Hashing the executable of PID {}: {}", target.pid, image->notCompared);
+    }
+    std::expected<Sha256::Digest, std::string> digest = hashOpenFile(image->file.get(), stop);
     if (!digest.has_value() && stop.stop_requested())
     {
         return std::unexpected(std::move(digest.error())); // "Stopped": the worker's owner is going away

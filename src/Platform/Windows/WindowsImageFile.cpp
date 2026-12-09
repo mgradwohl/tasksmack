@@ -197,6 +197,8 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .getExitCodeProcess = &GetExitCodeProcess,
         .getProcessInformation = &GetProcessInformation,
         .readProcessMemory = &ReadProcessMemory,
+        .openProcess = &OpenProcess,
+        .compareObjectHandles = &CompareObjectHandles,
         .localFile = systemLocalFileFunctions(),
     };
 }
@@ -241,21 +243,50 @@ std::optional<FileIdentity> fileIdentity(HANDLE file)
 namespace
 {
 
-/// Why the held @p file isn't the image @p process runs from @p entryPoint, or nullopt when its headers and code match
-/// (#4022, Platform/PeImageMatch.h). Leaves @p file read from its start again, as the hash and the signature check read it.
-[[nodiscard]] std::optional<std::string>
-compareWithImage(const ImageFileFunctions& fns, HANDLE process, void* entryPoint, HANDLE file, LONGLONG fileSize, std::string_view notDone)
+/// The held @p file compared with the image @p process (PID @p pid) runs from @p entryPoint (#4022,
+/// Platform/PeImageMatch.h): an empty string when they match, why not when the comparison wasn't allowed
+/// (HeldImageFile::notCompared), or the refusal when they differ or can't be compared. Leaves @p file read from its
+/// start again, as the hash and the signature check read it.
+[[nodiscard]] std::expected<std::string, std::string> compareWithImage(const ImageFileFunctions& fns,
+                                                                       HANDLE process,
+                                                                       std::int32_t pid,
+                                                                       void* entryPoint,
+                                                                       HANDLE file,
+                                                                       LONGLONG fileSize,
+                                                                       std::string_view notDone)
 {
     if (fns.virtualQueryEx == nullptr || fns.readProcessMemory == nullptr)
     {
-        return std::nullopt;
+        return std::string{};
+    }
+    // The caller's handle has limited query access, which can't read memory: a second one is opened with
+    // PROCESS_VM_READ, and checked to be the same process object, so a PID reused since isn't read.
+    UniqueHandle reader;
+    if (fns.openProcess != nullptr)
+    {
+        reader.reset(fns.openProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid)));
+        if (!reader)
+        {
+            const DWORD error = GetLastError();
+            if (error == ERROR_ACCESS_DENIED)
+            {
+                return std::string("its image in memory wasn't compared with its file: Windows lets only an administrator "
+                                   "read this process");
+            }
+            return std::unexpected(unconfirmed(std::format("its memory can't be opened: {}", describe(error)), notDone));
+        }
+        if (fns.compareObjectHandles != nullptr && fns.compareObjectHandles(process, reader.get()) == 0)
+        {
+            return std::unexpected(unconfirmed("its process ID now names another process", notDone));
+        }
+        process = reader.get();
     }
     // The image's base: the allocation the entry point is in, as the kernel keeps it. Not the PEB's ImageBaseAddress,
     // which the process writes.
     MEMORY_BASIC_INFORMATION region{};
     if (fns.virtualQueryEx(process, entryPoint, &region, sizeof(region)) == 0 || region.AllocationBase == nullptr)
     {
-        return unconfirmed(std::format("its image's base can't be found: {}", describe(GetLastError())), notDone);
+        return std::unexpected(unconfirmed(std::format("its image's base can't be found: {}", describe(GetLastError())), notDone));
     }
     const auto base = reinterpret_cast<std::uintptr_t>(region.AllocationBase);
     const PeImage::ReadAt fromFile = [file](std::uint64_t offset, std::span<std::byte> out)
@@ -287,26 +318,29 @@ compareWithImage(const ImageFileFunctions& fns, HANDLE process, void* entryPoint
     LARGE_INTEGER start{};
     if (SetFilePointerEx(file, start, nullptr, FILE_BEGIN) == 0)
     {
-        return unconfirmed(std::format("its file can't be read from the start again: {}", describe(GetLastError())), notDone);
+        return std::unexpected(
+            unconfirmed(std::format("its file can't be read from the start again: {}", describe(GetLastError())), notDone));
     }
     switch (result.verdict)
     {
     case PeImage::Verdict::Matches:
-        return std::nullopt;
+        return std::string{};
     case PeImage::Verdict::Differs:
-        return std::format("Its executable was changed after the process started ({}), so the file there isn't the image it runs{}{}",
-                           result.why,
-                           notDone.empty() ? "" : "; ",
-                           notDone);
+        // Not "the file was changed": a debugger's breakpoint or a packer's decrypted code differ too (PeImageMatch.h).
+        return std::unexpected(
+            std::format("Its image in memory doesn't match its executable ({}), so the file there isn't the code it runs{}{}",
+                        result.why,
+                        notDone.empty() ? "" : "; ",
+                        notDone));
     case PeImage::Verdict::Unreadable:
         break;
     }
-    return unconfirmed(result.why, notDone);
+    return std::unexpected(unconfirmed(result.why, notDone));
 }
 
 } // namespace
 
-std::expected<UniqueHandle, std::string>
+std::expected<HeldImageFile, std::string>
 openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone)
 {
     if (fns.ntQueryInformationProcess == nullptr || fns.getMappedFileName == nullptr)
@@ -389,12 +423,13 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     {
         return std::unexpected(imageReplaced(notDone));
     }
-    if (std::optional<std::string> refused = compareWithImage(fns, process, image->address, file.get(), size.QuadPart, notDone);
-        refused.has_value())
+    std::expected<std::string, std::string> compared =
+        compareWithImage(fns, process, pid, image->address, file.get(), size.QuadPart, notDone);
+    if (!compared.has_value())
     {
-        return std::unexpected(std::move(*refused));
+        return std::unexpected(std::move(compared.error()));
     }
-    return file;
+    return HeldImageFile{.file = std::move(file), .notCompared = std::move(*compared)};
 }
 
 std::wstring heldFileName(HANDLE file)

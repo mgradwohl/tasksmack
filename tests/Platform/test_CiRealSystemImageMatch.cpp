@@ -38,7 +38,7 @@ using Platform::Windows::openProcessImageFile;
 using Platform::Windows::systemImageFileFunctions;
 using Platform::Windows::UniqueHandle;
 
-constexpr std::string_view CHANGED = "was changed after the process started";
+constexpr std::string_view CHANGED = "image in memory doesn't match its executable";
 
 class CiRealSystemImageMatchTest : public ::TestSupport::CiRealSystemTest
 {};
@@ -133,10 +133,12 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
     ASSERT_NE(EnumProcesses(pids.data(), static_cast<DWORD>(pids.size() * sizeof(DWORD)), &bytes), 0);
     pids.resize(bytes / sizeof(DWORD));
     int matched = 0;
+    int notCompared = 0;
     std::string unconfirmed;
     for (const DWORD pid : pids)
     {
-        const UniqueHandle process(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid));
+        // The access the Signature column and Look up on VirusTotal open with: the comparison opens its own reader.
+        const UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
         if (!process)
         {
             continue;
@@ -144,7 +146,14 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
         const auto opened = openProcessImageFile(systemImageFileFunctions(), process.get(), static_cast<std::int32_t>(pid), {});
         if (opened.has_value())
         {
-            ++matched;
+            if (opened->notCompared.empty())
+            {
+                ++matched;
+            }
+            else
+            {
+                ++notCompared;
+            }
             continue;
         }
         EXPECT_EQ(opened.error().find(CHANGED), std::string::npos) << "PID " << pid << ": " << opened.error();
@@ -154,5 +163,6 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
         }
     }
     EXPECT_GE(matched, 10) << "too few processes were compared to mean anything";
-    std::cout << "compared and matched: " << matched << "; unconfirmed:" << (unconfirmed.empty() ? " none" : unconfirmed) << '\n';
+    std::cout << "compared and matched: " << matched << "; not compared (no read access): " << notCompared
+              << "; unconfirmed:" << (unconfirmed.empty() ? " none" : unconfirmed) << '\n';
 }

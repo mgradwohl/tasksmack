@@ -6,17 +6,23 @@
 // that no longer matches what runs is refused.
 //
 // Compared, from the file and from the image in memory:
-// - the headers, byte for byte, except the optional header's ImageBase, which the loader rewrites when it relocates
-//   the image;
-// - every executable section that isn't writable, over its raw data (the smaller of SizeOfRawData and VirtualSize):
-//   the code that runs. Where the image was relocated, the file's bytes get the same base relocations the loader
-//   applied (HIGHLOW and DIR64) before they're compared. The import address table, which the loader fills in, is
-//   skipped wherever it lies.
+// - the headers, section table included, byte for byte, except the optional header's ImageBase, which the loader
+//   rewrites when it relocates the image. The headers must hold the section table and every field read from them;
+// - every section the process can't write without changing its protection: each one that is executable, writable or
+//   not, and each read-only one (read-only data holds import names, TLS callbacks and the manifest, any of which
+//   changes what runs). Over its raw data (the smaller of SizeOfRawData and VirtualSize). Where the image was
+//   relocated, the file's bytes get the base relocations the loader applied (HIGHLOW and DIR64) first; the
+//   relocation table must lie in a compared section, and duplicate, overlapping or section-crossing ones are refused.
 //
-// Not compared: writable sections and read-only data, which the loader or the process itself writes (the IAT, the
-// control-flow guard pointers, the security cookie). A payload must run, so it lives in executable pages, and those
-// are compared; one that keeps the file's code and changes only data isn't caught. Nor is a process that rewrites
-// its own executable pages to match the new file. A debugger's breakpoints in the code read as a mismatch.
+// Skipped: only what the loader writes into the image, worked out from tables that are themselves compared: each
+// import's and delay import's thunk slots (from the name tables, never the IAT directory's size), a delay import's
+// module handle, the load configuration's function pointers and security cookie, and the TLS index.
+//
+// Not compared, so refused as unreadable: a low-alignment image and a 32-bit one without NX_COMPAT, whose data can
+// run. An image Windows may patch itself (dynamic relocations, hot patches) is compared, but a mismatch there is
+// reported as unreadable, not as a changed file. Not caught: writable data, and a process that rewrites its own pages
+// to match the new file. A debugger's breakpoints, or a packer that decrypts its code, read as a mismatch: the result
+// says the image in memory isn't its file's, never that the file was changed.
 //
 // Portable and with no Windows types, so it is tested on both platforms; the Windows image check supplies the two
 // readers (WindowsImageFile.cpp).
@@ -37,7 +43,7 @@ using ReadAt = std::function<bool(std::uint64_t offset, std::span<std::byte> out
 enum class Verdict : std::uint8_t
 {
     Matches,    ///< The headers and the code in memory are the file's
-    Differs,    ///< They aren't: the file was changed after the image was made from it
+    Differs,    ///< They aren't: the file isn't the image that runs (rewritten, or the image patched in memory)
     Unreadable, ///< They couldn't be compared (see Result::why)
 };
 

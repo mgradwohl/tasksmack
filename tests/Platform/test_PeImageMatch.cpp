@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -24,17 +26,24 @@ constexpr std::uint64_t PREFERRED_BASE = 0x140000000ULL;
 constexpr std::uint32_t HEADERS = 0x400;
 constexpr std::uint32_t TEXT_RVA = 0x1000;
 constexpr std::uint32_t TEXT_RAW = 0x400;
-constexpr std::uint32_t DATA_RVA = 0x2000;
-constexpr std::uint32_t DATA_RAW = 0x600;
-constexpr std::uint32_t RELOC_RVA = 0x3000;
-constexpr std::uint32_t RELOC_RAW = 0x800;
+constexpr std::uint32_t RDATA_RVA = 0x2000;
+constexpr std::uint32_t RDATA_RAW = 0x600;
+constexpr std::uint32_t DATA_RVA = 0x3000;
+constexpr std::uint32_t DATA_RAW = 0x800;
+constexpr std::uint32_t RELOC_RVA = 0x4000;
+constexpr std::uint32_t RELOC_RAW = 0xA00;
 constexpr std::uint32_t SECTION_SIZE = 0x200;
-constexpr std::uint32_t IMAGE_SIZE = 0x4000;
+constexpr std::uint32_t IMAGE_SIZE = 0x5000;
 constexpr std::uint32_t NT = 0x80;
 constexpr std::uint32_t OPTIONAL = NT + 4 + 20;
-constexpr std::uint32_t FIXUP_RVA = TEXT_RVA + 0x10; // a DIR64 in the code
-constexpr std::uint32_t IAT_RVA = TEXT_RVA + 0x100;  // the import address table, in the code section here
-constexpr std::uint32_t IAT_SIZE = 16;
+constexpr std::uint32_t SECTION_TABLE = OPTIONAL + 240;
+constexpr std::uint32_t FIXUP_RVA = TEXT_RVA + 0x10;  // a DIR64 in the code
+constexpr std::uint32_t IMPORTS_RVA = RDATA_RVA;      // one import descriptor and the terminating one
+constexpr std::uint32_t NAMES_RVA = RDATA_RVA + 0x40; // its name table: two entries and a zero
+constexpr std::uint32_t IAT_RVA = RDATA_RVA + 0x80;   // its thunk slots, which the loader fills in
+constexpr std::uint32_t IAT_SLOTS = 2;
+constexpr std::uint32_t TEXT_FLAGS = 0x60000020U;  // code, execute, read
+constexpr std::uint32_t RDATA_FLAGS = 0x40000040U; // read-only data
 
 void put16(std::vector<std::byte>& bytes, std::size_t at, std::uint16_t value)
 {
@@ -66,7 +75,7 @@ std::uint64_t get64(const std::vector<std::byte>& bytes, std::size_t at)
 
 void section(std::vector<std::byte>& file, std::uint32_t index, std::uint32_t rva, std::uint32_t raw, std::uint32_t characteristics)
 {
-    const std::size_t at = OPTIONAL + 240 + (static_cast<std::size_t>(index) * 40);
+    const std::size_t at = SECTION_TABLE + (static_cast<std::size_t>(index) * 40);
     put32(file, at + 8, SECTION_SIZE); // VirtualSize
     put32(file, at + 12, rva);
     put32(file, at + 16, SECTION_SIZE); // SizeOfRawData
@@ -74,8 +83,27 @@ void section(std::vector<std::byte>& file, std::uint32_t index, std::uint32_t rv
     put32(file, at + 36, characteristics);
 }
 
-/// A PE32+ file: code (with a DIR64 fixup and the IAT), writable data, and relocations. @p relocationType is the
-/// fixup's type (10 = DIR64).
+void directory(std::vector<std::byte>& file, std::uint32_t index, std::uint32_t rva, std::uint32_t size)
+{
+    put32(file, OPTIONAL + 112 + (index * 8), rva);
+    put32(file, OPTIONAL + 112 + (index * 8) + 4, size);
+}
+
+std::size_t rawOf(std::uint32_t rva)
+{
+    for (const auto& [sectionRva, raw] :
+         {std::pair{TEXT_RVA, TEXT_RAW}, {RDATA_RVA, RDATA_RAW}, {DATA_RVA, DATA_RAW}, {RELOC_RVA, RELOC_RAW}})
+    {
+        if (rva >= sectionRva && rva < sectionRva + SECTION_SIZE)
+        {
+            return raw + (rva - sectionRva);
+        }
+    }
+    return 0;
+}
+
+/// A PE32+ file: code with a DIR64 fixup, read-only data with one import's tables, writable data, and relocations.
+/// @p relocationType is the fixup's type (10 = DIR64).
 std::vector<std::byte> makeFile(std::uint16_t relocationType = 10)
 {
     std::vector<std::byte> file(RELOC_RAW + SECTION_SIZE, std::byte{0});
@@ -84,27 +112,40 @@ std::vector<std::byte> makeFile(std::uint16_t relocationType = 10)
     put32(file, 0x3C, NT);
     put32(file, NT, 0x00004550U);
     put16(file, NT + 4, 0x8664);     // Machine
-    put16(file, NT + 6, 3);          // NumberOfSections
+    put16(file, NT + 6, 4);          // NumberOfSections
     put32(file, NT + 8, 0x5F5E100U); // TimeDateStamp
     put16(file, NT + 20, 240);       // SizeOfOptionalHeader
     put16(file, OPTIONAL, 0x20B);    // PE32+
     put64(file, OPTIONAL + 24, PREFERRED_BASE);
+    put32(file, OPTIONAL + 32, 0x1000); // SectionAlignment
     put32(file, OPTIONAL + 56, IMAGE_SIZE);
     put32(file, OPTIONAL + 60, HEADERS);
     put32(file, OPTIONAL + 108, 16); // NumberOfRvaAndSizes
-    put32(file, OPTIONAL + 112 + (5 * 8), RELOC_RVA);
-    put32(file, OPTIONAL + 112 + (5 * 8) + 4, 12);
-    put32(file, OPTIONAL + 112 + (12 * 8), IAT_RVA);
-    put32(file, OPTIONAL + 112 + (12 * 8) + 4, IAT_SIZE);
-    section(file, 0, TEXT_RVA, TEXT_RAW, 0x60000020U);   // code, execute, read
-    section(file, 1, DATA_RVA, DATA_RAW, 0xC0000040U);   // data, read, write
-    section(file, 2, RELOC_RVA, RELOC_RAW, 0x42000040U); // relocations, read, discardable
+    directory(file, 1, IMPORTS_RVA, 40);
+    directory(file, 5, RELOC_RVA, 12);
+    directory(file, 12, IAT_RVA, IAT_SLOTS * 8);
+    section(file, 0, TEXT_RVA, TEXT_RAW, TEXT_FLAGS);
+    section(file, 1, RDATA_RVA, RDATA_RAW, RDATA_FLAGS);
+    section(file, 2, DATA_RVA, DATA_RAW, 0xC0000040U);   // data, read, write
+    section(file, 3, RELOC_RVA, RELOC_RAW, 0x42000040U); // relocations, read, discardable
     for (std::uint32_t i = 0; i < SECTION_SIZE; ++i)
     {
         file[TEXT_RAW + i] = static_cast<std::byte>(((i * 7U) + 3U) & 0xFFU);
         file[DATA_RAW + i] = static_cast<std::byte>(i & 0xFFU);
+        if (i >= 0x100)
+        {
+            file[RDATA_RAW + i] = static_cast<std::byte>(((i * 5U) + 1U) & 0xFFU); // names, strings
+        }
     }
     put64(file, TEXT_RAW + (FIXUP_RVA - TEXT_RVA), PREFERRED_BASE + 0x1234);
+    put32(file, rawOf(IMPORTS_RVA), NAMES_RVA);              // OriginalFirstThunk
+    put32(file, rawOf(IMPORTS_RVA) + 12, RDATA_RVA + 0x100); // Name
+    put32(file, rawOf(IMPORTS_RVA) + 16, IAT_RVA);           // FirstThunk
+    for (std::uint32_t slot = 0; slot < IAT_SLOTS; ++slot)
+    {
+        put64(file, rawOf(NAMES_RVA) + (static_cast<std::size_t>(slot) * 8), RDATA_RVA + 0x120 + (slot * 0x10));
+        put64(file, rawOf(IAT_RVA) + (static_cast<std::size_t>(slot) * 8), RDATA_RVA + 0x120 + (slot * 0x10));
+    }
     put32(file, RELOC_RAW, TEXT_RVA);
     put32(file, RELOC_RAW + 4, 12);
     put16(file, RELOC_RAW + 8, static_cast<std::uint16_t>((static_cast<std::uint32_t>(relocationType) << 12U) | (FIXUP_RVA - TEXT_RVA)));
@@ -118,13 +159,14 @@ std::vector<std::byte> mapImage(const std::vector<std::byte>& file, std::uint64_
 {
     std::vector<std::byte> image(IMAGE_SIZE, std::byte{0});
     std::copy_n(file.begin(), HEADERS, image.begin());
-    std::copy_n(file.begin() + TEXT_RAW, SECTION_SIZE, image.begin() + TEXT_RVA);
-    std::copy_n(file.begin() + DATA_RAW, SECTION_SIZE, image.begin() + DATA_RVA);
-    std::copy_n(file.begin() + RELOC_RAW, SECTION_SIZE, image.begin() + RELOC_RVA);
+    for (const auto& [rva, raw] : {std::pair{TEXT_RVA, TEXT_RAW}, {RDATA_RVA, RDATA_RAW}, {DATA_RVA, DATA_RAW}, {RELOC_RVA, RELOC_RAW}})
+    {
+        std::copy_n(file.begin() + raw, SECTION_SIZE, image.begin() + rva);
+    }
     const std::uint64_t delta = base - PREFERRED_BASE;
     put64(image, OPTIONAL + 24, base);
     put64(image, FIXUP_RVA, get64(image, FIXUP_RVA) + delta);
-    for (std::uint32_t i = 0; i < IAT_SIZE; ++i)
+    for (std::uint32_t i = 0; i < IAT_SLOTS * 8; ++i)
     {
         image[IAT_RVA + i] = std::byte{0xEE};
     }
@@ -194,7 +236,7 @@ TEST(PeImageMatchTest, AHeaderRewrittenInTheFileDiffers)
 
 TEST(PeImageMatchTest, WhatTheLoaderWritesIsntCompared)
 {
-    // The IAT (here in the code section) is filled in; a writable section may hold anything by now.
+    // The import's thunk slots (in read-only data) are filled in; a writable section may hold anything by now.
     const auto file = makeFile();
     auto image = mapImage(file, PREFERRED_BASE);
     image[DATA_RVA + 5] ^= std::byte{0xFF};
@@ -246,4 +288,116 @@ TEST(PeImageMatchTest, ADamagedHeaderIsUnreadable)
     file = makeFile();
     put32(file, OPTIONAL + 60, 0x100000); // SizeOfHeaders past the limit
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Unreadable);
+}
+
+// The review of #4022: what an attacker controls in the file can't steer the comparison away from what runs.
+
+TEST(PeImageMatchTest, ReadOnlyDataRewrittenInTheFileDiffers)
+{
+    // An import's DLL name, say: changing it loads another DLL with the same code.
+    auto file = makeFile();
+    const auto image = mapImage(file, PREFERRED_BASE);
+    file[RDATA_RAW + 0x104] ^= std::byte{0x01};
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Differs);
+    EXPECT_NE(result.why.find("read-only data"), std::string::npos) << result.why;
+}
+
+TEST(PeImageMatchTest, AWritableCodeSectionIsStillCompared)
+{
+    auto file = makeFile();
+    put32(file, SECTION_TABLE + 36, TEXT_FLAGS | 0x80000000U); // execute, read, write
+    const auto image = mapImage(file, PREFERRED_BASE);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches);
+    file[TEXT_RAW + 0x80] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, AnIatDirectoryOverTheCodeDoesntHideIt)
+{
+    // Only the import's real thunk slots are skipped, never the IAT directory's range.
+    auto file = makeFile();
+    directory(file, 12, TEXT_RVA, SECTION_SIZE);
+    const auto image = mapImage(file, PREFERRED_BASE);
+    file[TEXT_RAW + 0x80] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, HeadersTooSmallForTheSectionTableAreUnreadable)
+{
+    // A SizeOfHeaders that leaves out the section table would leave it uncompared (and once wrote past a buffer).
+    for (const std::uint32_t size : {1U, 0x40U, SECTION_TABLE + 40U})
+    {
+        auto file = makeFile();
+        const auto image = mapImage(file, PREFERRED_BASE);
+        put32(file, OPTIONAL + 60, size);
+        EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Unreadable) << "SizeOfHeaders " << size;
+    }
+}
+
+TEST(PeImageMatchTest, DuplicateRelocationsAreUnreadable)
+{
+    // Each copy would add the delta again, turning any file bytes into any code.
+    auto file = makeFile();
+    put32(file, RELOC_RAW + 4, 12);
+    put16(file, RELOC_RAW + 10, static_cast<std::uint16_t>((10U << 12U) | (FIXUP_RVA - TEXT_RVA)));
+    constexpr std::uint64_t base = 0x7FF600000000ULL;
+    const auto result = compare(file, mapImage(file, base), base);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("overlap"), std::string::npos) << result.why;
+}
+
+TEST(PeImageMatchTest, ARelocationTableInWritableDataIsUnreadable)
+{
+    // A table the process could have rewritten can't say what the loader did.
+    auto file = makeFile();
+    std::copy_n(file.begin() + RELOC_RAW, 12, file.begin() + DATA_RAW + 0x100);
+    directory(file, 5, DATA_RVA + 0x100, 12);
+    constexpr std::uint64_t base = 0x7FF600000000ULL;
+    EXPECT_EQ(compare(file, mapImage(file, base), base).verdict, Verdict::Unreadable);
+}
+
+TEST(PeImageMatchTest, ASectionPastTheImageIsUnreadable)
+{
+    auto file = makeFile();
+    put32(file, SECTION_TABLE + 12, 0xFFFFF000U); // .text's VirtualAddress
+    EXPECT_EQ(compare(file, mapImage(makeFile(), PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Unreadable);
+}
+
+TEST(PeImageMatchTest, ALowAlignmentImageIsUnreadable)
+{
+    // Mapped executable throughout, so data it writes could run.
+    auto file = makeFile();
+    put32(file, OPTIONAL + 32, 0x200);
+    EXPECT_EQ(compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Unreadable);
+}
+
+TEST(PeImageMatchTest, AMismatchInAnImageWindowsMayPatchIsUnreadableNotChanged)
+{
+    // A hot-patchable image: its load configuration (in read-only data) has a HotPatchTableOffset.
+    constexpr std::uint32_t CONFIG_RVA = RDATA_RVA + 0x100;
+    constexpr std::uint32_t CONFIG_SIZE = 0xF8;
+    auto file = makeFile();
+    std::fill_n(file.begin() + static_cast<std::ptrdiff_t>(rawOf(CONFIG_RVA)), CONFIG_SIZE, std::byte{0});
+    put32(file, rawOf(CONFIG_RVA), CONFIG_SIZE);
+    put32(file, rawOf(CONFIG_RVA) + 0xF0, 0x10); // HotPatchTableOffset
+    directory(file, 10, CONFIG_RVA, CONFIG_SIZE);
+    const auto image = mapImage(file, PREFERRED_BASE);
+    const auto same = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+    file[TEXT_RAW + 0x80] ^= std::byte{0xFF};
+    const auto patched = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(patched.verdict, Verdict::Unreadable);
+    EXPECT_NE(patched.why.find("hot patches"), std::string::npos) << patched.why;
+}
+
+TEST(PeImageMatchTest, AnImportTableWithNoEndIsUnreadable)
+{
+    // A name table with no zero entry before its section ends.
+    auto file = makeFile();
+    for (std::uint32_t at = NAMES_RVA; at + 8 <= RDATA_RVA + SECTION_SIZE; at += 8)
+    {
+        put64(file, rawOf(at), 0x1111);
+    }
+    EXPECT_EQ(compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Unreadable);
 }

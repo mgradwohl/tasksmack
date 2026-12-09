@@ -1054,6 +1054,8 @@ std::thread::id& exitCheckThread()
 }
 
 constexpr std::string_view UNBOUND = "Its executable can't be found";
+constexpr std::int32_t UNREADABLE_PID = 60; ///< A process TaskSmack may not read: bound, but not compared (#4022)
+constexpr std::string_view NOT_COMPARED = "its image in memory wasn't compared with its file: administrator only";
 constexpr std::int32_t PROTECTED_PID = 50; ///< A protected process (csrss.exe, say): never bound
 
 SignatureFunctions bindingFunctions()
@@ -1074,7 +1076,11 @@ SignatureFunctions bindingFunctions()
         {
             return std::unexpected(BindFailure{.why = "Its executable can't be read", .protectedProcess = false});
         }
-        return BoundImage{.image = {.file = nullptr, .stamp = stamp->second}, .path = bound->second};
+        return BoundImage{
+            .image = {.file = nullptr, .stamp = stamp->second},
+            .path = bound->second,
+            .notCompared = process.pid == UNREADABLE_PID ? std::string(NOT_COMPARED) : std::string{},
+        };
     };
     functions.readPublisher = [](const std::string& path, void* /*file*/)
     {
@@ -1133,6 +1139,29 @@ TEST_F(SignatureBindingTest, AProcessIsCheckedAsTheFileItsImageWasMappedFromNotT
     const std::scoped_lock lock(workerFakes().mutex);
     ASSERT_EQ(bindings().size(), 1U);
     EXPECT_EQ(bindings().front(), process) << "bound by the process's identity";
+}
+
+// #4022: a process TaskSmack may not read is still checked as its bound file, and the tooltip says its image in memory
+// wasn't compared. The cached answer for the file stays plain: another process of it that was compared doesn't say so.
+TEST_F(SignatureBindingTest, AProcessThatCantBeComparedIsCheckedAndSaysSo)
+{
+    setStamp("C:\\service.exe", 1);
+    bindTo(UNREADABLE_PID, "C:\\service.exe");
+    bindTo(7, "C:\\service.exe");
+    SignatureWorker worker(bindingFunctions(), WorkerOptions{});
+    const ImageProcess unreadable{.pid = UNREADABLE_PID, .startTimeTicks = 100};
+    const ImageProcess compared{.pid = 7, .startTimeTicks = 200};
+    worker.request("C:\\service.exe", unreadable);
+    worker.request("C:\\service.exe", compared);
+    ASSERT_TRUE(worker.waitUntilIdle(WAIT));
+    const SignatureCheck notCompared = worker.find("C:\\service.exe", unreadable, nullptr).value_or(SignatureCheck{});
+    EXPECT_EQ(notCompared.signature, ImageSignature::Embedded);
+    EXPECT_EQ(notCompared.note, "Its image in memory wasn't compared with its file: administrator only");
+    EXPECT_NE(Platform::signatureTooltip(notCompared).find("\nIts image in memory wasn't compared"), std::string::npos)
+        << Platform::signatureTooltip(notCompared);
+    const SignatureCheck plain = worker.find("C:\\service.exe", compared, nullptr).value_or(SignatureCheck{});
+    EXPECT_EQ(plain.signature, ImageSignature::Embedded);
+    EXPECT_TRUE(plain.note.empty()) << plain.note;
 }
 
 // A process whose file can't be bound reads Unknown, saying why, and no publisher: never the decoy's.

@@ -76,6 +76,11 @@ struct ImageFileFunctions
     /// ReadProcessMemory(): the image's headers and code, compared with its file's (#4022). Null, or virtualQueryEx null:
     /// not compared (tests' fakes; the system's calls always have both).
     BOOL(WINAPI* readProcessMemory)(HANDLE process, LPCVOID address, LPVOID buffer, SIZE_T size, SIZE_T* read) = nullptr;
+    /// OpenProcess(): a second handle, with PROCESS_VM_READ, for the comparison, which the caller's handle (limited
+    /// query access) can't read with. Null: the caller's handle is read with (tests' fakes).
+    HANDLE(WINAPI* openProcess)(DWORD access, BOOL inherit, DWORD pid) = nullptr;
+    /// CompareObjectHandles(): that the second handle is the caller's process, not one that took its PID since.
+    BOOL(WINAPI* compareObjectHandles)(HANDLE first, HANDLE second) = nullptr;
     /// The calls the image's file is opened by its NT name with (Windows::openLocalNtFile(), #4482): the held file and
     /// the file under the image's name again. Without them nothing is opened, and the image reads as unreadable.
     LocalFileFunctions localFile{};
@@ -101,12 +106,22 @@ struct FileIdentity
 /// @p file's identity, or nullopt when neither call answers.
 [[nodiscard]] std::optional<FileIdentity> fileIdentity(HANDLE file);
 
+/// The file a process's image was mapped from, held (openProcessImageFile()).
+struct HeldImageFile
+{
+    UniqueHandle file;
+    /// Empty when its image in memory was compared with it (#4022); else why it wasn't: Windows refused TaskSmack the
+    /// read access the comparison needs (a process of another user or an elevated one, when TaskSmack isn't elevated).
+    /// The file is still the one the image was mapped from, checked by name and identity, and is used as before.
+    std::string notCompared;
+};
+
 /// The file @p process's image was mapped from (see the top of this file), open for GENERIC_READ and shared for read
 /// only, or why not. @p process is a handle with PROCESS_QUERY_LIMITED_INFORMATION, already checked to be the
 /// process meant (Windows::openProcessVerified()); @p pid names it in the messages. An image that isn't at its entry
 /// point is refused (see the top of this file), and so is a protected process's, saying so. @p notDone (may be empty)
 /// ends a refusal that says what wasn't done with the file ("it wasn't hashed").
-[[nodiscard]] std::expected<UniqueHandle, std::string>
+[[nodiscard]] std::expected<HeldImageFile, std::string>
 openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone);
 
 /// The name @p file has now (GetFinalPathNameByHandleW): a drive-letter path where its volume has one, else its NT

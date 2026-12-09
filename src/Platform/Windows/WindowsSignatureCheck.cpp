@@ -420,7 +420,7 @@ openProcessImageForCheck(const WindowsSignature::ImageProcess& process)
     // Only an image at its entry point binds (WindowsImageFile.h): one found by the name it started with could be any
     // file mapped under it.
     const ImageFileFunctions fns = systemImageFileFunctions();
-    std::expected<UniqueHandle, std::string> file = openProcessImageFile(fns, opened->get(), process.pid, {});
+    std::expected<HeldImageFile, std::string> file = openProcessImageFile(fns, opened->get(), process.pid, {});
     if (!file.has_value())
     {
         // A protected process's memory map isn't shown to TaskSmack, so it never binds; code integrity required a
@@ -428,20 +428,21 @@ openProcessImageForCheck(const WindowsSignature::ImageProcess& process)
         // so such a process stays unconfirmed). Look up on VirusTotal never does this: it refuses a protected process.
         return std::unexpected(BindFailure{.why = std::move(file.error()), .protectedProcess = isProtectedProcess(fns, opened->get())});
     }
-    const std::optional<WindowsSignature::FileStamp> stamp = readFileStamp(TrustApiFunctions{}, file->get());
+    const std::optional<WindowsSignature::FileStamp> stamp = readFileStamp(TrustApiFunctions{}, file->file.get());
     if (!stamp.has_value())
     {
         return std::unexpected(BindFailure{.why = "Its executable's stamp can't be read", .protectedProcess = false});
     }
-    const std::wstring name = heldFileName(file->get());
+    const std::wstring name = heldFileName(file->file.get());
     if (name.empty())
     {
         return std::unexpected(BindFailure{.why = "Its executable's name can't be read", .protectedProcess = false});
     }
     std::string path = WinString::wideToUtf8(name); // before the release: a throw here leaves the handle owned
     return WindowsSignature::BoundImage{
-        .image = {.file = file->release(), .stamp = *stamp},
+        .image = {.file = file->file.release(), .stamp = *stamp},
         .path = std::move(path),
+        .notCompared = std::move(file->notCompared),
     };
 }
 
