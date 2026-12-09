@@ -1,5 +1,6 @@
 #include "WindowsImageFile.h"
 
+#include "Platform/PeImageMatch.h"
 #include "WinString.h"
 #include "WindowsHandles.h"
 #include "WindowsHeldFileVersion.h"
@@ -195,6 +196,7 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .virtualQueryEx = &VirtualQueryEx,
         .getExitCodeProcess = &GetExitCodeProcess,
         .getProcessInformation = &GetProcessInformation,
+        .readProcessMemory = &ReadProcessMemory,
         .localFile = systemLocalFileFunctions(),
     };
 }
@@ -235,6 +237,74 @@ std::optional<FileIdentity> fileIdentity(HANDLE file)
     std::memcpy(identity.id.Identifier, &index, sizeof(index));
     return identity;
 }
+
+namespace
+{
+
+/// Why the held @p file isn't the image @p process runs from @p entryPoint, or nullopt when its headers and code match
+/// (#4022, Platform/PeImageMatch.h). Leaves @p file read from its start again, as the hash and the signature check read it.
+[[nodiscard]] std::optional<std::string>
+compareWithImage(const ImageFileFunctions& fns, HANDLE process, void* entryPoint, HANDLE file, LONGLONG fileSize, std::string_view notDone)
+{
+    if (fns.virtualQueryEx == nullptr || fns.readProcessMemory == nullptr)
+    {
+        return std::nullopt;
+    }
+    // The image's base: the allocation the entry point is in, as the kernel keeps it. Not the PEB's ImageBaseAddress,
+    // which the process writes.
+    MEMORY_BASIC_INFORMATION region{};
+    if (fns.virtualQueryEx(process, entryPoint, &region, sizeof(region)) == 0 || region.AllocationBase == nullptr)
+    {
+        return unconfirmed(std::format("its image's base can't be found: {}", describe(GetLastError())), notDone);
+    }
+    const auto base = reinterpret_cast<std::uintptr_t>(region.AllocationBase);
+    const PeImage::ReadAt fromFile = [file](std::uint64_t offset, std::span<std::byte> out)
+    {
+        while (!out.empty())
+        {
+            OVERLAPPED at{};
+            at.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFU);
+            at.OffsetHigh = static_cast<DWORD>(offset >> 32U);
+            const auto want = static_cast<DWORD>(std::min<std::size_t>(out.size(), 1U << 30U));
+            DWORD got = 0;
+            if (ReadFile(file, out.data(), want, &got, &at) == 0 || got == 0)
+            {
+                return false;
+            }
+            offset += got;
+            out = out.subspan(got);
+        }
+        return true;
+    };
+    const PeImage::ReadAt fromMemory = [&fns, process, base](std::uint64_t rva, std::span<std::byte> out)
+    {
+        SIZE_T got = 0;
+        // NOLINTNEXTLINE(performance-no-int-to-ptr) - an address in the other process, never dereferenced here
+        const auto* address = reinterpret_cast<const void*>(base + rva);
+        return fns.readProcessMemory(process, address, out.data(), out.size(), &got) != 0 && got == out.size();
+    };
+    const PeImage::Result result = PeImage::compareMappedImage(fromFile, static_cast<std::uint64_t>(fileSize), fromMemory, base);
+    LARGE_INTEGER start{};
+    if (SetFilePointerEx(file, start, nullptr, FILE_BEGIN) == 0)
+    {
+        return unconfirmed(std::format("its file can't be read from the start again: {}", describe(GetLastError())), notDone);
+    }
+    switch (result.verdict)
+    {
+    case PeImage::Verdict::Matches:
+        return std::nullopt;
+    case PeImage::Verdict::Differs:
+        return std::format("Its executable was changed after the process started ({}), so the file there isn't the image it runs{}{}",
+                           result.why,
+                           notDone.empty() ? "" : "; ",
+                           notDone);
+    case PeImage::Verdict::Unreadable:
+        break;
+    }
+    return unconfirmed(result.why, notDone);
+}
+
+} // namespace
 
 std::expected<UniqueHandle, std::string>
 openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone)
@@ -318,6 +388,11 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     if (info.ImageFileSize != 0 && std::cmp_not_equal(size.QuadPart, info.ImageFileSize))
     {
         return std::unexpected(imageReplaced(notDone));
+    }
+    if (std::optional<std::string> refused = compareWithImage(fns, process, image->address, file.get(), size.QuadPart, notDone);
+        refused.has_value())
+    {
+        return std::unexpected(std::move(*refused));
     }
     return file;
 }

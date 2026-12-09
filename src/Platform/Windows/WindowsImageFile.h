@@ -15,11 +15,13 @@
 // opened the same way, must be the held one by identity (volume serial and file ID, never by name, so a short 8.3
 // name's or another case's form of the same name matches), and the held file must have the image's size.
 //
-// What this can't rule out from user mode: a process that rewrites its own file after its image section was made
-// (Process Herpaderping: the section keeps the original pages while the file on disk holds other bytes, of any size
-// it likes) reads as the file, not as the pages it runs; and a process that maps another image where its own would
-// be. The size check catches a careless swap, not a deliberate one. A check of the content against the mapped pages
-// would need to read the process's memory.
+// A file rewritten after its image section was made (Process Herpaderping: the section keeps the original pages while
+// the file on disk holds other bytes) is caught by comparing the image in memory with the file (#4022,
+// Platform/PeImageMatch.h): the headers, and the code in every executable section that isn't writable, read at the
+// image's base (VirtualQueryEx's AllocationBase at the entry point, which the kernel keeps and the process can't
+// write). A mismatch refuses the image as changed after the process started; a comparison that can't be made refuses
+// it as unconfirmed. What that can't rule out: a file that keeps the code and changes only data, and a process that
+// rewrites its own code pages to match the new file. Nor a process that maps another image where its own would be.
 //
 // Nor can it confirm an image that isn't mapped at its entry point (a .NET Framework executable, or a native one
 // relocated off a preferred base that was taken), so such an image is refused, never looked for elsewhere (#4021,
@@ -71,6 +73,9 @@ struct ImageFileFunctions
     /// GetProcessInformation(), for ProcessProtectionLevelInfo: whether a process whose image can't be found is a
     /// protected one, so the refusal says so (#4057). Nullable: then it reads as not protected.
     BOOL(WINAPI* getProcessInformation)(HANDLE process, PROCESS_INFORMATION_CLASS infoClass, LPVOID info, DWORD size) = nullptr;
+    /// ReadProcessMemory(): the image's headers and code, compared with its file's (#4022). Null, or virtualQueryEx null:
+    /// not compared (tests' fakes; the system's calls always have both).
+    BOOL(WINAPI* readProcessMemory)(HANDLE process, LPCVOID address, LPVOID buffer, SIZE_T size, SIZE_T* read) = nullptr;
     /// The calls the image's file is opened by its NT name with (Windows::openLocalNtFile(), #4482): the held file and
     /// the file under the image's name again. Without them nothing is opened, and the image reads as unreadable.
     LocalFileFunctions localFile{};
