@@ -243,13 +243,6 @@ class ProcessesPanel : public Panel
     /// hook never waits for it. A new request replaces one still waiting for its process.
     void requestSelection(SelectOverride::Target target);
 
-    /// The Process Details tab the startup selection asks for, once, after it fired; never when it
-    /// gave up (TASKSMACK_DETAILS_TAB, #1559).
-    [[nodiscard]] std::optional<SelectOverride::DetailsTab> takeStartupDetailsTab() noexcept
-    {
-        return m_StartupSelection.takeFiredTab();
-    }
-
     /// Whether the startup selection is still waiting for its process: false once it fired or gave
     /// up, and when there was none (#2827).
     [[nodiscard]] bool startupSelectionPending() const noexcept
@@ -620,7 +613,9 @@ class ProcessesPanel : public Panel
     std::shared_ptr<Platform::IUdpTrafficCollector> m_UdpCollector;
     // Starts and stops it on a worker when the toggle changes (#3155), never on the UI thread.
     UdpTraceSwitch m_UdpSwitch;
-    UdpCountingStatus m_UdpStatus; // what was last published for Settings (#3366)
+    UdpCountingStatus m_UdpStatus; // what was last raised for Settings (#3366)
+    /// Raises m_UdpStatus as a Core::UdpCountingStatusChangedEvent (#4603): called only when it changes.
+    void raiseUdpStatus();
     void applyUdpEventTrace(bool enabled);
     /// Logs a switch that failed to run (it threw, or had no thread).
     static void logUdpSwitch(const std::optional<UdpTraceSwitch::Outcome>& outcome);

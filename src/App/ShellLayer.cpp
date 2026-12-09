@@ -311,11 +311,6 @@ void ShellLayer::requestSelection(const SelectOverride::Target& target)
     m_Panels.requestProcessSelection(target);
 }
 
-void ShellLayer::requestDetailsTab(const SelectOverride::DetailsTab tab)
-{
-    m_ProcessDetailsPanel.requestTab(tab);
-}
-
 void ShellLayer::requestMachineTab(const SelectOverride::MachineTab tab)
 {
     m_Panels.requestMachineTab(tab);
@@ -474,10 +469,13 @@ void ShellLayer::onEvent(Core::Event& event)
     // selection itself travels as the ProcessSelectedEvent raised before it.
     Core::EventDispatcher dispatcher(event);
     dispatcher.dispatch<Core::ShowProcessDetailsEvent>(
-        [this](Core::ShowProcessDetailsEvent& /*e*/)
+        [this](Core::ShowProcessDetailsEvent& e)
         {
-            m_ShowDetailsTabRequested = true;
-            return false;
+            if (e.bringForward())
+            {
+                m_ShowDetailsTabRequested = true;
+            }
+            return false; // Process Details picks the tab it names from the same event
         });
     // A request to see a service, from Process Details' Services section (#1886): the Services panel
     // selects it from the same event.
@@ -975,16 +973,15 @@ void ShellLayer::updateUpdateCheck()
         config.saveInBackground(); // the last check's time and what it saw, never written on this thread (#2916)
     }
 
-    // The title bar's update button (#3373), decided again only when what it is decided from may have moved.
-    if (const UpdateButtonKey key{.titleBar = m_TitleBar, .enabled = state.enabled, .checking = m_Updates.checking()};
-        checkChanged || m_UpdateButtonKey != key)
+    // The title bar's update button (#3373), decided again only when what it is decided from may have moved. The
+    // title bar hears it in the UpdateCheckStatusEvent below (#4603).
+    bool buttonChanged = false;
+    if (const UpdateButtonKey key{.enabled = state.enabled, .checking = m_Updates.checking()}; checkChanged || m_UpdateButtonKey != key)
     {
         m_UpdateButtonKey = key;
-        m_UpdateButton = m_Updates.titleBarButton(state);
-        if (m_TitleBar != nullptr)
-        {
-            m_TitleBar->setUpdateButton(m_UpdateButton);
-        }
+        TitleBarButtons::UpdateButton button = m_Updates.titleBarButton(state);
+        buttonChanged = button != m_UpdateButton;
+        m_UpdateButton = std::move(button);
     }
 
     // The notice's label, rebuilt only when what it offers changes.
@@ -1005,21 +1002,28 @@ void ShellLayer::updateUpdateCheck()
         m_UpdateNoticeVersion.clear();
     }
 
-    // Settings' rows and Check now follow the checker; told only when that changes.
-    // The summary (a std::format once a check has finished) is built only when what it is built from moved (#3882).
+    // Settings' rows and Check now follow the checker, and the title bar its button: one event, raised only when
+    // either changes (#4603). The summary (a std::format once a check has finished) is built only when what it is
+    // built from moved (#3882).
     const bool offered = m_Updates.offered();
     const bool checking = m_Updates.checking();
     const std::uint64_t outcomeGeneration = m_Updates.outcomeGeneration();
-    if (m_RaisedUpdateStatus.has_value() && m_RaisedUpdateStatus->offered == offered && m_RaisedUpdateStatus->checking == checking &&
-        m_RaisedUpdateStatus->outcomeGeneration == outcomeGeneration)
+    const bool statusMoved = !m_RaisedUpdateStatus.has_value() || m_RaisedUpdateStatus->offered != offered ||
+                             m_RaisedUpdateStatus->checking != checking || m_RaisedUpdateStatus->outcomeGeneration != outcomeGeneration;
+    if (!buttonChanged && !statusMoved)
     {
         return;
     }
-    UpdateStatus status{.summary = m_Updates.summary(), .offered = offered, .checking = checking, .outcomeGeneration = outcomeGeneration};
-    if (!m_RaisedUpdateStatus.has_value() || m_RaisedUpdateStatus->summary != status.summary ||
+    UpdateStatus status{
+        .summary = statusMoved ? m_Updates.summary() : m_RaisedUpdateStatus->summary,
+        .offered = offered,
+        .checking = checking,
+        .outcomeGeneration = outcomeGeneration,
+    };
+    if (buttonChanged || !m_RaisedUpdateStatus.has_value() || m_RaisedUpdateStatus->summary != status.summary ||
         m_RaisedUpdateStatus->offered != status.offered || m_RaisedUpdateStatus->checking != status.checking)
     {
-        Core::UpdateCheckStatusEvent event(status.offered, status.checking, status.summary);
+        Core::UpdateCheckStatusEvent event(status.offered, status.checking, status.summary, m_UpdateButton);
         m_RaisedUpdateStatus = std::move(status);
         m_Host->raiseEvent(event);
     }

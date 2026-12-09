@@ -97,8 +97,10 @@ namespace
 // loads the counter), the panel tells Settings what counting needs, and keeps the setting on offer.
 TEST_F(ProcessesPanelRenderTest, AnAdoptedPlatformWithNoUdpCollectorSaysCountingNeedsAdministrator)
 {
-    const auto panel = attachedPanel();
-    const App::UdpCountingStatus status = App::udpCountingStatus();
+    SelectionSink events;
+    const auto panel = attachedPanel(events.sink());
+    ASSERT_EQ(events.udpStatus.size(), 1U) << "raised once, for Settings (#4603)";
+    const App::UdpCountingStatus& status = events.udpStatus.front();
     EXPECT_FALSE(status.unsupported) << "the setting stays on offer for the next Administrator session";
     EXPECT_FALSE(status.delivering);
     EXPECT_NE(status.problem.find("TaskSmack (Administrator)"), std::string::npos) << status.problem;

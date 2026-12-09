@@ -1302,7 +1302,7 @@ void ProcessesPanel::adoptPlatform()
             .unsupported = false,
             .problem = "Needs TaskSmack started as administrator: TaskSmack (Administrator), or sudo",
         };
-        publishUdpCountingStatus(m_UdpStatus);
+        raiseUdpStatus();
     }
 #endif
     // The icons beside the names (#1800), loaded on their own worker as rows are first drawn.
@@ -1497,6 +1497,13 @@ void ProcessesPanel::onEvent(Core::Event& event)
     // format cache, and colours are read from the theme every frame. Neither needs new process data.
 }
 
+void ProcessesPanel::raiseUdpStatus()
+{
+    // For Settings, which keeps what the last one said (#3366, #4603).
+    Core::UdpCountingStatusChangedEvent event(m_UdpStatus.delivering, m_UdpStatus.unsupported, m_UdpStatus.problem);
+    raiseEvent(event);
+}
+
 void ProcessesPanel::onUpdate(float deltaTime)
 {
     // The UDP event trace's switch (#3155): a finished one taken in, and one asked for meanwhile started.
@@ -1511,8 +1518,8 @@ void ProcessesPanel::onUpdate(float deltaTime)
         };
         if (status != m_UdpStatus)
         {
-            m_UdpStatus = status;
-            publishUdpCountingStatus(std::move(status));
+            m_UdpStatus = std::move(status);
+            raiseUdpStatus();
         }
     }
     static_cast<void>(m_RowOffer.tick(deltaTime)); // the line, and its offer, go when it runs out
@@ -1599,9 +1606,11 @@ void ProcessesPanel::applyPendingSelection(SelectOverride::Pending& pending, con
         spdlog::info("ProcessesPanel: {} found PID {} ({})", what, id.pid, snapshots[*step.match].name);
         m_Selection.selectOnly(id);
         selectProcess(id);
-        if (showDetails)
+        // The Process Details tab it asked for (TASKSMACK_DETAILS_TAB, #1559) rides on the same event (#4603): with
+        // showDetails, as the row menu's Details; without (TASKSMACK_TAB named another tab), it only picks the tab.
+        if (const std::optional<SelectOverride::DetailsTab> tab = pending.takeFiredTab(); showDetails || tab.has_value())
         {
-            Core::ShowProcessDetailsEvent event;
+            Core::ShowProcessDetailsEvent event(tab, showDetails);
             raiseEvent(event);
         }
     }

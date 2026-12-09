@@ -101,6 +101,24 @@ namespace App
 constexpr float PANEL_RENDER_DISPLAY_WIDTH = 1600.0F;
 constexpr float PANEL_RENDER_DISPLAY_HEIGHT = 1200.0F;
 
+/// A panel's event sink that drops what it's given, for a test that doesn't read the panel's events. A panel always
+/// has one here: it raises events as it adopts its platform (the UDP counter's status, #4603), and a panel with no sink
+/// would hand them to a Core::Application the tests don't have.
+[[nodiscard]] inline std::function<void(Core::Event&)> ignoreEvents()
+{
+    return [](Core::Event& /*event*/) {};
+}
+
+/// @p raiseEvent, or ignoreEvents() when it's empty.
+[[nodiscard]] inline std::function<void(Core::Event&)> orIgnore(std::function<void(Core::Event&)> raiseEvent)
+{
+    if (raiseEvent)
+    {
+        return raiseEvent;
+    }
+    return ignoreEvents();
+}
+
 /// onAttach(), then the seed the sampler thread takes (#2731), adopted as the first frame after it
 /// would: the tests below read the rows, actions and capabilities as they stand after it.
 inline void attachAndSeed(ProcessesPanel& panel)
@@ -126,15 +144,10 @@ class ProcessesPanelRenderTest : public ::testing::Test
         io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
         io.Fonts->AddFontDefault();
         m_Settings = UserConfig::get().settings(); // the menus write the column and meter settings
-        // A panel without a UDP collector publishes "unavailable" process-wide (#3366): each test starts from none, and
-        // TearDown() puts back what was there, so no other suite's test depends on these having run.
-        m_UdpStatus = App::udpCountingStatus();
-        App::publishUdpCountingStatus({});
     }
 
     void TearDown() override
     {
-        App::publishUdpCountingStatus(m_UdpStatus);
         UserConfig::get().settings() = m_Settings;
         ImPlot::DestroyContext(m_ImPlot);
         ImGui::DestroyContext(m_ImGui);
@@ -159,7 +172,7 @@ class ProcessesPanelRenderTest : public ::testing::Test
                     .icons = nullptr,
                 };
             },
-            std::move(raiseEvent));
+            orIgnore(std::move(raiseEvent)));
         panel->setGpuModel(gpuModel);
         attachAndSeed(*panel);
         Core::ActiveTabChangedEvent shown("Processes");
@@ -218,7 +231,8 @@ class ProcessesPanelRenderTest : public ::testing::Test
                     .actions = std::make_unique<TestMocks::MockProcessActions>(),
                     .icons = nullptr,
                 };
-            });
+            },
+            ignoreEvents());
         attachAndSeed(*panel);
         Core::ActiveTabChangedEvent shown("Processes");
         panel->onEvent(shown);
@@ -524,7 +538,6 @@ class ProcessesPanelRenderTest : public ::testing::Test
 
   private:
     UserSettings m_Settings;
-    App::UdpCountingStatus m_UdpStatus;
     TestMocks::FakeClipboard m_Clipboard;
     ImGuiContext* m_ImGui = nullptr;
     ImPlotContext* m_ImPlot = nullptr;
@@ -534,7 +547,9 @@ class ProcessesPanelRenderTest : public ::testing::Test
 struct SelectionSink
 {
     std::vector<std::int32_t> selected;
-    int showDetails = 0;
+    int showDetails = 0;                                                ///< ShowProcessDetailsEvents that bring the tab forward
+    std::vector<std::optional<SelectOverride::DetailsTab>> detailsTabs; ///< The tab each ShowProcessDetailsEvent named
+    std::vector<App::UdpCountingStatus> udpStatus;                      ///< Each UdpCountingStatusChangedEvent, for Settings (#3366, #4603)
 
     [[nodiscard]] std::function<void(Core::Event&)> sink()
     {
@@ -544,9 +559,14 @@ struct SelectionSink
             {
                 selected.push_back(selection->getPid());
             }
-            else if (dynamic_cast<const Core::ShowProcessDetailsEvent*>(&event) != nullptr)
+            else if (const auto* details = dynamic_cast<const Core::ShowProcessDetailsEvent*>(&event); details != nullptr)
             {
-                ++showDetails;
+                showDetails += details->bringForward() ? 1 : 0;
+                detailsTabs.push_back(details->tab());
+            }
+            else if (const auto* udp = dynamic_cast<const Core::UdpCountingStatusChangedEvent*>(&event); udp != nullptr)
+            {
+                udpStatus.push_back({.delivering = udp->delivering(), .unsupported = udp->unsupported(), .problem = udp->problem()});
             }
         };
     }

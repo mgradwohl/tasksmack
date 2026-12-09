@@ -17,6 +17,7 @@
 #include "App/UserConfig.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/ConfigDirOverride.h"
+#include "Core/Event.h"
 #include "Core/LogFileSink.h"
 #include "Core/Utf8Path.h"
 #include "Domain/ProcessModel.h"
@@ -616,7 +617,9 @@ TEST_F(NonAsciiProcessesPanelTest, TheTableDrawsNonAsciiAndInvalidNamesWithoutCr
                 .actions = std::make_unique<TestMocks::MockProcessActions>(),
                 .icons = nullptr,
             };
-        });
+        },
+        // Drops the UDP status it raises as it adopts its platform (#4603): there's no Core::Application here.
+        [](Core::Event& /*event*/) {});
     panel->onAttach();
     ASSERT_TRUE(panel->waitForFirstSample()); // the probe is built and the seed taken on the sampler thread (#2731)
     Core::ActiveTabChangedEvent shown("Processes");
