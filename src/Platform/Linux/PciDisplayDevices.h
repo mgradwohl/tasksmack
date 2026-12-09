@@ -93,8 +93,12 @@ inline constexpr unsigned PCI_BASE_CLASS_SHIFT = 16U;
     for (const auto& entry : entries)
     {
         const auto& dir = entry.path();
-        if (readHexAttribute(dir / "vendor") != vendorId ||
-            (readHexAttribute(dir / "class").value_or(0) >> PCI_BASE_CLASS_SHIFT) != PCI_BASE_CLASS_DISPLAY)
+        if (readHexAttribute(dir / "vendor") != vendorId)
+        {
+            continue;
+        }
+        if (const std::optional<std::uint32_t> pciClass = readHexAttribute(dir / "class");
+            !pciClass.has_value() || (*pciClass >> PCI_BASE_CLASS_SHIFT) != PCI_BASE_CLASS_DISPLAY)
         {
             continue;
         }

@@ -225,15 +225,14 @@ TEST(WindowsPlatformSecurityLiveTest, TpmVersionOnlyWithSuccess)
     {
         GTEST_SKIP() << "tbs.dll or Tbsi_GetDeviceInfo isn't available";
     }
-    const std::uint32_t version = tpm->version;
-    if (tpm->result == WindowsPlatformSecurity::TBS_SUCCESS_CODE)
+    if (tpm->has_value())
     {
-        EXPECT_TRUE(version == WindowsPlatformSecurity::TPM_VERSION_12_CODE || version == WindowsPlatformSecurity::TPM_VERSION_20_CODE)
-            << version;
+        EXPECT_TRUE(**tpm == WindowsPlatformSecurity::TPM_VERSION_12_CODE || **tpm == WindowsPlatformSecurity::TPM_VERSION_20_CODE)
+            << **tpm;
     }
     else
     {
-        EXPECT_EQ(version, 0U) << "a failed query reports no version";
+        EXPECT_NE(tpm->error(), WindowsPlatformSecurity::TBS_SUCCESS_CODE) << "a failure is never TBS_SUCCESS";
     }
 }
 

@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
@@ -135,12 +136,8 @@ inline constexpr std::uint32_t BITLOCKER_PROTECTION_LOCKED = 6;
 inline constexpr std::uint32_t BITLOCKER_PROTECTION_NOT_ENCRYPTABLE = 7;
 inline constexpr std::uint32_t BITLOCKER_PROTECTION_WAITING_FOR_ACTIVATION = 8;
 
-/// Tbsi_GetDeviceInfo's answer (#4432: its result and the version travel together).
-struct TpmDeviceInfo
-{
-    std::uint32_t result = 0;  ///< The TBS_RESULT
-    std::uint32_t version = 0; ///< TPM_DEVICE_INFO::tpmVersion when result is TBS_SUCCESS_CODE; else 0
-};
+/// Tbsi_GetDeviceInfo's answer (#4432): TPM_DEVICE_INFO::tpmVersion when it succeeds, else its TBS_RESULT.
+using TpmDeviceInfo = std::expected<std::uint32_t, std::uint32_t>;
 
 /// The calls readPlatformSecurity() makes.
 struct Functions
@@ -149,7 +146,7 @@ struct Functions
     std::optional<std::uint32_t> (*secureBootEnabledValue)() = nullptr;
     /// GetFirmwareType: true for a UEFI boot, false for a legacy BIOS one; nullopt when unknown.
     std::optional<bool> (*bootedWithUefi)() = nullptr;
-    /// Tbsi_GetDeviceInfo's result and TPM version; nullopt when tbs.dll or the function can't be loaded.
+    /// Tbsi_GetDeviceInfo's TPM version or failing result; nullopt when tbs.dll or the function can't be loaded.
     std::optional<TpmDeviceInfo> (*tpmDeviceInfo)() = nullptr;
     /// NtQuerySystemInformation into @p buffer, whose size is the length asked for; the NTSTATUS (0 on success).
     std::int32_t (*querySystemInformation)(std::uint32_t infoClass, std::span<std::byte> buffer) = nullptr;
@@ -473,12 +470,12 @@ inline void readPlatformSecurity(PlatformSecurityInfo& info, const Functions& fn
         info.secureBoot = *enabled != 0 ? SecurityFeatureState::On : SecurityFeatureState::Off;
     }
 
-    if (const std::optional<TpmDeviceInfo> tpm = fns.tpmDeviceInfo(); tpm.has_value() && tpm->result == TBS_SUCCESS_CODE)
+    if (const std::optional<TpmDeviceInfo> tpm = fns.tpmDeviceInfo(); tpm.has_value() && tpm->has_value())
     {
         info.tpm = SecurityFeatureState::On;
-        info.tpmVersionMajor = tpmVersionMajor(tpm->version);
+        info.tpmVersionMajor = tpmVersionMajor(**tpm);
     }
-    else if (tpm.has_value() && tpm->result == TBS_E_TPM_NOT_FOUND_CODE)
+    else if (tpm.has_value() && tpm->error() == TBS_E_TPM_NOT_FOUND_CODE)
     {
         info.tpm = SecurityFeatureState::NotSupported;
     }

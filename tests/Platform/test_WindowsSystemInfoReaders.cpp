@@ -295,7 +295,11 @@ void answer(FakeSecurity& fake, std::uint32_t infoClass, std::vector<std::byte> 
             {
                 return std::nullopt;
             }
-            return WindowsPlatformSecurity::TpmDeviceInfo{.result = *fakeState().tbsResult, .version = fakeState().tpmVersion};
+            if (*fakeState().tbsResult != WindowsPlatformSecurity::TBS_SUCCESS_CODE)
+            {
+                return WindowsPlatformSecurity::TpmDeviceInfo(std::unexpected(*fakeState().tbsResult));
+            }
+            return WindowsPlatformSecurity::TpmDeviceInfo(fakeState().tpmVersion);
         },
         .querySystemInformation = [](std::uint32_t infoClass, std::span<std::byte> buffer) -> std::int32_t
         {

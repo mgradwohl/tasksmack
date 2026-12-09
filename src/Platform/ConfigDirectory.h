@@ -5,7 +5,6 @@
 /// place: UserConfig puts config.toml there and LinuxPathProvider gives it to PathService for the user
 /// themes, which must agree (#2438). Purely lexical; the callers read the environment.
 
-#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <iterator>

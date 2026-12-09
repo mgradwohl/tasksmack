@@ -171,14 +171,12 @@ restart(const std::filesystem::path& configDir, HWND owner, const Functions& fun
     if (!startTicks.has_value())
     {
         // Read as the elevated copy will read it.
-        if (const std::expected<std::uint64_t, DWORD> ownTicks = BrokerHelper::startTicksOf(GetCurrentProcess()); ownTicks.has_value())
+        const std::expected<std::uint64_t, DWORD> ownTicks = BrokerHelper::startTicksOf(GetCurrentProcess());
+        if (!ownTicks.has_value())
         {
-            startTicks = *ownTicks;
+            return failed(std::format("couldn't read TaskSmack's start time: {}", Platform::WinString::win32ErrorText(ownTicks.error())));
         }
-    }
-    if (!startTicks.has_value())
-    {
-        return failed("couldn't read TaskSmack's start time");
+        startTicks = *ownTicks;
     }
     const auto line = parameters(pid, *startTicks, configDir);
     if (!line.has_value())

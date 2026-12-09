@@ -169,10 +169,10 @@ inline constexpr std::array<PciDeviceIdRange, 34> APU_PCI_DEVICE_IDS{
 [[nodiscard]] inline std::optional<std::uint16_t> readPciDeviceId(const std::string& devicePath)
 {
     constexpr std::uint32_t MAX_PCI_DEVICE_ID = 0xFFFFU;
-    if (const std::uint32_t id = PciDisplayDevices::readHexAttribute(devicePath + "/device").value_or(0);
-        id != 0 && id <= MAX_PCI_DEVICE_ID)
+    if (const std::optional<std::uint32_t> id = PciDisplayDevices::readHexAttribute(devicePath + "/device");
+        id.has_value() && *id != 0 && *id <= MAX_PCI_DEVICE_ID)
     {
-        return static_cast<std::uint16_t>(id); // Range-checked just above
+        return static_cast<std::uint16_t>(*id); // Range-checked just above
     }
     return std::nullopt;
 }

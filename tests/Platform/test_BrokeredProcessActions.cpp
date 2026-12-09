@@ -235,8 +235,8 @@ TEST(BrokeredProcessActionsTest, ReadsAndOtherCallsAreTheInProcessOnes)
 }
 
 // #3778: a kind the mapping doesn't know (one added later, its case missed) is no request at all, never a Terminate the
-// elevated helper would carry out, and runAuthorized() refuses it before any prompt. So is a POSIX signal and a
-// connection named only by its socket inode (#3784): what only the Linux helper did, and Linux has none (#3580).
+// elevated helper would carry out, and runAuthorized() refuses it before any prompt. So is a connection named only by
+// its socket inode (#3784): what only the Linux helper did, and Linux has none (#3580).
 TEST(BrokeredProcessActionsTest, AnUnknownKindOrAnInodeIsNoRequestNeverATerminate)
 {
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) - the out-of-range value is the point
