@@ -3,6 +3,7 @@
 #include "Event.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -37,15 +38,45 @@ class ProcessSelectedEvent : public Event
     std::uint64_t m_StartTimeTicks;
 };
 
+/// A tab of Process Details (App's SelectOverride::DetailsTab is this type): what a ShowProcessDetailsEvent may ask for.
+enum class ProcessDetailsTab : std::uint8_t
+{
+    Overview,
+    Gpu,
+    Npu, ///< Shown only on a machine with an NPU or compute accelerator (#1869); otherwise nothing is selected
+    Network,
+};
+
 /// Show-process-details request - emitted when the user asks to see a process's details from
 /// somewhere other than the Process Details tab itself, e.g. the Processes table's row menu (#1209).
 /// The shell switches to that tab; the process is selected by the ProcessSelectedEvent raised first.
+/// It can also name the Process Details tab to show (TASKSMACK_DETAILS_TAB, a demo's details= step, #4603), and,
+/// for a startup selection under another main tab (TASKSMACK_TAB), leave the main tab where it is.
 class ShowProcessDetailsEvent : public Event
 {
   public:
     ShowProcessDetailsEvent() = default;
+    explicit ShowProcessDetailsEvent(std::optional<ProcessDetailsTab> tab, bool bringForward = true) noexcept
+        : m_Tab(tab), m_BringForward(bringForward)
+    {}
+
+    /// The Process Details tab to show; nullopt leaves it as it is.
+    [[nodiscard]] std::optional<ProcessDetailsTab> tab() const noexcept
+    {
+        return m_Tab;
+    }
+
+    /// Whether the shell brings the Process Details main tab forward; false only selects tab() for later.
+    [[nodiscard]] bool bringForward() const noexcept
+    {
+        return m_BringForward;
+    }
 
     EVENT_CLASS_TYPE(ShowProcessDetails)
+
+  private:
+    std::optional<ProcessDetailsTab> m_Tab;
+    bool m_BringForward = true;
 };
 
 /// Show-service request (#1886): emitted when the user asks to see a service from elsewhere, e.g. Process
@@ -213,15 +244,33 @@ class CheckForUpdatesEvent : public Event
     EVENT_CLASS_TYPE(CheckForUpdates)
 };
 
-/// What the update check is doing (#3093), raised by the shell when it changes, for Settings: whether the
+/// What the title bar's update button shows (#3373; App's TitleBarButtons::UpdateButton is this type).
+struct UpdateButtonState
+{
+    std::string tooltip; ///< One of TitleBarButtons' update tooltips, or the notice's text while active
+    std::string url;     ///< The release page the active button opens; empty otherwise
+    bool shown = false;  ///< Only where the update check is offered (an HTTPS client, a comparable version)
+    bool active = false; ///< A newer release is out: the button can be clicked
+
+    friend bool operator==(const UpdateButtonState&, const UpdateButtonState&) = default;
+};
+
+/// What the update check is doing (#3093), raised by the shell when it changes: for Settings, whether the
 /// check is offered here at all, whether one is running (Check now waits for it), and a line about the
-/// last check made this session ("Up to date", "TaskSmack v0.10.0 is available"), or empty.
+/// last check made this session ("Up to date", "TaskSmack v0.10.0 is available"), or empty; for the title
+/// bar, its update button (#3373). One event for both (#4603), raised when either changes.
 class UpdateCheckStatusEvent : public Event
 {
   public:
-    UpdateCheckStatusEvent(bool offered, bool checking, std::string summary)
-        : m_Summary(std::move(summary)), m_Offered(offered), m_Checking(checking)
+    UpdateCheckStatusEvent(bool offered, bool checking, std::string summary, UpdateButtonState button = {})
+        : m_Summary(std::move(summary)), m_Button(std::move(button)), m_Offered(offered), m_Checking(checking)
     {}
+
+    /// The title bar's update button.
+    [[nodiscard]] const UpdateButtonState& button() const noexcept
+    {
+        return m_Button;
+    }
 
     /// False where there is no HTTPS client (Linux, for now), and in a synthetic or test-hook run.
     [[nodiscard]] bool offered() const noexcept
@@ -243,8 +292,44 @@ class UpdateCheckStatusEvent : public Event
 
   private:
     std::string m_Summary;
+    UpdateButtonState m_Button;
     bool m_Offered;
     bool m_Checking;
+};
+
+/// What Count UDP traffic per process is doing (#3366), raised by the Processes panel when its collector's status
+/// changes, for Settings, which shows it beside the setting (#4603: it used to be a process-wide mailbox).
+class UdpCountingStatusChangedEvent : public Event
+{
+  public:
+    UdpCountingStatusChangedEvent(bool delivering, bool unsupported, std::string problem)
+        : m_Problem(std::move(problem)), m_Delivering(delivering), m_Unsupported(unsupported)
+    {}
+
+    /// UDP is in the per-process counters now.
+    [[nodiscard]] bool delivering() const noexcept
+    {
+        return m_Delivering;
+    }
+
+    /// The counter couldn't be loaded or read on this system.
+    [[nodiscard]] bool unsupported() const noexcept
+    {
+        return m_Unsupported;
+    }
+
+    /// Why it isn't counting (not administrator; a trace that didn't start), or empty.
+    [[nodiscard]] const std::string& problem() const noexcept
+    {
+        return m_Problem;
+    }
+
+    EVENT_CLASS_TYPE(UdpCountingStatusChanged)
+
+  private:
+    std::string m_Problem;
+    bool m_Delivering;
+    bool m_Unsupported;
 };
 
 /// The title bar's update button (#3373), while a newer release is out: the shell opens that release's

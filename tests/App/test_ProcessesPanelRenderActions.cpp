@@ -898,7 +898,7 @@ TEST_F(ProcessesPanelRenderTest, AStartupSelectionThatNeverMatchesGivesUp)
     EXPECT_FALSE(panel->startupSelectionPending());
     EXPECT_EQ(panel->selectionCount(), 0U);
     EXPECT_EQ(events.showDetails, 0);
-    EXPECT_FALSE(panel->takeStartupDetailsTab().has_value());
+    EXPECT_TRUE(events.detailsTabs.empty()) << "a selection that gave up asks for no tab";
     panel->onDetach();
 }
 
@@ -946,7 +946,8 @@ TEST_F(ProcessesPanelRenderTest, TheToolbarsFindHandlesButtonOpensTheDialog)
                 .icons = nullptr,
                 .openFiles = std::make_unique<TestMocks::MockProcessOpenFilesReader>(),
             };
-        });
+        },
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -992,7 +993,7 @@ TEST_F(ProcessesPanelRenderTest, ThePolicyColumnShowsEachProcesssPolicyOrTheDash
                 .icons = nullptr,
             };
         },
-        std::function<void(Core::Event&)>{});
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);

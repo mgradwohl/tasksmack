@@ -385,7 +385,7 @@ void BM_WindowsProcessProbe_Churn_Sampler(benchmark::State& state)
                    });
 }
 
-void churnArguments(benchmark::internal::Benchmark* benchmark)
+void churnArguments(benchmark::Benchmark* benchmark)
 {
     benchmark->ArgNames({"starts", "new_paths"});
     // {starts per sample, new paths}: none, a desktop's few, a build's burst; of

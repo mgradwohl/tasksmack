@@ -139,7 +139,7 @@ TEST_F(ProcessesPanelRenderTest, TheTypeColumnShowsEachProcesssTypeOrTheDash)
                 .icons = nullptr,
             };
         },
-        std::function<void(Core::Event&)>{});
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -173,7 +173,7 @@ TEST_F(ProcessesPanelRenderTest, TheArchitectureColumnShowsEachProcesssArchitect
                 .icons = nullptr,
             };
         },
-        std::function<void(Core::Event&)>{});
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -218,7 +218,7 @@ TEST_F(ProcessesPanelRenderTest, ThePolicyCellIsFormattedWhenDrawnFromTheStoredP
                 .icons = nullptr,
             };
         },
-        std::function<void(Core::Event&)>{});
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -273,7 +273,7 @@ TEST_F(ProcessesPanelRenderTest, TheSignatureColumnShowsTheVerifiedSignerOrWhyNo
                 .icons = nullptr,
             };
         },
-        std::function<void(Core::Event&)>{});
+        ignoreEvents());
     attachAndSeed(*panel);
     Core::ActiveTabChangedEvent shown("Processes");
     panel->onEvent(shown);
@@ -636,7 +636,7 @@ TEST_F(ProcessesPanelRenderTest, TheStartupSelectionPicksItsProcessByPidAndOpens
     SelectionSink events;
     const auto panel = attachedPanel(events.sink());
     panel->requestStartupSelection(SelectOverride::Target{.pid = 101, .name = {}, .tab = SelectOverride::DetailsTab::Network}, true);
-    EXPECT_FALSE(panel->takeStartupDetailsTab().has_value()); // nothing until it fires
+    EXPECT_TRUE(events.detailsTabs.empty()); // nothing until it fires
     updateUntilLoaded(*panel);
 
     EXPECT_EQ(panel->selectedPid(), 101);
@@ -644,9 +644,9 @@ TEST_F(ProcessesPanelRenderTest, TheStartupSelectionPicksItsProcessByPidAndOpens
     ASSERT_FALSE(events.selected.empty());
     EXPECT_EQ(events.selected.back(), 101);
     EXPECT_EQ(events.showDetails, 1); // as the row menu's Details
-    // The Details tab it asked for, handed over once (TASKSMACK_DETAILS_TAB).
-    EXPECT_EQ(panel->takeStartupDetailsTab(), std::optional<SelectOverride::DetailsTab>(SelectOverride::DetailsTab::Network));
-    EXPECT_FALSE(panel->takeStartupDetailsTab().has_value());
+    // The Details tab it asked for, once, in the same event (TASKSMACK_DETAILS_TAB, #4603).
+    ASSERT_EQ(events.detailsTabs.size(), 1U);
+    EXPECT_EQ(events.detailsTabs.front(), std::optional<SelectOverride::DetailsTab>(SelectOverride::DetailsTab::Network));
     panel->onDetach();
 }
 

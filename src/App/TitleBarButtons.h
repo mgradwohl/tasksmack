@@ -3,6 +3,7 @@
 // The title bar's app buttons' labels and tooltips (#1600), named once so the headless tests check
 // what TitleBarLayer draws. Their positions are computeTitleBarButtonLayout() (TitleBarGeometry.h).
 
+#include "Core/ApplicationEvents.h"
 #include "UI/IconsFontAwesome6.h"
 
 #include <string>
@@ -34,15 +35,8 @@ inline constexpr const char* UPDATE_OFF_TOOLTIP = "The update check is off: turn
 inline constexpr const char* UPDATE_UNKNOWN_TOOLTIP = "TaskSmack couldn't check for updates yet";
 
 /// What the update button shows (#3373): App::UpdateChecker::titleBarButton() decides it, ShellLayer
-/// hands it to TitleBarLayer when it changes, and TitleBarView draws it.
-struct UpdateButton
-{
-    std::string tooltip; ///< One of the tooltips above, or the notice's text while active
-    std::string url;     ///< The release page the active button opens; empty otherwise
-    bool shown = false;  ///< Only where the update check is offered (an HTTPS client, a comparable version)
-    bool active = false; ///< A newer release is out: the button can be clicked
-
-    friend bool operator==(const UpdateButton&, const UpdateButton&) = default;
-};
+/// raises it in an UpdateCheckStatusEvent when it changes (#4603), and TitleBarView draws it. Core's type, so the
+/// event can carry it.
+using UpdateButton = Core::UpdateButtonState;
 
 } // namespace App::TitleBarButtons

@@ -48,7 +48,9 @@ Layers depend in one direction: `Platform` reads raw OS counters, `Domain` turns
 and immutable snapshots, `Core` owns the SDL3 window and main loop, `UI` draws with ImGui and ImPlot, and
 `App` holds the panels. App is the only place that creates platform probes. See
 [Layer Model](https://github.com/mgradwohl/tasksmack/blob/main/tasksmack.md#layer-model) and
-[Dependency Rules](https://github.com/mgradwohl/tasksmack/blob/main/tasksmack.md#dependency-rules).
+[Dependency Rules](https://github.com/mgradwohl/tasksmack/blob/main/tasksmack.md#dependency-rules). Components tell each other
+what happened with `Core` events; the few places that coordinate another way, and why, are in
+[Application Events](https://github.com/mgradwohl/tasksmack/blob/main/tasksmack.md#application-events).
 
 ## Metrics pipeline
 

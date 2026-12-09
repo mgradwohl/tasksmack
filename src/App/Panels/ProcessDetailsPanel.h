@@ -210,7 +210,8 @@ class ProcessDetailsPanel : public Panel
         m_HasAccelerator = hasAccelerator;
     }
 
-    /// Brings @p tab forward the next time the tabs are drawn: the test hook's TASKSMACK_DETAILS_TAB (#1559).
+    /// Brings @p tab forward the next time the tabs are drawn: the test hook's TASKSMACK_DETAILS_TAB (#1559), from a
+    /// ShowProcessDetailsEvent that names it (#4603).
     void requestTab(SelectOverride::DetailsTab tab)
     {
         m_RequestedTab = tab;

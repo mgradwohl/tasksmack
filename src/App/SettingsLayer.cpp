@@ -18,7 +18,6 @@
 #include "App/SyntheticScenario.h"
 #include "App/TaskManagerReplacementController.h"
 #include "App/ThemeChange.h"
-#include "App/UdpCountingStatus.h"
 #include "App/UserConfig.h"
 #include "Core/Application.h"
 #include "Core/ApplicationEvents.h"
@@ -327,16 +326,6 @@ void SettingsLayer::onRender()
         m_State.configProblem = UserConfig::get().fileProblem();
     }
     syncStartAtLogin();
-    {
-        // #3366; copied only when the collector published a change, not every frame (#3878).
-        UdpCountingStatus udp;
-        if (udpCountingStatusIfChanged(m_UdpStatusVersion, udp))
-        {
-            m_State.udpDelivering = udp.delivering;
-            m_State.udpUnsupported = udp.unsupported;
-            m_State.udpProblem = std::move(udp.problem);
-        }
-    }
     if (m_TaskManager != nullptr)
     {
         m_TaskManager->poll();
@@ -412,6 +401,15 @@ void SettingsLayer::onEvent(Core::Event& event)
         {
             requestOpen();
             return false; // Don't consume
+        });
+    // What Count UDP traffic per process is doing (#3366), from the Processes panel when it changes (#4603).
+    dispatcher.dispatch<Core::UdpCountingStatusChangedEvent>(
+        [this](Core::UdpCountingStatusChangedEvent& e)
+        {
+            m_State.udpDelivering = e.delivering();
+            m_State.udpUnsupported = e.unsupported();
+            m_State.udpProblem = e.problem();
+            return false;
         });
     // What the update check is doing (#3093): whether its rows show, and Check now's state and result line.
     dispatcher.dispatch<Core::UpdateCheckStatusEvent>(

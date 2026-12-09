@@ -171,11 +171,22 @@ TEST_F(LinuxHeldFolderTest, ReplaceFileWritesThroughTheFolderAndKeepsTheOldPermi
 // The instance lock is opened through the folder held, and a second lock on the same folder is refused.
 TEST_F(LinuxHeldFolderTest, TheInstanceLockIsTakenThroughTheFolderHeld)
 {
-    const InstanceLock first(*m_Held, ".tasksmack.lock");
-    ASSERT_EQ(first.status(), InstanceLock::Status::Acquired) << first.error();
-    EXPECT_TRUE(std::filesystem::is_regular_file(in(".tasksmack.lock")));
-    const InstanceLock second(*m_Held, ".tasksmack.lock");
-    EXPECT_EQ(second.status(), InstanceLock::Status::HeldByAnotherInstance);
+    {
+        const InstanceLock first(*m_Held, ".tasksmack.lock");
+        ASSERT_EQ(first.status(), InstanceLock::Status::Acquired) << first.error();
+        EXPECT_TRUE(std::filesystem::is_regular_file(in(".tasksmack.lock")));
+        const InstanceLock second(*m_Held, ".tasksmack.lock");
+        EXPECT_EQ(second.status(), InstanceLock::Status::HeldByAnotherInstance);
+        // #4756: with the file deleted, the folder's own lock still turns a second instance away.
+        ASSERT_TRUE(std::filesystem::remove(in(".tasksmack.lock")));
+        const InstanceLock afterDelete(*m_Held, ".tasksmack.lock");
+        EXPECT_EQ(afterDelete.status(), InstanceLock::Status::HeldByAnotherInstance) << afterDelete.error();
+        // A link where the lock was, too: the folder is locked before the file is opened (the #4916 review).
+        std::filesystem::create_symlink(m_Dir.path / "elsewhere2.lock", in(".tasksmack.lock"));
+        const InstanceLock afterSwap(*m_Held, ".tasksmack.lock");
+        EXPECT_EQ(afterSwap.status(), InstanceLock::Status::HeldByAnotherInstance) << afterSwap.error();
+        std::filesystem::remove(in(".tasksmack.lock"));
+    }
 
     std::filesystem::create_symlink(m_Dir.path / "elsewhere.lock", in("linked.lock"));
     const InstanceLock linked(*m_Held, "linked.lock");

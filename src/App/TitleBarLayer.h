@@ -52,6 +52,9 @@ class TitleBarLayer : public Core::Layer
     void onRender() override;
     void onPostRender() override;
     void onSDLEvent(SDL_Event* event) override;
+    /// The update button (#3373), from the shell's UpdateCheckStatusEvent when it changes (#4603): drawn, and laid
+    /// out for the hit test, from the next frame. Not handled: Settings acts on the same event.
+    void onEvent(Core::Event& event) override;
     void onGraphicsContextLost() override;
 
     /// Get the title bar height (for content offset) - matches ImGui tab bar
@@ -70,14 +73,7 @@ class TitleBarLayer : public Core::Layer
         m_ContentEstimatedHeightPx = estimatedHeightPx;
     }
 
-    /// What the update button shows (#3373), from UpdateChecker::titleBarButton(). Set by ShellLayer when
-    /// it changes; drawn, and laid out for the hit test, from the next frame.
-    void setUpdateButton(TitleBarButtons::UpdateButton button)
-    {
-        m_UpdateButton = std::move(button);
-    }
-
-    /// The update button as last set, for the tests.
+    /// The update button as last raised (UpdateCheckStatusEvent, #4603), for the tests.
     [[nodiscard]] const TitleBarButtons::UpdateButton& updateButton() const noexcept
     {
         return m_UpdateButton;

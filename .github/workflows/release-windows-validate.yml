@@ -1,0 +1,843 @@
+# release-windows-validate.yml: the Windows packages and installers checked, installed and upgraded on clean runners.
+#
+# Called by release.yml only (#3832), which gates it: its calling job's `needs:` and `if:` decide whether it
+# runs, as they decided for these jobs when they were in release.yml, and pass what they read from other jobs
+# and from release.yml's `env:` (which a called workflow doesn't inherit) as inputs. A called workflow runs
+# in the caller's run, so the artifacts its jobs upload and download are the release run's own. It is
+# rehearsed by release.yml's dry run: `gh workflow run release.yml --ref <branch> -f dry_run=true`.
+
+name: 'Release: Windows validation'
+
+on:
+  workflow_call:
+    inputs:
+      expected_signer:
+        description: "WINDOWS_EXPECTED_SIGNER in release.yml: the signer common name the signatures must carry."
+        type: string
+        required: true
+      previous_found:
+        description: "fetch-previous-*-release's `found`: 'true' when there is a previous release to upgrade over."
+        type: string
+        required: true
+      previous_tag:
+        description: "fetch-previous-*-release's `tag`: the previous release's tag."
+        type: string
+        required: true
+      signing:
+        description: "validate's `signing` output (SIGNING_ENABLED in release.yml): 'true' when this run signs."
+        type: string
+        required: true
+      version:
+        description: "validate's `version` output: CMakeLists.txt's PROJECT_VERSION, X.Y.Z."
+        type: string
+        required: true
+
+permissions: {}
+
+# release.yml's own values, under the names these jobs have always read.
+env:
+  SIGNING_ENABLED: ${{ inputs.signing }}
+  WINDOWS_EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+
+jobs:
+  validate-windows-package:
+    name: Validate Windows Release Artifacts (${{ matrix.arch }})
+    # With signing on, windows-packages-<arch> is sign-windows' signed .zip, which carries
+    # TaskSmackHelper.exe; otherwise it comes from build-windows, without the helper. sign-windows is
+    # skipped while signing is off, so this runs when build-windows succeeded and sign-windows
+    # succeeded, or was skipped because signing is off; a failed or cancelled signing (or run) still
+    # stops it. The same holds for the installer: build-windows-installer must succeed, and
+    # sign-windows-installer succeed, or be skipped with signing off.
+    runs-on: ${{ matrix.runner }}
+    # 30: the .zip's checks, then the installer's round trip, which runs the smoke check's two launches
+    # again from the installed copy.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # pe-machine: the COFF Machine field TaskSmack.exe must carry (IMAGE_FILE_MACHINE_*).
+          # package: CPack's system name in the package file names (cmake/Packaging.cmake).
+          - arch: x64
+            runner: windows-2025
+            pe-machine: '0x8664'
+            package: win64
+          - arch: arm64
+            runner: windows-11-arm
+            pe-machine: '0xAA64'
+            package: windows-arm64
+    permissions:
+      contents: read
+      actions: read  # Required to download this run's windows-packages-<arch> and installer artifacts
+    # The .zip is portable, so there is no package to upgrade over v0.8.0's here. The installer's upgrade
+    # over this run's own is checked below; validate-windows-upgrade installs it over the last published
+    # release's (#3757).
+    steps:
+      # Only the signature and smoke checks' scripts, and the config.toml v0.8.0 saved, for the smoke
+      # check's second launch (#2726). In its own folder, since a checkout cleans the folder it checks
+      # out into.
+      - name: Check out the signature and smoke checks and the v0.8.0 config fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          sparse-checkout: |
+            cmake/VerifyWindowsSignatures.cmake
+            tools/verify-windows-signatures.ps1
+            tools/check-windows-imports.ps1
+            tools/release-smoke-check.ps1
+            tests/App/fixtures/config-v0.8.0.toml
+            tests/App/fixtures/config-v0.8.0.expected.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download Windows packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-packages-${{ matrix.arch }}
+          path: dist/
+
+      - name: Extract and verify .zip layout
+        # The documented layout (README/User Guide: "Extract and run TaskSmack.exe") is flat:
+        # CPack produces one top-level directory, with TaskSmack.exe directly inside it. A
+        # recursive search would also accept TaskSmack.exe nested at any depth, silently
+        # passing even if it moved somewhere users can no longer find per the documented steps.
+        # The signed .zip also carries TaskSmackHelper.exe beside it (#2550), where TaskSmack
+        # starts it from; an unsigned one must not carry it at all.
+        shell: pwsh
+        env:
+          SIGNED: ${{ env.SIGNING_ENABLED }}
+        run: |
+          $zipFile = Get-ChildItem dist/*.zip | Select-Object -First 1
+          Expand-Archive -Path $zipFile.FullName -DestinationPath extracted
+          $topLevelDirs = Get-ChildItem -Path extracted -Directory
+          if ($topLevelDirs.Count -ne 1) {
+            Write-Error "Expected exactly one top-level directory in the extracted .zip, found $($topLevelDirs.Count)"
+            exit 1
+          }
+          $exe = Join-Path $topLevelDirs[0].FullName "TaskSmack.exe"
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            Write-Error "TaskSmack.exe not found directly under the .zip's top-level directory ($($topLevelDirs[0].FullName)); documented layout requires it at the package root, not nested."
+            exit 1
+          }
+          Write-Host "Found executable: $exe"
+          $helpers = @(Get-ChildItem -Path extracted -Recurse -File -Filter TaskSmackHelper.exe)
+          $helper = Join-Path $topLevelDirs[0].FullName "TaskSmackHelper.exe"
+          if ($env:SIGNED -eq 'true') {
+            if ($helpers.Count -ne 1 -or -not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+              Write-Error "Expected exactly one TaskSmackHelper.exe, directly beside TaskSmack.exe ($helper); found $($helpers.Count)."
+              exit 1
+            }
+            Write-Host "Found helper: $helper"
+          } elseif ($helpers.Count -ne 0) {
+            Write-Error "This .zip isn't Authenticode-signed, so it must not carry TaskSmackHelper.exe (#2302); found $($helpers[0].FullName)."
+            exit 1
+          }
+          "TASKSMACK_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TASKSMACK_PKG_ROOT=$($topLevelDirs[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify the Authenticode signatures
+        # The check CPack skipped for this .zip (TASKSMACK_SIGN_AFTER_PACKAGING; #2302), run on the
+        # signed .zip before create-release can publish it: tools/verify-windows-signatures.ps1 runs
+        # cmake/VerifyWindowsSignatures.cmake, which requires TaskSmack.exe and TaskSmackHelper.exe to
+        # be validly signed (a chain this runner trusts, the files unchanged since signing) by
+        # WINDOWS_EXPECTED_SIGNER, from the workflow's env, and timestamped. A missing, invalid, wrongly
+        # signed or untimestamped signature fails the release here. The Public Trust certificate chains
+        # to a root Windows trusts, so nothing is added to the runner's trust store.
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          & repo/tools/verify-windows-signatures.ps1 -PackageRoot $env:TASKSMACK_PKG_ROOT `
+            -ExpectedSigner $env:WINDOWS_EXPECTED_SIGNER -VerifyScript repo/cmake/VerifyWindowsSignatures.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify the .zip's executables import no MSVC runtime
+        # The CRT is linked statically (/MT), so the .zip needs no Visual C++ Redistributable, which these
+        # runners have installed and a clean PC may not (#1398). tools/check-windows-imports.ps1 reads each
+        # .exe's and .dll's import and delay-import tables and fails on vcruntime*, msvcp*, concrt*, vccorlib*,
+        # ucrtbase*, the UCRT API sets or any DLL outside its allowlist of Windows system DLLs (#4439).
+        shell: pwsh
+        run: |
+          & repo/tools/check-windows-imports.ps1 -Path $env:TASKSMACK_PKG_ROOT -List
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify the executable's architecture
+        # The COFF header's Machine field, read from the PE file: 0x8664 is x64 and 0xAA64 ARM64
+        # (an ARM64EC image says 0x8664, so it fails the ARM64 leg too). An x64 exe would still run
+        # on the ARM64 runner, emulated, and pass the smoke check below.
+        shell: pwsh
+        env:
+          EXPECTED_MACHINE: ${{ matrix.pe-machine }}
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes($env:TASKSMACK_EXE)
+          $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
+          if ([System.Text.Encoding]::ASCII.GetString($bytes, $peOffset, 4) -ne "PE`0`0") {
+            Write-Error "$env:TASKSMACK_EXE has no PE signature at offset $peOffset."
+            exit 1
+          }
+          $machine = '0x{0:X4}' -f [System.BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          if ($machine -ne $env:EXPECTED_MACHINE) {
+            Write-Error "TaskSmack.exe has COFF machine $machine, expected $env:EXPECTED_MACHINE."
+            exit 1
+          }
+          Write-Host "TaskSmack.exe COFF machine: $machine"
+
+      - name: Verify .zip contains no development files
+        # Same reason as validate-linux-package's content check: a bundled dependency's own
+        # install() rules (or a TaskSmack rule's ARCHIVE destination) can ship import/static
+        # libraries, headers and CMake package files that users have no use for. Checked on the
+        # archive's entry names, so it doesn't depend on how Expand-Archive lays them out.
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipFile = Get-ChildItem dist/*.zip | Select-Object -First 1
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipFile.FullName)
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+          } finally {
+            $zip.Dispose()
+          }
+          $entries | ForEach-Object { Write-Host $_ }
+          $unexpected = @($entries | Where-Object {
+            $_ -match '\.(lib|a)$' -or $_ -match '(^|/)include/' -or $_ -match '(^|/)lib/cmake/'
+          })
+          if ($unexpected.Count -gt 0) {
+            Write-Host "The .zip ships development files (*.lib, *.a, include/ or lib/cmake/):"
+            $unexpected | ForEach-Object { Write-Host "  $_" }
+            Write-Error "Unexpected development files in $($zipFile.Name)."
+            exit 1
+          }
+          Write-Host "The .zip contains no import/static libraries, headers or CMake package files ($($entries.Count) entries)."
+
+      - name: Verify packaged asset layout
+        # The smoke check below proves startup and rendering, not assets: src/UI/AssetPath.cpp and
+        # Theme.cpp both fall back gracefully on missing assets, so a broken packaged asset
+        # layout would still pass it (see the equivalent Linux assertions in
+        # validate-linux-package). Windows keeps the flat "." install destination
+        # (TaskSmack.exe and share/ as siblings), so assert directly on the exact
+        # exeDir/share/tasksmack/assets path AssetPath.cpp resolves at runtime.
+        shell: pwsh
+        run: |
+          $iconFont = Join-Path $env:TASKSMACK_PKG_ROOT "share\tasksmack\assets\fonts\fa-solid-900.ttf"
+          if (-not (Test-Path -LiteralPath $iconFont -PathType Leaf)) {
+            Write-Error "Icon font not found at $iconFont (exeDir/share/tasksmack/assets); packaged asset layout is broken."
+            exit 1
+          }
+          $themesDir = Join-Path $env:TASKSMACK_PKG_ROOT "share\tasksmack\assets\themes"
+          $themeCount = (Get-ChildItem -Path $themesDir -Filter "*.toml" -ErrorAction SilentlyContinue).Count
+          if ($themeCount -lt 1) {
+            Write-Error "No theme .toml files found under $themesDir; packaged asset layout is broken."
+            exit 1
+          }
+          Write-Host "Packaged assets verified: icon font present, $themeCount theme(s) found under $themesDir"
+
+      - name: Fetch Mesa llvmpipe (smoke check only)
+        # The runner has no GPU, so its only OpenGL is GDI Generic 1.1 and TaskSmack (OpenGL 3.3)
+        # stops at startup with its "OpenGL 3.3 required" box (#1398). That box keeps the process
+        # alive, so a liveness check alone passes without anything having rendered. Mesa's llvmpipe
+        # is a software OpenGL 4.6 driver: placed beside the exe in a temporary copy of the package
+        # (never in dist/ or the published zip), it lets the real startup path run to the first frame.
+        # Pinned per architecture, with the archive's SHA-256 checked before anything in it is used:
+        #  - x64: mesa-dist-win 26.2.4, release-msvc build. To update, take the new release's
+        #    mesa3d-<ver>-release-msvc.7z asset and its digest (gh release view -R
+        #    pal1000/mesa-dist-win <ver> --json assets).
+        #  - ARM64: mmozeiko/build-mesa 26.2.5's mesa-llvmpipe-arm64-<ver>.7z (#2214), whose
+        #    opengl32.dll has the Gallium driver linked in. To update, take the new release's asset
+        #    digest (gh release view -R mmozeiko/build-mesa <ver> --json assets).
+        # Inline rather than the setup-mesa-llvmpipe action because this job checks nothing out;
+        # keep both pins in step with that action's.
+        shell: pwsh
+        env:
+          MESA_ARCH: ${{ runner.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:MESA_ARCH -eq 'X64') {
+            $version = '26.2.4'
+            $url = "https://github.com/pal1000/mesa-dist-win/releases/download/$version/mesa3d-$version-release-msvc.7z"
+            $sha256 = '351fc8c8b695878ffb3eaa044b3ead08672a48b1a045e3c3e3975811df0f6695'
+            $members = @('x64/opengl32.dll', 'x64/libgallium_wgl.dll')
+          } elseif ($env:MESA_ARCH -eq 'ARM64') {
+            $version = '26.2.5'
+            $url = "https://github.com/mmozeiko/build-mesa/releases/download/$version/mesa-llvmpipe-arm64-$version.7z"
+            $sha256 = 'e7df75398d50e07a68bbffa5cff2ece4c85e5f8ef8bda497f560dd04fe60cbbd'
+            $members = @('opengl32.dll')
+          } else {
+            Write-Error "No pinned Mesa llvmpipe build for runner architecture $env:MESA_ARCH"
+            exit 1
+          }
+          $mesaRoot = Join-Path $env:RUNNER_TEMP 'mesa'
+          $archive = Join-Path $mesaRoot ([System.IO.Path]::GetFileName($url))
+          # As in the action: the x64 archive keeps its DLLs under x64/, the ARM64 one at its top
+          # level, so that one is extracted into arm64/.
+          $dllDir = Join-Path $mesaRoot $env:MESA_ARCH.ToLowerInvariant()
+          $extractRoot = if ($env:MESA_ARCH -eq 'X64') { $mesaRoot } else { $dllDir }
+          New-Item -ItemType Directory -Force -Path $mesaRoot, $extractRoot | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $sha256) {
+            Write-Error "Mesa archive SHA-256 mismatch: expected $sha256, got $actual"
+            exit 1
+          }
+          # Windows' own bsdtar reads .7z; an unqualified 'tar' can resolve to Git's GNU tar, which can't.
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $extractRoot @members
+          if ($LASTEXITCODE -ne 0) { Write-Error "Extracting Mesa's OpenGL DLLs failed (tar exit $LASTEXITCODE)"; exit 1 }
+          Get-ChildItem -LiteralPath $dllDir -Filter *.dll | ForEach-Object { Write-Host "$($_.Name) $($_.Length) bytes" }
+          "MESA_DLL_DIR=$dllDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Smoke-check extracted executable
+        # tools/release-smoke-check.ps1 runs a temporary copy of the package with llvmpipe beside the
+        # exe, twice (from a fresh config and from v0.8.0's): each launch must quit by itself
+        # (TASKSMACK_SCREENSHOT, #2720) with exit code 0, no [critical] or [error] log line, OpenGL
+        # 3.3+ from llvmpipe and config.toml saved with v0.8.0's settings kept, and the runs must leave
+        # no trace (#2488), each logging exactly this release's version (#4456). The script's header has the
+        # details; verify-published-release runs it on the published x64 .zip too (#2721).
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          & repo/tools/release-smoke-check.ps1 -PackageRoot $env:TASKSMACK_PKG_ROOT -MesaDllDir $env:MESA_DLL_DIR `
+            -Fixture repo/tests/App/fixtures/config-v0.8.0.toml -ReleaseVersion $env:RELEASE_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # The NSIS installer (#2302): a silent round trip on this runner. Its signature is checked, it
+      # installs into Program Files with the .zip's files and the uninstaller build-windows-installer
+      # embedded, every installed executable is checked like the .zip's, the installed TaskSmack.exe
+      # runs the same smoke check, the same installer run again over it keeps Replace Task Manager and
+      # Start at sign-in (#3276), and the uninstaller removes the folder, the Start menu entries, the
+      # Uninstall registry key and both of those values again.
+      - name: Download the Windows installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-installer-${{ matrix.arch }}
+          path: installer/
+
+      # The uninstaller the installer must have installed, byte for byte: sign-windows' signed one, or,
+      # with signing off, build-windows' first pass's own.
+      - name: Download the signed uninstaller
+        if: env.SIGNING_ENABLED == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-signed-uninstaller-${{ matrix.arch }}
+          path: expected-uninstaller/
+
+      - name: Download the first pass's uninstaller
+        if: env.SIGNING_ENABLED != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-nsis-${{ matrix.arch }}
+          path: expected-uninstaller/
+
+      - name: Check the installer's name
+        # The one file, named as the .zip is but for the extension: TaskSmack-<version>-<package>.exe.
+        shell: pwsh
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          $files = @(Get-ChildItem -Path installer -File)
+          $zip = Get-ChildItem dist/*.zip | Select-Object -First 1
+          $expected = "$($zip.BaseName).exe"
+          if ($files.Count -ne 1 -or $files[0].Name -ne $expected -or $expected -notmatch "-$([regex]::Escape($env:PACKAGE))\.exe$") {
+            Write-Error "Expected just $expected (TaskSmack-<version>-$env:PACKAGE.exe) in windows-installer-${{ matrix.arch }}, found: $($files.Name -join ', ')"
+            exit 1
+          }
+          Write-Host "Installer: $($files[0].Name), $($files[0].Length) bytes"
+          "TASKSMACK_INSTALLER=$($files[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify the installer's Authenticode signature
+        # The .zip's gate (tools/verify-windows-signatures.ps1, cmake/VerifyWindowsSignatures.cmake), on
+        # the installer: Valid, signed by WINDOWS_EXPECTED_SIGNER with an Artifact Signing certificate,
+        # timestamped.
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          & repo/tools/verify-windows-signatures.ps1 -PackageRoot installer -Names (Split-Path -Leaf $env:TASKSMACK_INSTALLER) `
+            -ExpectedSigner $env:WINDOWS_EXPECTED_SIGNER -VerifyScript repo/cmake/VerifyWindowsSignatures.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify the installer and uninstaller embed signed NSIS plugins
+        # What Smart App Control loads (#4864): 7-Zip (on both runner images) opens an NSIS installer and lists
+        # the plugins it unpacks to %TEMP% under $PLUGINSDIR. In the installer and in the uninstaller it
+        # installs, nsExec.dll and UserInfo.dll must be there, and every plugin DLL must be Valid, signed by
+        # WINDOWS_EXPECTED_SIGNER and timestamped, or the installer exits 87 on a PC that enforces it.
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          if (-not $sevenZip) { $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
+          if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) { Write-Error "7-Zip isn't on this runner ($sevenZip)."; exit 1 }
+          $failed = $false
+          foreach ($exe in $env:TASKSMACK_INSTALLER, (Resolve-Path -LiteralPath expected-uninstaller/Uninstall.exe).Path) {
+            $out = Join-Path $env:RUNNER_TEMP "nsis-contents-$([guid]::NewGuid().ToString('N'))"
+            & $sevenZip x -y "-o$out" $exe | Out-Null
+            if ($LASTEXITCODE -gt 1) { Write-Error "7-Zip couldn't open $exe (exit $LASTEXITCODE)."; exit 1 }
+            $plugins = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter '*.dll' | Where-Object { $_.FullName -match '[\\/]\$PLUGINSDIR[\\/]' })
+            foreach ($required in 'nsExec.dll', 'UserInfo.dll') {
+              if (-not @($plugins | Where-Object Name -eq $required).Count) {
+                Write-Host "::error::$(Split-Path -Leaf $exe) has no `$PLUGINSDIR\$required (plugins found: $($plugins.Name -join ', '))."
+                $failed = $true
+              }
+            }
+            foreach ($dll in $plugins) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $dll.FullName
+              $cn = if ($sig.SignerCertificate) { $sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) } else { '-' }
+              Write-Host "$(Split-Path -Leaf $exe): `$PLUGINSDIR\$($dll.Name) $($sig.Status), signer $cn"
+              if ($sig.Status -ne 'Valid' -or $cn -ne $env:WINDOWS_EXPECTED_SIGNER -or -not $sig.TimeStamperCertificate) {
+                Write-Host "::error::$(Split-Path -Leaf $exe) embeds `$PLUGINSDIR\$($dll.Name), which isn't validly signed and timestamped by '$env:WINDOWS_EXPECTED_SIGNER' ($($sig.Status))."
+                $failed = $true
+              }
+            }
+            Remove-Item -LiteralPath $out -Recurse -Force
+          }
+          if ($failed) { exit 1 }
+
+      - name: Install silently into Program Files
+        # /S: no window and the defaults, as an administrator gets them: all users, Program Files,
+        # no PATH change, no desktop shortcut. Then the installed folder must hold exactly the .zip's
+        # files, byte for byte, plus the expected Uninstall.exe, with an Uninstall registry key and a
+        # Start menu shortcut. The installer is 32-bit, so its registry keys are in the 32-bit view
+        # (WOW6432Node); both views are searched. What was there before goes to a file the uninstall
+        # step compares with.
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $startMenus = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")
+          $uninstallKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
+          function Get-StartMenuEntries { $startMenus | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue } | Where-Object { $_.Name -match 'TaskSmack' } | ForEach-Object FullName }
+          function Get-UninstallEntries { $uninstallKeys | ForEach-Object { Get-ChildItem -LiteralPath $_ -ErrorAction SilentlyContinue } | Where-Object { $_.PSChildName -match 'TaskSmack' -or "$($_.GetValue('DisplayName'))" -match 'TaskSmack' } | ForEach-Object Name }
+          $installDir = Join-Path $env:ProgramW6432 'TaskSmack'
+          if (Test-Path -LiteralPath $installDir) { Write-Error "$installDir exists before the install."; exit 1 }
+          $before = @{ StartMenu = @(Get-StartMenuEntries); Uninstall = @(Get-UninstallEntries) }
+          $before | ConvertTo-Json | Out-File -FilePath (Join-Path $env:RUNNER_TEMP 'before-install.json') -Encoding utf8
+
+          $proc = Start-Process -FilePath $env:TASKSMACK_INSTALLER -ArgumentList '/S' -PassThru
+          $null = $proc.Handle  # keep the handle, or ExitCode is empty once it has gone
+          if (-not $proc.WaitForExit(240000)) { Write-Error 'The installer didn''t finish within 240 s.'; exit 1 }
+          if ($proc.ExitCode -ne 0) { Write-Error "The installer exited with $($proc.ExitCode)."; exit 1 }
+
+          $failed = @()
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'TaskSmack.exe') -PathType Leaf)) { $failed += "no TaskSmack.exe in $installDir" }
+          function Get-Tree([string]$Root) {
+            $tree = @{}
+            Get-ChildItem -LiteralPath $Root -Recurse -File -Force | ForEach-Object {
+              $tree[$_.FullName.Substring($Root.Length).TrimStart('\')] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+            }
+            return $tree
+          }
+          $zipTree = Get-Tree (Resolve-Path -LiteralPath $env:TASKSMACK_PKG_ROOT).Path
+          $installedTree = Get-Tree $installDir
+          $expectedUninstaller = (Get-FileHash -LiteralPath expected-uninstaller/Uninstall.exe -Algorithm SHA256).Hash
+          foreach ($name in $zipTree.Keys) {
+            if (-not $installedTree.ContainsKey($name)) { $failed += "$name, in the .zip, wasn't installed" }
+            elseif ($installedTree[$name] -ne $zipTree[$name]) { $failed += "the installed $name differs from the .zip's" }
+          }
+          foreach ($name in $installedTree.Keys) {
+            if ($name -eq 'Uninstall.exe') {
+              if ($installedTree[$name] -ne $expectedUninstaller) { $failed += "the installed Uninstall.exe ($($installedTree[$name])) isn't the expected one ($expectedUninstaller)" }
+            } elseif (-not $zipTree.ContainsKey($name)) { $failed += "$name was installed but isn't in the .zip" }
+          }
+          if (-not $installedTree.ContainsKey('Uninstall.exe')) { $failed += 'no Uninstall.exe was installed' }
+          $uninstall = @(Get-UninstallEntries | Where-Object { $before.Uninstall -notcontains $_ })
+          if ($uninstall.Count -ne 1) { $failed += "expected one new Uninstall registry key, found $($uninstall.Count): $($uninstall -join ', ')" }
+          $shortcuts = @(Get-StartMenuEntries | Where-Object { $before.StartMenu -notcontains $_ })
+          if (-not @($shortcuts | Where-Object { (Split-Path -Leaf $_) -eq 'TaskSmack.lnk' }).Count) { $failed += "no TaskSmack.lnk in the Start menu (new entries: $($shortcuts -join ', '))" }
+          Write-Host "Installed $($installedTree.Count) files into $installDir; Uninstall key: $($uninstall -join ', '); Start menu: $($shortcuts -join ', ')"
+          if ($failed.Count) {
+            $failed | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+          Write-Host "The installed files are the .zip's, byte for byte, plus the expected Uninstall.exe ($expectedUninstaller)."
+          "TASKSMACK_INSTALL_DIR=$installDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify the installed executables' Authenticode signatures
+        # Every .exe the installer installed: TaskSmack.exe, TaskSmackHelper.exe and Uninstall.exe, and
+        # no other (an unsigned one would pass unchecked otherwise), through the .zip's gate.
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $names = @('TaskSmack.exe', 'TaskSmackHelper.exe', 'Uninstall.exe')
+          $exes = @(Get-ChildItem -LiteralPath $env:TASKSMACK_INSTALL_DIR -Recurse -File -Filter *.exe | ForEach-Object Name | Sort-Object)
+          if (($exes -join ',') -ne (($names | Sort-Object) -join ',')) {
+            Write-Error "Expected exactly $($names -join ', ') in $env:TASKSMACK_INSTALL_DIR; found $($exes -join ', ')."
+            exit 1
+          }
+          & repo/tools/verify-windows-signatures.ps1 -PackageRoot $env:TASKSMACK_INSTALL_DIR -Names $names `
+            -ExpectedSigner $env:WINDOWS_EXPECTED_SIGNER -VerifyScript repo/cmake/VerifyWindowsSignatures.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify the installed executables import no MSVC runtime
+        # The .zip's import check, on every file the installer installed, Uninstall.exe included (#4439).
+        shell: pwsh
+        run: |
+          & repo/tools/check-windows-imports.ps1 -Path $env:TASKSMACK_INSTALL_DIR -List
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-check the installed executable
+        # The .zip's smoke check, on the installed TaskSmack.exe where it is (-InPlace), from config dirs
+        # of its own (its own work folder); Mesa's DLLs go beside it for the launches only.
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          & repo/tools/release-smoke-check.ps1 -PackageRoot $env:TASKSMACK_INSTALL_DIR -InPlace -MesaDllDir $env:MESA_DLL_DIR `
+            -ReleaseVersion $env:RELEASE_VERSION -Fixture repo/tests/App/fixtures/config-v0.8.0.toml -WorkDir (Join-Path $env:RUNNER_TEMP 'tasksmack-smoke-installed') `
+            -Title "Installed TaskSmack smoke check ($env:RUNNER_ARCH)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Turn on Replace Task Manager and Start at sign-in for the installed copy
+        # The two values the uninstaller removes (#3247, #3259), written as TaskSmack writes them, for the
+        # installed TaskSmack.exe: taskmgr.exe's Image File Execution Options Debugger, in the 64-bit view,
+        # is the quoted path (TaskManagerReplacement::debuggerFor), with the TaskSmackCreatedKey DWORD 1
+        # when the key had to be created; the HKCU Run value TaskSmack is the quoted path then --minimized
+        # (Domain::StartAtLogin::runCommand). Both REG_SZ. Only on this runner, which is thrown away after
+        # the job. A sentinel value goes into the Uninstall registry key too: the old uninstaller deletes
+        # that key, so its absence after the upgrade proves the upgrade ran the old uninstaller, and the
+        # values didn't survive only because nothing was uninstalled.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:TASKSMACK_INSTALL_DIR 'TaskSmack.exe'
+          $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+          $ifeoPath = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe'
+          $ifeo = $hklm.OpenSubKey($ifeoPath, $true)
+          $created = $null -eq $ifeo
+          if ($created) { $ifeo = $hklm.CreateSubKey($ifeoPath) }
+          elseif ($null -ne $ifeo.GetValue('Debugger')) { Write-Error "taskmgr.exe's IFEO key already has a Debugger ($($ifeo.GetValue('Debugger')))."; exit 1 }
+          $ifeo.SetValue('Debugger', "`"$exe`"", [Microsoft.Win32.RegistryValueKind]::String)
+          if ($created) { $ifeo.SetValue('TaskSmackCreatedKey', 1, [Microsoft.Win32.RegistryValueKind]::DWord) }
+          $ifeo.Close()
+          $run = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          if ($null -ne $run.GetValue('TaskSmack')) { Write-Error "The HKCU Run key already has a TaskSmack value ($($run.GetValue('TaskSmack')))."; exit 1 }
+          $run.SetValue('TaskSmack', "`"$exe`" --minimized", [Microsoft.Win32.RegistryValueKind]::String)
+          $run.Close()
+          $mark = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\TaskSmack')
+          if ($null -ne $mark -and $null -ne $mark.GetValue('Uninstalled')) { Write-Error 'HKCU\Software\TaskSmack already holds the Uninstalled mark.'; exit 1 }
+
+          $uninstallKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
+          $before = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'before-install.json') -Raw | ConvertFrom-Json
+          $keys = @($uninstallKeys | ForEach-Object { Get-ChildItem -LiteralPath $_ -ErrorAction SilentlyContinue } |
+            Where-Object { ($_.PSChildName -match 'TaskSmack' -or "$($_.GetValue('DisplayName'))" -match 'TaskSmack') -and @($before.Uninstall) -notcontains $_.Name })
+          if ($keys.Count -ne 1) { Write-Error "Expected one TaskSmack Uninstall registry key, found $($keys.Count)."; exit 1 }
+          New-ItemProperty -LiteralPath $keys[0].PSPath -Name 'TaskSmackCiUpgradeSentinel' -Value 1 -PropertyType DWord | Out-Null
+          "TASKSMACK_IFEO_CREATED=$($created.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Debugger and Run values written for $exe (taskmgr.exe's IFEO key created here: $created); sentinel in $($keys[0].Name)."
+
+      - name: Upgrade silently over the install and check both settings survive
+        # The same installer again, with /S, into the same (default) folder: an upgrade in place. Its install
+        # lines run the installed Uninstall.exe with /S /TASKSMACK_UPGRADE _?=<folder>
+        # (cmake/CPackProjectConfig.cmake.in). With _?= the uninstaller runs where it is rather than from a
+        # copy in %TEMP%, and the installer's ExecWait waits for it, so once the installer process has exited
+        # the old uninstall and the new install are both done, and nothing needs polling. Then: the old
+        # uninstaller ran (the sentinel went with the Uninstall key it deleted), the folder holds the .zip's
+        # files and the expected Uninstall.exe again, with one Uninstall key, both values are exactly as
+        # written, and the uninstall mark (HKCU\Software\TaskSmack Uninstalled), which only a real uninstall
+        # leaves, isn't there.
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $proc = Start-Process -FilePath $env:TASKSMACK_INSTALLER -ArgumentList '/S' -PassThru
+          $null = $proc.Handle  # keep the handle, or ExitCode is empty once it has gone
+          if (-not $proc.WaitForExit(240000)) { Write-Error 'The upgrade didn''t finish within 240 s.'; exit 1 }
+          if ($proc.ExitCode -ne 0) { Write-Error "The upgrade exited with $($proc.ExitCode)."; exit 1 }
+
+          $failed = @()
+          $exe = Join-Path $env:TASKSMACK_INSTALL_DIR 'TaskSmack.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { $failed += "no TaskSmack.exe in $env:TASKSMACK_INSTALL_DIR" }
+          function Get-Tree([string]$Root) {
+            $tree = @{}
+            Get-ChildItem -LiteralPath $Root -Recurse -File -Force | ForEach-Object {
+              $tree[$_.FullName.Substring($Root.Length).TrimStart('\')] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+            }
+            return $tree
+          }
+          $zipTree = Get-Tree (Resolve-Path -LiteralPath $env:TASKSMACK_PKG_ROOT).Path
+          $installedTree = Get-Tree $env:TASKSMACK_INSTALL_DIR
+          $zipTree['Uninstall.exe'] = (Get-FileHash -LiteralPath expected-uninstaller/Uninstall.exe -Algorithm SHA256).Hash
+          foreach ($name in $zipTree.Keys) {
+            if (-not $installedTree.ContainsKey($name)) { $failed += "$name isn't installed after the upgrade" }
+            elseif ($installedTree[$name] -ne $zipTree[$name]) { $failed += "after the upgrade, the installed $name isn't the expected one" }
+          }
+          foreach ($name in $installedTree.Keys) { if (-not $zipTree.ContainsKey($name)) { $failed += "$name is installed after the upgrade but isn't in the .zip" } }
+
+          $uninstallKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
+          $before = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'before-install.json') -Raw | ConvertFrom-Json
+          $keys = @($uninstallKeys | ForEach-Object { Get-ChildItem -LiteralPath $_ -ErrorAction SilentlyContinue } |
+            Where-Object { ($_.PSChildName -match 'TaskSmack' -or "$($_.GetValue('DisplayName'))" -match 'TaskSmack') -and @($before.Uninstall) -notcontains $_.Name })
+          if ($keys.Count -ne 1) { $failed += "expected one TaskSmack Uninstall registry key after the upgrade, found $($keys.Count)" }
+          elseif ($null -ne $keys[0].GetValue('TaskSmackCiUpgradeSentinel')) { $failed += "the Uninstall key still holds the sentinel, so the upgrade didn't run the old uninstaller" }
+
+          $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+          $ifeo = $hklm.OpenSubKey('SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe')
+          $debugger = if ($ifeo) { $ifeo.GetValue('Debugger', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+          if ($debugger -cne "`"$exe`"") { $failed += "taskmgr.exe's Debugger is [$debugger] after the upgrade, not [`"$exe`"]" }
+          elseif ($ifeo.GetValueKind('Debugger') -ne [Microsoft.Win32.RegistryValueKind]::String) { $failed += "taskmgr.exe's Debugger is $($ifeo.GetValueKind('Debugger')) after the upgrade, not REG_SZ" }
+          if ($env:TASKSMACK_IFEO_CREATED -eq 'true' -and $ifeo -and $ifeo.GetValue('TaskSmackCreatedKey') -ne 1) { $failed += "taskmgr.exe's TaskSmackCreatedKey mark is gone after the upgrade" }
+          $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+          $runValue = if ($run) { $run.GetValue('TaskSmack', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+          if ($runValue -cne "`"$exe`" --minimized") { $failed += "the HKCU Run value TaskSmack is [$runValue] after the upgrade, not [`"$exe`" --minimized]" }
+          elseif ($run.GetValueKind('TaskSmack') -ne [Microsoft.Win32.RegistryValueKind]::String) { $failed += "the HKCU Run value TaskSmack is $($run.GetValueKind('TaskSmack')) after the upgrade, not REG_SZ" }
+          $mark = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\TaskSmack')
+          if ($mark -and $null -ne $mark.GetValue('Uninstalled')) { $failed += 'the upgrade left the uninstall mark HKCU\Software\TaskSmack Uninstalled' }
+          if ($failed.Count) {
+            $failed | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+          Write-Host "Upgraded in place: the old uninstaller ran, the files are the .zip's again, and both values are kept ($debugger; $runValue)."
+
+      - name: Upgrade and uninstall while TaskSmack.exe is in use, and check both stop with 32 and change nothing
+        # #4436: the installer and its uninstaller check for a running TaskSmack.exe or TaskSmackHelper.exe before they
+        # change anything (TaskSmackInUseCheck, cmake/CPackProjectConfig.cmake.in): Windows won't open a running .exe
+        # for writing. This step holds the installed TaskSmack.exe open with read-only sharing, which refuses a write
+        # open the same way, rather than start TaskSmack (its launch here needs Mesa's DLLs copied into the folder).
+        # Then this installer with /S, and the installed Uninstall.exe with /S _?=<folder> (in place, as an upgrade
+        # runs it, so the exit code is its own rather than its %TEMP% copy's launcher's) must each exit with 32, the
+        # code WinGet's manifest declares as packageInUse, and leave the folder's files, the Uninstall key, both
+        # values the upgrade kept and the absent uninstall mark exactly as they were.
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-State {
+            $state = [ordered]@{}
+            Get-ChildItem -LiteralPath $env:TASKSMACK_INSTALL_DIR -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
+              $state["file $($_.FullName)"] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+            }
+            foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
+              Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | Where-Object PSChildName -Match 'TaskSmack' | ForEach-Object {
+                $key = $_
+                $key.GetValueNames() | Sort-Object | ForEach-Object { $state["$($key.Name) $_"] = "$($key.GetValue($_))" }
+              }
+            }
+            $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+            $ifeo = $hklm.OpenSubKey('SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe')
+            $state['Debugger'] = if ($ifeo) { "$($ifeo.GetValue('Debugger'))" }
+            $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+            $state['Run'] = if ($run) { "$($run.GetValue('TaskSmack'))" }
+            $mark = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\TaskSmack')
+            $state['Uninstalled'] = if ($mark) { "$($mark.GetValue('Uninstalled'))" }
+            return $state
+          }
+          $before = Get-State | ConvertTo-Json
+          $exe = Join-Path $env:TASKSMACK_INSTALL_DIR 'TaskSmack.exe'
+          $runs = @(
+            @{ What = 'The installer'; File = $env:TASKSMACK_INSTALLER; Arguments = '/S' },
+            @{ What = 'Uninstall.exe'; File = (Join-Path $env:TASKSMACK_INSTALL_DIR 'Uninstall.exe'); Arguments = "/S _?=$env:TASKSMACK_INSTALL_DIR" })
+          $failed = @()
+          $lock = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+          try {
+            foreach ($run in $runs) {
+              $proc = Start-Process -FilePath $run.File -ArgumentList $run.Arguments -PassThru
+              $null = $proc.Handle
+              if (-not $proc.WaitForExit(120000)) { $failed += "$($run.What) didn't exit within 120 s while TaskSmack.exe was in use"; break }
+              if ($proc.ExitCode -ne 32) { $failed += "$($run.What) exited with $($proc.ExitCode) while TaskSmack.exe was in use, not 32" }
+            }
+          } finally { $lock.Dispose() }
+          $after = Get-State | ConvertTo-Json
+          if ($after -cne $before) { $failed += "the install changed while TaskSmack.exe was in use:`nbefore: $before`nafter: $after" }
+          if ($failed.Count) {
+            $failed | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+          Write-Host 'With TaskSmack.exe in use, the installer and Uninstall.exe both exited with 32 and changed nothing.'
+
+      - name: Uninstall silently and check nothing is left
+        # The installed Uninstall.exe with /S. NSIS's uninstaller copies itself to %TEMP% and runs from
+        # there, so the process started here exits at once; the end state is polled for instead: the
+        # install folder gone, the Uninstall registry key and the Start menu entries back to what
+        # they were before the install, the Debugger and Run values the upgrade kept removed, and the
+        # uninstall mark written (#3276).
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $startMenus = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")
+          $uninstallKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
+          function Get-StartMenuEntries { $startMenus | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue } | Where-Object { $_.Name -match 'TaskSmack' } | ForEach-Object FullName }
+          function Get-UninstallEntries { $uninstallKeys | ForEach-Object { Get-ChildItem -LiteralPath $_ -ErrorAction SilentlyContinue } | Where-Object { $_.PSChildName -match 'TaskSmack' -or "$($_.GetValue('DisplayName'))" -match 'TaskSmack' } | ForEach-Object Name }
+          $before = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'before-install.json') -Raw | ConvertFrom-Json
+          $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+          $ifeoPath = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe'
+          $uninstaller = Join-Path $env:TASKSMACK_INSTALL_DIR 'Uninstall.exe'
+          $proc = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru
+          $null = $proc.Handle
+          if (-not $proc.WaitForExit(120000)) { Write-Error 'Uninstall.exe didn''t exit within 120 s.'; exit 1 }
+          if ($proc.ExitCode -ne 0) { Write-Error "Uninstall.exe exited with $($proc.ExitCode)."; exit 1 }
+
+          $deadline = (Get-Date).AddSeconds(180)
+          do {
+            $left = @()
+            if (Test-Path -LiteralPath $env:TASKSMACK_INSTALL_DIR) {
+              $left += "$env:TASKSMACK_INSTALL_DIR still exists, holding: $((Get-ChildItem -LiteralPath $env:TASKSMACK_INSTALL_DIR -Recurse -Force | ForEach-Object FullName) -join ', ')"
+            }
+            $keys = @(Get-UninstallEntries | Where-Object { @($before.Uninstall) -notcontains $_ })
+            if ($keys.Count) { $left += "the Uninstall registry key is still there: $($keys -join ', ')" }
+            $entries = @(Get-StartMenuEntries | Where-Object { @($before.StartMenu) -notcontains $_ })
+            if ($entries.Count) { $left += "Start menu entries are still there: $($entries -join ', ')" }
+            # A real uninstall (#3276): Replace Task Manager and Start at sign-in, written for this copy by
+            # the step before the upgrade, are removed; taskmgr.exe's key too when it was made for them;
+            # and the uninstall mark is left for the next TaskSmack to start.
+            $ifeo = $hklm.OpenSubKey($ifeoPath)
+            if ($ifeo -and $null -ne $ifeo.GetValue('Debugger')) { $left += "taskmgr.exe's Debugger is still there: $($ifeo.GetValue('Debugger'))" }
+            if ($ifeo -and $env:TASKSMACK_IFEO_CREATED -eq 'true') { $left += "taskmgr.exe's IFEO key, made for TaskSmack, is still there" }
+            if ($ifeo) { $ifeo.Close() }
+            $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+            if ($run -and $null -ne $run.GetValue('TaskSmack')) { $left += "the HKCU Run value TaskSmack is still there: $($run.GetValue('TaskSmack'))" }
+            if ($run) { $run.Close() }
+            $mark = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\TaskSmack')
+            if (-not $mark -or $mark.GetValue('Uninstalled') -ne 1) { $left += 'the uninstall mark HKCU\Software\TaskSmack Uninstalled = 1 isn''t there' }
+            if ($mark) { $mark.Close() }
+            if (-not $left.Count) { break }
+            Start-Sleep -Seconds 2
+          } while ((Get-Date) -lt $deadline)
+          if ($left.Count) {
+            $left | ForEach-Object { Write-Host "::error::After the uninstall, $_" }
+            exit 1
+          }
+          # The app's own key under the vendor's goes too; the vendor's (empty) key itself is CPack's
+          # template's to leave, so it's only reported.
+          foreach ($view in 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node') {
+            if (Test-Path -LiteralPath "$view\TaskSmack Contributors\TaskSmack") {
+              Write-Host "::error::After the uninstall, $view\TaskSmack Contributors\TaskSmack is still there."
+              exit 1
+            }
+            if (Test-Path -LiteralPath "$view\TaskSmack Contributors") { Write-Host "$view\TaskSmack Contributors is left, empty (CPack's NSIS template doesn't delete the vendor key)." }
+          }
+          Write-Host "Uninstalled: $env:TASKSMACK_INSTALL_DIR, the Uninstall registry key and the Start menu entries are gone."
+
+  validate-windows-upgrade:
+    name: Validate the Upgrade over the Previous Windows Release (${{ matrix.arch }})
+    # #3757: the previous release's installer (fetch-previous-windows-release), then this run's over it, on a
+    # runner thrown away after the job, as validate-linux-upgrade does with v0.8.0's .deb.
+    # tools/windows-upgrade-check.ps1 has the checks: one Programs and Features entry with the new version, the
+    # files replaced and none stale, the user's config.toml kept, Start at sign-in still naming the installed
+    # exe, the upgraded exe started headless, and a clean uninstall. Runs when validate-windows-package would.
+    if: ${{ inputs.previous_found == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # package: CPack's system name in the package file names (cmake/Packaging.cmake).
+          - arch: x64
+            runner: windows-2025
+            package: win64
+          - arch: arm64
+            runner: windows-11-arm
+            package: windows-arm64
+    permissions:
+      contents: read
+      actions: read  # Required to download this run's artifacts
+    env:
+      PACKAGE: ${{ matrix.package }}
+      PREVIOUS_TAG: ${{ inputs.previous_tag }}
+    steps:
+      - name: Check out the upgrade and signature checks, the v0.8.0 config fixture and the winget manifest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          sparse-checkout: |
+            .github/actions/setup-mesa-llvmpipe/action.yml
+            cmake/VerifyWindowsSignatures.cmake
+            packaging/winget/TaskSmack.TaskSmack.installer.yaml
+            tests/App/fixtures/config-v0.8.0.toml
+            tests/App/fixtures/config-v0.8.0.expected.txt
+            tools/verify-windows-signatures.ps1
+            tools/windows-upgrade-check.ps1
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download the previous release's Windows installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-previous-release
+          path: previous/
+
+      - name: Pick the previous installer
+        # The one for this architecture, checked against the Sigstore-verified SHA256SUMS again after the
+        # artifact's round trip. A previous release that ships the other architecture's only has nothing to
+        # upgrade from here, so this leg says so and skips the rest.
+        id: pick
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -LiteralPath previous -File | Where-Object { $_.Name -cmatch "^TaskSmack-[^\\/]+-$([regex]::Escape($env:PACKAGE))\.exe$" })
+          if ($files.Count -eq 0) {
+            Write-Host "::notice::$env:PREVIOUS_TAG ships no $env:PACKAGE installer, so this leg has nothing to upgrade from: skipped."
+            "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            exit 0
+          }
+          if ($files.Count -ne 1) { Write-Error "Expected one $env:PACKAGE installer from $env:PREVIOUS_TAG, found $($files.Name -join ', ')."; exit 1 }
+          $name = $files[0].Name
+          $line = @(Get-Content -LiteralPath previous/SHA256SUMS | Where-Object { $_ -cmatch "^[0-9a-f]{64}  $([regex]::Escape($name))$" })
+          $actual = (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($line.Count -ne 1 -or $line[0].Substring(0, 64) -ne $actual) { Write-Error "$name (SHA-256 $actual) doesn't match $env:PREVIOUS_TAG's SHA256SUMS."; exit 1 }
+          Write-Host "Previous installer: $name, SHA-256 $actual, as SHA256SUMS lists it."
+          "TASKSMACK_PREVIOUS_INSTALLER=$($files[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TASKSMACK_PREVIOUS_NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify the previous installer's Authenticode signature
+        # The User Guide's third check, through the .zip's gate (tools/verify-windows-signatures.ps1): every
+        # published installer is signed by WINDOWS_EXPECTED_SIGNER and timestamped, whatever this ref signs.
+        if: steps.pick.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          & repo/tools/verify-windows-signatures.ps1 -PackageRoot previous -Names $env:TASKSMACK_PREVIOUS_NAME `
+            -ExpectedSigner $env:WINDOWS_EXPECTED_SIGNER -VerifyScript repo/cmake/VerifyWindowsSignatures.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download Windows packages
+        if: steps.pick.outputs.skip != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-packages-${{ matrix.arch }}
+          path: dist/
+
+      - name: Download the Windows installer
+        if: steps.pick.outputs.skip != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-installer-${{ matrix.arch }}
+          path: installer/
+
+      # The uninstaller the installer must install, as in validate-windows-package.
+      - name: Download the signed uninstaller
+        if: steps.pick.outputs.skip != 'true' && env.SIGNING_ENABLED == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-signed-uninstaller-${{ matrix.arch }}
+          path: expected-uninstaller/
+
+      - name: Download the first pass's uninstaller
+        if: steps.pick.outputs.skip != 'true' && env.SIGNING_ENABLED != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-nsis-${{ matrix.arch }}
+          path: expected-uninstaller/
+
+      - name: Fetch Mesa llvmpipe
+        if: steps.pick.outputs.skip != 'true'
+        uses: ./repo/.github/actions/setup-mesa-llvmpipe
+
+      - name: Install this run's installer over the previous release's and check the upgrade and the uninstall
+        if: steps.pick.outputs.skip != 'true'
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $zips = @(Get-ChildItem dist/*.zip)
+          $installers = @(Get-ChildItem installer -File -Filter '*.exe')
+          if ($zips.Count -ne 1 -or $installers.Count -ne 1) { Write-Error "Expected one .zip and one installer, found $($zips.Count) and $($installers.Count)."; exit 1 }
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath extracted
+          $roots = @(Get-ChildItem -LiteralPath extracted -Directory)
+          if ($roots.Count -ne 1) { Write-Error "Expected one top-level folder in $($zips[0].Name), found $($roots.Count)."; exit 1 }
+          & repo/tools/windows-upgrade-check.ps1 -PreviousInstaller $env:TASKSMACK_PREVIOUS_INSTALLER -Installer $installers[0].FullName `
+            -PackageRoot $roots[0].FullName -ExpectedUninstaller expected-uninstaller/Uninstall.exe -MesaDllDir $env:MESA_DLL_DIR `
+            -Fixture repo/tests/App/fixtures/config-v0.8.0.toml -WingetManifest repo/packaging/winget/TaskSmack.TaskSmack.installer.yaml `
+            -Title "Windows upgrade over $env:PREVIOUS_TAG ($env:RUNNER_ARCH)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

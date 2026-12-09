@@ -56,8 +56,9 @@ struct HostLog
     std::string title; ///< The last setWindowTitle() (#2728)
     std::vector<std::pair<int, int>> minimumSizes;
     std::vector<Core::WindowGeometry::MinimumSizeChange> minimumSizeChanges;
-    WindowOverride::CapturedWindow window; // what captureWindow() reports
-    std::vector<std::string> windowCalls;  ///< "capture" and "hide", in the order onDetach() made them (#4590)
+    WindowOverride::CapturedWindow window;               // what captureWindow() reports
+    std::vector<std::string> windowCalls;                ///< "capture" and "hide", in the order onDetach() made them (#4590)
+    std::optional<Core::UpdateButtonState> updateButton; ///< The title bar's button, as the last UpdateCheckStatusEvent carried it
 };
 
 class FakeShellHost final : public IShellHost
@@ -69,6 +70,10 @@ class FakeShellHost final : public IShellHost
     void raiseEvent(Core::Event& event) override
     {
         m_Log.events.push_back(event.getEventType());
+        if (const auto* status = dynamic_cast<const Core::UpdateCheckStatusEvent*>(&event); status != nullptr)
+        {
+            m_Log.updateButton = status->button();
+        }
     }
     [[nodiscard]] double lastFrameIntervalSeconds() const override
     {
@@ -277,16 +282,15 @@ TEST_F(ShellLayerRenderTest, TheTabShortcutsGoToThePanelShowingThem)
     EXPECT_EQ(m_Log.closeRequests, 0);
 }
 
-// #3221: a tab no name matches isn't requested. The selection, tab and section requests a demo script
-// makes (#2827) are handed to their panels, unattached here, and the frames after draw with them pending;
-// none of them is the startup selection the screenshot hook waits for.
+// #3221: a tab no name matches isn't requested. The selection, machine tab and section requests a demo script
+// makes (#2827) are handed to their panels (its Process Details tab travels in a ShowProcessDetailsEvent, #4603), unattached here, and the
+// frames after draw with them pending; none of them is the startup selection the screenshot hook waits for.
 TEST_F(ShellLayerRenderTest, RequestsForATabSelectionOrSectionReachTheirPanels)
 {
     makeShell(false);
     frame();
     EXPECT_FALSE(m_Shell->requestMainTab("No Such Tab"));
     m_Shell->requestSelection(SelectOverride::Target{.pid = 4242, .name = {}});
-    m_Shell->requestDetailsTab(SelectOverride::DetailsTab::Gpu);
     m_Shell->requestMachineTab(SelectOverride::MachineTab::Cores);
     m_Shell->requestDetailsSection(SelectOverride::DetailsSection::Modules);
     frame();
@@ -514,9 +518,12 @@ TEST_F(ShellLayerDetachTest, TheUpdateNoticeShowsAfterACheckAndCanBeDismissed)
     EXPECT_TRUE(text.contains("TaskSmack v99.0.0 is available")) << text;
     EXPECT_EQ(UserConfig::get().settings().updates.latestVersion, "99.0.0");
     EXPECT_GE(count(Core::EventType::UpdateCheckStatus), 2); // and done
-    // The title bar's update button (#3373) is lit with the same version.
+    // The title bar's update button (#3373) is lit with the same version, and the title bar hears it in the event
+    // (#4603): no other path reaches it.
     EXPECT_TRUE(m_Shell->updateButtonForTesting().active);
     EXPECT_EQ(m_Shell->updateButtonForTesting().tooltip, "TaskSmack v99.0.0 is available");
+    ASSERT_TRUE(m_Log.updateButton.has_value());
+    EXPECT_EQ(*m_Log.updateButton, m_Shell->updateButtonForTesting());
 
     const ImGuiWindow* status = ImGui::FindWindowByName("##StatusBar");
     ASSERT_NE(status, nullptr);
