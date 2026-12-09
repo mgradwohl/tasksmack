@@ -966,6 +966,33 @@ TEST(GPUModelTest, AnNpusBusyTimeBecomesItsUtilization)
     EXPECT_DOUBLE_EQ(model.snapshots()[0].utilizationPercent, 100.0) << "held to 100";
 }
 
+// #4925 review: an NPU's busy counter starts over when the device resets. The drop is a new baseline, not a dip the DRM
+// contract says to hold the old peak through, so utilization comes back on the next sample.
+TEST(GPUModelTest, AnNpuCounterThatRestartsIsANewBaseline)
+{
+    constexpr auto COMPUTE = static_cast<std::size_t>(Platform::GPUEngineClass::Compute);
+    const auto npu = [&](std::uint64_t busy, std::uint64_t total)
+    {
+        auto client = engineClient(0, COMPUTE, busy, total);
+        client.restartsOnReset = true;
+        return engineCounters({client});
+    };
+    auto probe = std::make_unique<MockGPUProbe>();
+    auto* rawProbe = probe.get();
+    rawProbe->withGPU("GPU0", "Intel NPU", "Intel").withGPUCounters("GPU0", npu(9'000'000'000, 10'000'000'000));
+    Domain::GPUModel model(std::move(probe));
+    const auto start = std::chrono::steady_clock::now();
+    model.refreshAt(start);
+
+    rawProbe->withGPUCounters("GPU0", npu(1'000'000, 11'000'000'000)); // reset: the counter starts over
+    model.refreshAt(start + std::chrono::seconds(1));
+    EXPECT_DOUBLE_EQ(model.snapshots()[0].utilizationPercent, 0.0) << "the reset sample counts nothing";
+
+    rawProbe->withGPUCounters("GPU0", npu(501'000'000, 12'000'000'000));
+    model.refreshAt(start + std::chrono::seconds(2));
+    EXPECT_DOUBLE_EQ(model.snapshots()[0].utilizationPercent, 50.0) << "not held at 0 until it passes 9 s";
+}
+
 TEST(GPUModelTest, EngineUtilizationIgnoresClientsSeenOnceAndCountersThatWentBack)
 {
     auto probe = std::make_unique<MockGPUProbe>();

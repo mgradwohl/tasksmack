@@ -306,6 +306,7 @@ std::vector<GPUCounters> AccelNpuProbe::readGPUCounters()
         {
             constexpr std::uint64_t NS_PER_US = 1'000;
             GPUEngineClientCounters npu;
+            npu.restartsOnReset = true; // the driver's counter starts over when the device resets
             npu.engines.at(static_cast<std::size_t>(GPUEngineClass::Compute)) =
                 GPUEngineBusyCounter{.available = true, .busy = *busyUs * NS_PER_US, .total = nowNs(), .capacity = 1};
             c.engineBusyAvailable = true;

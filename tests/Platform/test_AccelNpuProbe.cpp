@@ -97,6 +97,7 @@ TEST(AccelNpuProbeTest, ListsTheDevicesAndSamplesIntelsBusyTime)
     ASSERT_EQ(counters[0].engineClients.size(), 1U);
     const GPUEngineBusyCounter& busy = counters[0].engineClients[0].engines.at(static_cast<std::size_t>(GPUEngineClass::Compute));
     EXPECT_TRUE(busy.available);
+    EXPECT_TRUE(counters[0].engineClients[0].restartsOnReset) << "a reset is a new baseline, not a dip to hold through";
     EXPECT_EQ(busy.busy, 1'000'000U) << "1000 us";
     EXPECT_EQ(busy.total, now);
     EXPECT_EQ(busy.capacity, 1U);
