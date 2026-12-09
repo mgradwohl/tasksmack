@@ -70,10 +70,11 @@ class IHandedOverFolder
     listFiles(const std::filesystem::path& name) const = 0;
 
     /// The folder's POSIX descriptor (O_PATH), for a save that keeps a file's owner, mode and access control list
-    /// (UserConfig's writeIntoFolderFd(), #4546, #4167); -1 where there is none (Windows).
-    [[nodiscard]] virtual int posixFolderFd() const noexcept
+    /// (UserConfig's writeIntoFolderFd(), #4546, #4167); nullopt where there is none (Windows). A folder that has one is
+    /// saved through it, never by replaceFile() (#4808).
+    [[nodiscard]] virtual std::optional<int> posixFolderFd() const noexcept
     {
-        return -1;
+        return std::nullopt;
     }
 };
 

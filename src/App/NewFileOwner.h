@@ -122,6 +122,11 @@ class DirectoryFd
     {
         return m_Fd;
     }
+    /// Gives up the descriptor without closing it: the caller owns it now.
+    [[nodiscard]] int release() noexcept
+    {
+        return std::exchange(m_Fd, -1);
+    }
 
   private:
     void reset() noexcept

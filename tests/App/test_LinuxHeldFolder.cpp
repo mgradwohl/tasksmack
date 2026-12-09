@@ -11,13 +11,12 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <sys/stat.h>
@@ -53,7 +52,8 @@ TEST_F(LinuxHeldFolderTest, HoldMakesTheFolderAndKnowsItsOwnerFromTheDescriptor)
     EXPECT_TRUE(std::filesystem::is_directory(m_Dir.path / "cfg"));
     EXPECT_EQ(m_Held->path(), m_Dir.path / "cfg");
     EXPECT_EQ(m_Held->owner().uid, ::geteuid());
-    EXPECT_GE(m_Held->posixFolderFd(), 0);
+    ASSERT_TRUE(m_Held->posixFolderFd().has_value());
+    EXPECT_GE(m_Held->posixFolderFd().value_or(-1), 0);
 }
 
 TEST_F(LinuxHeldFolderTest, ReadsTheOwnersPlainFilesAndNothingThatIsntThere)
@@ -88,7 +88,7 @@ TEST_F(LinuxHeldFolderTest, RefusesALinkAHardLinkAFifoAndAnOversizedFile)
     EXPECT_FALSE(m_Held->readFile("fifo.toml").has_value()) << "a FIFO is refused at once, not read";
 
     {
-        std::ofstream big(in("big.toml"));
+        const std::ofstream big(in("big.toml"));
     }
     std::filesystem::resize_file(in("big.toml"), LinuxHeldFolder::MAX_FILE_BYTES + 1);
     EXPECT_FALSE(m_Held->readFile("big.toml").has_value()) << "too large";
@@ -115,7 +115,6 @@ TEST_F(LinuxHeldFolderTest, NamesThatClimbOrAreAbsoluteAreRefused)
     {
         SCOPED_TRACE(name);
         EXPECT_FALSE(m_Held->readFile(name).has_value());
-        EXPECT_FALSE(m_Held->replaceFile(name, "x").has_value());
     }
 }
 
@@ -146,26 +145,6 @@ TEST_F(LinuxHeldFolderTest, CreateFolderIsIdempotentAndRefusesAFileOrLinkInTheWa
     EXPECT_FALSE(m_Held->createFolder("afile").has_value());
     std::filesystem::create_directory_symlink(m_Dir.path, in("alink"));
     EXPECT_FALSE(m_Held->createFolder("alink").has_value());
-}
-
-TEST_F(LinuxHeldFolderTest, ReplaceFileWritesThroughTheFolderAndKeepsTheOldPermissions)
-{
-    ASSERT_TRUE(m_Held->replaceFile("config.toml", "first\n").has_value());
-    EXPECT_EQ(m_Held->readFile("config.toml")->value_or(""), "first\n");
-
-    std::filesystem::permissions(in("config.toml"), std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
-    ASSERT_TRUE(m_Held->replaceFile("config.toml", "second\n").has_value());
-    EXPECT_EQ(m_Held->readFile("config.toml")->value_or(""), "second\n");
-    EXPECT_EQ(std::filesystem::status(in("config.toml")).permissions(),
-              std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
-
-    // A link where the file goes is not replaced through, and its target is untouched.
-    const std::filesystem::path target = m_Dir.path / "target";
-    std::ofstream(target) << "keep";
-    std::filesystem::create_symlink(target, in("linked.toml"));
-    EXPECT_FALSE(m_Held->replaceFile("linked.toml", "x").has_value());
-    std::ifstream kept(target);
-    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(kept), {}), "keep");
 }
 
 // The instance lock is opened through the folder held, and a second lock on the same folder is refused.
@@ -230,8 +209,9 @@ TEST(LinuxHeldFolderRootTest, WhatRootMakesIsTheOwnersAndRootsOwnFilesAreNotRead
     };
     ASSERT_TRUE((*held)->createFolder("themes").has_value());
     EXPECT_EQ(ownerOf(cfg / "themes"), NOBODY);
-    ASSERT_TRUE((*held)->replaceFile("config.toml", "a = 1\n").has_value());
-    EXPECT_EQ(ownerOf(cfg / "config.toml"), NOBODY);
+    // Their config (saved through the folder's descriptor by UserConfig, #4808) is read as theirs.
+    std::ofstream(cfg / "config.toml") << "a = 1\n";
+    ASSERT_EQ(::chown((cfg / "config.toml").c_str(), NOBODY, NOGROUP), 0);
     EXPECT_EQ((*held)->readFile("config.toml")->value_or(""), "a = 1\n");
     {
         const InstanceLock lock(**held, ".tasksmack.lock");
@@ -288,6 +268,16 @@ TEST(LinuxHeldFolderRootTest, ALockFileOfAnotherAccountIsNeverHandedOver)
         ASSERT_EQ(lock.status(), InstanceLock::Status::Acquired) << lock.error();
     }
     EXPECT_EQ(ownerOf(cfg / "tasksmack.lock"), NOBODY);
+}
+
+// #4808: one save path. A held folder is saved through its descriptor (UserConfig's writeIntoFolderFd()); replaceFile()
+// refuses, and writes nothing, so a fix to that path can't miss a copy users run.
+TEST_F(LinuxHeldFolderTest, ReplaceFileIsRefusedAndWritesNothing)
+{
+    const auto replaced = m_Held->replaceFile("config.toml", "x = 1\n");
+    ASSERT_FALSE(replaced.has_value());
+    EXPECT_NE(replaced.error().find("descriptor"), std::string::npos) << replaced.error();
+    EXPECT_FALSE(std::filesystem::exists(m_Held->path() / "config.toml"));
 }
 
 } // namespace

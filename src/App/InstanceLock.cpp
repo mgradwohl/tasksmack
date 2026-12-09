@@ -221,7 +221,7 @@ InstanceLock::InstanceLock(const Platform::IHandedOverFolder& folder, const std:
     // The folder is there (it was held at startup): nothing is created on the way to it, only the file itself, which the
     // folder gives to its user and checks is a plain file of its own (LinuxHeldFolder::openLockFile(), #4167).
     // The folder's lock first (#4756), as the path constructor takes it.
-    if (!lockFolder(folder.posixFolderFd()))
+    if (const std::optional<int> folderFd = folder.posixFolderFd(); folderFd.has_value() && !lockFolder(*folderFd))
     {
         return;
     }
