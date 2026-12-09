@@ -140,7 +140,12 @@ Update this page in the same PR as the bump.
 - **Publish immutable snapshots through `Domain::PublicationSlot`.** The UI thread reads; it never calls a probe,
   blocks, or does file I/O.
 - **Every condition-variable wait has a predicate**, and a stop token where the thread has one.
-- **Say which lock guards a member, and the order locks are taken in**, at the declaration.
+- **Say which lock guards a member, and the order locks are taken in**, at the declaration: `TS_GUARDED_BY(m_Mutex)`
+  on the member and `TS_REQUIRES(m_Mutex)` on a `...Locked()` helper (`src/Domain/ThreadSafety.h`, #4346). Linux
+  builds compile with `-Wthread-safety`, so touching the member without the lock fails the build. libc++ doesn't
+  annotate `std::unique_lock`, so wait on a condition variable through `Domain::UniqueLock`: pass `lock()` to the
+  wait and give the predicate lambda `TS_REQUIRES`. The annotations are empty on Windows, whose STL mutex isn't a
+  capability. `Worker`, `BackgroundSampler` and `PublicationSlot` are annotated so far.
 - **A `NOLINT(concurrency-mt-unsafe)` gives the true reason** the call is safe ("glibc keeps `dlerror`'s state per
   thread"), not the thread it happens to run on today.
 
@@ -170,6 +175,8 @@ Reviews needn't repeat these:
 
 - **Warnings as errors:** `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wformat=2
   -Wimplicit-fallthrough -Wnull-dereference -Wdouble-promotion -Wcast-align -Wundef` and a few more.
+- **Lock annotations:** `-Wthread-safety` on Linux builds checks every `TS_GUARDED_BY` member and `TS_REQUIRES`
+  function (#4346).
 - **clang-tidy on `src/`**, findings as errors: `bugprone`, `clang-analyzer`, `concurrency-mt-unsafe`,
   `cppcoreguidelines`, `misc`, `modernize`, `performance`, `portability`, `readability`.
 - **Sanitizers:** ASan and UBSan on every PR and TSan on `main`, on Linux, and ASan+UBSan nightly on Windows x64 (`win-asan-ubsan`); libFuzzer harnesses.
