@@ -451,6 +451,28 @@ TEST(SessionUserProcTest, ProcessHoldsCapabilitiesAgreesWithCapEffAndCapPrm)
     EXPECT_EQ(processHoldsCapabilities(), expected);
 }
 
+// #4815: the ambient question now shares processHoldsCapabilities()'s parse; read CapAmb independently here too.
+TEST(SessionUserProcTest, ProcessHoldsAmbientCapabilitiesAgreesWithCapAmb)
+{
+    std::ifstream status("/proc/self/status");
+    std::optional<bool> expected;
+    for (std::string line; std::getline(status, line);)
+    {
+        if (line.starts_with("CapAmb:"))
+        {
+            const std::string_view text = std::string_view(line).substr(7);
+            const std::size_t start = text.find_first_not_of(" \t");
+            std::uint64_t bits = 0;
+            ASSERT_NE(start, std::string_view::npos) << line;
+            const auto [end, error] = std::from_chars(text.data() + start, text.data() + text.size(), bits, 16);
+            ASSERT_EQ(error, std::errc{}) << line;
+            expected = bits != 0;
+        }
+    }
+    ASSERT_TRUE(expected.has_value()) << "CapAmb is in /proc/self/status";
+    EXPECT_EQ(processHoldsAmbientCapabilities(), *expected);
+}
+
 TEST(SessionUserProcTest, ThisProcesssOwnUidIsAboveItWhenNotRoot)
 {
     if (::getuid() == 0 || ::geteuid() == 0)

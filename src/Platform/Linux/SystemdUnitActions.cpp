@@ -1,6 +1,7 @@
 // systemd service control over D-Bus (#2006 phase 2): starting and stopping units and setting their start
 // types, apart from the services read (SystemdUnits.cpp, #2728). Each action opens its own system bus connection.
 
+#include "ErrnoText.h"
 #include "Platform/IServiceActions.h"
 #include "Platform/IServiceProbe.h"
 #include "Platform/IUserSessions.h"
@@ -56,9 +57,7 @@ namespace
 {
     const sd_bus_error& raw = error.raw();
     const std::string_view name = raw.name != nullptr ? std::string_view(raw.name) : std::string_view{};
-    const std::string message = (raw.message != nullptr)
-                                  ? std::string(raw.message)
-                                  : std::string(std::strerror(-result)); // NOLINT(concurrency-mt-unsafe) - one worker thread
+    const std::string message = (raw.message != nullptr) ? std::string(raw.message) : Posix::errnoText(-result);
     // Nothing is offered to finish it with a password: a Linux session that isn't Administrator never asks after it
     // starts (#3580), and the text says how to start one.
     return ServiceActionResult::failed(
@@ -71,7 +70,7 @@ namespace
 {
     if (const int result = openSystemBus(bus); result < 0)
     {
-        return std::string("The system bus couldn't be reached: ") + std::strerror(-result); // NOLINT(concurrency-mt-unsafe)
+        return std::string("The system bus couldn't be reached: ") + Posix::errnoText(-result);
     }
     (void) sd_bus_set_allow_interactive_authorization(bus.get(), 0);
     return std::nullopt;
@@ -148,27 +147,6 @@ int onActionReply(sd_bus_message* message, void* userdata, sd_bus_error* /*retEr
     return sd_bus_message_new_method_call(bus, call.out(), SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, method);
 }
 
-/// @p name's unit object (Manager.LoadUnit, which loads an installed unit that isn't), into @p path.
-[[nodiscard]] std::optional<ServiceActionResult> unitPath(sd_bus* bus, std::string_view name, std::string& path)
-{
-    BusError error;
-    Message reply;
-    const std::string unit(name);
-    if (const int result =
-            sd_bus_call_method(bus, SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, "LoadUnit", error.get(), reply.out(), "s", unit.c_str());
-        result < 0)
-    {
-        return actionFailure(error, result);
-    }
-    const char* object = nullptr;
-    if (const int result = sd_bus_message_read(reply.get(), "o", &object); result < 0 || object == nullptr)
-    {
-        return ServiceActionResult::failed("systemd's answer couldn't be read");
-    }
-    path = object;
-    return std::nullopt;
-}
-
 /// A string property of @p unitPath's Service interface (Type, Result); empty when it can't be read.
 [[nodiscard]] std::string serviceStringOf(sd_bus* bus, const std::string& unitPath, const char* property)
 {
@@ -235,9 +213,16 @@ int onActionReply(sd_bus_message* message, void* userdata, sd_bus_error* /*retEr
     return state.get() != nullptr ? std::string(state.get()) : std::string();
 }
 
-/// Manager.LoadUnit of @p name (#4649): its object; nullopt when systemd answered with an error (no such unit), and the
-/// failure when it didn't answer, or answered something that isn't an object path.
-[[nodiscard]] std::expected<std::optional<std::string>, ServiceActionResult> loadUnitRead(sd_bus* bus, const std::string& name)
+/// Why Manager.LoadUnit gave no object: the failure, and whether systemd answered it with an error (#4649).
+struct LoadUnitFailure
+{
+    ServiceActionResult result;
+    bool answered = false; ///< systemd answered with an error (no such unit), rather than not answering
+};
+
+/// Manager.LoadUnit of @p name, which loads an installed unit that isn't: its object, or why not. The one LoadUnit call
+/// (#4816): unitPath() and loadUnitRead() differ only in what they make of an answered error.
+[[nodiscard]] std::expected<std::string, LoadUnitFailure> loadUnit(sd_bus* bus, const std::string& name)
 {
     BusError error;
     Message reply;
@@ -245,18 +230,43 @@ int onActionReply(sd_bus_message* message, void* userdata, sd_bus_error* /*retEr
             sd_bus_call_method(bus, SYSTEMD, SYSTEMD_PATH, SYSTEMD_MANAGER, "LoadUnit", error.get(), reply.out(), "s", name.c_str());
         result < 0)
     {
-        if (!answeredWithAnError(error, result))
-        {
-            return std::unexpected(actionFailure(error, result));
-        }
-        return std::optional<std::string>();
+        return std::unexpected(LoadUnitFailure{.result = actionFailure(error, result), .answered = answeredWithAnError(error, result)});
     }
     const char* object = nullptr;
     if (const int result = sd_bus_message_read(reply.get(), "o", &object); result < 0 || object == nullptr)
     {
-        return std::unexpected(ServiceActionResult::failed("systemd's answer couldn't be read"));
+        return std::unexpected(
+            LoadUnitFailure{.result = ServiceActionResult::failed("systemd's answer couldn't be read"), .answered = false});
     }
-    return std::optional<std::string>(object);
+    return std::string(object);
+}
+
+/// @p name's unit object, into @p path; the failure, whether systemd answered or not.
+[[nodiscard]] std::optional<ServiceActionResult> unitPath(sd_bus* bus, std::string_view name, std::string& path)
+{
+    std::expected<std::string, LoadUnitFailure> object = loadUnit(bus, std::string(name));
+    if (!object.has_value())
+    {
+        return std::move(object.error().result);
+    }
+    path = std::move(*object);
+    return std::nullopt;
+}
+
+/// Manager.LoadUnit of @p name (#4649): its object; nullopt when systemd answered with an error (no such unit), and the
+/// failure when it didn't answer, or answered something that isn't an object path.
+[[nodiscard]] std::expected<std::optional<std::string>, ServiceActionResult> loadUnitRead(sd_bus* bus, const std::string& name)
+{
+    std::expected<std::string, LoadUnitFailure> object = loadUnit(bus, name);
+    if (!object.has_value())
+    {
+        if (object.error().answered)
+        {
+            return std::optional<std::string>();
+        }
+        return std::unexpected(std::move(object.error().result));
+    }
+    return std::optional<std::string>(std::move(*object));
 }
 
 enum class JobState : std::uint8_t
@@ -585,8 +595,7 @@ ServiceActionResult setUserUnitEnabled(std::string_view name, bool enabled, cons
     Bus bus;
     if (const int result = sd_bus_open_user(bus.out()); result < 0)
     {
-        return ServiceActionResult::failed(std::string("Your systemd user manager couldn't be reached: ") +
-                                           std::strerror(-result)); // NOLINT(concurrency-mt-unsafe)
+        return ServiceActionResult::failed(std::string("Your systemd user manager couldn't be reached: ") + Posix::errnoText(-result));
     }
     if (auto failed = changeUnitFile(bus.get(), enabled ? "EnableUnitFiles" : "DisableUnitFiles", name, enabled, stopToken))
     {

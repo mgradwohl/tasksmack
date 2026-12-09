@@ -1,5 +1,6 @@
 #include "UdpByteCounter.h"
 
+#include "ErrnoText.h"
 #include "Platform/Linux/PosixGuards.h"
 #include "Platform/UdpByteCounts.h"
 #include "UdpBytesBpfObject.h" // generated: bpf/udp_bytes.bpf.c, compiled and embedded (cmake/BpfObject.cmake)
@@ -19,7 +20,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -57,11 +57,6 @@ struct MapValue
     std::uint64_t rx = 0;
 };
 static_assert(sizeof(MapValue) == 16);
-
-std::string errnoText(int error)
-{
-    return std::error_code(error, std::generic_category()).message();
-}
 
 /// This thread's libbpf warnings while a UdpLibbpfLog::Capture is open (#3634): owned here, so no caller's address
 /// is stored.
@@ -250,7 +245,7 @@ std::expected<UdpByteCounter, std::string> UdpByteCounter::load(std::span<const 
         if (!object)
         {
             // The embedded object itself is bad: no other attempt can do better.
-            return std::unexpected(std::format("couldn't open the BPF object: {}", errnoText(errno)));
+            return std::unexpected(std::format("couldn't open the BPF object: {}", Posix::errnoText(errno)));
         }
 
         bpf_program* program = nullptr;
@@ -261,7 +256,7 @@ std::expected<UdpByteCounter, std::string> UdpByteCounter::load(std::span<const 
 
         if (const int error = bpf_object__load(object.get()); error != 0)
         {
-            lastError = UdpLibbpfLog::withLog(std::format("{}: loading failed: {}", label, errnoText(-error)), capture.text());
+            lastError = UdpLibbpfLog::withLog(std::format("{}: loading failed: {}", label, Posix::errnoText(-error)), capture.text());
             spdlog::debug("UDP byte counter: {}", lastError);
             continue;
         }
@@ -284,7 +279,8 @@ std::expected<UdpByteCounter, std::string> UdpByteCounter::load(std::span<const 
                 {
                     const int attachError = errno;
                     lastError = UdpLibbpfLog::withLog(
-                        std::format("{}: attaching {} failed: {}", label, bpf_program__section_name(program), errnoText(attachError)),
+                        std::format(
+                            "{}: attaching {} failed: {}", label, bpf_program__section_name(program), Posix::errnoText(attachError)),
                         capture.text());
                     spdlog::debug("UDP byte counter: {}", lastError);
                     attached = false;
@@ -309,7 +305,7 @@ std::expected<UdpByteCounter, std::string> UdpByteCounter::load(std::span<const 
         state->map = Posix::FdGuard(::fcntl(bpf_map__fd(map), F_DUPFD_CLOEXEC, 0));
         if (state->map.get() < 0)
         {
-            return std::unexpected(std::format("couldn't keep the {} map: {}", MAP_NAME, errnoText(errno)));
+            return std::unexpected(std::format("couldn't keep the {} map: {}", MAP_NAME, Posix::errnoText(errno)));
         }
         state->attempt = attempt;
         object.reset(); // the programs stay attached through their links
@@ -352,7 +348,8 @@ std::expected<std::vector<UdpByteCounts>, std::string> UdpByteCounter::read() co
     }
     // Before about 6.5, with kernel.unprivileged_bpf_disabled set, a process without CAP_BPF may not read its own map
     // (maintainer, 2026-11-07: report it; TCP still counts).
-    return std::unexpected(std::format("the kernel refused reading the UDP byte counter: {}", errnoText(-counts.error().kernelError)));
+    return std::unexpected(
+        std::format("the kernel refused reading the UDP byte counter: {}", Posix::errnoText(-counts.error().kernelError)));
 }
 
 UdpAttachAttempt UdpByteCounter::attempt() const noexcept

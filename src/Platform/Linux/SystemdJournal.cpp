@@ -1,5 +1,6 @@
 #include "SystemdJournal.h"
 
+#include "ErrnoText.h"
 #include "Platform/Linux/LinuxCoredumps.h"
 
 #include <cstddef>
@@ -65,18 +66,13 @@ class Journal
     sd_journal* m_Journal = nullptr;
 };
 
-[[nodiscard]] std::string errnoText(int result)
-{
-    return std::strerror(-result); // NOLINT(concurrency-mt-unsafe) - read on one worker thread
-}
-
 LinuxCoredumps::JournalRead readCoredumpEntries(std::uint64_t sinceUsec, std::size_t maxEntries, std::optional<std::uint32_t> coredumpUid)
 {
     LinuxCoredumps::JournalRead read;
     Journal journal;
     if (const int result = sd_journal_open(journal.out(), SD_JOURNAL_LOCAL_ONLY); result < 0)
     {
-        read.error = "The journal couldn't be opened: " + errnoText(result);
+        read.error = "The journal couldn't be opened: " + Posix::errnoText(-result);
         return read;
     }
     sd_journal* handle = journal.get();
@@ -85,12 +81,12 @@ LinuxCoredumps::JournalRead readCoredumpEntries(std::uint64_t sinceUsec, std::si
     (void) sd_journal_set_data_threshold(handle, FIELD_LIMIT);
     if (const int result = sd_journal_add_match(handle, COREDUMP_MATCH, 0); result < 0)
     {
-        read.error = "The journal couldn't be searched: " + errnoText(result);
+        read.error = "The journal couldn't be searched: " + Posix::errnoText(-result);
         return read;
     }
     if (const int result = sd_journal_seek_tail(handle); result < 0)
     {
-        read.error = "The journal couldn't be read: " + errnoText(result);
+        read.error = "The journal couldn't be read: " + Posix::errnoText(-result);
         return read;
     }
     read.opened = true;
