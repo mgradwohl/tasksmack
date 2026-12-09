@@ -1,0 +1,305 @@
+# release-windows-reproduce.yml: the Windows packages rebuilt and compared byte for byte with build-windows'.
+#
+# Called by release.yml only (#3832), which gates it: its calling job's `needs:` and `if:` decide whether it
+# runs, as they decided for these jobs when they were in release.yml, and pass what they read from other jobs
+# and from release.yml's `env:` (which a called workflow doesn't inherit) as inputs. A called workflow runs
+# in the caller's run, so the artifacts its jobs upload and download are the release run's own. It is
+# rehearsed by release.yml's dry run: `gh workflow run release.yml --ref <branch> -f dry_run=true`.
+
+name: 'Release: Windows reproducibility'
+
+on:
+  workflow_call:
+    inputs:
+      expected_signer:
+        description: "WINDOWS_EXPECTED_SIGNER in release.yml: the signer common name the signatures must carry."
+        type: string
+        required: true
+      llvm_semver_version:
+        description: "LLVM_SEMVER_VERSION in release.yml: the LLVM release the Windows legs install."
+        type: string
+        required: true
+      signing:
+        description: "validate's `signing` output (SIGNING_ENABLED in release.yml): 'true' when this run signs."
+        type: string
+        required: true
+
+permissions: {}
+
+# release.yml's own values, under the names these jobs have always read.
+env:
+  LLVM_SEMVER_VERSION: ${{ inputs.llvm_semver_version }}
+  SIGNING_ENABLED: ${{ inputs.signing }}
+  WINDOWS_EXPECTED_SIGNER: ${{ inputs.expected_signer }}
+
+jobs:
+  verify-reproducibility-windows:
+    name: Verify Windows Build Reproducibility (${{ matrix.arch }})
+    # With signing on, this rebuild's makensis embeds the same signed NSIS plugins (nsis-plugins-signed, the
+    # one artifact both jobs download) as build-windows' (#4864), so its first-pass installer can still match
+    # byte for byte; with signing off both embed the pinned NSIS's unsigned ones. sign-nsis-plugins is
+    # skipped then, hence the condition.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    # The originals are build-windows' unsigned .zip and first-pass NSIS installer for this
+    # architecture. With signing on (SIGNING_ENABLED), the .zip is the one build-windows sent to
+    # sign-windows (windows-unsigned-<arch>), since Authenticode signatures carry a timestamp, so the
+    # signed .zip and installer differ on every run by design and aren't compared. The installer is the
+    # first pass from windows-nsis-<arch>: the one that ships is built from the signed files, but from
+    # the same project, so a first pass that reproduces is what the shipped one's reproducibility rests
+    # on (CPackProjectConfig.cmake.in's SetDateSave off keeps build times out of it). This rebuild is
+    # configured as build-windows is, so with signing on its packages carry the (unsigned)
+    # TaskSmackHelper.exe too; "Compare digests" still accepts a helper only the original packages, by
+    # comparing it with the one this rebuild built.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            timeout: 45
+          - arch: arm64
+            runner: windows-11-arm
+            timeout: 60
+    # Advisory only -- see verify-reproducibility (Linux)'s comment; not part of
+    # create-release's `needs`.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read  # Required to download build-windows' artifact from this run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set deterministic build timestamp
+        shell: pwsh
+        run: |
+          $epoch = git log -1 --format=%ct
+          "SOURCE_DATE_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Setup Python for GLAD
+        uses: ./.github/actions/setup-python-glad
+
+      - name: Setup Windows LLVM
+        uses: ./.github/actions/setup-windows-llvm
+        with:
+          llvm-version: ${{ env.LLVM_SEMVER_VERSION }}
+
+      - name: Setup NSIS
+        uses: ./.github/actions/setup-nsis
+
+      # As build-windows' steps of the same names (#4864).
+      - name: Download the signed NSIS plugins
+        if: env.SIGNING_ENABLED == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nsis-plugins-signed
+          path: ${{ runner.temp }}/nsis-plugins-signed/
+
+      - name: Use the signed NSIS plugins
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          & tools/use-signed-nsis-plugins.ps1 -SignedDir (Join-Path $env:RUNNER_TEMP 'nsis-plugins-signed') -ExpectedSigner $env:WINDOWS_EXPECTED_SIGNER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure
+        # No ccache here (unlike build-windows) -- see verify-reproducibility (Linux)'s
+        # comment: a genuinely independent rebuild must not be able to serve a cached
+        # object instead of actually re-invoking the compiler. Otherwise as build-windows configures,
+        # so the packages are comparable (signing itself never runs here).
+        shell: pwsh
+        env:
+          LLVM_ROOT: C:\Program Files\LLVM
+          SIGNED: ${{ env.SIGNING_ENABLED }}
+        run: |
+          $signing = @()
+          if ($env:SIGNED -eq 'true') {
+            $signing = @(
+              '-DTASKSMACK_PACKAGE_WINDOWS_HELPER=ON',
+              '-DTASKSMACK_SIGN_AFTER_PACKAGING=ON',
+              "-DTASKSMACK_EXPECTED_SIGNER=$env:WINDOWS_EXPECTED_SIGNER"
+            )
+          }
+          cmake --preset win-release -DPython3_EXECUTABLE="$env:pythonLocation\python.exe" -DTASKSMACK_ENABLE_CCACHE=OFF '-DTASKSMACK_VERSION_SUFFIX=' @signing
+
+      - name: Build
+        shell: pwsh
+        env:
+          LLVM_ROOT: C:\Program Files\LLVM
+        run: cmake --build --preset win-release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          cd build/win-release
+          cpack -G "ZIP;NSIS" -D "CPACK_NSIS_EXECUTABLE=$env:MAKENSIS"
+
+      - name: Check makensis embedded the signed NSIS plugins
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          & tools/use-signed-nsis-plugins.ps1 -Check -SignedDir (Join-Path $env:RUNNER_TEMP 'nsis-plugins-signed') -ExpectedSigner $env:WINDOWS_EXPECTED_SIGNER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Record build inputs
+        # This rebuild's manifest (see build-windows' step, #2802), for "Compare digests" to set
+        # against build-windows'.
+        uses: ./.github/actions/windows-build-inputs
+        with:
+          job: verify-reproducibility-windows
+
+      - name: Download build-windows's unsigned package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.SIGNING_ENABLED == 'true' && format('windows-unsigned-{0}', matrix.arch) || format('windows-packages-{0}', matrix.arch) }}
+          path: original-dist/
+
+      - name: Download build-windows's first-pass installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-nsis-${{ matrix.arch }}
+          path: original-nsis/
+
+      - name: Add the first-pass installer to the originals
+        # Only the installer: the rest of windows-nsis-<arch> (project.nsi, the uninstaller) isn't a
+        # package, and the signed path's windows-unsigned-<arch> already brought an Uninstall.exe, which
+        # "Compare digests" ignores, since it compares only what this rebuild put in dist/.
+        shell: pwsh
+        run: Copy-Item -Path original-nsis/*.exe -Exclude Uninstall.exe -Destination original-dist/
+
+      - name: Download build-windows's build-inputs manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-build-inputs-${{ matrix.arch }}
+          path: original-build-inputs/
+
+      - name: Compare digests
+        # This job's own cpack leaves CPack's _CPack_Packages staging directory in dist/
+        # (CPACK_PACKAGE_DIRECTORY is dist/ itself); original-dist/ holds only the .zip, since
+        # build-windows uploads just that (#2799). Get-FileHash errors on a directory, so -File
+        # restricts Get-ChildItem to regular files up front.
+        #
+        # Identical digests pass. A .zip that differs has every file in the two .zips compared, and the
+        # only difference allowed is a TaskSmackHelper.exe only the original packages, which must match
+        # the one this rebuild built in build/win-release/bin. Any other package (the NSIS installer)
+        # that differs fails: it can't be opened to compare.
+        #
+        # The two build-inputs manifests then say what a difference means (#2802): inputs that
+        # differ (toolset, CRT/UCRT library hashes, SDK, runner image, compiler) explain it as the
+        # runner image's serviced CRT, not the build; inputs that match make it the build's. Only
+        # the packages pass or fail the step: it exits 0 when they match, whatever the manifests
+        # say, and 1 when they differ (#2952; tests/tools/test_workflow_run_steps.py runs it).
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          function Get-EntryHashes([string] $zipPath) {
+            $hashes = @{}
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+              foreach ($entry in $zip.Entries) {
+                if ($entry.FullName.EndsWith('/')) { continue }
+                $stream = $entry.Open()
+                try {
+                  $hashes[$entry.FullName -replace '\\', '/'] = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+                } finally {
+                  $stream.Dispose()
+                }
+              }
+            } finally {
+              $zip.Dispose()
+            }
+            return $hashes
+          }
+
+          $failed = $false
+          foreach ($rebuiltZip in Get-ChildItem dist/* -File) {
+            $orig = Join-Path "original-dist" $rebuiltZip.Name
+            if (-not (Test-Path -LiteralPath $orig -PathType Leaf)) {
+              Write-Host "::warning::No matching original artifact for $($rebuiltZip.Name) -- treating as a reproducibility failure, not skipping it."
+              $failed = $true
+              continue
+            }
+            $rebuiltHash = (Get-FileHash -LiteralPath $rebuiltZip.FullName -Algorithm SHA256).Hash
+            $originalHash = (Get-FileHash -LiteralPath $orig -Algorithm SHA256).Hash
+            Write-Host "$($rebuiltZip.Name): rebuilt=$rebuiltHash original=$originalHash"
+            if ($rebuiltHash -eq $originalHash) { continue }
+            if ($rebuiltZip.Extension -ne '.zip') {
+              Write-Host "::warning::$($rebuiltZip.Name) differs between the two independent builds of this tag -- see CONTRIBUTING.md's Release Reproducibility section."
+              $failed = $true
+              continue
+            }
+
+            $rebuilt = Get-EntryHashes $rebuiltZip.FullName
+            $original = Get-EntryHashes (Get-Item -LiteralPath $orig).FullName
+            $differs = $false
+            $helperOnly = $false
+            foreach ($name in $original.Keys) {
+              if ($rebuilt.ContainsKey($name)) {
+                if ($rebuilt[$name] -ne $original[$name]) {
+                  Write-Host "::warning::$name differs between the two independent builds of this tag."
+                  $differs = $true
+                }
+              } elseif ($name -match '(^|/)TaskSmackHelper\.exe$') {
+                $helperHash = (Get-FileHash -LiteralPath build/win-release/bin/TaskSmackHelper.exe -Algorithm SHA256).Hash
+                Write-Host "$($name): rebuilt=$helperHash original=$($original[$name]) (not in the rebuild's .zip; compared with build/win-release/bin)"
+                if ($helperHash -ne $original[$name]) {
+                  Write-Host "::warning::TaskSmackHelper.exe differs between the two independent builds of this tag."
+                  $differs = $true
+                } else {
+                  $helperOnly = $true
+                }
+              } else {
+                Write-Host "::warning::$name is in build-windows' $($rebuiltZip.Name) but not in the rebuild's."
+                $differs = $true
+              }
+            }
+            foreach ($name in $rebuilt.Keys) {
+              if (-not $original.ContainsKey($name)) {
+                Write-Host "::warning::$name is in the rebuild's $($rebuiltZip.Name) but not in build-windows'."
+                $differs = $true
+              }
+            }
+            if (-not $differs -and -not $helperOnly) {
+              Write-Host "::warning::$($rebuiltZip.Name)'s files match but the archives differ (entry metadata)."
+              $differs = $true
+            }
+            if ($differs) {
+              Write-Host "::warning::$($rebuiltZip.Name) differs between the two independent builds of this tag -- see CONTRIBUTING.md's Release Reproducibility section."
+              $failed = $true
+            } else {
+              Write-Host "$($rebuiltZip.Name): every file matches; the original also packages the matching TaskSmackHelper.exe."
+            }
+          }
+
+          $originalManifest = Get-ChildItem original-build-inputs/*-build-inputs.json -File | Select-Object -First 1
+          $rebuiltManifest = Get-ChildItem build-inputs/*-build-inputs.json -File | Select-Object -First 1
+          $inputs = 'unknown'
+          if ($originalManifest -and $rebuiltManifest) {
+            & .github/actions/windows-build-inputs/compare-build-inputs.ps1 $originalManifest.FullName $rebuiltManifest.FullName
+            switch ($LASTEXITCODE) {
+              0 { $inputs = 'same' }
+              1 { $inputs = 'differ' }
+              default { Write-Host "::warning::Could not compare the build-inputs manifests (compare-build-inputs.ps1 exited $LASTEXITCODE)." }
+            }
+          } else {
+            Write-Host "::warning::A build-inputs manifest is missing (build-windows': $($null -ne $originalManifest), this rebuild's: $($null -ne $rebuiltManifest)), so a CRT change can't be told from a build change."
+          }
+
+          if ($failed) {
+            if ($inputs -eq 'differ') {
+              Write-Host "::warning::The build inputs differ too (above): the runner image's MSVC toolset, CRT/UCRT libraries or Windows SDK changed between build-windows' runner and this one, which explains the difference without the build being non-reproducible (#2802). Pinning the toolset is the fix if byte-identity across images is wanted."
+            } elseif ($inputs -eq 'same') {
+              Write-Host "::warning::The build inputs match (same MSVC toolset, CRT/UCRT library hashes, Windows SDK, runner image and compiler), so the difference is in the build itself, not the runner image."
+            }
+            Write-Host "Reproducibility check found differences (advisory only; did not block the release)."
+            exit 1
+          } else {
+            if ($inputs -eq 'differ') {
+              Write-Host "::notice::The packages match although the build inputs differ (above): the serviced libraries didn't change TaskSmack.exe this time."
+            }
+            Write-Host "All Windows packages are reproducible across two independent builds of this tag (byte-for-byte, or file-for-file plus the original's matching TaskSmackHelper.exe)."
+            # The packages decide the result, not the manifests: compare-build-inputs.ps1's exit 1
+            # (inputs differ) or 2 is still $LASTEXITCODE here, and the pwsh shell exits with it
+            # unless the step exits first (#2952).
+            exit 0
+          }

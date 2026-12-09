@@ -1,0 +1,159 @@
+# release-linux-reproduce.yml: the Linux packages rebuilt and compared byte for byte with build-linux's.
+#
+# Called by release.yml only (#3832), which gates it: its calling job's `needs:` and `if:` decide whether it
+# runs, as they decided for these jobs when they were in release.yml, and pass what they read from other jobs
+# and from release.yml's `env:` (which a called workflow doesn't inherit) as inputs. A called workflow runs
+# in the caller's run, so the artifacts its jobs upload and download are the release run's own. It is
+# rehearsed by release.yml's dry run: `gh workflow run release.yml --ref <branch> -f dry_run=true`.
+
+name: 'Release: Linux reproducibility'
+
+on:
+  workflow_call:
+    inputs:
+      llvm_linux_release:
+        description: "LLVM_LINUX_RELEASE in release.yml: the upstream LLVM release the Linux legs must install."
+        type: string
+        required: true
+      llvm_version:
+        description: "LLVM_VERSION in release.yml: the LLVM major the Linux legs install."
+        type: string
+        required: true
+
+permissions: {}
+
+# release.yml's own values, under the names these jobs have always read.
+env:
+  LLVM_VERSION: ${{ inputs.llvm_version }}
+  LLVM_LINUX_RELEASE: ${{ inputs.llvm_linux_release }}
+
+jobs:
+  verify-reproducibility:
+    name: Verify Linux Build Reproducibility (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    # Each architecture rebuilds on its own runner type and compares with its own build-linux leg.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x64: 45 minutes, as build-linux's (see its comment); this rebuild never uses ccache.
+          - arch: x64
+            runner: ubuntu-24.04
+            timeout: 45
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            timeout: 60
+    # Advisory only: rebuilds the same tag from a clean workspace and compares
+    # digests against build-linux's packages. Surfaces regressions in the
+    # reproducible-build policy (see CONTRIBUTING.md's Release Reproducibility
+    # section) without blocking publishing on it -- it is not part of
+    # create-release's `needs`.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read  # Required to download the linux-packages-<arch> artifact from this run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set deterministic build timestamp
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Setup LLVM
+        uses: ./.github/actions/setup-llvm
+        with:
+          llvm-version: ${{ env.LLVM_VERSION }}
+          # The pinned release (#3393; documented in the env block at the top). It restores the same
+          # LLVM package cache entry as build-linux, and never saves one.
+          expect-release: ${{ env.LLVM_LINUX_RELEASE }}
+
+      - name: Setup Python for GLAD
+        uses: ./.github/actions/setup-python-glad
+
+      - name: Record toolchain versions
+        run: |
+          bash .github/actions/setup-llvm/record-build-inputs.sh \
+            "$RUNNER_TEMP/build-inputs/linux-${{ matrix.arch }}-build-inputs.txt" "$LLVM_LINUX_RELEASE" "$LLVM_VERSION"
+
+      - name: Configure
+        # No ccache here (unlike build-linux): a genuinely independent rebuild must not
+        # be able to serve a translation unit's compiled output from a prior run instead
+        # of actually re-invoking the compiler, or this check would compare a cached
+        # object against itself instead of testing real build determinism.
+        run: cmake --preset release -DPython3_EXECUTABLE="$(which python)" -DTASKSMACK_ENABLE_CCACHE=OFF -DTASKSMACK_VERSION_SUFFIX=
+
+      - name: Build
+        run: cmake --build --preset release
+
+      - name: Package
+        run: |
+          cd build/release
+          cpack -G "TGZ;DEB"
+
+      - name: Download build-linux's packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: original-dist/
+
+      - name: Download build-linux's build-inputs record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux-build-inputs-${{ matrix.arch }}
+          path: ${{ runner.temp }}/original-build-inputs/
+
+      - name: Compare digests
+        # This job's own cpack leaves CPack's _CPack_Packages staging directory in dist/
+        # (CPACK_PACKAGE_DIRECTORY is dist/ itself); original-dist/ holds only the packages,
+        # since build-linux uploads just those (#2799). sha256sum on a directory errors and,
+        # under this job's `set -e` default, would abort before ever comparing anything, so
+        # both operations stay restricted to regular files.
+        run: |
+          echo "=== build-linux (first build) ==="
+          find original-dist -maxdepth 1 -type f -exec sha256sum {} +
+          echo "=== verify-reproducibility (second, independent build) ==="
+          find dist -maxdepth 1 -type f -exec sha256sum {} +
+          FAILED=0
+          for f in dist/*; do
+            [[ -f "$f" ]] || continue
+            name=$(basename "$f")
+            orig="original-dist/${name}"
+            if [[ ! -f "$orig" ]]; then
+              echo "::warning::No matching original artifact for $name -- treating as a reproducibility failure, not skipping it."
+              FAILED=1
+              continue
+            fi
+            if ! cmp -s "$f" "$orig"; then
+              echo "::warning::$name differs between the two independent builds of this tag -- see CONTRIBUTING.md's Release Reproducibility section."
+              FAILED=1
+            fi
+          done
+          # The build inputs (#3393) say what a difference means. setup-llvm pins the LLVM release,
+          # not apt.llvm.org's snapshot inside it, so the two builds can install different snapshots
+          # when no package cache entry pinned one, and clang's version string (in every object's
+          # .comment section) then differs. Informational: the packages decide the result, and a
+          # different snapshot alone never fails this job when the packages still match.
+          original_inputs="$RUNNER_TEMP/original-build-inputs/linux-${{ matrix.arch }}-build-inputs.txt"
+          rebuilt_inputs="$RUNNER_TEMP/build-inputs/linux-${{ matrix.arch }}-build-inputs.txt"
+          INPUTS_DIFFER=0
+          if [[ ! -f "$original_inputs" || ! -f "$rebuilt_inputs" ]]; then
+            echo "::warning::A build-inputs record is missing, so a toolchain change can't be told from a build change."
+          elif ! diff -u "$original_inputs" "$rebuilt_inputs"; then
+            INPUTS_DIFFER=1
+            if grep '^llvm_package:' "$original_inputs" | cmp -s - <(grep '^llvm_package:' "$rebuilt_inputs"); then
+              echo "The build inputs differ (above), but both builds installed the same LLVM packages."
+            else
+              echo "::notice::The two builds installed different apt.llvm.org snapshots of LLVM $LLVM_LINUX_RELEASE (diff above)."
+            fi
+          else
+            echo "Both builds had identical build inputs, including the exact LLVM package builds."
+          fi
+          if [[ "$FAILED" -eq 0 ]]; then
+            echo "All Linux packages are byte-for-byte identical across two independent builds of this tag."
+          else
+            if [[ "$INPUTS_DIFFER" -eq 1 ]]; then
+              echo "::warning::The build inputs differ too (above), which can explain the difference without the build being non-reproducible: a different LLVM snapshot changes clang's embedded version string (#3393)."
+            fi
+            echo "Reproducibility check found differences (advisory only; did not block the release)." >&2
+            exit 1
+          fi
