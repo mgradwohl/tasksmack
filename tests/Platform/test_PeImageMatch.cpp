@@ -404,15 +404,16 @@ TEST(PeImageMatchTest, AnImportTableWithNoEndIsUnreadable)
 
 // The second review of #4022.
 
-TEST(PeImageMatchTest, AFilledSlotThatPointsBackIntoTheImageDiffers)
+TEST(PeImageMatchTest, AFilledSlotThatPointsBackIntoTheImageIsUnreadable)
 {
-    // A thunk slot is skipped, but what it holds isn't: resolved, it points out of the image to a DLL.
+    // A thunk slot is skipped, but what it holds isn't: resolved, it points out of the image to a DLL. Back into the
+    // image it can't be confirmed (unreadable, not a mismatch: a program may hook its own imports).
     const auto file = makeFile();
     auto image = mapImage(file, PREFERRED_BASE);
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches) << "0xEE... is outside the image";
     put64(image, IAT_RVA + 8, PREFERRED_BASE + TEXT_RVA + 0x40); // into its own code
     const auto result = compare(file, image, PREFERRED_BASE);
-    EXPECT_EQ(result.verdict, Verdict::Differs);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_NE(result.why.find("slot"), std::string::npos) << result.why;
 }
 
@@ -462,4 +463,26 @@ TEST(PeImageMatchTest, TheSameLoadConfigSlotNamedTwiceIsOneSlot)
     put64(image, SLOT_RVA, 0x7FFE00001000ULL); // the loader's: ntdll's check routine
     const auto result = compare(file, image, PREFERRED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+TEST(PeImageMatchTest, ALoadConfigPointerOutsideNtdllIsUnreadable)
+{
+    // With CFG on, the loader points the CFG check pointer into ntdll; anywhere else (a launcher turned CFG off and left
+    // a chosen address) can't be confirmed, where the caller says where ntdll is.
+    constexpr std::uint32_t CONFIG_RVA = RDATA_RVA + 0x100;
+    constexpr std::uint32_t CONFIG_SIZE = 0xF8;
+    constexpr std::uint32_t SLOT_RVA = RDATA_RVA + 0x1F8;
+    constexpr Platform::PeImage::AddressSpan NTDLL{.begin = 0x7FFE00000000ULL, .end = 0x7FFE00200000ULL};
+    auto file = makeFile();
+    std::fill_n(file.begin() + static_cast<std::ptrdiff_t>(rawOf(CONFIG_RVA)), CONFIG_SIZE + 8, std::byte{0});
+    put32(file, rawOf(CONFIG_RVA), CONFIG_SIZE);
+    put64(file, rawOf(CONFIG_RVA) + 0x70, PREFERRED_BASE + SLOT_RVA); // GuardCFCheckFunctionPointer
+    directory(file, 10, CONFIG_RVA, CONFIG_SIZE);
+    auto image = mapImage(file, PREFERRED_BASE);
+    put64(image, SLOT_RVA, NTDLL.begin + 0x1000);
+    EXPECT_EQ(compareMappedImage(reader(file), file.size(), reader(image), PREFERRED_BASE, NTDLL).verdict, Verdict::Matches);
+    put64(image, SLOT_RVA, 0x7FFB12340000ULL); // kernel32, say
+    EXPECT_EQ(compareMappedImage(reader(file), file.size(), reader(image), PREFERRED_BASE, NTDLL).verdict, Verdict::Unreadable);
+    put64(image, SLOT_RVA, get64(file, rawOf(SLOT_RVA))); // CFG off: the file's own value
+    EXPECT_EQ(compareMappedImage(reader(file), file.size(), reader(image), PREFERRED_BASE, NTDLL).verdict, Verdict::Matches);
 }

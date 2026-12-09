@@ -76,11 +76,20 @@ struct Unreadable
 }
 
 /// [begin, end) in RVAs.
+/// What a skipped range holds: import slots (thunks, a delay import's module handle), load-configuration pointers, or a
+/// value that isn't a pointer (the TLS index).
+enum class SlotKind : std::uint8_t
+{
+    Import,
+    LoadConfig,
+    Opaque,
+};
+
 struct Range
 {
     std::uint64_t begin = 0;
     std::uint64_t end = 0;
-    bool pointers = true; ///< A loader write: pointer-size slots whose value is checked (the TLS index isn't)
+    SlotKind kind = SlotKind::Import; ///< What the loader writes there, so what its value may be
 
     friend bool operator==(const Range&, const Range&) = default;
 };
@@ -325,7 +334,8 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         {
             return Unreadable{.why = "its load configuration points outside its image"};
         }
-        writes.push_back({.begin = va - layout.preferredBase, .end = va - layout.preferredBase + layout.pointerSize});
+        writes.push_back(
+            {.begin = va - layout.preferredBase, .end = va - layout.preferredBase + layout.pointerSize, .kind = SlotKind::LoadConfig});
         return std::nullopt;
     };
 
@@ -469,7 +479,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
             {
                 return std::unexpected(Unreadable{.why = "its TLS index is outside its image"});
             }
-            writes.push_back({.begin = index - layout.preferredBase, .end = index - layout.preferredBase + 4, .pointers = false});
+            writes.push_back({.begin = index - layout.preferredBase, .end = index - layout.preferredBase + 4, .kind = SlotKind::Opaque});
         }
         table({.begin = tls.rva, .end = tls.rva + size}, first);
     }
@@ -633,7 +643,8 @@ void addDelta(std::span<std::byte> data, std::uint64_t at, unsigned width, std::
 
 } // namespace
 
-Result compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& memory, std::uint64_t mappedBase)
+Result
+compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& memory, std::uint64_t mappedBase, AddressSpan loaderModule)
 {
     const auto unreadable = [](std::string why)
     {
@@ -693,7 +704,7 @@ Result compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const Read
     for (const Range& write : *writes)
     {
         const Section* section = sectionHolding(*layout, write);
-        if (!write.pointers || section == nullptr || !section->compared())
+        if (write.kind == SlotKind::Opaque || section == nullptr || !section->compared())
         {
             continue;
         }
@@ -710,11 +721,24 @@ Result compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const Read
             {
                 addDelta(fileValue, 0, fixup->width, delta);
             }
-            const std::uint64_t value = readLe(memoryValue, 0, width);
-            if (fileValue != memoryValue && value >= mappedBase && value - mappedBase < layout->sizeOfImage)
+            if (fileValue == memoryValue)
             {
-                return differs(
-                    std::format("a slot its loader fills (RVA 0x{:X}) points into its own image, not where its file says", slot));
+                continue;
+            }
+            const std::uint64_t value = readLe(memoryValue, 0, width);
+            // Back into the image: unreadable, not a mismatch, as a program may hook its own imports (and Windows may patch
+            // an image it marks, which says so).
+            if (value >= mappedBase && value - mappedBase < layout->sizeOfImage)
+            {
+                return unreadable(
+                    layout->patchedBy.empty()
+                        ? std::format("a slot its loader fills (RVA 0x{:X}) was redirected into its own image in memory", slot)
+                        : std::format("a slot its loader fills was redirected, and Windows may change it ({})", layout->patchedBy));
+            }
+            if (write.kind == SlotKind::LoadConfig && layout->pe32Plus && loaderModule.end > loaderModule.begin &&
+                (value < loaderModule.begin || value >= loaderModule.end))
+            {
+                return unreadable(std::format("its control-flow guard pointer (RVA 0x{:X}) points outside ntdll", slot));
             }
         }
     }

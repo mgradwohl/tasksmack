@@ -244,16 +244,13 @@ std::optional<FileIdentity> fileIdentity(HANDLE file)
 namespace
 {
 
-/// Whether Windows, not the process itself, keeps TaskSmack from reading @p process (PID @p pid; the verified handle
-/// keeps that PID its): it runs in session 0 (a service's or the system's), as another account, or at a higher integrity
-/// level than TaskSmack. A process can deny PROCESS_VM_READ in its own DACL, so a refusal alone doesn't say which
+/// Whether Windows, not the process itself, keeps TaskSmack from reading @p process: its token, read through the limited
+/// handle, shows another account (a service's, the system's, another user's) or a higher integrity level than TaskSmack.
+/// A token it hides isn't evidence: a process owns its token and can deny the query, as it can its memory. A process can deny
+/// PROCESS_VM_READ in its own DACL, so a refusal alone doesn't say which
 /// (#4022 review): a launcher hiding a rewritten image would do just that.
-[[nodiscard]] bool readDeniedByPrivilege(HANDLE process, std::int32_t pid)
+[[nodiscard]] bool readDeniedByPrivilege(HANDLE process)
 {
-    if (DWORD session = 0; ProcessIdToSessionId(static_cast<DWORD>(pid), &session) != 0 && session == 0)
-    {
-        return true;
-    }
     const auto openToken = [](HANDLE of) -> UniqueHandle
     {
         HANDLE token = nullptr;
@@ -321,10 +318,10 @@ namespace
         if (!reader)
         {
             const DWORD error = GetLastError();
-            if (error == ERROR_ACCESS_DENIED && readDeniedByPrivilege(process, pid))
+            if (error == ERROR_ACCESS_DENIED && readDeniedByPrivilege(process))
             {
-                return std::string("its image in memory wasn't compared with its file: Windows lets only an administrator "
-                                   "read this process");
+                return std::string("its image in memory wasn't compared with its file: it runs as another account or "
+                                   "with more privilege, which only an administrator can read");
             }
             if (error == ERROR_ACCESS_DENIED)
             {
@@ -372,7 +369,21 @@ namespace
         const auto* address = reinterpret_cast<const void*>(base + rva);
         return fns.readProcessMemory(process, address, out.data(), out.size(), &got) != 0 && got == out.size();
     };
-    const PeImage::Result result = PeImage::compareMappedImage(fromFile, static_cast<std::uint64_t>(fileSize), fromMemory, base);
+    // ntdll is mapped at one address in every process of a boot, so TaskSmack's own says where the target's is: a 64-bit
+    // image's CFG pointers must point there. Only on x64, where TaskSmack's ntdll is the one a 64-bit image loads.
+    PeImage::AddressSpan loaderModule{};
+#if defined(_M_X64) || defined(__x86_64__)
+    if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"); ntdll != nullptr)
+    {
+        if (MODULEINFO info{}; GetModuleInformation(GetCurrentProcess(), ntdll, &info, sizeof(info)) != 0)
+        {
+            const auto start = reinterpret_cast<std::uintptr_t>(info.lpBaseOfDll);
+            loaderModule = {.begin = start, .end = start + info.SizeOfImage};
+        }
+    }
+#endif
+    const PeImage::Result result =
+        PeImage::compareMappedImage(fromFile, static_cast<std::uint64_t>(fileSize), fromMemory, base, loaderModule);
     LARGE_INTEGER start{};
     if (SetFilePointerEx(file, start, nullptr, FILE_BEGIN) == 0)
     {
