@@ -57,7 +57,6 @@ TEST(ApplicationEventsTest, EachEventNamesItself)
     EXPECT_STREQ(RefreshRateChangedEvent(500).getName(), "RefreshRateChanged");
     EXPECT_STREQ(HistoryDurationChangedEvent(600).getName(), "HistoryDurationChanged");
     EXPECT_STREQ(UdpEventTraceChangedEvent(true).getName(), "UdpEventTraceChanged");
-    EXPECT_STREQ(ActiveTabChangedEvent("Processes").getName(), "ActiveTabChanged");
     EXPECT_STREQ(OpenSettingsEvent().getName(), "OpenSettings");
     EXPECT_STREQ(OpenAboutEvent().getName(), "OpenAbout");
     EXPECT_STREQ(OpenHelpEvent().getName(), "OpenHelp");

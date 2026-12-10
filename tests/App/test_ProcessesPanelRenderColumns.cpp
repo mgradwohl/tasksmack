@@ -3,55 +3,28 @@
 /// selection and the primary row, the filter, list and tree, column layout that survives a restart, and collapsed parents. Split from
 /// test_ProcessesPanelRender.cpp by feature (#3850); the fixture is in ProcessesPanelRenderFixture.h.
 
-#include "App/Panels/AuthorizeWording.h"
-#include "App/Panels/ExitingProcessRows.h"
-#include "App/Panels/FindHandlesDialog.h"
-#include "App/Panels/NiceStep.h"
-#include "App/Panels/PriorityChangesInFlight.h"
-#include "App/Panels/ProcessActionsView.h"
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
+#include "App/PanelPlatformTypes.h"
 #include "App/Panels/ProcessColumnAvailability.h"
-#include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
-#include "App/Panels/ProcessDumpView.h"
-#include "App/Panels/ProcessGrouping.h"
-#include "App/Panels/ProcessPins.h"
 #include "App/Panels/ProcessRowFormat.h"
-#include "App/Panels/ProcessRowMeter.h"
 #include "App/Panels/ProcessSignatureText.h"
 #include "App/Panels/ProcessTreeIndent.h"
-#include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/ProcessesPanel.h"
-#include "App/Panels/StuckProcesses.h"
-#include "App/Panels/UserGrouping.h"
-#include "App/Panels/UserSessionsFeed.h"
 #include "App/ProcessColumnConfig.h"
 #include "App/SelectOverride.h"
-#include "App/UdpCountingStatus.h"
 #include "App/UserConfig.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
 #include "Domain/GPUModel.h"
-#include "Domain/HandleSearch.h"
-#include "Domain/PriorityConfig.h"
 #include "Domain/ProcessModel.h"
-#include "Domain/ProcessSnapshot.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/ServiceModel.h"
-#include "Mocks/FakeClipboard.h"
-#include "Mocks/FakeHttpsClient.h"
-#include "Mocks/FakeUserSessions.h"
-#include "Mocks/MockGPUProbe.h"
 #include "Mocks/MockProbes.h"
-#include "Platform/CpuAffinity.h"
-#include "Platform/GPUTypes.h"
-#include "Platform/IHttpsClient.h"
-#include "Platform/IProcessActions.h"
-#include "Platform/IProcessOpenFiles.h"
 #include "Platform/IServiceProbe.h"
-#include "Platform/IUserSessions.h"
 #include "Platform/ImageSignature.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/SchedPolicy.h"
-#include "Platform/WaitChain.h"
 #include "ProcessesPanelRenderFixture.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
@@ -63,24 +36,16 @@
 #include <toml++/toml.hpp>
 
 #include <algorithm>
-#include <array>
-#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <format>
 #include <functional>
-#include <latch>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <regex>
 #include <sstream>
-#include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -141,7 +106,7 @@ TEST_F(ProcessesPanelRenderTest, TheTypeColumnShowsEachProcesssTypeOrTheDash)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::string text = renderAndCapture(*panel);
@@ -175,7 +140,7 @@ TEST_F(ProcessesPanelRenderTest, TheArchitectureColumnShowsEachProcesssArchitect
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::string text = renderAndCapture(*panel);
@@ -220,7 +185,7 @@ TEST_F(ProcessesPanelRenderTest, ThePolicyCellIsFormattedWhenDrawnFromTheStoredP
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::string text = renderAndCapture(*panel);
@@ -275,7 +240,7 @@ TEST_F(ProcessesPanelRenderTest, TheSignatureColumnShowsTheVerifiedSignerOrWhyNo
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::string text = renderAndCapture(*panel);
@@ -675,12 +640,13 @@ TEST_F(ProcessesPanelRenderTest, TheSamplerIntervalIsTheRefreshSettingInEveryUiS
     const auto expectThroughEveryUiState = [&panel](std::chrono::milliseconds expected)
     {
         // Each main tab shown in turn, with a frame on each: tabs with process data and tabs without.
-        for (const char* tab : {"Processes", "SystemInfo", "SystemOverview", "Services", "ProcessDetails", "Startup", "Processes"})
+        using enum App::MainTab;
+        for (const App::MainTab tab : {Processes, SystemInfo, SystemOverview, Services, ProcessDetails, Startup, Processes})
         {
-            Core::ActiveTabChangedEvent shown(tab);
+            App::ActiveTabChangedEvent shown(tab);
             panel->onEvent(shown);
             panel->onUpdate(1.0F / 60.0F);
-            EXPECT_EQ(panel->samplingInterval(), expected) << tab;
+            EXPECT_EQ(panel->samplingInterval(), expected) << App::mainTabName(tab);
         }
         // Frames at the display rate of a resize or move, at 60 Hz, at the 5 Hz of a minimized window,
         // and after the gap of a window left minimized or covered.

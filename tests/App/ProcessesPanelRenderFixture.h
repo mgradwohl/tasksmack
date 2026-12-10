@@ -4,6 +4,8 @@
 // In namespace App, not an anonymous one: gtest requires every test of a suite to use the same fixture class, and an
 // anonymous namespace would give each test file its own. The functions are inline, defined once for all of them.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panels/AuthorizeWording.h"
 #include "App/Panels/ExitingProcessRows.h"
 #include "App/Panels/FindHandlesDialog.h"
@@ -175,7 +177,7 @@ class ProcessesPanelRenderTest : public ::testing::Test
             orIgnore(std::move(raiseEvent)));
         panel->setGpuModel(gpuModel);
         attachAndSeed(*panel);
-        Core::ActiveTabChangedEvent shown("Processes");
+        App::ActiveTabChangedEvent shown(App::MainTab::Processes);
         panel->onEvent(shown);
         return panel;
     }
@@ -200,7 +202,7 @@ class ProcessesPanelRenderTest : public ::testing::Test
             },
             std::move(raiseEvent));
         attachAndSeed(*panel);
-        Core::ActiveTabChangedEvent shown("Processes");
+        App::ActiveTabChangedEvent shown(App::MainTab::Processes);
         panel->onEvent(shown);
         return panel;
     }
@@ -234,7 +236,7 @@ class ProcessesPanelRenderTest : public ::testing::Test
             },
             ignoreEvents());
         attachAndSeed(*panel);
-        Core::ActiveTabChangedEvent shown("Processes");
+        App::ActiveTabChangedEvent shown(App::MainTab::Processes);
         panel->onEvent(shown);
         return panel;
     }
@@ -490,7 +492,7 @@ class ProcessesPanelRenderTest : public ::testing::Test
             },
             [](Core::Event& /*event*/) {}); // selection events, which these tests do not read
         attachAndSeed(*panel);
-        Core::ActiveTabChangedEvent shown("Processes");
+        App::ActiveTabChangedEvent shown(App::MainTab::Processes);
         panel->onEvent(shown);
         for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < count; ++frame)
         {
@@ -597,7 +599,7 @@ struct SelectionSink
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     return panel;
 }
@@ -620,7 +622,7 @@ panelWithCapabilities(const Platform::ProcessActionCapabilities& caps, bool tree
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     if (tree && !panel->treeViewEnabled())
     {
@@ -658,7 +660,7 @@ panelWithCapabilities(const Platform::ProcessActionCapabilities& caps, bool tree
         },
         [](Core::Event& /*event*/) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     return panel;
 }

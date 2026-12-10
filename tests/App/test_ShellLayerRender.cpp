@@ -6,6 +6,7 @@
 /// measurements.
 
 #include "App/BackgroundOpen.h"
+#include "App/MainTabId.h"
 #include "App/PlatformOpen.h"
 #include "App/SelectOverride.h"
 #include "App/ShellHost.h"
@@ -298,19 +299,19 @@ TEST_F(ShellLayerRenderTest, RequestsForATabSelectionOrSectionReachTheirPanels)
     EXPECT_FALSE(m_Shell->startupSelectionPending()) << "the demo's requests aren't the startup selection the screenshot waits for";
 }
 
-// #3717: the tabs take their panels by position in ShellPanels::inTabOrder(), so each tab's event name must still
+// #3717: the tabs take their panels by position in ShellPanels::inTabOrder(), so each tab's id must still
 // name the panel it shows; a reordered inTabOrder() would put a panel under another tab's name.
 TEST_F(ShellLayerRenderTest, EachTabShowsThePanelItIsNamedFor)
 {
     makeShell(false);
-    const std::vector<std::pair<std::string, std::string>> expected{
-        {"SystemOverview", "System"},
-        {"Processes", "Processes"},
-        {"ProcessDetails", "Process Details"},
-        {"Services", "Services"},
-        {"Startup", "Startup"},
-        {"Connections", "Connections"},
-        {"SystemInfo", "System Information"},
+    const std::vector<std::pair<MainTab, std::string>> expected{
+        {MainTab::SystemOverview, "System"},
+        {MainTab::Processes, "Processes"},
+        {MainTab::ProcessDetails, "Process Details"},
+        {MainTab::Services, "Services"},
+        {MainTab::Startup, "Startup"},
+        {MainTab::Connections, "Connections"},
+        {MainTab::SystemInfo, "System Information"},
     };
     EXPECT_EQ(m_Shell->tabPanelsForTesting(), expected);
 }
@@ -523,7 +524,10 @@ TEST_F(ShellLayerDetachTest, TheUpdateNoticeShowsAfterACheckAndCanBeDismissed)
     EXPECT_TRUE(m_Shell->updateButtonForTesting().active);
     EXPECT_EQ(m_Shell->updateButtonForTesting().tooltip, "TaskSmack v99.0.0 is available");
     ASSERT_TRUE(m_Log.updateButton.has_value());
-    EXPECT_EQ(*m_Log.updateButton, m_Shell->updateButtonForTesting());
+    if (m_Log.updateButton.has_value())
+    {
+        EXPECT_EQ(*m_Log.updateButton, m_Shell->updateButtonForTesting());
+    }
 
     const ImGuiWindow* status = ImGui::FindWindowByName("##StatusBar");
     ASSERT_NE(status, nullptr);

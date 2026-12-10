@@ -1,3 +1,4 @@
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelTabs.h"
 #include "Core/Event.h"
@@ -63,22 +64,24 @@ TEST(PanelTabsTest, RegistrationDrivesSelectionLabelsAndContent)
     RecordingPanel details("details", calls);
     RecordingPanel extra("extra", calls);
     std::string detailsLabel = "Select a process";
-    PanelTabs tabs{{.panel = system, .eventName = "SystemOverview", .label = [] { return "hostname"; }},
-                   {.panel = processes, .eventName = "Processes", .label = [] { return "Processes"; }},
-                   {.panel = details, .eventName = "ProcessDetails", .label = [&detailsLabel] { return detailsLabel.c_str(); }},
-                   {.panel = extra, .eventName = "Extra", .label = [] { return "Fourth tab"; }}};
+    PanelTabs tabs{
+        {.panel = system, .id = MainTab::SystemOverview, .label = [] { return "hostname"; }},
+        {.panel = processes, .id = MainTab::Processes, .label = [] { return "Processes"; }},
+        {.panel = details, .id = MainTab::ProcessDetails, .label = [&detailsLabel] { return detailsLabel.c_str(); }},
+        {.panel = extra, .id = MainTab::Services, .label = [] { return "Fourth tab"; }},
+    };
 
     EXPECT_EQ(tabs.tabs().size(), 4U);
     EXPECT_EQ(&tabs.activeTab().panel.get(), &system);
-    EXPECT_EQ(tabs.activeTab().eventName, "SystemOverview");
+    EXPECT_EQ(tabs.activeTab().id, MainTab::SystemOverview);
     tabs.renderContent();
 
     tabs.select(1);
-    EXPECT_EQ(tabs.activeTab().eventName, "Processes");
+    EXPECT_EQ(tabs.activeTab().id, MainTab::Processes);
     tabs.renderContent();
 
     tabs.select(2);
-    EXPECT_EQ(tabs.activeTab().eventName, "ProcessDetails");
+    EXPECT_EQ(tabs.activeTab().id, MainTab::ProcessDetails);
     EXPECT_STREQ(tabs.activeTab().label(), "Select a process");
     // Force label storage to change; the provider must not retain an old c_str().
     detailsLabel = std::string(128, 'x');
@@ -86,7 +89,7 @@ TEST(PanelTabsTest, RegistrationDrivesSelectionLabelsAndContent)
     tabs.renderContent();
 
     tabs.select(3);
-    EXPECT_EQ(tabs.activeTab().eventName, "Extra");
+    EXPECT_EQ(tabs.activeTab().id, MainTab::Services);
     EXPECT_STREQ(tabs.activeTab().label(), "Fourth tab");
     tabs.renderContent();
     EXPECT_EQ(calls, (std::vector<std::string>{"system:content", "processes:content", "details:content", "extra:content"}));
@@ -98,21 +101,19 @@ TEST(PanelTabsTest, RegistrationDrivesSelectionLabelsAndContent)
     EXPECT_NE(previousTab, &tabs.activeTab());
 }
 
-TEST(PanelTabsTest, OwnsEventNamesAndLabelProviderValues)
+TEST(PanelTabsTest, KeepsEachTabsIdAndOwnsLabelProviderValues)
 {
     std::vector<std::string> calls;
     RecordingPanel panel("panel", calls);
-    std::string eventName = "OriginalEvent";
-    PanelTabs tabs{{.panel = panel, .eventName = eventName, .label = [] { return "Panel"; }},
-                   {.panel = panel,
-                    .eventName = std::string("TemporaryEvent"),
-                    .label = [label = std::string("Owned label")] { return label.c_str(); }}};
+    PanelTabs tabs{
+        {.panel = panel, .id = MainTab::Startup, .label = [] { return "Panel"; }},
+        {.panel = panel, .id = MainTab::Connections, .label = [label = std::string("Owned label")] { return label.c_str(); }},
+    };
 
-    eventName.front() = 'X';
-    EXPECT_EQ(tabs.activeTab().eventName, "OriginalEvent");
+    EXPECT_EQ(tabs.activeTab().id, MainTab::Startup);
 
     tabs.select(1);
-    EXPECT_EQ(tabs.activeTab().eventName, "TemporaryEvent");
+    EXPECT_EQ(tabs.activeTab().id, MainTab::Connections);
     EXPECT_STREQ(tabs.activeTab().label(), "Owned label");
 }
 
@@ -121,8 +122,10 @@ TEST(PanelTabsTest, ForwardsLifecycleToInactiveTabsAndDetachesInReverse)
     std::vector<std::string> calls;
     RecordingPanel first("first", calls);
     RecordingPanel second("second", calls);
-    PanelTabs tabs{{.panel = first, .eventName = "First", .label = [] { return "First"; }},
-                   {.panel = second, .eventName = "Second", .label = [] { return "Second"; }}};
+    PanelTabs tabs{
+        {.panel = first, .id = MainTab::SystemOverview, .label = [] { return "First"; }},
+        {.panel = second, .id = MainTab::Processes, .label = [] { return "Second"; }},
+    };
     Core::WindowCloseEvent event;
     constexpr float DELTA_TIME = 0.25F;
 
@@ -152,7 +155,7 @@ TEST(PanelTabsTest, RejectsEmptyRegistryAndInvalidSelection)
 
     std::vector<std::string> calls;
     RecordingPanel panel("panel", calls);
-    PanelTabs tabs{{.panel = panel, .eventName = "Panel", .label = [] { return "Panel"; }}};
+    PanelTabs tabs{{.panel = panel, .id = MainTab::SystemOverview, .label = [] { return "Panel"; }}};
     EXPECT_THROW(tabs.select(tabs.tabs().size()), std::out_of_range);
     EXPECT_EQ(&tabs.activeTab().panel.get(), &panel);
 }
@@ -184,9 +187,11 @@ TEST(PanelTabsTest, DetachContinuesPastAPanelThatThrows)
     RecordingPanel first("first", calls);
     ThrowingDetachPanel middle("middle", calls);
     RecordingPanel last("last", calls);
-    PanelTabs tabs{{.panel = first, .eventName = "First", .label = [] { return "First"; }},
-                   {.panel = middle, .eventName = "Middle", .label = [] { return "Middle"; }},
-                   {.panel = last, .eventName = "Last", .label = [] { return "Last"; }}};
+    PanelTabs tabs{
+        {.panel = first, .id = MainTab::SystemOverview, .label = [] { return "First"; }},
+        {.panel = middle, .id = MainTab::Processes, .label = [] { return "Middle"; }},
+        {.panel = last, .id = MainTab::ProcessDetails, .label = [] { return "Last"; }},
+    };
 
     EXPECT_NO_THROW(tabs.onDetach());
     EXPECT_EQ(calls, (std::vector<std::string>{"last:detach", "middle:detach", "first:detach"}));

@@ -3,6 +3,8 @@
 /// Efficiency mode retries, actions on a selection, pinning, and batch priority and I/O priority. Split from test_ProcessesPanelRender.cpp
 /// by feature (#3850); the fixture is in ProcessesPanelRenderFixture.h.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/PanelPlatformTypes.h"
 #include "App/Panels/AuthorizeWording.h"
 #include "App/Panels/NiceStep.h"
@@ -300,7 +302,7 @@ TEST_F(ProcessesPanelRenderTest, SetRealtimeFromTheRowMenuAndProcessDetailsHoldE
         [](Core::Event&) {});
     panel->setPriorityChanges(&changes);
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
@@ -524,7 +526,7 @@ TEST_F(ProcessesPanelRenderTest, F7AndF8AtTheEndOfThePriorityRangeSayWhy)
             },
             [](Core::Event& /*event*/) {});
         attachAndSeed(*panel);
-        Core::ActiveTabChangedEvent shown("Processes");
+        App::ActiveTabChangedEvent shown(App::MainTab::Processes);
         panel->onEvent(shown);
         renderUntilLoaded(*panel);
         ASSERT_NE(actions, nullptr);
@@ -561,7 +563,7 @@ TEST_F(ProcessesPanelRenderTest, SuspendAndResumeFromTheRowMenuOnASelectionAreCo
             },
             [](Core::Event& /*event*/) {});
         attachAndSeed(*panel);
-        Core::ActiveTabChangedEvent shown("Processes");
+        App::ActiveTabChangedEvent shown(App::MainTab::Processes);
         panel->onEvent(shown);
         renderUntilLoaded(*panel);
         ASSERT_NE(actions, nullptr);
@@ -634,7 +636,7 @@ TEST_F(ProcessesPanelRenderTest, GroupHeadersTotalEachColumnInItsUnit)
         },
         [](Core::Event& /*event*/) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < 1; ++frame)
     {
@@ -766,7 +768,7 @@ TEST_F(ProcessesPanelRenderTest, AnOverlongNameCantBePinned)
         },
         [](Core::Event& /*event*/) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < 1; ++frame)
     {
@@ -853,7 +855,7 @@ TEST_F(ProcessesPanelRenderTest, ARowMenuStillOffersKillWhenTheCpuLayoutReadThro
         },
         [](Core::Event& /*event*/) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
 
@@ -870,7 +872,7 @@ TEST_F(ProcessesPanelRenderTest, AThrowingPlatformFactoryGivesTheUnavailableEmpt
                                                         [](Core::Event& /*event*/) {});
     panel->onAttach();
     EXPECT_FALSE(panel->waitForFirstSample()) << "never seeded, and it says so at once rather than waiting out the timeout";
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
 
     const std::string text = renderAndCapture(*panel);
@@ -949,7 +951,7 @@ TEST_F(ProcessesPanelRenderTest, TheToolbarsFindHandlesButtonOpensTheDialog)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < 1; ++frame)
     {
@@ -995,7 +997,7 @@ TEST_F(ProcessesPanelRenderTest, ThePolicyColumnShowsEachProcesssPolicyOrTheDash
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < 2; ++frame)
     {
@@ -1043,7 +1045,7 @@ TEST_F(ProcessesPanelRenderTest, AProcessStuckInDiskSleepHasItsRowTinted)
         },
         [](Core::Event& /*event*/) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ImVec4 tint = UI::Theme::get().scheme().statusDiskSleep;
     tint.w = StuckProcesses::TINT_ALPHA;
@@ -1094,7 +1096,7 @@ TEST_F(ProcessesPanelRenderTest, AProcessStuckInDiskSleepHasItsRowTinted)
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     return panel;
 }

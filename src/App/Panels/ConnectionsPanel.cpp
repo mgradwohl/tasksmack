@@ -1,5 +1,7 @@
 #include "ConnectionsPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/ConnectionCloseControl.h"
@@ -103,10 +105,10 @@ void ConnectionsPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
-            setActive(e.tabName() == "Connections");
+            setActive(e.tab() == MainTab::Connections);
             return false;
         });
     // Sampled at the interval chosen in Settings, like every live figure (#2731).

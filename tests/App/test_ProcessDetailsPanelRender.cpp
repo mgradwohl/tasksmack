@@ -7,6 +7,8 @@
 /// selected, and a dump in flight keeps its progress and then shows its result (#2117). The I/O slider
 /// follows capabilities that change after construction, as Realtime does once the helper connects (#2407).
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panels/PriorityChangesInFlight.h"
 #include "App/Panels/ProcessActionsView.h"
 #include "App/Panels/ProcessDetailsPanel.h"
@@ -36,6 +38,7 @@
 #include "Platform/IServiceProbe.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/ImageSignature.h"
+#include "Platform/IoPriorityTypes.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/SchedPolicy.h"
 #include "UI/Format.h"
@@ -149,7 +152,7 @@ class ProcessDetailsPanelRenderTest : public ::testing::Test
                                                            std::make_unique<TestMocks::MockProcessConnectionsReader>(),
                                                            std::make_unique<TestMocks::MockProcessModulesReader>(),
                                                            std::make_unique<TestMocks::MockProcessSecurityReader>());
-        Core::ActiveTabChangedEvent shown("ProcessDetails");
+        App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
         panel->onEvent(shown);
         return panel;
     }
@@ -354,9 +357,11 @@ TEST(ProcessOverviewCardTest, CardTextIsTheTitleAndALabelValueLinePerRow)
         std::string_view label;
         std::string_view value;
     };
-    const std::array rows{Row{.label = "Name", .value = "server"},
-                          Row{.label = "Affinity", .value = "0-3, 8-11, 16-19, 24-27, 32-35, 40-43"},
-                          Row{.label = "Empty", .value = ""}};
+    const std::array rows{
+        Row{.label = "Name", .value = "server"},
+        Row{.label = "Affinity", .value = "0-3, 8-11, 16-19, 24-27, 32-35, 40-43"},
+        Row{.label = "Empty", .value = ""},
+    };
     EXPECT_EQ(ProcessOverviewCard::cardText("Identity", rows),
               "Identity\nName: server\nAffinity: 0-3, 8-11, 16-19, 24-27, 32-35, 40-43\nEmpty: \n");
     EXPECT_EQ(ProcessOverviewCard::cardText("Runtime", std::array<Row, 0>{}), "Runtime\n");
@@ -902,7 +907,7 @@ TEST_F(ProcessDetailsPanelRenderTest, TheKillShortcutAsksFirst)
     actions->setCapabilities(caps);
     const TestMocks::MockProcessActions* mock = actions.get();
     ProcessDetailsPanel panel(std::move(actions));
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(1.0, 10.0)};
@@ -968,7 +973,7 @@ TEST_F(ProcessDetailsPanelRenderTest, ThePriorityControlsWaitForAChangeInTheProc
     ProcessDetailsPanel panel(std::move(owned));
     PriorityChangesInFlight changes;
     panel.setPriorityChanges(&changes);
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(1.0, 10.0)};
@@ -1053,7 +1058,7 @@ TEST_F(ProcessDetailsPanelRenderTest, TheIoPriorityApplyWaitsForAnIoChangeInTheP
     ProcessDetailsPanel panel(std::move(owned));
     PriorityChangesInFlight changes;
     panel.setPriorityChanges(&changes);
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(1.0, 10.0)};
@@ -1113,7 +1118,7 @@ TEST_F(ProcessDetailsPanelRenderTest, ItsPriorityChangesHoldTheTablesControlsUnt
     ProcessDetailsPanel panel(std::move(owned));
     PriorityChangesInFlight changes;
     panel.setPriorityChanges(&changes);
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(1.0, 10.0)};
@@ -1138,7 +1143,7 @@ TEST_F(ProcessDetailsPanelRenderTest, ItsPriorityChangesHoldTheTablesControlsUnt
     EXPECT_TRUE(changes.heldElsewhere(PROCESSES, target)) << "applying: held";
     EXPECT_FALSE(changes.heldElsewhere(PROCESSES, {.pid = PID, .startTimeTicks = START_TICKS + 1})) << "a reused PID is another process";
 
-    Core::ActiveTabChangedEvent hidden("Processes");
+    App::ActiveTabChangedEvent hidden(App::MainTab::Processes);
     panel.onEvent(hidden);
     actions->open();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -1177,7 +1182,7 @@ TEST_F(ProcessDetailsPanelRenderTest, EfficiencyModeAndTheProcessesTabHoldEachOt
     ProcessDetailsPanel panel(std::move(owned));
     PriorityChangesInFlight changes;
     panel.setPriorityChanges(&changes);
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(1.0, 10.0)};
@@ -1247,7 +1252,7 @@ TEST_F(ProcessDetailsPanelRenderTest, TheIoSliderOffersRealtimeWhereTheActionsCa
     TestMocks::MockProcessActions* mock = actions.get();
     ProcessDetailsPanel panel(std::move(actions));
     ASSERT_TRUE(panel.actionCapabilities().canSetRealtimeIoPriority) << "read at construction";
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(1.0, 10.0)};
@@ -1309,7 +1314,7 @@ TEST_F(ProcessDetailsPanelRenderTest, TheActionsCapabilitiesAreReadOnceNotEveryF
     const TestMocks::MockProcessActions* mock = actions.get();
     ProcessDetailsPanel panel(std::move(actions));
     ASSERT_EQ(mock->actionCapabilitiesCount(), 1) << "read at construction";
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(1.0, 10.0)};
@@ -1333,7 +1338,7 @@ TEST_F(ProcessDetailsPanelRenderTest, TheCapabilitiesReadTheHelpersConnectionWit
     inner->setIoPriorityReadResult(Platform::IoPriority{.ioClass = Platform::IoPriorityClass::BestEffort, .level = 0});
     const auto broker = std::make_shared<Mocks::FakeBroker>(/*connected=*/false);
     ProcessDetailsPanel panel(Platform::withPrivilegedBroker(std::move(inner), broker));
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(1.0, 10.0)};
@@ -1547,7 +1552,7 @@ TEST_F(ProcessDetailsPanelRenderTest, ThePanelWithoutTheOptionalReadersStillRend
     // The two-reader constructor: actions and environment, no connections, modules or security reader.
     ProcessDetailsPanel panel(std::make_unique<TestMocks::MockProcessActions>(),
                               std::make_unique<TestMocks::MockProcessEnvironmentReader>());
-    Core::ActiveTabChangedEvent shown("ProcessDetails");
+    App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
     panel.onEvent(shown);
     panel.setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(0.0, 10.0)};
@@ -1590,7 +1595,7 @@ TEST_F(ProcessDetailsPanelRenderTest, AnInactivePanelDrawsNothing)
     panel->setSelectedPid(PID, START_TICKS);
     const std::vector samples{sampleAt(0.0, 10.0)};
     panel->updateWithSamples(samples, 1.0F);
-    Core::ActiveTabChangedEvent away("Processes");
+    App::ActiveTabChangedEvent away(App::MainTab::Processes);
     panel->onEvent(away);
     EXPECT_TRUE(renderAndCapture(*panel).empty());
 }
@@ -1629,7 +1634,7 @@ class ProcessDetailsDialogsTest : public ProcessDetailsPanelRenderTest
         m_Panel = std::make_unique<ProcessDetailsPanel>(std::move(actions));
         // The panel's dump view reads this session's elevation (#4141): pinned, so an elevated run behaves the same.
         dumpView().setNoDefaultFolder(false);
-        Core::ActiveTabChangedEvent shown("ProcessDetails");
+        App::ActiveTabChangedEvent shown(App::MainTab::ProcessDetails);
         m_Panel->onEvent(shown);
         m_Panel->setSelectedPid(PID, START_TICKS);
         const std::vector samples{sampleAt(1.0, 10.0)};

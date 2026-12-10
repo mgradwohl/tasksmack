@@ -1,6 +1,8 @@
 #include "ProcessesPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
 #include "App/KeyboardInput.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/ExitingProcessRows.h"
@@ -1453,12 +1455,12 @@ void ProcessesPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
             // Only the drawing follows the tab: the sampler runs at the refresh setting whichever tab
             // is shown (#2731), so there is no relaxed cadence to catch up from on coming back.
-            m_IsActiveTab = (e.tabName() == "Processes");
+            m_IsActiveTab = (e.tab() == MainTab::Processes);
             // A freeze belongs to the pane being looked at; leaving it must not leave it frozen (#928).
             m_DisplayFreeze.reset();
             return false;

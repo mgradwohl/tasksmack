@@ -44,24 +44,40 @@ struct AllowedWarning
 /// product warning a test provokes by accident; a test that checks a warning is logged should capture
 /// it with its own logger instead.
 inline constexpr std::array ALLOWED_WARNINGS{
-    AllowedWarning{.contains = "TASKSMACK_SYNTHETIC is set",
-                   .why = "tests that use the synthetic machine announce it, as the app does for any user who sets it"},
-    AllowedWarning{.contains = "No GPU probe provided",
-                   .why = "the composed shell in tests has no GPU probe on machines and runners without a GPU"},
-    AllowedWarning{.contains = "BackgroundSampler: a sampling pass took",
-                   .why = "a busy shared CI runner can slow one sampling pass past its interval; the overrun "
-                          "backoff is the product handling that, not a fault the test provoked"},
-    AllowedWarning{.contains = "icon from resource",
-                   .why = "on Windows the icon resource is linked into TaskSmack.exe only, not the test binary (#2039)"},
+    AllowedWarning{
+        .contains = "TASKSMACK_SYNTHETIC is set",
+        .why = "tests that use the synthetic machine announce it, as the app does for any user who sets it",
+    },
+    AllowedWarning{
+        .contains = "No GPU probe provided",
+        .why = "the composed shell in tests has no GPU probe on machines and runners without a GPU",
+    },
+    AllowedWarning{
+        .contains = "BackgroundSampler: a sampling pass took",
+        .why = "a busy shared CI runner can slow one sampling pass past its interval; the overrun "
+               "backoff is the product handling that, not a fault the test provoked",
+    },
+    AllowedWarning{
+        .contains = "icon from resource",
+        .why = "on Windows the icon resource is linked into TaskSmack.exe only, not the test binary (#2039)",
+    },
     // The offscreen driver (the ASan+UBSan job, a machine without a display) has no hit testing, system
     // cursors or VideoBackend entry; on a real display each of these is a product problem.
-    AllowedWarning{.contains = "Failed to set window hit test callback",
-                   .why = "SDL's offscreen driver doesn't support hit testing",
-                   .offscreenOnly = true},
     AllowedWarning{
-        .contains = "resize-cursor shapes failed to create", .why = "SDL's offscreen driver has no system cursors", .offscreenOnly = true},
+        .contains = "Failed to set window hit test callback",
+        .why = "SDL's offscreen driver doesn't support hit testing",
+        .offscreenOnly = true,
+    },
     AllowedWarning{
-        .contains = "Unknown video driver: offscreen", .why = "VideoBackend knows only the drivers the app runs on", .offscreenOnly = true},
+        .contains = "resize-cursor shapes failed to create",
+        .why = "SDL's offscreen driver has no system cursors",
+        .offscreenOnly = true,
+    },
+    AllowedWarning{
+        .contains = "Unknown video driver: offscreen",
+        .why = "VideoBackend knows only the drivers the app runs on",
+        .offscreenOnly = true,
+    },
 };
 
 /// The entries of @p allowed that apply now: all of them under the offscreen driver (@p offscreen),

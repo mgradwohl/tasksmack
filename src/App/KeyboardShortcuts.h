@@ -8,6 +8,8 @@
 // adapter that reads this frame's keys is App/KeyboardInput.cpp, and the Processes table's
 // row-stepping math is App/Panels/ProcessTableNavigation.h.
 
+#include "MainTabId.h"
+
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -212,23 +214,23 @@ enum class ShortcutTarget : std::uint8_t
     ProcessDetails, ///< The Process Details tab
 };
 
-/// The panel a tab-sensitive @p action goes to with @p activeTab (the shell's tab event name) on show:
+/// The panel a tab-sensitive @p action goes to with @p activeTab on show:
 /// F5, F6, F7 and F8 to the Processes table only; F9 to Processes or Process Details, each with its own confirm.
 /// Anything else, or another tab (the System tab has no selection): None.
-[[nodiscard]] constexpr ShortcutTarget tabShortcutTarget(ShortcutAction action, std::string_view activeTab) noexcept
+[[nodiscard]] constexpr ShortcutTarget tabShortcutTarget(ShortcutAction action, MainTab activeTab) noexcept
 {
     if (action == ShortcutAction::ToggleTreeView || action == ShortcutAction::SortMenu || action == ShortcutAction::RaisePriority ||
         action == ShortcutAction::LowerPriority)
     {
-        return (activeTab == "Processes") ? ShortcutTarget::Processes : ShortcutTarget::None;
+        return (activeTab == MainTab::Processes) ? ShortcutTarget::Processes : ShortcutTarget::None;
     }
     if (action == ShortcutAction::KillSelected)
     {
-        if (activeTab == "Processes")
+        if (activeTab == MainTab::Processes)
         {
             return ShortcutTarget::Processes;
         }
-        if (activeTab == "ProcessDetails")
+        if (activeTab == MainTab::ProcessDetails)
         {
             return ShortcutTarget::ProcessDetails;
         }
