@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Domain/ThreadSafety.h"
 #include "ISamplable.h"
 #include "Platform/ThreadName.h"
 #include "SamplingConfig.h"
@@ -201,8 +202,9 @@ class BackgroundSampler
                     std::chrono::milliseconds interval,
                     std::chrono::steady_clock::time_point now);
 
-    SamplerConfig m_Config;
-    std::vector<Entry> m_Samplables;
+    // The TS_GUARDED_BY names are checked by -Wthread-safety on Linux (#4346).
+    SamplerConfig m_Config TS_GUARDED_BY(m_ConfigMutex);
+    std::vector<Entry> m_Samplables TS_GUARDED_BY(m_SamplablesMutex);
 
     std::jthread m_SamplerThread;
     std::atomic<bool> m_Running{false};
@@ -211,11 +213,11 @@ class BackgroundSampler
     mutable std::mutex m_SamplablesMutex;
     std::mutex m_WakeMutex;
     std::condition_variable_any m_WakeCondition;
-    bool m_RefreshRequested = false;
-    bool m_IntervalChanged = false;
+    bool m_RefreshRequested TS_GUARDED_BY(m_WakeMutex) = false;
+    bool m_IntervalChanged TS_GUARDED_BY(m_WakeMutex) = false;
 
     mutable std::mutex m_MetricsMutex;
-    SamplerMetrics m_Metrics;                                      // guarded by m_MetricsMutex
+    SamplerMetrics m_Metrics TS_GUARDED_BY(m_MetricsMutex);
     std::chrono::steady_clock::time_point m_NextOverrunLogTime;    // sampler thread only
     std::uint64_t m_OverrunsSinceLog = 0;                          // sampler thread only
     std::chrono::steady_clock::time_point m_NextTimingSummaryTime; // sampler thread only

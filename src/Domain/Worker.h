@@ -45,6 +45,7 @@
 
 #include "Domain/PublicationSlot.h"
 #include "Domain/PublicationWake.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/ThreadName.h"
 
 #include <algorithm>
@@ -338,7 +339,7 @@ template<typename Job, typename Snapshot, typename StopState = std::stop_source>
   private:
     /// submit() under m_Mutex. @p dropped takes a job DropOldest drops; @p noThread is set when the thread
     /// couldn't start, so submit() wakes the frame loop once the lock is released.
-    [[nodiscard]] SubmitResult admitLocked(Job&& job, std::optional<Job>& dropped, bool& noThread) noexcept
+    [[nodiscard]] SubmitResult admitLocked(Job&& job, std::optional<Job>& dropped, bool& noThread) noexcept TS_REQUIRES(m_Mutex)
     {
         if (m_State.load(std::memory_order_relaxed) != WorkerState::Running)
         {
@@ -442,13 +443,13 @@ template<typename Job, typename Snapshot, typename StopState = std::stop_source>
     /// not before. For tests and shutdown paths only: never on the UI thread. @return Whether it did in time.
     [[nodiscard]] bool waitUntilIdle(std::chrono::milliseconds timeout)
     {
-        std::unique_lock lock(m_Mutex);
-        return m_Idle.wait_for(lock, timeout, [this] { return m_Queue.empty() && !m_InFlight; });
+        UniqueLock lock(m_Mutex);
+        return m_Idle.wait_for(lock.lock(), timeout, [this] TS_REQUIRES(m_Mutex) { return m_Queue.empty() && !m_InFlight; });
     }
 
   private:
     /// Starts the thread (under m_Mutex). When it can't, the worker is Failed. @return Whether it started.
-    bool startThreadLocked() noexcept
+    bool startThreadLocked() noexcept TS_REQUIRES(m_Mutex)
     {
         try
         {
@@ -489,7 +490,7 @@ template<typename Job, typename Snapshot, typename StopState = std::stop_source>
     }
 
     /// Calls the armed hook once (under m_Mutex).
-    void fireHookLocked() noexcept
+    void fireHookLocked() noexcept TS_REQUIRES(m_Mutex)
     {
         if (m_Hook.call != nullptr && !m_Hook.fired)
         {
@@ -499,7 +500,7 @@ template<typename Job, typename Snapshot, typename StopState = std::stop_source>
     }
 
     /// cancelCurrent() under m_Mutex.
-    void cancelInFlightLocked() noexcept
+    void cancelInFlightLocked() noexcept TS_REQUIRES(m_Mutex)
     {
         if (!m_InFlight)
         {
@@ -511,7 +512,7 @@ template<typename Job, typename Snapshot, typename StopState = std::stop_source>
 
     /// Records @p reason and makes the worker Failed (under m_Mutex). Never throws: a reason that can't be
     /// copied reads as FAILURE_UNRECORDED.
-    void failLocked(std::string_view reason) noexcept
+    void failLocked(std::string_view reason) noexcept TS_REQUIRES(m_Mutex)
     {
         try
         {
@@ -578,8 +579,8 @@ template<typename Job, typename Snapshot, typename StopState = std::stop_source>
         {
             std::stop_token jobStop;
             {
-                std::unique_lock lock(m_Mutex);
-                if (!m_Wake.wait(lock, stop, [this] { return !m_Queue.empty(); }))
+                UniqueLock lock(m_Mutex);
+                if (!m_Wake.wait(lock.lock(), stop, [this] TS_REQUIRES(m_Mutex) { return !m_Queue.empty(); }))
                 {
                     return; // stopped; stop() dropped the queue
                 }
@@ -648,7 +649,7 @@ template<typename Job, typename Snapshot, typename StopState = std::stop_source>
     }
 
     /// A failed worker's end (under m_Mutex): no job in flight, and the queue dropped in place.
-    void endLocked() noexcept
+    void endLocked() noexcept TS_REQUIRES(m_Mutex)
     {
         m_InFlight = false;
         m_Queue.clear();
@@ -670,13 +671,13 @@ template<typename Job, typename Snapshot, typename StopState = std::stop_source>
     mutable std::mutex m_Mutex;
     std::condition_variable_any m_Wake;
     std::condition_variable m_Idle;
-    // Guarded by m_Mutex
-    std::list<QueuedJob> m_Queue; // a list, so the thread takes a job by splicing its node (#3472)
-    bool m_InFlight = false;      // the thread holds a job it took off the queue
-    StopState m_JobStop;          // the job in flight's, moved off the queue with it
-    ArmedHook m_Hook;             // the job's cancel hook, while its CancelGuard lives
-    std::string m_Failure;        // why it failed
-    bool m_FailureUnrecorded = false;
+    // Guarded by m_Mutex (checked by -Wthread-safety, #4346)
+    std::list<QueuedJob> m_Queue TS_GUARDED_BY(m_Mutex); // a list, so the thread takes a job by splicing its node (#3472)
+    bool m_InFlight TS_GUARDED_BY(m_Mutex) = false;      // the thread holds a job it took off the queue
+    StopState m_JobStop TS_GUARDED_BY(m_Mutex);          // the job in flight's, moved off the queue with it
+    ArmedHook m_Hook TS_GUARDED_BY(m_Mutex);             // the job's cancel hook, while its CancelGuard lives
+    std::string m_Failure TS_GUARDED_BY(m_Mutex);        // why it failed
+    bool m_FailureUnrecorded TS_GUARDED_BY(m_Mutex) = false;
     // Written under m_Mutex, read without it
     std::atomic<WorkerState> m_State{WorkerState::Running};
     std::atomic<bool> m_ThreadExited{false}; // set by the thread as run() returns; threadExited()

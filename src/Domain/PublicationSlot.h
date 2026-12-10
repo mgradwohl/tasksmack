@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Domain/ThreadSafety.h"
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -61,7 +63,7 @@ template<typename T> class PublicationSlot
 
   private:
     mutable std::mutex m_Mutex;
-    std::shared_ptr<const T> m_Current = std::make_shared<const T>();
+    std::shared_ptr<const T> m_Current TS_GUARDED_BY(m_Mutex) = std::make_shared<const T>();
     std::atomic<std::uint64_t> m_Version{0};
 };
 
