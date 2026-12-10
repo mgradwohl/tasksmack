@@ -564,7 +564,7 @@ std::vector<SocketStats> NetlinkSocketStats::queryAllSockets(std::chrono::steady
     // Check if cache is still valid.
     // Note: Timestamp is intentionally captured AFTER acquiring the lock to ensure
     // consistent cache behavior under concurrent access.
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_Clock ? m_Clock() : std::chrono::steady_clock::now();
     const auto cacheAge = now - m_LastQueryTime;
 
     if ((m_CacheTtl.count() > 0) && (m_LastQueryTime != std::chrono::steady_clock::time_point{}) && (cacheAge < m_CacheTtl))

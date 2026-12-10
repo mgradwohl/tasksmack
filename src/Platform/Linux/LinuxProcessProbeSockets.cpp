@@ -184,7 +184,7 @@ std::pair<LinuxProcessProbe::InodeToPidSnapshot, bool> LinuxProcessProbe::claimI
     // thread rebuilds per TTL window while all others continue using the previous shared_ptr
     // snapshot (see #460).
     const std::scoped_lock lock{m_InodePidCacheMutex};
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = clockNow();
     // However the map got stale, never scan more often than the early-rebuild interval: an empty
     // scan backdates m_InodeToPidCacheTime for a quick retry, and that retry must not combine
     // with an early rebuild into two scans per reading.
@@ -208,7 +208,7 @@ LinuxProcessProbe::InodeToPidSnapshot LinuxProcessProbe::publishInodeToPidMap(In
     if (map)
     {
         m_InodeToPidCache = std::move(map);
-        m_InodeToPidCacheTime = std::chrono::steady_clock::now();
+        m_InodeToPidCacheTime = clockNow();
     }
     else
     {
@@ -217,7 +217,7 @@ LinuxProcessProbe::InodeToPidSnapshot LinuxProcessProbe::publishInodeToPidMap(In
         // (still no sooner than m_InodeMapEarlyRebuildInterval after this attempt).
         constexpr auto EMPTY_REBUILD_RETRY_MS = std::chrono::milliseconds{100};
         const auto retryDelay = std::min(EMPTY_REBUILD_RETRY_MS, m_InodeMapTtl);
-        m_InodeToPidCacheTime = std::chrono::steady_clock::now() - (m_InodeMapTtl - retryDelay);
+        m_InodeToPidCacheTime = clockNow() - (m_InodeMapTtl - retryDelay);
         // The scan still tried to resolve every socket unowned before it: advance builtAt so
         // those sockets don't count as opened since the build and trigger an early rebuild
         // every interval (#1259).
@@ -237,7 +237,7 @@ LinuxProcessProbe::InodeToPidSnapshot LinuxProcessProbe::currentInodeToPidMap(st
         return snapshot;
     }
     // Build the map outside the lock; concurrent threads keep using the old snapshot.
-    const auto scanStart = std::chrono::steady_clock::now();
+    const auto scanStart = clockNow();
     if (m_InodeMapScanHook)
     {
         m_InodeMapScanHook();

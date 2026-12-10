@@ -141,6 +141,17 @@ class LinuxProcessProbe : public IProcessProbe
         m_EnumerateTailHook = std::move(hook);
     }
 
+    /// What reads the time for the inode-to-PID map's TTL and early rebuild and the command-line cache's TTL, so a
+    /// test steps a fake clock past them instead of sleeping (#4394).
+    using SteadyClock = std::function<std::chrono::steady_clock::time_point()>;
+    /// Test seam: read the time from `clock` (empty: steady_clock). Not thread-safe; call before sampling starts. Give
+    /// the NetlinkSocketStats from setSocketStatsForTesting() the same clock: the early rebuild compares the time a
+    /// reading was taken (the stats' clock) with when the map was built (this one).
+    void setClockForTesting(SteadyClock clock)
+    {
+        m_Clock = std::move(clock);
+    }
+
   private:
     std::filesystem::path m_ProcRoot;
     std::filesystem::path m_PowercapRoot;
@@ -158,7 +169,12 @@ class LinuxProcessProbe : public IProcessProbe
     // interval) instead of re-reading after the tail and reintroducing the skew.
     static constexpr std::uint64_t NO_CAPTURED_TOTAL = std::numeric_limits<std::uint64_t>::max();
     mutable std::atomic<std::uint64_t> m_TotalCpuTimeAtEnumerate = NO_CAPTURED_TOTAL;
-    std::function<void()> m_EnumerateTailHook;           // See setEnumerateTailHookForTesting()
+    std::function<void()> m_EnumerateTailHook; // See setEnumerateTailHookForTesting()
+    SteadyClock m_Clock;                       // See setClockForTesting(); empty: steady_clock
+    [[nodiscard]] std::chrono::steady_clock::time_point clockNow() const
+    {
+        return m_Clock ? m_Clock() : std::chrono::steady_clock::now();
+    }
     std::function<int(std::int32_t)> m_IoPriorityReader; // See setIoPriorityReaderForTesting(); empty: ioprio_get(2)
     bool m_HasPowerCap = false;
     // How /proc is mounted (hidepid, gid=) and whether TaskSmack is in its group: read once at

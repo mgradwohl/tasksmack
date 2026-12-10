@@ -2574,36 +2574,37 @@ TEST(LinuxProcessProbeTest, AnEmptyInodeMapIsRescannedAtMostOncePerEarlyInterval
     using Platform::TestSupport::FakeSocket;
     using Platform::TestSupport::ScriptedNetlinkTransport;
     const std::vector<FakeSocket> current{{.inode = 99, .bytesReceived = 7}};
+    // A clock the test steps (#4394): the readings are within the interval however slow the machine is. Declared first,
+    // so it outlives the stats and the probe that read it.
+    Platform::TestSupport::FakeSteadyClock clock;
     auto transport = std::make_unique<ScriptedNetlinkTransport>();
     auto* script = transport.get();
-    auto stats = std::make_shared<Platform::NetlinkSocketStats>(std::move(transport), std::chrono::milliseconds{0});
+    const auto stats = std::make_shared<Platform::NetlinkSocketStats>(std::move(transport), std::chrono::milliseconds{0});
     script->onRequest = [&](const ScriptedNetlinkTransport::Request& request) -> ScriptedNetlinkTransport::Reply
     {
         return Platform::TestSupport::completeDump(request, request.family == AF_INET ? current : std::vector<FakeSocket>{});
     };
 
     constexpr auto EARLY_INTERVAL = std::chrono::milliseconds{500};
+    stats->setClockForTesting(clock.clock());
     LinuxProcessProbe probe(proc.path);
+    probe.setClockForTesting(clock.clock());
     probe.setSocketStatsForTesting(stats);
     probe.setInodeMapEarlyRebuildIntervalForTesting(EARLY_INTERVAL);
     int scans = 0;
     probe.setInodeMapScanHookForTesting([&scans] { ++scans; });
     ASSERT_TRUE(probe.capabilities().hasNetworkCounters);
 
-    const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < 3; ++i)
     {
+        clock.advance(std::chrono::milliseconds{10});
         const auto traffic = probe.readSocketTraffic();
         ASSERT_EQ(traffic.sockets.size(), 1U);
         EXPECT_EQ(traffic.sockets[0].pid, 0);
     }
-    if (std::chrono::steady_clock::now() - start >= EARLY_INTERVAL)
-    {
-        GTEST_SKIP() << "the readings took longer than the early interval";
-    }
     EXPECT_EQ(scans, 1) << "one scan for three readings within the early interval";
 
-    std::this_thread::sleep_for(EARLY_INTERVAL + std::chrono::milliseconds{100});
+    clock.advance(EARLY_INTERVAL + std::chrono::milliseconds{100});
     (void) probe.readSocketTraffic();
     EXPECT_EQ(scans, 2) << "once the interval has passed, one more scan -- not a retry plus an early rebuild";
 }
@@ -2626,20 +2627,26 @@ TEST(LinuxProcessProbeTest, AConnectionAttributedOnACachedSocketQueryKeepsItsHel
     using Platform::TestSupport::FakeSocket;
     using Platform::TestSupport::ScriptedNetlinkTransport;
     std::vector<FakeSocket> current{{.inode = 11, .bytesReceived = 10}};
+    // A clock the test steps (#4394): each fresh reading is a little later, and all of them within the interval.
+    // Declared first, so it outlives the stats and the probe that read it.
+    Platform::TestSupport::FakeSteadyClock clock;
     auto transport = std::make_unique<ScriptedNetlinkTransport>();
     auto* script = transport.get();
     // Cached until invalidated, so a reading is fresh only when the test says so.
-    auto stats = std::make_shared<Platform::NetlinkSocketStats>(std::move(transport), std::chrono::hours{1});
+    const auto stats = std::make_shared<Platform::NetlinkSocketStats>(std::move(transport), std::chrono::hours{1});
     script->onRequest = [&](const ScriptedNetlinkTransport::Request& request) -> ScriptedNetlinkTransport::Reply
     {
         return Platform::TestSupport::completeDump(request, request.family == AF_INET ? current : std::vector<FakeSocket>{});
     };
 
     constexpr auto EARLY_INTERVAL = std::chrono::milliseconds{500};
+    stats->setClockForTesting(clock.clock());
     LinuxProcessProbe probe(proc.path);
+    probe.setClockForTesting(clock.clock());
     probe.setSocketStatsForTesting(stats);
     probe.setInodeMapEarlyRebuildIntervalForTesting(EARLY_INTERVAL);
     ASSERT_TRUE(probe.capabilities().hasNetworkCounters);
+    constexpr auto STEP = std::chrono::milliseconds{10};
 
     Domain::SocketTrafficAccumulator accumulator;
     Platform::ProcessCounters owner;
@@ -2652,29 +2659,26 @@ TEST(LinuxProcessProbeTest, AConnectionAttributedOnACachedSocketQueryKeepsItsHel
         return it != traffic.sockets.end() ? it->pid : -1;
     };
 
-    const auto start = std::chrono::steady_clock::now();
     accumulator.apply(probe.readSocketTraffic(), processes); // builds the map
 
     // 12 opens with no fd visible yet; the early rebuild it asks for is rate-limited.
     current.push_back({.inode = 12, .bytesReceived = 100});
     stats->invalidateCacheForTesting();
+    clock.advance(STEP);
     const auto unowned = probe.readSocketTraffic();
     ASSERT_EQ(ownerOf(unowned, 12), 0);
     accumulator.apply(unowned, processes);
 
     current.back().bytesReceived = 600; // 500 held for its future owner
     stats->invalidateCacheForTesting();
+    clock.advance(STEP);
     const auto held = probe.readSocketTraffic();
     ASSERT_EQ(ownerOf(held, 12), 0);
     accumulator.apply(held, processes);
-    if (std::chrono::steady_clock::now() - start >= EARLY_INTERVAL)
-    {
-        GTEST_SKIP() << "the readings took longer than the early interval";
-    }
 
     // Its fd appears; once the interval passes, the next read rebuilds on the cached query.
     std::filesystem::create_symlink("socket:[12]", fdDir / "4");
-    std::this_thread::sleep_for(EARLY_INTERVAL + std::chrono::milliseconds{100});
+    clock.advance(EARLY_INTERVAL + std::chrono::milliseconds{100});
     const auto attributed = probe.readSocketTraffic();
     ASSERT_EQ(attributed.sampleTimeNs, held.sampleTimeNs) << "the cached query, not a fresh one";
     ASSERT_EQ(ownerOf(attributed, 12), 4242);
@@ -2683,6 +2687,7 @@ TEST(LinuxProcessProbeTest, AConnectionAttributedOnACachedSocketQueryKeepsItsHel
     // 12 closes before the next fresh query.
     current.pop_back();
     stats->invalidateCacheForTesting();
+    clock.advance(STEP);
     accumulator.apply(probe.readSocketTraffic(), processes);
     EXPECT_EQ(processes[0].netReceivedBytes, 500U) << "the bytes 12 moved while unowned";
 }
@@ -2831,12 +2836,17 @@ TEST(LinuxProcessProbeTest, ACachedCommandLineIsReadAgainOnceItExpires)
     writeCmdlineProcess(proc.path, 4242, "postgres", 'S', 100, cmdlineOf({"postgres: idle"}));
 
     constexpr auto TTL = std::chrono::milliseconds{200};
+    Platform::TestSupport::FakeSteadyClock clock; // stepped past the TTL, no sleep (#4394)
     LinuxProcessProbe probe(proc.path);
+    probe.setClockForTesting(clock.clock());
     probe.setCmdlineCacheTtlForTesting(TTL);
     EXPECT_EQ(enumerateOne(probe, 4242).command, "postgres: idle");
 
     writeCmdlineProcess(proc.path, 4242, "postgres", 'S', 100, cmdlineOf({"postgres: SELECT"}));
-    std::this_thread::sleep_for(TTL + std::chrono::milliseconds{50});
+    // Each entry lives between half the TTL and all of it, spread by PID (cmdlineCacheLifetime()).
+    clock.advance(TTL / 2 - std::chrono::milliseconds{1});
+    EXPECT_EQ(enumerateOne(probe, 4242).command, "postgres: idle") << "within half the TTL: still the cached command";
+    clock.advance(TTL / 2 + std::chrono::milliseconds{2}); // 1 ms past the TTL, whichever lifetime this PID has
     EXPECT_EQ(enumerateOne(probe, 4242).command, "postgres: SELECT") << "past the TTL: read again";
 
     // With no TTL nothing is reused.

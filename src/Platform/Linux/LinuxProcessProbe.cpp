@@ -327,7 +327,7 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
     // Reserving a fixed constant (e.g. 500) wastes memory on light systems
     // and still reallocates on busy ones. Let the allocator manage growth.
 
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = clockNow();
 
     // Once per sample: Cpus_allowed_list is the task's raw mask, which still names CPUs that are
     // possible but offline; the sched_getaffinity() it replaced ANDed it with the active CPUs (#1384).
@@ -1431,7 +1431,7 @@ MemoryRollupRead LinuxProcessProbe::readMemoryRollup(const std::int32_t pid, con
 
 void LinuxProcessProbe::rebuildInodeMapWithFdCounts(int procDirFd, std::vector<ProcessCounters>& processes) const
 {
-    const auto scanStart = std::chrono::steady_clock::now();
+    const auto scanStart = clockNow();
     if (m_InodeMapScanHook)
     {
         m_InodeMapScanHook();
