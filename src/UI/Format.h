@@ -587,7 +587,9 @@ inline constexpr std::array<const ByteUnit*, 5> BYTE_UNITS = {&BYTE_UNIT_TB, &BY
 [[nodiscard]] inline auto chooseByteUnit(double bytes) -> ByteUnit
 {
     const ByteUnit& unit = byteUnitFor(bytes);
-    if (&unit != &BYTE_UNIT_TB && roundHalfAwayFromZero(std::abs(bytes) / unit.scale, unit.decimals) >= 1024.0)
+    // Below 1023 nothing rounds up to 1024 at any decimals, so the rounding is skipped for almost every value (#4945).
+    const double scaled = std::abs(bytes) / unit.scale;
+    if (&unit != &BYTE_UNIT_TB && scaled >= 1023.0 && roundHalfAwayFromZero(scaled, unit.decimals) >= 1024.0)
     {
         for (std::size_t i = 1; i < BYTE_UNITS.size(); ++i)
         {
@@ -615,7 +617,11 @@ inline constexpr std::array<const ByteUnit*, 5> BYTE_UNITS = {&BYTE_UNIT_TB, &BY
 /// binary-exact 3.25 MB read "3.2 MB" in a tooltip beside "3.3 MB" in the table (#1202).
 [[nodiscard]] inline auto roundHalfAwayFromZero(double value, int decimals) -> double
 {
-    const double factor = std::pow(10.0, decimals);
+    // The powers the formatters use, from a table: each is an exact double, the value std::pow() returns, without
+    // its cost in every unit decision of every row (#4945: since #4588 that made the process table ~1.8x on some CPUs).
+    constexpr std::array<double, 7> POWERS_OF_TEN = {1.0, 10.0, 100.0, 1'000.0, 10'000.0, 100'000.0, 1'000'000.0};
+    const double factor = decimals >= 0 && std::cmp_less(decimals, POWERS_OF_TEN.size()) ? POWERS_OF_TEN[static_cast<std::size_t>(decimals)]
+                                                                                         : std::pow(10.0, decimals);
     const double rounded = std::round(value * factor) / factor;
     return std::isfinite(rounded) ? rounded : value;
 }
