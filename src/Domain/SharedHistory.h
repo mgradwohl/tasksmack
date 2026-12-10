@@ -112,7 +112,7 @@ template<typename T> class HistoryView
     std::span<const T> m_Values;
 };
 
-/// The model's side of a shared history series: the HistoryBuffer interface (push, discardFront,
+/// The model's side of a shared history series: the ring-buffer interface (push, discardFront,
 /// capacity, indexed reads), plus view() to publish the current samples without copying them.
 ///
 /// Not thread-safe by itself: one writer, as the models already serialise. Views it hands out may be

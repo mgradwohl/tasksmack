@@ -1,4 +1,5 @@
 #include "Domain/History.h"
+#include "Support/HistoryOracle.h"
 
 #include <gtest/gtest.h>
 
