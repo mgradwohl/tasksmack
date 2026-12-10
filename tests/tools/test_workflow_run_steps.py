@@ -3371,6 +3371,11 @@ def _is_release_dashboard(test: unittest.TestCase) -> bool:
     return type(test).__name__.startswith(("ReleaseDashboard", "MainHealthTellsTheDashboard"))
 
 
+def _is_main_health(test: unittest.TestCase) -> bool:
+    """main-health.yml's issue step: judge_branch for a branch, and the jobs only some runs execute (#4946)."""
+    return type(test).__name__ in {"MainHealthBranchTests", "MainHealthJobTests"}
+
+
 # release.yml's package, checksum, installer and signing cases and the winget rehearsal: the ones that start pwsh.
 _RELEASE_CLASSES = frozenset({
     "ReleasePackageSetTests",
@@ -3389,24 +3394,26 @@ def _is_release(test: unittest.TestCase) -> bool:
 
 
 def _is_push_scope(test: unittest.TestCase) -> bool:
-    """Heavy Checks' push filter and job scope: about 40% of the processes the rest started (#4947)."""
+    """Heavy Checks' push filter and job scope: 659 of the 1,533 processes the entry started (#4946)."""
     return type(test).__name__ == "HeavyChecksPushScopeTests"
 
 
 def _is_release_draft(test: unittest.TestCase) -> bool:
-    """release.yml's check of the draft's asset digests (bash only, no pwsh): about 18% of the rest (#4947)."""
+    """release.yml's check of the draft's asset digests (bash only, no pwsh): 278 of those 1,533 (#4946)."""
     return type(test).__name__ == "ReleaseDraftDigestTests"
 
 
 # Groups ctest runs as entries of their own (--only-<group>), and WorkflowRunStepsScript runs without
 # (--skip-<group>, any of them): each spawns bash (or pwsh) dozens of times, and on the windows-11-arm runner's slow
 # spawns all of them together outran one entry's 120 s timeout (#3643 setup-llvm, #3709 the benchmark gate, #4770
-# release.yml's cases and the release dashboard's, #4947 Heavy Checks' push scope and release.yml's draft digests).
+# release.yml's cases and the release dashboard's, #4946 main-health's: the rest took 107-111 s there by then, and
+# Heavy Checks' push scope and release.yml's draft digests, about 60% of its processes).
 GROUPS = {
     "setup-llvm": _is_setup_llvm,
     "benchmark-gate": _is_benchmark_gate,
     "release": _is_release,
     "release-dashboard": _is_release_dashboard,
+    "main-health": _is_main_health,
     "push-scope": _is_push_scope,
     "release-draft": _is_release_draft,
 }

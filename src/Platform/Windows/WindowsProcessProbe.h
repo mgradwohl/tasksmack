@@ -271,6 +271,14 @@ class WindowsProcessProbe : public IProcessProbe
     /// The opt-in UDP collector (#1492), which App starts and stops; may be null.
     void setUdpTrafficCollector(const std::shared_ptr<IUdpTrafficCollector>& collector) override;
 
+    /// Test and benchmark seam (#4281): blocks until the probe's start-up workers, the app-name lookup (#3718)
+    /// and the signature checker (#3070), have an empty queue and no lookup in progress, or @p timeout (shared
+    /// by both) runs out. True when both were idle. A worker the probe doesn't have counts as idle, so it
+    /// returns at once then. Only waits, never starts work: the app names are first asked for by the second
+    /// enumerate() (#3714), so a caller that wants steady state enumerates twice first. Never call it from
+    /// the UI thread; the app doesn't.
+    [[nodiscard]] bool waitForStartupWorkersIdle(std::chrono::milliseconds timeout);
+
   private:
     /// The UDP collector, if one is set (#1492).
     [[nodiscard]] std::shared_ptr<IUdpTrafficCollector> udpCollector() const;
