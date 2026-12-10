@@ -1543,6 +1543,56 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureLeavesNoToolBehind)
 #endif
 }
 
+// #4931: a dump that would succeed, with each of its allocations failed in turn. Every throw leaves the dumps folder
+// empty, before gcore starts and after it wrote the core alike, and a run that returns a dump left exactly that file.
+TEST(LinuxProcessActionsDumpTest, AnAllocationFailureInASuccessfulDumpLeavesNoFileBehind)
+{
+#ifdef TASKSMACK_NO_ALLOCATOR_HOOK
+    GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
+#else
+    const TestSupport::ScopedTempDir work("tasksmack_dump_alloc_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_alloc_out");
+    LinuxProcessActions actions(fakeDumpTools(work.path, "printf 'CORE' > \"$2.$3\"\n"), syscallsWithPtrace(&ptraceAllowed));
+    const std::stop_source stop;
+    int failures = 0;
+    for (std::int64_t nth = 0;; ++nth)
+    {
+        bool threw = false;
+        std::optional<ProcessDumpResult> dump;
+        {
+            const ::TestSupport::FailAllocationAfter failing(nth);
+            try
+            {
+                dump.emplace(actions.createDump(ownTarget(), dumps.path, stop.get_token()));
+            }
+            catch (const std::bad_alloc&)
+            {
+                threw = true;
+            }
+            if (!threw && ::TestSupport::allocationFailurePending())
+            {
+                break; // the dump made fewer than nth allocations: every one has been failed in turn
+            }
+        }
+        if (threw)
+        {
+            ++failures;
+            EXPECT_EQ(filesIn(dumps.path), std::vector<std::string>{}) << "allocation " << nth << " left files in the dumps folder";
+        }
+        else if (dump.has_value() && dump->has_value())
+        {
+            EXPECT_EQ(filesIn(dumps.path), (std::vector<std::string>{(*dump)->file.filename().string()})) << "allocation " << nth;
+        }
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(dumps.path, ec))
+        {
+            std::filesystem::remove(entry.path(), ec);
+        }
+    }
+    EXPECT_GT(failures, 1);
+#endif
+}
+
 TEST(LinuxProcessActionsDumpTest, ACancelledDumpKillsGcoreAndDeletesThePartialFile)
 {
     const TestSupport::ScopedTempDir work("tasksmack_dump_cancel_tools");
@@ -1616,6 +1666,9 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarge
         if (threw)
         {
             ++failures;
+            // Neither the reserved name nor gdb's working file stays behind (#4931); a dump that succeeds is swept by
+            // AnAllocationFailureInASuccessfulDumpLeavesNoFileBehind
+            EXPECT_TRUE(filesIn(dumps.path).empty()) << "allocation " << nth << " left files in the dumps folder";
             if (gcoreWasRunning())
             {
                 ++failuresWhileGcoreRan;
@@ -1629,8 +1682,8 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarge
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        // And from an empty folder: a throw before gcore starts leaves the reserved name behind, and enough of those
-        // would use up every name, so no later run would reach gcore at all.
+        // And from an empty folder, should a run leave a file there after all (the check above fails then): enough of
+        // those would use up every name, so no later run would reach gcore at all.
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(dumps.path, ec))
         {
@@ -3698,6 +3751,26 @@ TEST(LinuxProcessActionsDumpTest, GdbWritesIntoAnOwnerOnlyFileTaskSmackMadeAndNo
     ASSERT_FALSE(refused.has_value());
     EXPECT_TRUE(refused.error().contains("isn't the file TaskSmack made")) << refused.error();
     EXPECT_TRUE(std::filesystem::exists(elsewhere));
+}
+
+// #4931 review: a core that is still TaskSmack's own but can't be reopened to make it private is removed, not left
+// behind with only its reserved name given back.
+TEST(LinuxProcessActionsDumpTest, ADumpThatCantBeReopenedIsRemovedNotLeftBehind)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root opens a mode-000 file anyway";
+    }
+    const TestSupport::ScopedTempDir work("tasksmack_dump_reopen_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_reopen_out");
+    const std::stop_source stop;
+    // gcore writes the core, then takes every permission away, so TaskSmack can't reopen it.
+    LinuxProcessActions unreadable(fakeDumpTools(work.path, "printf 'CORE' > \"$2.$3\" && chmod 000 \"$2.$3\"\n"),
+                                   syscallsWithPtrace(&ptraceAllowed));
+    const ProcessDumpResult refused = unreadable.createDump(ownTarget(), dumps.path, stop.get_token());
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error().contains("so it was removed")) << refused.error();
+    EXPECT_EQ(filesIn(dumps.path), std::vector<std::string>{}) << "neither the core nor its reserved name is left";
 }
 
 TEST(LinuxProcessActionsDumpTest, ADumpSaysWhenItsFileCantBeCreatedOrNamed)

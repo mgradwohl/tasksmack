@@ -912,16 +912,40 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     {
         return std::unexpected(std::format("Couldn't find a free name for the dump file in {}", directory.string()));
     }
-    // Every way out but success gives the reserved name back.
-    const auto releaseName = [&file]
+    // Every way out but success gives the reserved name back and removes gdb's working file, a throw included (#4931):
+    // one before gcore starts (building its command line allocates) left the empty placeholder in the folder.
+    struct ReservedFiles
     {
-        std::error_code removeError;
-        std::filesystem::remove(file, removeError);
+        const std::filesystem::path* file; // not a copy: making the guard must not allocate, so it can't throw
+        std::filesystem::path written;     // set once it's named, below; cleared when the file there isn't this dump's
+        bool published = false;            // the dump was renamed over the placeholder: keep it
+
+        explicit ReservedFiles(const std::filesystem::path& reservedFile) noexcept : file(&reservedFile)
+        {}
+        ReservedFiles(const ReservedFiles&) = delete;
+        ReservedFiles& operator=(const ReservedFiles&) = delete;
+        ReservedFiles(ReservedFiles&&) = delete;
+        ReservedFiles& operator=(ReservedFiles&&) = delete;
+        ~ReservedFiles()
+        {
+            if (published)
+            {
+                return;
+            }
+            std::error_code removeError;
+            if (!written.empty())
+            {
+                std::filesystem::remove(written, removeError);
+            }
+            std::filesystem::remove(*file, removeError);
+        }
     };
+    ReservedFiles reserved(file);
 
     // gcore writes "<prefix>.<pid>"; the prefix marks it partial until it is renamed into place.
     const std::filesystem::path prefix = file.string() + ".partial";
-    const std::filesystem::path written = LinuxCoreDump::gcoreOutputFile(prefix, target.pid);
+    reserved.written = LinuxCoreDump::gcoreOutputFile(prefix, target.pid);
+    const std::filesystem::path& written = reserved.written;
     struct stat workingFile = {}; // its identity, to know it's still this file after gdb (the second #4177 review)
     // gdb's file, made first by this process: owner-only from the start (#4175), so no one opens it mid-write and keeps
     // reading, and the name reserved (O_EXCL, O_NOFOLLOW) against a link planted where gdb writes by path (#4176). gdb
@@ -932,16 +956,16 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
         if (partial < 0)
         {
             const int error = errno;
-            releaseName();
+            // Not this dump's file: taken from the guard first, so it never removes whatever is at that name, even if
+            // the message below throws
+            const std::filesystem::path taken = std::exchange(reserved.written, {});
             return std::unexpected(
-                std::format("Couldn't make the dump's working file {}: {}", written.string(), std::system_category().message(error)));
+                std::format("Couldn't make the dump's working file {}: {}", taken.string(), std::system_category().message(error)));
         }
         if (::fstat(partial, &workingFile) != 0)
         {
             const int error = errno;
             ::close(partial);
-            std::filesystem::remove(written, ec);
-            releaseName();
             return std::unexpected(
                 std::format("Couldn't read the dump's working file {}: {}", written.string(), std::system_category().message(error)));
         }
@@ -975,22 +999,17 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     catch (...)
     {
         // runCancellable() killed and reaped gcore's group on the way out; the target is put back as a cancel puts it,
-        // and the exception goes on. Should the cleanup throw too (it allocates), that one goes on instead.
-        std::filesystem::remove(written, ec);
-        releaseName();
+        // and the exception goes on (the guard removes the files). Should the wake throw too (it allocates), that one
+        // goes on instead.
         wakeTargetGdbLeftStopped();
         throw;
     }
     if (run.spawnError)
     {
-        std::filesystem::remove(written, ec);
-        releaseName();
         return std::unexpected(std::format("Couldn't start {}: {}", gcore, run.spawnError.message()));
     }
     if (run.cancelled || run.waitError)
     {
-        std::filesystem::remove(written, ec);
-        releaseName();
         wakeTargetGdbLeftStopped();
         if (run.waitError)
         {
@@ -1006,8 +1025,6 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // The working file was made empty above (#4176): a core is one gdb wrote into, not merely one that exists.
     if (run.exitStatus != 0 || !std::filesystem::exists(written, ec) || std::filesystem::file_size(written, ec) == 0 || ec)
     {
-        std::filesystem::remove(written, ec);
-        releaseName();
         std::string message = LinuxCoreDump::gcoreFailureMessage(target.pid, run.exitStatus, run.stderrText);
         spdlog::warn("Dump of PID {} failed: {}", target.pid, message);
         return std::unexpected(std::move(message));
@@ -1018,13 +1035,21 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     {
         // POSIX open() is variadic
         const int finished = ::open(written.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        const int openError = errno;
         struct stat current = {};
+        const bool opened = finished >= 0 && ::fstat(finished, &current) == 0;
+        if (!opened && ::lstat(written.c_str(), &current) != 0)
+        {
+            current = {}; // nothing at that name
+        }
+        // Whether the name still holds the file made above, asked apart from whether it could be made private (#4931
+        // review): one that is still ours stays the guard's to remove whatever fails next, so no core is left behind.
+        const bool ours = S_ISREG(current.st_mode) && current.st_dev == workingFile.st_dev && current.st_ino == workingFile.st_ino &&
+                          current.st_uid == ::geteuid();
         // And owner-only as the filesystem now says (#4648): one that ignores the fchmod (cifs without unix extensions)
         // returns 0 and leaves the file readable by everyone, with the process's memory in it.
-        const bool same = finished >= 0 && ::fstat(finished, &current) == 0 && S_ISREG(current.st_mode) &&
-                          current.st_dev == workingFile.st_dev && current.st_ino == workingFile.st_ino && current.st_uid == ::geteuid() &&
-                          ::fchmod(finished, S_IRUSR | S_IWUSR) == 0;
-        const int error = errno;
+        const bool same = opened && ours && ::fchmod(finished, S_IRUSR | S_IWUSR) == 0;
+        const int error = opened ? errno : openError;
         struct stat made = {};
         const bool ownerOnly = same && ::fstat(finished, &made) == 0 && (made.st_mode & static_cast<mode_t>(S_IRWXG | S_IRWXO)) == 0;
         if (finished >= 0)
@@ -1036,8 +1061,6 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
             if (::geteuid() == 0)
             {
                 // Root writes into a folder only root may change (#4176), so its dump is never left for others to read.
-                std::filesystem::remove(written, ec);
-                releaseName();
                 std::string message = std::format("Couldn't make the dump file {} private: its filesystem keeps it readable by "
                                                   "others (it ignores Linux permissions), so it was removed. TaskSmack runs as root: "
                                                   "choose a folder on a drive that keeps Linux permissions",
@@ -1051,32 +1074,42 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
                 "The dump of PID {} at {} is readable by others: its filesystem ignores Linux permissions", target.pid, file.string());
             permissionsIgnored = true;
         }
+        if (!same && ours)
+        {
+            // The file made above, which couldn't be reopened or made private: the guard removes it with the reserved name.
+            return std::unexpected(std::format(
+                "Couldn't make the dump file {} private, so it was removed: {}", file.string(), std::system_category().message(error)));
+        }
         if (!same)
         {
-            std::filesystem::remove(written, ec);
-            releaseName();
+            // Whatever is at that name now isn't the file made above (a shared folder's member could have swapped one
+            // in): the guard leaves it alone and gives back only the reserved name
+            const std::filesystem::path taken = std::exchange(reserved.written, {});
             return std::unexpected(std::format("Couldn't make the dump file {} private: it isn't the file TaskSmack made for it ({})",
-                                               written.string(),
+                                               taken.string(),
                                                std::system_category().message(error)));
         }
     }
-    // Over the placeholder reserved above, which only this dump made.
-    std::filesystem::rename(written, file, ec);
-    if (ec)
-    {
-        std::filesystem::remove(written, ec);
-        releaseName();
-        return std::unexpected(std::format("Couldn't name the dump file {}: {}", file.string(), ec.message()));
-    }
-    const std::uintmax_t size = std::filesystem::file_size(file, ec);
-    spdlog::info("Wrote a dump of PID {} to {}", target.pid, file.string());
-    return ProcessDump{
+    // The result is built before the rename, so nothing after it can throw (#4931): a dump on disk is always one the
+    // caller is told about.
+    const std::uintmax_t size = std::filesystem::file_size(written, ec);
+    ProcessDump result{
         .file = file,
         .sizeBytes = ec ? 0 : static_cast<std::uint64_t>(size),
         .note = permissionsIgnored ? std::string(LinuxCoreDump::PERMISSIONS_IGNORED_NOTE) : std::string{},
         .fromSnapshot = false,
         .liveReason = LinuxCoreDump::LIVE_REASON,
     };
+    // Over the placeholder reserved above, which only this dump made.
+    std::filesystem::rename(written, file, ec);
+    if (ec)
+    {
+        return std::unexpected(std::format("Couldn't name the dump file {}: {}", file.string(), ec.message()));
+    }
+    reserved.published = true;
+    // native(), not string(): a copy made here could throw after the dump is published (spdlog catches its own errors)
+    spdlog::info("Wrote a dump of PID {} to {}", target.pid, file.native());
+    return result;
 }
 
 DumpFolderCheck LinuxProcessActions::dumpFolderAccess(const std::filesystem::path& directory)
