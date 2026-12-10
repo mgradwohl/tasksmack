@@ -1077,9 +1077,8 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
         if (!same && ours)
         {
             // The file made above, which couldn't be reopened or made private: the guard removes it with the reserved name.
-            return std::unexpected(std::format("Couldn't make the dump file {} private, so it was removed: {}",
-                                               file.string(),
-                                               std::system_category().message(error)));
+            return std::unexpected(std::format(
+                "Couldn't make the dump file {} private, so it was removed: {}", file.string(), std::system_category().message(error)));
         }
         if (!same)
         {
