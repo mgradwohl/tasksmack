@@ -23,6 +23,7 @@
 #include "Platform/Linux/SyscallTrace.h"
 #include "Platform/Sha256.h"
 #include "ScopedTempDir.h"
+#include "Support/ScopedEnv.h"
 
 #include <gtest/gtest.h>
 
@@ -74,7 +75,6 @@
 
 #ifdef TASKSMACK_HAS_SDBUS
 #include "FakeSystemBus.h"
-#include "Support/ScopedEnv.h"
 
 #include <systemd/sd-bus.h>
 #endif
