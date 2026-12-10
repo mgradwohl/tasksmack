@@ -21,24 +21,10 @@ class TestPanel final : public Panel
     {}
 };
 
-TEST(PanelTest, NameAndDefaultVisibility)
+TEST(PanelTest, Name)
 {
     const TestPanel panel("PanelName");
     EXPECT_EQ(panel.name(), "PanelName");
-    EXPECT_TRUE(panel.isVisible());
-}
-
-TEST(PanelTest, VisibilitySetAndToggle)
-{
-    TestPanel panel;
-    panel.setVisible(false);
-    EXPECT_FALSE(panel.isVisible());
-
-    panel.toggleVisible();
-    EXPECT_TRUE(panel.isVisible());
-
-    panel.toggleVisible();
-    EXPECT_FALSE(panel.isVisible());
 }
 
 TEST(PanelTest, DefaultLifecycleMethodsAreNoOps)

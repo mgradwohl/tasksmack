@@ -50,10 +50,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # x64 runs 45 minutes like the Linux legs (#2596): the build plus tests passed 30 in dry run 39314253661.
+          # x64 gets 60 minutes, as arm64 does. 45 (#2596) was too tight: x64 took 28 to 40 minutes over eight dry
+          # runs on 2026-12-08 and 09, and twice reached 45 and was cancelled while finishing (48095470448).
           - arch: x64
             runner: windows-2025
-            timeout: 45
+            timeout: 60
           - arch: arm64
             runner: windows-11-arm
             timeout: 60

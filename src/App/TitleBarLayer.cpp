@@ -1148,6 +1148,4 @@ TitleBarView::Action TitleBarLayer::showNativeSystemMenu(bool maximized)
 // LCOV_EXCL_STOP
 #endif
 
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static) - Intentionally non-static for OOP consistency
-
 } // namespace App

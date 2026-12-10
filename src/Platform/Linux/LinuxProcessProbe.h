@@ -141,6 +141,17 @@ class LinuxProcessProbe : public IProcessProbe
         m_EnumerateTailHook = std::move(hook);
     }
 
+    /// What reads the time for the inode-to-PID map's TTL and early rebuild and the command-line cache's TTL, so a
+    /// test steps a fake clock past them instead of sleeping (#4394).
+    using SteadyClock = std::function<std::chrono::steady_clock::time_point()>;
+    /// Test seam: read the time from `clock` (empty: steady_clock). Not thread-safe; call before sampling starts. Give
+    /// the NetlinkSocketStats from setSocketStatsForTesting() the same clock: the early rebuild compares the time a
+    /// reading was taken (the stats' clock) with when the map was built (this one).
+    void setClockForTesting(SteadyClock clock)
+    {
+        m_Clock = std::move(clock);
+    }
+
   private:
     std::filesystem::path m_ProcRoot;
     std::filesystem::path m_PowercapRoot;
@@ -158,7 +169,12 @@ class LinuxProcessProbe : public IProcessProbe
     // interval) instead of re-reading after the tail and reintroducing the skew.
     static constexpr std::uint64_t NO_CAPTURED_TOTAL = std::numeric_limits<std::uint64_t>::max();
     mutable std::atomic<std::uint64_t> m_TotalCpuTimeAtEnumerate = NO_CAPTURED_TOTAL;
-    std::function<void()> m_EnumerateTailHook;           // See setEnumerateTailHookForTesting()
+    std::function<void()> m_EnumerateTailHook; // See setEnumerateTailHookForTesting()
+    SteadyClock m_Clock;                       // See setClockForTesting(); empty: steady_clock
+    [[nodiscard]] std::chrono::steady_clock::time_point clockNow() const
+    {
+        return m_Clock ? m_Clock() : std::chrono::steady_clock::now();
+    }
     std::function<int(std::int32_t)> m_IoPriorityReader; // See setIoPriorityReaderForTesting(); empty: ioprio_get(2)
     bool m_HasPowerCap = false;
     // How /proc is mounted (hidepid, gid=) and whether TaskSmack is in its group: read once at
@@ -175,20 +191,14 @@ class LinuxProcessProbe : public IProcessProbe
     };
     std::vector<OtherPackageCounter> m_OtherPackages;
 
-    // Per-process network monitoring via Netlink INET_DIAG. m_SocketStatsMutex guards
-    // m_SocketStats so setSocketStatsCacheTtl() can publish a new instance concurrently
-    // with enumerate() running on the background sampler thread: socketStats() copies out
-    // a stable shared_ptr under the lock, so a concurrent TTL change can never race a
-    // reader's in-flight dereference or destroy the object out from under it. (libc++ 22
-    // does not yet implement the std::atomic<std::shared_ptr<T>> specialization, so a
-    // plain mutex is used instead.)
-    mutable std::mutex m_SocketStatsMutex;
     mutable std::mutex m_UdpCollectorMutex;               // guards the three below (#3366)
     std::shared_ptr<IUdpTrafficCollector> m_UdpCollector; // root's UDP counter (#3580); null without root
     // The UDP rows added to the last socket reading, and its time: a cached reading (the same time) gets the same rows,
     // so each UDP sample goes with exactly one reading Domain folds in (it skips a reading it has seen).
     mutable std::uint64_t m_UdpReadingTimeNs = 0;
     mutable std::vector<UdpProcessTraffic> m_UdpRows;
+    // Per-process network monitoring via Netlink INET_DIAG: one instance for the probe's life (#4392), set in the
+    // constructor (or by setSocketStatsForTesting() before any reading); a new TTL is set on it, under its own lock.
     std::shared_ptr<NetlinkSocketStats> m_SocketStats;
     bool m_HasNetworkCounters = false;
     std::string m_OwnNetNamespace; // "net:[...]" of this process; empty when unreadable (#2398)
@@ -422,8 +432,8 @@ class LinuxProcessProbe : public IProcessProbe
     /// couldn't be listed: the map is then published empty, which keeps the last one).
     void rebuildInodeMapWithFdCounts(int procDirFd, std::vector<ProcessCounters>& processes) const;
 
-    /// Thread-safe copy of the current NetlinkSocketStats instance (see m_SocketStats).
-    [[nodiscard]] std::shared_ptr<NetlinkSocketStats> socketStats() const;
+    /// The NetlinkSocketStats instance (see m_SocketStats); null without one.
+    [[nodiscard]] NetlinkSocketStats* socketStats() const noexcept;
     /// The UDP collector, if one is set (#3366).
     [[nodiscard]] std::shared_ptr<IUdpTrafficCollector> udpCollector() const;
     /// Adds the UDP collector's counters to a complete @p reading, while it delivers (#3366).

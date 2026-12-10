@@ -556,15 +556,6 @@ class Theme
     void loadDefaultFallbackTheme();
 };
 
-// Helper to convert hex color to ImVec4 (compile-time friendly)
-constexpr ImVec4 hexToImVec4(std::uint32_t hex)
-{
-    return {static_cast<float>((hex >> 16) & 0xFF) / 255.0F,
-            static_cast<float>((hex >> 8) & 0xFF) / 255.0F,
-            static_cast<float>(hex & 0xFF) / 255.0F,
-            1.0F};
-}
-
 /// One em of chart text (axis labels, legends, hints) at the current font size and display scale. Call
 /// it outside a PlotFontGuard: it scales the body em, ImGui::GetFontSize(), by chartFontScale().
 [[nodiscard]] inline auto chartEmPx() -> float

@@ -288,9 +288,8 @@ LinuxProcessProbe::LinuxProcessProbe(std::filesystem::path procRoot,
     }
 
     // Initialize per-process network monitoring via Netlink INET_DIAG
-    auto initialSocketStats = std::make_shared<NetlinkSocketStats>();
-    m_HasNetworkCounters = initialSocketStats->isAvailable();
-    m_SocketStats = std::move(initialSocketStats); // no lock needed: not yet shared across threads
+    m_SocketStats = std::make_shared<NetlinkSocketStats>();
+    m_HasNetworkCounters = m_SocketStats->isAvailable();
     if (m_HasNetworkCounters)
     {
         spdlog::info("Per-process network monitoring available via Netlink INET_DIAG");
@@ -303,32 +302,22 @@ LinuxProcessProbe::LinuxProcessProbe(std::filesystem::path procRoot,
 
 void LinuxProcessProbe::setSocketStatsCacheTtl(std::chrono::milliseconds ttlMs)
 {
-    // Construct the replacement before taking the lock (socket creation, not the shared
-    // state, is the expensive part); only the swap itself needs to be guarded.
-    auto newSocketStats = std::make_shared<NetlinkSocketStats>(ttlMs);
-
-    const std::scoped_lock lock(m_SocketStatsMutex);
+    // The one instance takes the new TTL under its own lock (#4392): no second netlink socket, no second warm-up dump.
     if (m_SocketStats)
     {
-        // Swap under the lock: a concurrent enumerate() on the sampler thread either sees
-        // the old or the new NetlinkSocketStats in full via socketStats(), and the old one
-        // stays alive (via shared_ptr refcounting) until any in-flight call using it
-        // returns, instead of being destroyed out from under it.
-        m_SocketStats = std::move(newSocketStats);
+        m_SocketStats->setCacheTtl(ttlMs);
     }
 }
 
 void LinuxProcessProbe::setSocketStatsForTesting(std::shared_ptr<NetlinkSocketStats> socketStats)
 {
     m_HasNetworkCounters = socketStats != nullptr && socketStats->isAvailable();
-    const std::scoped_lock lock(m_SocketStatsMutex);
     m_SocketStats = std::move(socketStats);
 }
 
-std::shared_ptr<NetlinkSocketStats> LinuxProcessProbe::socketStats() const
+NetlinkSocketStats* LinuxProcessProbe::socketStats() const noexcept
 {
-    const std::scoped_lock lock(m_SocketStatsMutex);
-    return m_SocketStats;
+    return m_SocketStats.get();
 }
 
 std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
@@ -338,7 +327,7 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
     // Reserving a fixed constant (e.g. 500) wastes memory on light systems
     // and still reallocates on busy ones. Let the allocator manage growth.
 
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = clockNow();
 
     // Once per sample: Cpus_allowed_list is the task's raw mask, which still names CPUs that are
     // possible but offline; the sched_getaffinity() it replaced ANDed it with the active CPUs (#1384).
@@ -1442,7 +1431,7 @@ MemoryRollupRead LinuxProcessProbe::readMemoryRollup(const std::int32_t pid, con
 
 void LinuxProcessProbe::rebuildInodeMapWithFdCounts(int procDirFd, std::vector<ProcessCounters>& processes) const
 {
-    const auto scanStart = std::chrono::steady_clock::now();
+    const auto scanStart = clockNow();
     if (m_InodeMapScanHook)
     {
         m_InodeMapScanHook();

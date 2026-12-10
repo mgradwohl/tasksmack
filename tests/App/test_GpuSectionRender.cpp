@@ -97,7 +97,7 @@ void addGpu(Domain::GPUPublication& publication, const std::string& id, const st
     snap.name = name;
     snap.vendor = "NVIDIA";
     snap.utilizationPercent = 42.0;
-    snap.memoryUtilPercent = 25.0;
+    snap.memoryUsedPercent = 25.0;
     snap.memoryUsedBytes = std::uint64_t{2} << 30U;
     snap.memoryTotalBytes = std::uint64_t{8} << 30U;
     snap.temperatureC = 61;
@@ -669,7 +669,7 @@ TEST_F(GpuSectionRenderTest, AnUnreadGpuReadingHasAnUnavailableBar)
         // Every reading taken and at 0, the power-gated clock's 0 MHz included (#3421).
         snap.utilizationPercent = 0.0;
         snap.gpuClockMHz = 0;
-        snap.memoryUtilPercent = 0.0;
+        snap.memoryUsedPercent = 0.0;
         snap.memoryUsedBytes = 0;
         snap.temperatureC = 0;
         snap.powerDrawWatts = 0.0;

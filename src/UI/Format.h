@@ -758,8 +758,9 @@ struct AlignedBytesParts
 /// std::format overhead and heap allocations. Use for high-frequency rendering.
 [[nodiscard]] inline auto splitBytesForAlignmentFast(double bytes, ByteUnit unit) -> AlignedBytesParts
 {
-    // Clamp negative values to 0 (bytes should never be negative in practice)
-    bytes = std::max(0.0, bytes);
+    // Clamp negative values to 0 (bytes should never be negative in practice). A value that isn't finite
+    // reads 0 too: converting NaN or infinity to an integer is undefined (#4407).
+    bytes = std::isfinite(bytes) ? std::max(0.0, bytes) : 0.0;
 
     const double value = bytes / unit.scale;
     auto wholeValue = static_cast<std::int64_t>(value);
@@ -813,8 +814,14 @@ struct AlignedBytesParts
 }
 
 /// Split a byte value into parts for decimal-aligned rendering
+/// A value that isn't finite reads 0, as in splitBytesForAlignmentFast().
 [[nodiscard]] inline auto splitBytesForAlignment(double bytes, ByteUnit unit) -> AlignedNumericParts
 {
+    // Converting NaN or infinity to an integer is undefined (#4407).
+    if (!std::isfinite(bytes))
+    {
+        bytes = 0.0;
+    }
     const double value = bytes / unit.scale;
     auto wholeValue = static_cast<std::int64_t>(value);
 
@@ -848,11 +855,13 @@ struct AlignedBytesParts
 }
 
 /// Split a percentage value (0-100) into parts for decimal-aligned rendering
-/// Zero-allocation fast path for percentages in the 0-100 range (typical CPU%, MEM%)
+/// Zero-allocation fast path for percentages in the 0-100 range (typical CPU%, MEM%). NaN reads 0,
+/// +inf 100 and -inf 0, as clampPercent() reads them.
 [[nodiscard]] inline auto splitPercentForAlignment(double percent) -> AlignedPercentParts
 {
-    // Clamp to valid percentage range
-    percent = std::clamp(percent, 0.0, 100.0);
+    // Clamp to valid percentage range. clampPercent(), not std::clamp, which requires ordered arguments:
+    // NaN isn't, and a NaN cast to int below is undefined (#1148, #4407).
+    percent = Domain::Numeric::clampPercent(percent);
 
     auto wholeValue = static_cast<int>(percent);
 
@@ -939,10 +948,12 @@ struct PowerUnit
     return {.scale = 1'000'000.0, .suffix = "µW"};
 }
 
-/// Split a power value (watts) into parts for decimal-aligned rendering
+/// Split a power value (watts) into parts for decimal-aligned rendering. Zero, a negative value and one
+/// that isn't finite all read "0.0 W".
 [[nodiscard]] inline auto splitPowerForAlignment(double watts) -> AlignedNumericParts
 {
-    if (watts <= 0.0)
+    // Converting NaN or infinity to an integer below is undefined (#4407).
+    if (!std::isfinite(watts) || watts <= 0.0)
     {
         return {.wholePart = std::string{'0', getLocaleDecimalPoint()}, .decimalPart = "0", .unitPart = " W"};
     }

@@ -107,36 +107,29 @@ TEST(WindowsCrashEventsLiveTest, ReadsTheRealLog)
 TEST(WindowsBootPerformanceLiveTest, MalformedQueryFailsWithItsError)
 {
     const WindowsBootPerformance::Functions fns = WindowsBootPerformance::systemFunctions();
-    std::string xml = "untouched";
-    std::uint32_t error = 0;
-    EXPECT_FALSE(fns.newestEventXml(MALFORMED_XPATH, xml, error));
-    EXPECT_NE(error, 0U);
-    EXPECT_EQ(xml, "untouched");
+    const std::expected<std::string, std::uint32_t> xml = fns.newestEventXml(MALFORMED_XPATH);
+    ASSERT_FALSE(xml.has_value());
+    EXPECT_NE(xml.error(), 0U);
 }
 
 TEST(WindowsBootPerformanceLiveTest, QueryThatMatchesNothingIsNoMoreItems)
 {
     const WindowsBootPerformance::Functions fns = WindowsBootPerformance::systemFunctions();
-    std::string xml = "untouched";
-    std::uint32_t error = 0;
-    EXPECT_FALSE(fns.newestEventXml(NO_EVENT_XPATH, xml, error));
-    EXPECT_TRUE(isExpectedBootLogError(error)) << "error " << error;
-    EXPECT_EQ(xml, "untouched");
+    const std::expected<std::string, std::uint32_t> xml = fns.newestEventXml(NO_EVENT_XPATH);
+    ASSERT_FALSE(xml.has_value());
+    EXPECT_TRUE(isExpectedBootLogError(xml.error())) << "error " << xml.error();
 }
 
 TEST(WindowsBootPerformanceLiveTest, NewestEventRendersAsXmlOrSaysWhyNot)
 {
     const WindowsBootPerformance::Functions fns = WindowsBootPerformance::systemFunctions();
-    std::string xml;
-    std::uint32_t error = 0;
-    if (fns.newestEventXml("*", xml, error))
+    if (const std::expected<std::string, std::uint32_t> xml = fns.newestEventXml("*"); xml.has_value())
     {
-        EXPECT_EQ(error, 0U);
-        EXPECT_TRUE(xml.starts_with("<Event")) << xml.substr(0, 80);
+        EXPECT_TRUE(xml->starts_with("<Event")) << xml->substr(0, 80);
     }
     else
     {
-        EXPECT_TRUE(isExpectedBootLogError(error)) << "error " << error;
+        EXPECT_TRUE(isExpectedBootLogError(xml.error())) << "error " << xml.error();
     }
 }
 
@@ -227,20 +220,19 @@ TEST(WindowsPlatformSecurityLiveTest, SecureBootAndFirmwareAgree)
 
 TEST(WindowsPlatformSecurityLiveTest, TpmVersionOnlyWithSuccess)
 {
-    std::uint32_t version = 0xDEAD;
-    const std::optional<std::uint32_t> result = WindowsPlatformSecurity::systemFunctions().tpmDeviceInfo(version);
-    if (!result.has_value())
+    const std::optional<WindowsPlatformSecurity::TpmDeviceInfo> tpm = WindowsPlatformSecurity::systemFunctions().tpmDeviceInfo();
+    if (!tpm.has_value())
     {
         GTEST_SKIP() << "tbs.dll or Tbsi_GetDeviceInfo isn't available";
     }
-    if (*result == WindowsPlatformSecurity::TBS_SUCCESS_CODE)
+    if (tpm->has_value())
     {
-        EXPECT_TRUE(version == WindowsPlatformSecurity::TPM_VERSION_12_CODE || version == WindowsPlatformSecurity::TPM_VERSION_20_CODE)
-            << version;
+        EXPECT_TRUE(**tpm == WindowsPlatformSecurity::TPM_VERSION_12_CODE || **tpm == WindowsPlatformSecurity::TPM_VERSION_20_CODE)
+            << **tpm;
     }
     else
     {
-        EXPECT_EQ(version, 0U) << "a failed query reports no version";
+        EXPECT_NE(tpm->error(), WindowsPlatformSecurity::TBS_SUCCESS_CODE) << "a failure is never TBS_SUCCESS";
     }
 }
 

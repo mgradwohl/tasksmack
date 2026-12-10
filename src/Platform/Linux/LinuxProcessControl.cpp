@@ -221,6 +221,26 @@ enum class ProtectedProcess : std::uint8_t
     return exited > 0 ? 1 : 0;
 }
 
+/// A pidfd for @p pid, owned from the start, or the message to refuse the action with (openVerifiedTarget()).
+[[nodiscard]] std::expected<FdGuard, std::string> openPidfd(const LinuxProcessSyscalls& syscalls, std::int32_t pid)
+{
+    // NOLINTNEXTLINE(misc-include-cleaner) - pid_t from <sys/types.h>, which clang-tidy 23 doesn't map here
+    FdGuard fd(syscalls.pidfdOpen(static_cast<pid_t>(pid)));
+    if (fd.valid())
+    {
+        return fd;
+    }
+    const int err = errno;
+    // ENOSYS: a kernel before 5.3. EPERM/EACCES: pidfd_open never returns these itself, but a
+    // seccomp filter does for syscalls it does not list (some container runtimes' default
+    // profiles), so "process belongs to another user" would be the wrong message for them.
+    if (err == ENOSYS || err == EPERM || err == EACCES)
+    {
+        return std::unexpected(noPidfdMessage(pid));
+    }
+    return std::unexpected(signalErrorMessage(err));
+}
+
 } // namespace
 
 namespace LinuxProcessDetail
@@ -236,25 +256,6 @@ bool processGone(std::int32_t pid)
     return procEntryGone(pid);
 }
 
-[[nodiscard]] PidfdOpen openPidfd(const LinuxProcessSyscalls& syscalls, std::int32_t pid)
-{
-    // NOLINTNEXTLINE(misc-include-cleaner) - pid_t from <sys/types.h>, which clang-tidy 23 doesn't map here
-    const int fd = syscalls.pidfdOpen(static_cast<pid_t>(pid));
-    if (fd >= 0)
-    {
-        return {.fd = fd, .refusal = {}};
-    }
-    const int err = errno;
-    // ENOSYS: a kernel before 5.3. EPERM/EACCES: pidfd_open never returns these itself, but a
-    // seccomp filter does for syscalls it does not list (some container runtimes' default
-    // profiles), so "process belongs to another user" would be the wrong message for them.
-    if (err == ENOSYS || err == EPERM || err == EACCES)
-    {
-        return {.fd = -1, .refusal = noPidfdMessage(pid)};
-    }
-    return {.fd = -1, .refusal = signalErrorMessage(err)};
-}
-
 [[nodiscard]] ProcessActionResult verifyIdentity(const ProcessTarget& target)
 {
     if (target.startTimeTicks == 0)
@@ -267,6 +268,21 @@ bool processGone(std::int32_t pid)
         return ProcessActionResult::error("Process not found - may have already exited");
     }
     return checkProcessIdentity(target, *actual);
+}
+
+std::expected<FdGuard, ProcessActionResult> openVerifiedTarget(const LinuxProcessSyscalls& syscalls, const ProcessTarget& target)
+{
+    std::expected<FdGuard, std::string> pidfd = openPidfd(syscalls, target.pid);
+    if (!pidfd.has_value())
+    {
+        return std::unexpected(ProcessActionResult::error(std::move(pidfd.error())));
+    }
+    ProcessActionResult identity = verifyIdentity(target);
+    if (!identity.success)
+    {
+        return std::unexpected(std::move(identity));
+    }
+    return std::move(*pidfd);
 }
 
 [[nodiscard]] std::optional<std::string> readSmallFile(const std::string& path)
@@ -291,11 +307,9 @@ bool processGone(std::int32_t pid)
 namespace
 {
 
-using LinuxProcessDetail::openPidfd;
-using LinuxProcessDetail::PidfdOpen;
+using LinuxProcessDetail::openVerifiedTarget;
 using LinuxProcessDetail::readSmallFile;
 using LinuxProcessDetail::sendThroughPidfd;
-using LinuxProcessDetail::verifyIdentity;
 
 /// Whether TaskSmack itself may set the Realtime I/O class: CAP_SYS_NICE or CAP_SYS_ADMIN in its own
 /// effective set (ProcPrivileges::canSetRealtimeIoPriority()). Read once, by the constructor (#1540).
@@ -925,20 +939,13 @@ ProcessActionResult LinuxProcessControl::setPriority(const ProcessTarget& target
     // ask afterwards whether the target is still there. A PID is freed only when its process is
     // reaped, so if the target is still there after the call -- running or a zombie -- the PID
     // never changed hands and the call reached it.
-    const PidfdOpen opened = openPidfd(m_Syscalls, target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(m_Syscalls, target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Failed to set priority for PID {}: {}", target.pid, opened.refusal);
-        return ProcessActionResult::error(opened.refusal);
+        spdlog::warn("Not setting priority for PID {}: {}", target.pid, verified.error().errorMessage);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        spdlog::warn("Not setting priority for PID {}: {}", target.pid, identity.errorMessage);
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
 
     // Nice is a per-thread attribute on Linux (setpriority(2), NOTES): PRIO_PROCESS with the PID
     // changes only the main thread, so a multithreaded compiler or browser kept nearly all of its
@@ -981,20 +988,13 @@ ProcessActionResult LinuxProcessControl::setIoPriority(const ProcessTarget& targ
 
     // As setPriority(): ioprio_set(2) has no pidfd form either, so the pidfd opened before the
     // identity check is asked afterwards whether the target survived the call.
-    const PidfdOpen opened = openPidfd(m_Syscalls, target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(m_Syscalls, target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Failed to set I/O priority for PID {}: {}", target.pid, opened.refusal);
-        return ProcessActionResult::error(opened.refusal);
+        spdlog::warn("Not setting I/O priority for PID {}: {}", target.pid, verified.error().errorMessage);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        spdlog::warn("Not setting I/O priority for PID {}: {}", target.pid, identity.errorMessage);
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
 
     // I/O priority is per thread, as nice is, so every thread is set (#803, as #1104).
     const auto result = setIoPriorityOfEveryThread(m_Syscalls, target.pid, ioprio);
@@ -1066,20 +1066,13 @@ ProcessActionResult LinuxProcessControl::setAffinity(const ProcessTarget& target
 
     // As setPriority(): sched_setaffinity(2) has no pidfd form, so the pidfd opened before the
     // identity check is asked afterwards whether the target survived the call.
-    const PidfdOpen opened = openPidfd(m_Syscalls, target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(m_Syscalls, target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Failed to set CPU affinity for PID {}: {}", target.pid, opened.refusal);
-        return ProcessActionResult::error(opened.refusal);
+        spdlog::warn("Not setting CPU affinity for PID {}: {}", target.pid, verified.error().errorMessage);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        spdlog::warn("Not setting CPU affinity for PID {}: {}", target.pid, identity.errorMessage);
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
 
     // Affinity is per thread, as nice is: sched_setaffinity(2) with the PID changes only the main
     // thread, so every thread is set, threads started meanwhile included (#1887, as #1104).
@@ -1154,20 +1147,13 @@ ProcessActionResult LinuxProcessControl::setSchedPolicy(const ProcessTarget& tar
 
     // As setPriority(): sched_setscheduler(2) has no pidfd form, so the pidfd opened before the
     // identity check is asked afterwards whether the target survived the call.
-    const PidfdOpen opened = openPidfd(m_Syscalls, target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(m_Syscalls, target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Failed to set scheduling policy for PID {}: {}", target.pid, opened.refusal);
-        return ProcessActionResult::error(opened.refusal);
+        spdlog::warn("Not setting scheduling policy for PID {}: {}", target.pid, verified.error().errorMessage);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        spdlog::warn("Not setting scheduling policy for PID {}: {}", target.pid, identity.errorMessage);
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
 
     // Normal, Batch or Idle changes real-time threads only when the dialog warned that the process runs real time (it
     // showed the main thread's policy, from the snapshot): RealtimeThreads::Change. Otherwise every real-time thread
@@ -1253,18 +1239,12 @@ IoPriorityReadResult LinuxProcessControl::getIoPriority(const ProcessTarget& tar
     // Checked as an action is, so a reused PID's value is never shown for the target: the pidfd is
     // opened before the identity check and asked after the read whether the target still holds the
     // PID; if it does, the value read was the target's.
-    const PidfdOpen opened = openPidfd(m_Syscalls, target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(m_Syscalls, target);
+    if (!verified.has_value())
     {
-        return std::unexpected(opened.refusal);
+        return std::unexpected(std::move(verified.error().errorMessage));
     }
-    const FdGuard pidfd(opened.fd);
-
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        return std::unexpected(std::move(identity.errorMessage));
-    }
+    const FdGuard pidfd = std::move(*verified);
 
     // The main thread's value: the one ionice(1) shows, and the one setIoPriority() sets with the rest.
     const int raw = m_Syscalls.ioprioGet(static_cast<pid_t>(target.pid));
@@ -1320,17 +1300,12 @@ ProcessActionResult LinuxProcessControl::closeConnection(const ProcessTarget& ta
     }
     // As sendSignalNumber(): the pidfd first, then the identity check, so the descriptor copied below can only
     // come from the target, never from a process that took its PID since.
-    const PidfdOpen opened = openPidfd(m_Syscalls, target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(m_Syscalls, target);
+    if (!verified.has_value())
     {
-        return ProcessActionResult::error(opened.refusal);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
     const std::expected<int, int> descriptor = m_Syscalls.socketDescriptor(target.pid, socketInode);
     if (!descriptor.has_value())
     {
@@ -1402,20 +1377,13 @@ ProcessActionResult LinuxProcessControl::sendSignalNumber(const ProcessTarget& t
     // PID at that moment; if the start time read afterwards is the target's, that process is the
     // target, because the target is older than any process that could take the PID after it. From
     // then on the pidfd keeps referring to it, so a reuse of the PID cannot redirect the signal.
-    const PidfdOpen opened = openPidfd(m_Syscalls, target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(m_Syscalls, target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Failed to send {} to PID {}: {}", signalName, target.pid, opened.refusal);
-        return ProcessActionResult::error(opened.refusal);
+        spdlog::warn("Not sending {} to PID {}: {}", signalName, target.pid, verified.error().errorMessage);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        spdlog::warn("Not sending {} to PID {}: {}", signalName, target.pid, identity.errorMessage);
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
     if (const std::optional<std::string> nothing = signalWouldDoNothing(target.pid); nothing.has_value())
     {
         spdlog::info("Not sending {}: {}", signalName, *nothing);

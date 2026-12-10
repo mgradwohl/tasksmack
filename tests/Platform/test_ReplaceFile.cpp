@@ -41,11 +41,11 @@ TEST(ReplaceFileTest, MakesOrReplacesTheFileAndKeepsItsPermissions)
 {
     const TestSupport::ScopedTempDir dir("tasksmack_replace_file");
     const std::filesystem::path path = dir.path / "entry.desktop";
-    EXPECT_EQ(ReplaceFile::replace(path, "first\n"), "");
+    EXPECT_TRUE(ReplaceFile::replace(path, "first\n").has_value());
     EXPECT_EQ(contents(path), "first\n");
 
     std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
-    EXPECT_EQ(ReplaceFile::replace(path, "second\n"), "");
+    EXPECT_TRUE(ReplaceFile::replace(path, "second\n").has_value());
     EXPECT_EQ(contents(path), "second\n");
     EXPECT_EQ(std::filesystem::status(path).permissions(), std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
     EXPECT_EQ(filesIn(dir.path), 1U) << "no staging file left behind";
@@ -64,7 +64,7 @@ TEST(ReplaceFileTest, NothingPlantedBesideTheFileIsFollowedOrWritten)
     {
         std::filesystem::create_symlink(victim, dir.path / name);
     }
-    EXPECT_EQ(ReplaceFile::replace(path, "entry\n"), "");
+    EXPECT_TRUE(ReplaceFile::replace(path, "entry\n").has_value());
     EXPECT_EQ(contents(path), "entry\n");
     EXPECT_EQ(contents(victim), "keep me");
     EXPECT_EQ(filesIn(dir.path), 4U) << "the entry, the victim and the two planted links, nothing else";
@@ -79,7 +79,7 @@ TEST(ReplaceFileTest, ALinkAtThePathIsReplacedAndItsTargetLeftAlone)
     std::ofstream(target) << "the link's target";
     std::filesystem::create_symlink(target, path);
 
-    EXPECT_EQ(ReplaceFile::replace(path, "entry\n"), "");
+    EXPECT_TRUE(ReplaceFile::replace(path, "entry\n").has_value());
     EXPECT_FALSE(std::filesystem::is_symlink(path)) << "the link was replaced";
     EXPECT_TRUE(std::filesystem::is_regular_file(path));
     EXPECT_EQ(contents(path), "entry\n");
@@ -94,12 +94,12 @@ TEST(ReplaceFileTest, AFailureLeavesTheOldFileAndNoStagingFile)
     }
     const TestSupport::ScopedTempDir dir("tasksmack_replace_failure");
     const std::filesystem::path path = dir.path / "entry.desktop";
-    ASSERT_EQ(ReplaceFile::replace(path, "old\n"), "");
+    ASSERT_TRUE(ReplaceFile::replace(path, "old\n").has_value());
     std::filesystem::permissions(dir.path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-    const std::string failed = ReplaceFile::replace(path, "new\n");
+    const auto replaced = ReplaceFile::replace(path, "new\n");
     std::filesystem::permissions(dir.path, std::filesystem::perms::owner_all);
-    EXPECT_NE(failed, "");
-    EXPECT_NE(failed.find("couldn't create"), std::string::npos) << failed;
+    ASSERT_FALSE(replaced.has_value());
+    EXPECT_NE(replaced.error().find("couldn't create"), std::string::npos) << replaced.error();
     EXPECT_EQ(contents(path), "old\n");
     EXPECT_EQ(filesIn(dir.path), 1U);
 }

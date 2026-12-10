@@ -27,7 +27,6 @@
 
 #include <dirent.h>
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <unistd.h>
 
 // NOLINTBEGIN(misc-include-cleaner) - POSIX: include-cleaner lacks mappings for the open flags and AT_* constants

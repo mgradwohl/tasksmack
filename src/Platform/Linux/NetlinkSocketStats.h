@@ -16,10 +16,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Platform
@@ -28,7 +30,7 @@ namespace Platform
 /// Default TTL for socket stats cache (500ms balances freshness vs. CPU cost)
 /// Network stats don't need to be as fresh as CPU/memory metrics.
 ///
-/// This default can be overridden at runtime via LinuxProcessProbe::setSocketStatsCacheTtl()
+/// This default can be overridden at runtime via LinuxProcessProbe::setSocketStatsCacheTtl() (which sets it on the one instance)
 /// or via user config [sampling] socket_stats_cache_ttl_ms setting.
 /// See Domain/SamplingConfig.h SOCKET_STATS_CACHE_TTL_MS_* constants.
 inline constexpr auto DEFAULT_SOCKET_STATS_CACHE_TTL = std::chrono::milliseconds(500);
@@ -139,25 +141,26 @@ class NetlinkSocketStats
     ///                  (the original query time for a cache hit).
     [[nodiscard]] std::vector<SocketStats> queryAllSockets(std::chrono::steady_clock::time_point* sampledAt = nullptr);
 
-    /// Force a fresh kernel query, completely bypassing the cache.
-    /// This does NOT update the internal cache; subsequent queryAllSockets() calls
-    /// will still use the existing cached data until TTL expires. Empty if the dump failed.
-    [[nodiscard]] std::vector<SocketStats> queryAllSocketsUncached();
-
     /// Check if Netlink INET_DIAG is available and functional
     [[nodiscard]] bool isAvailable() const noexcept
     {
         return m_Available;
     }
 
-    /// Get the configured cache TTL
-    [[nodiscard]] std::chrono::milliseconds cacheTtl() const noexcept
-    {
-        return m_CacheTtl;
-    }
+    /// The cache TTL, and a new one (from Settings' socket_stats_cache_ttl_ms, #4392): the next query uses it.
+    [[nodiscard]] std::chrono::milliseconds cacheTtl() const;
+    void setCacheTtl(std::chrono::milliseconds cacheTtl);
 
-    /// Invalidate the cache (next query will hit the kernel)
-    void invalidateCache() noexcept;
+    /// Tests only: drop the cached reading, so the next query hits the kernel (or the scripted transport).
+    void invalidateCacheForTesting() noexcept;
+
+    /// What reads the time, so a test steps a fake clock past the TTL instead of sleeping (#4394).
+    using SteadyClock = std::function<std::chrono::steady_clock::time_point()>;
+    /// Test seam: read the time from `clock` (empty: steady_clock). Not thread-safe; call before querying.
+    void setClockForTesting(SteadyClock clock)
+    {
+        m_Clock = std::move(clock);
+    }
 
   private:
     std::unique_ptr<INetlinkTransport> m_Transport; // Netlink socket (null when unavailable)
@@ -166,10 +169,11 @@ class NetlinkSocketStats
     std::uint32_t m_NextSequence = 1;               // nlmsg_seq of the next dump request (guarded by m_SocketMutex)
 
     // Cache state
-    std::chrono::milliseconds m_CacheTtl;                   // Cache time-to-live
+    std::chrono::milliseconds m_CacheTtl;                   // Cache time-to-live (guarded by m_SocketMutex)
     std::chrono::steady_clock::time_point m_LastQueryTime;  // When cache was last populated
     std::vector<SocketStats> m_CachedResults;               // Cached socket stats
     std::chrono::steady_clock::time_point m_LastSampleTime; // When the last kernel query ran (even with TTL 0)
+    SteadyClock m_Clock;                                    // See setClockForTesting(); empty: steady_clock
 
     /// Dump every TCP socket (IPv4 and IPv6) into `results`. False if a dump timed out or failed
     /// mid-way (`results` then holds a partial reading the caller must not use).

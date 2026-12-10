@@ -98,7 +98,8 @@ TEST(ProcessActionHelpersTest, StopCallsStopWithPid)
     EXPECT_TRUE(result.success);
 }
 
-// #3063: each Signal* action sends its own signal, says it plainly, and retries as SendSignal.
+// #3063: each Signal* action sends its own signal and says it plainly. It has no administrator retry: only Linux
+// sends one, and Linux has no helper (#3784, #4433).
 TEST(ProcessActionHelpersTest, EachOtherSignalSendsItsSignalAndIsWordedForIt)
 {
     TestMocks::MockProcessActions mock;
@@ -114,10 +115,7 @@ TEST(ProcessActionHelpersTest, EachOtherSignalSendsItsSignalAndIsWordedForIt)
         EXPECT_STREQ(actionLabel(action), name);
         EXPECT_EQ(confirmTitle(action, "nginx", 321), std::format("Send {} to nginx (PID 321)?", name));
         EXPECT_FALSE(confirmBody(action, "nginx", 321).empty()) << name;
-        const auto authorized = authorizedActionFor(action, target);
-        ASSERT_TRUE(authorized.has_value()) << name;
-        EXPECT_EQ(authorized->kind, Platform::AuthorizedAction::Kind::SendSignal);
-        EXPECT_EQ(authorized->signal, signal);
+        EXPECT_FALSE(authorizedActionFor(action, target).has_value()) << name;
         EXPECT_FALSE(isDestructiveAction(action)) << name;
     }
     EXPECT_EQ(mock.sendSignalCount(), 5);

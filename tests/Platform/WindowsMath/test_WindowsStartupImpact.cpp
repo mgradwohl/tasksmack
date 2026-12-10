@@ -16,6 +16,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -68,17 +69,15 @@ std::vector<int> g_Read;                 // NOLINT(cppcoreguidelines-avoid-non-c
     g_Files = {};
     g_Read.clear();
     return {
-        .readFile = [](int index, std::vector<std::uint8_t>& bytes, std::uint32_t& error) -> bool
+        .readFile = [](int index) -> std::expected<std::vector<std::uint8_t>, std::uint32_t>
         {
             g_Read.push_back(index);
             const FakeFile& file = g_Files.at(static_cast<std::size_t>(index - FIRST_FILE));
             if (file.error != 0)
             {
-                error = file.error;
-                return false;
+                return std::unexpected(file.error);
             }
-            bytes = file.bytes;
-            return true;
+            return file.bytes;
         },
     };
 }

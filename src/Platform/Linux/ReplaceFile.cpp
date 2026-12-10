@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <random>
@@ -57,7 +58,7 @@ constexpr int NAME_ATTEMPTS = 8;
 
 } // namespace
 
-std::string replace(const std::filesystem::path& path, std::string_view text)
+std::expected<void, std::string> replace(const std::filesystem::path& path, std::string_view text)
 {
     // The permissions to keep, when there is a regular file to replace. stat() follows a link at @p path, so a link's
     // target's permissions are kept; the rename then replaces the link itself, not the file it named, as the header
@@ -76,17 +77,17 @@ std::string replace(const std::filesystem::path& path, std::string_view text)
         fd = ::open(staging.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
         if (fd < 0 && errno != EEXIST)
         {
-            return std::format("couldn't create {}: {}", staging.string(), Posix::errnoText(errno));
+            return std::unexpected(std::format("couldn't create {}: {}", staging.string(), Posix::errnoText(errno)));
         }
     }
     if (fd < 0)
     {
-        return std::format("couldn't create a staging file beside {}: every name tried was taken", path.string());
+        return std::unexpected(std::format("couldn't create a staging file beside {}: every name tried was taken", path.string()));
     }
     const auto fail = [&staging](std::string_view what, int error)
     {
         ::unlink(staging.c_str());
-        return std::format("couldn't {} {}: {}", what, staging.string(), Posix::errnoText(error));
+        return std::unexpected(std::format("couldn't {} {}: {}", what, staging.string(), Posix::errnoText(error)));
     };
     {
         // Closed at the end of this block, before the rename: once fsync() has succeeded the data is on disk.
@@ -109,7 +110,7 @@ std::string replace(const std::filesystem::path& path, std::string_view text)
     if (ec)
     {
         ::unlink(staging.c_str());
-        return std::format("couldn't rename {} over {}: {}", staging.string(), path.string(), ec.message());
+        return std::unexpected(std::format("couldn't rename {} over {}: {}", staging.string(), path.string(), ec.message()));
     }
     return {};
 }

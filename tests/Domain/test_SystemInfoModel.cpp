@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -478,16 +479,16 @@ TEST(SystemInfoModelTest, ReadThatThrowsBecomesAPlainFailureMessage)
     // as an exception through the future (#1706). Nothing is published for it.
     int reads = 0;
     SystemInfoModel model(std::make_unique<FakeSystemInfoProbe>(true, &reads, ReadOsThrows::StdException));
-    EXPECT_EQ(model.tryRead(), std::optional<std::string>("no WMI"));
+    EXPECT_EQ(model.tryRead(), (std::expected<void, std::string>(std::unexpected("no WMI"))));
     EXPECT_EQ(reads, 1);
     EXPECT_EQ(model.version(), 0U);
 
     SystemInfoModel nonStandard(std::make_unique<FakeSystemInfoProbe>(true, &reads, ReadOsThrows::NonStandard));
-    EXPECT_EQ(nonStandard.tryRead(), std::optional<std::string>("unknown error"));
+    EXPECT_EQ(nonStandard.tryRead(), (std::expected<void, std::string>(std::unexpected("unknown error"))));
     EXPECT_EQ(nonStandard.version(), 0U);
 
     SystemInfoModel fine(std::make_unique<FakeSystemInfoProbe>(true, &reads));
-    EXPECT_EQ(fine.tryRead(), std::nullopt);
+    EXPECT_TRUE(fine.tryRead().has_value());
     EXPECT_EQ(fine.version(), 1U);
 }
 

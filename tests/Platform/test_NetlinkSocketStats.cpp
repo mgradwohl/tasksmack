@@ -25,7 +25,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -213,12 +212,12 @@ TEST(NetlinkSocketStatsCacheTest, InvalidateCacheWorks)
     auto result1 = stats.queryAllSockets();
 
     // Invalidate cache
-    stats.invalidateCache();
+    stats.invalidateCacheForTesting();
 
     // Next query should hit the kernel again. Direct verification would require
     // mocking kernel calls, but cache behavior is thoroughly tested by
     // CachedQueryReturnsSameResults, CacheInvalidationAfterTTLExpiry, and
-    // EmptyResultsAreCached tests. Here we verify invalidateCache() doesn't break.
+    // EmptyResultsAreCached tests. Here we verify invalidateCacheForTesting() doesn't break.
     auto result2 = stats.queryAllSockets();
 
     // Both should return valid results (may differ if sockets changed)
@@ -252,52 +251,16 @@ TEST(NetlinkSocketStatsCacheTest, CachedQueryReturnsSameResults)
     }
 }
 
-TEST(NetlinkSocketStatsCacheTest, UncachedQueryBypassesCache)
+// #4392: a new TTL is set on the instance itself, no second one built: a long TTL caches, and dropped to 0 the next
+// query reads afresh.
+TEST(NetlinkSocketStatsCacheTest, ANewTtlIsSetOnTheInstance)
 {
     using namespace std::chrono_literals;
-    NetlinkSocketStats stats(5000ms); // Long TTL
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-
-    // First cached query
-    auto cached = stats.queryAllSockets();
-
-    // Uncached query should always hit kernel
-    auto uncached = stats.queryAllSocketsUncached();
-
-    // Both should return valid results (may differ slightly if sockets changed)
-    // Test passes implicitly if no exception is thrown
-}
-
-TEST(NetlinkSocketStatsCacheTest, CacheInvalidationAfterTTLExpiry)
-{
-    using namespace std::chrono_literals;
-    NetlinkSocketStats stats(50ms); // Short TTL for testing
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-
-    // First query
-    auto result1 = stats.queryAllSockets();
-
-    // Wait for cache to expire (generous 2x margin to avoid flakiness on loaded systems)
-    std::this_thread::sleep_for(100ms);
-
-    // This should be a fresh query (cache miss)
-    auto result2 = stats.queryAllSockets();
-
-    // Both should return valid results (structure verification)
-    for (const auto& sock : result1)
-    {
-        EXPECT_GE(sock.inode, 0UL);
-    }
-    for (const auto& sock : result2)
-    {
-        EXPECT_GE(sock.inode, 0UL);
-    }
+    NetlinkSocketStats stats(nullptr, 5000ms);
+    stats.setCacheTtl(0ms);
+    EXPECT_EQ(stats.cacheTtl(), 0ms);
+    stats.setCacheTtl(750ms);
+    EXPECT_EQ(stats.cacheTtl(), 750ms);
 }
 
 TEST(NetlinkSocketStatsCacheTest, EmptyResultsAreCached)
@@ -318,7 +281,7 @@ TEST(NetlinkSocketStatsCacheTest, EmptyResultsAreCached)
 
     // Invalidate and immediately re-query twice
     // If empty results weren't cached, every call would hit the kernel
-    stats.invalidateCache();
+    stats.invalidateCacheForTesting();
     auto result2 = stats.queryAllSockets();
     auto result3 = stats.queryAllSockets();
 
@@ -390,6 +353,42 @@ struct ScriptedStats
     }
     std::ranges::sort(inodes);
     return inodes;
+}
+
+// #4394: the cache's TTL, on a clock the test steps. A query within the TTL is served from the cache with the first
+// query's time; the first one past it goes to the kernel again. It replaced a test that slept past a 50 ms TTL against
+// the real kernel and asserted nothing about the cache.
+TEST(NetlinkSocketStatsScriptedTest, AQueryWithinTheTtlIsCachedAndOnePastItIsNot)
+{
+    using namespace std::chrono_literals;
+    constexpr auto TTL = 50ms;
+    TestSupport::FakeSteadyClock clock; // first, so it outlives the stats that read it
+    ScriptedStats scripted(TTL);
+    scripted.stats->setClockForTesting(clock.clock());
+    std::vector<FakeSocket> current{{.inode = 11, .bytesReceived = 10}};
+    scripted.transport->onRequest = [&current](const ScriptedNetlinkTransport::Request& request)
+    {
+        return completeDump(request, request.family == AF_INET ? current : std::vector<FakeSocket>{});
+    };
+
+    std::chrono::steady_clock::time_point firstAt;
+    EXPECT_EQ(inodesOf(scripted.stats->queryAllSockets(&firstAt)), (std::vector<std::uint64_t>{11}));
+    const std::size_t requestsPerQuery = scripted.transport->requests.size();
+    ASSERT_GT(requestsPerQuery, 0U);
+    EXPECT_EQ(firstAt, clock.now);
+
+    current.push_back({.inode = 12, .bytesReceived = 20});
+    clock.advance(TTL - 1ms);
+    std::chrono::steady_clock::time_point cachedAt;
+    EXPECT_EQ(inodesOf(scripted.stats->queryAllSockets(&cachedAt)), (std::vector<std::uint64_t>{11})) << "within the TTL";
+    EXPECT_EQ(scripted.transport->requests.size(), requestsPerQuery) << "no kernel query within the TTL";
+    EXPECT_EQ(cachedAt, firstAt) << "a cached reading keeps the time it was read";
+
+    clock.advance(1ms);
+    std::chrono::steady_clock::time_point freshAt;
+    EXPECT_EQ(inodesOf(scripted.stats->queryAllSockets(&freshAt)), (std::vector<std::uint64_t>{11, 12})) << "at the TTL";
+    EXPECT_EQ(scripted.transport->requests.size(), 2 * requestsPerQuery);
+    EXPECT_EQ(freshAt, clock.now);
 }
 
 // #4387, the #4581 review: the attribute walk had RTA_NEXT's same unsigned wrap. A socket whose last attribute's
@@ -477,6 +476,7 @@ TEST(NetlinkSocketStatsScriptedTest, EachRequestCarriesAFreshSequenceNumber)
     [[maybe_unused]] const auto second = scripted.stats->queryAllSockets();
 
     ASSERT_EQ(scripted.transport->requests.size(), 4U);
+    EXPECT_EQ(scripted.transport->requests.front().sequence, 1U) << "no warm-up dump before the first reading (#4392)";
     std::vector<std::uint32_t> sequences;
     sequences.reserve(scripted.transport->requests.size());
     for (const auto& request : scripted.transport->requests)
@@ -655,23 +655,6 @@ TEST(NetlinkSocketStatsScriptedTest, AnInterruptedDumpIsAFailedReading)
         {doneDatagram(0, ScriptedNetlinkTransport::PORT_ID, 0, static_cast<std::uint16_t>(NLM_F_MULTI | NLM_F_DUMP_INTR))});
 }
 
-// #1891: a failed reading is empty through queryAllSocketsUncached() as well as the cached query.
-TEST(NetlinkSocketStatsScriptedTest, AFailedReadingIsEmptyOnTheUncachedPathToo)
-{
-    using namespace std::chrono_literals;
-    ScriptedStats scripted(0ms);
-    const std::array ipv4{FakeSocket{.inode = 11, .bytesSent = 5}};
-    scripted.transport->onRequest = [&](const ScriptedNetlinkTransport::Request& request)
-    {
-        if (request.family == AF_INET6)
-        {
-            return ScriptedNetlinkTransport::Reply{errorDatagram(request.sequence, ScriptedNetlinkTransport::PORT_ID, -EBUSY)};
-        }
-        return completeDump(request, ipv4);
-    };
-    EXPECT_TRUE(scripted.stats->queryAllSocketsUncached().empty()) << "half a reading is no reading";
-}
-
 TEST(NetlinkSocketStatsScriptedTest, AnAckIsNotTheEndOfTheDump)
 {
     // A zero-error NLMSG_ERROR is an ACK: the dump continues to NLMSG_DONE, and the sockets after it
@@ -761,7 +744,6 @@ TEST(NetlinkSocketStatsScriptedTest, NullTransportIsUnavailable)
     NetlinkSocketStats stats(nullptr, 0ms);
     EXPECT_FALSE(stats.isAvailable());
     EXPECT_TRUE(stats.queryAllSockets().empty());
-    EXPECT_TRUE(stats.queryAllSocketsUncached().empty()); // #1891: the uncached path too
 }
 
 /// A transport whose send throws, as an allocation failure while collecting results would (#773).

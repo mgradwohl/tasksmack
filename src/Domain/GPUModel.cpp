@@ -145,13 +145,14 @@ engineClassShares(std::span<const Platform::GPUEngineClientCounters> current, st
 /// next sample's baseline. The DRM usage-stats contract lets drm-engine-* / drm-cycles-* go briefly
 /// backwards and asks userspace to keep the previous, larger value until the counter catches up; a
 /// lower baseline would make the next rise, still below the old value, count as real busy time
-/// (#1350 review).
+/// (#1350 review). A client whose counters restart on a device reset (restartsOnReset, an NPU) isn't held: its drop is a
+/// new baseline, so it counts again from the next sample rather than reading idle until it passes the old value.
 void carryBusyHighWater(std::span<Platform::GPUEngineClientCounters> current, std::span<const Platform::GPUEngineClientCounters> previous)
 {
     for (auto& client : current)
     {
         const auto before = std::ranges::find(previous, client.clientId, &Platform::GPUEngineClientCounters::clientId);
-        if (before == previous.end())
+        if (before == previous.end() || client.restartsOnReset)
         {
             continue;
         }

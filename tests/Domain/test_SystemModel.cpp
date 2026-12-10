@@ -16,6 +16,7 @@
 #include "Domain/SystemSnapshot.h"
 #include "Mocks/MockProbes.h"
 #include "Platform/CpuAffinity.h"
+#include "Platform/IPowerProbe.h"
 #include "Platform/PowerTypes.h"
 #include "Platform/SystemTypes.h"
 #include "PublicationLatency.h"
@@ -130,14 +131,14 @@ TEST(CpuCountersTest, GuestTimeIsCountedOnce)
 
 TEST(CpuCountersTest, ActiveWithZeroValues)
 {
-    Platform::CpuCounters c;
+    const Platform::CpuCounters c;
     // All zeros by default
     EXPECT_EQ(c.active(), 0);
 }
 
 TEST(CpuCountersTest, TotalWithZeroValues)
 {
-    Platform::CpuCounters c;
+    const Platform::CpuCounters c;
     // All zeros by default
     EXPECT_EQ(c.total(), 0);
 }
@@ -149,9 +150,9 @@ TEST(CpuCountersTest, TotalWithZeroValues)
 TEST(SystemModelTest, ConstructWithValidProbe)
 {
     auto probe = std::make_unique<MockSystemProbe>();
-    Domain::SystemModel model(std::move(probe));
+    const Domain::SystemModel model(std::move(probe));
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.coreCount, 0);
     EXPECT_EQ(snap.memoryTotalBytes, 0);
 }
@@ -161,7 +162,7 @@ TEST(SystemModelTest, ConstructWithNullProbeDoesNotCrash)
     Domain::SystemModel model(nullptr);
     model.refresh(); // Should not crash
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.coreCount, 0);
 }
 
@@ -178,7 +179,7 @@ TEST(SystemModelTest, SampleDelegatesToRefresh)
     Domain::SystemModel model(std::move(probe));
     static_cast<Domain::ISamplable&>(model).sample();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.coreCount, 4);
 }
 
@@ -224,7 +225,7 @@ TEST(SystemModelTest, CapabilitiesAreExposedFromProbe)
     caps.hasIoWait = true;
     probe->setCapabilities(caps);
 
-    Domain::SystemModel model(std::move(probe));
+    const Domain::SystemModel model(std::move(probe));
 
     const auto& modelCaps = model.capabilities();
     EXPECT_TRUE(modelCaps.hasPerCoreCpu);
@@ -242,18 +243,18 @@ TEST(SystemModelTest, MemoryMetricsCalculatedCorrectly)
     auto* rawProbe = probe.get();
 
     // 16 GB total, 8 GB available
-    auto mem = makeMemoryCounters(16ULL * 1024 * 1024 * 1024, // 16 GB total
-                                  8ULL * 1024 * 1024 * 1024,  // 8 GB available
-                                  4ULL * 1024 * 1024 * 1024,  // 4 GB free
-                                  2ULL * 1024 * 1024 * 1024,  // 2 GB cached
-                                  1ULL * 1024 * 1024 * 1024   // 1 GB buffers
+    const auto mem = makeMemoryCounters(16ULL * 1024 * 1024 * 1024, // 16 GB total
+                                        8ULL * 1024 * 1024 * 1024,  // 8 GB available
+                                        4ULL * 1024 * 1024 * 1024,  // 4 GB free
+                                        2ULL * 1024 * 1024 * 1024,  // 2 GB cached
+                                        1ULL * 1024 * 1024 * 1024   // 1 GB buffers
     );
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.memoryTotalBytes, 16ULL * 1024 * 1024 * 1024);
     EXPECT_EQ(snap.memoryAvailableBytes, 8ULL * 1024 * 1024 * 1024);
     // Used = Total - Available = 16 GB - 8 GB = 8 GB
@@ -267,13 +268,13 @@ TEST(SystemModelTest, MemoryPercentageEdgeCases)
     auto* rawProbe = probe.get();
 
     // 100% used (available = 0)
-    auto mem = makeMemoryCounters(1024 * 1024, 0);
+    const auto mem = makeMemoryCounters(1024ULL * 1024, 0);
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_DOUBLE_EQ(snap.memoryUsedPercent, 100.0);
     EXPECT_EQ(snap.memoryUsedBytes, 1024 * 1024);
 }
@@ -293,7 +294,7 @@ TEST(SystemModelTest, MemoryFallbackWhenNoAvailable)
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.memoryUsedBytes, 40);
     EXPECT_DOUBLE_EQ(snap.memoryUsedPercent, 40.0);
 }
@@ -347,6 +348,7 @@ namespace SystemModelTestSupport
 {
 /// A power probe that records when it was read. In a named namespace, not an anonymous one: mocks
 /// built with std::make_unique follow the repository's test convention of external linkage.
+// NOLINTNEXTLINE(misc-use-internal-linkage) - outside the anonymous namespace on purpose, as said above
 class TimedPowerProbe : public Platform::IPowerProbe
 {
   public:
@@ -393,20 +395,20 @@ TEST(SystemModelTest, SwapMetricsCalculatedCorrectly)
     auto* rawProbe = probe.get();
 
     // 4 GB swap total, 3 GB free -> 1 GB used
-    auto mem = makeMemoryCounters(8ULL * 1024 * 1024 * 1024, // 8 GB RAM
-                                  4ULL * 1024 * 1024 * 1024, // 4 GB available
-                                  0,
-                                  0,
-                                  0,                         // free, cached, buffers
-                                  4ULL * 1024 * 1024 * 1024, // 4 GB swap total
-                                  3ULL * 1024 * 1024 * 1024  // 3 GB swap free
+    const auto mem = makeMemoryCounters(8ULL * 1024 * 1024 * 1024, // 8 GB RAM
+                                        4ULL * 1024 * 1024 * 1024, // 4 GB available
+                                        0,
+                                        0,
+                                        0,                         // free, cached, buffers
+                                        4ULL * 1024 * 1024 * 1024, // 4 GB swap total
+                                        3ULL * 1024 * 1024 * 1024  // 3 GB swap free
     );
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.swapTotalBytes, 4ULL * 1024 * 1024 * 1024);
     EXPECT_EQ(snap.swapUsedBytes, 1ULL * 1024 * 1024 * 1024);
     EXPECT_DOUBLE_EQ(snap.swapUsedPercent, 25.0);
@@ -565,14 +567,14 @@ TEST(SystemModelTest, SwapZeroWhenNoSwap)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto mem = makeMemoryCounters(8ULL * 1024 * 1024 * 1024, 4ULL * 1024 * 1024 * 1024);
+    const auto mem = makeMemoryCounters(8ULL * 1024 * 1024 * 1024, 4ULL * 1024 * 1024 * 1024);
     // swapTotal and swapFree default to 0
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.swapTotalBytes, 0);
     EXPECT_EQ(snap.swapUsedBytes, 0);
     EXPECT_DOUBLE_EQ(snap.swapUsedPercent, 0.0);
@@ -590,7 +592,7 @@ TEST(SystemModelTest, FirstRefreshShowsZeroCpu)
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     // First sample has no delta - CPU should be 0
     EXPECT_DOUBLE_EQ(snap.cpuTotal.totalPercent, 0.0);
 }
@@ -613,7 +615,7 @@ TEST(SystemModelTest, CpuPercentCalculatedFromDeltas)
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(2000, 0, 1000, 17000), makeMemoryCounters(1024, 512)));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_DOUBLE_EQ(snap.cpuTotal.totalPercent, 15.0);
     EXPECT_DOUBLE_EQ(snap.cpuTotal.idlePercent, 85.0);
     EXPECT_DOUBLE_EQ(snap.cpuTotal.userPercent, 10.0);
@@ -636,7 +638,7 @@ TEST(SystemModelTest, CpuPercentHighUsage)
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(5500, 0, 5500, 9000), makeMemoryCounters(1024, 512)));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_DOUBLE_EQ(snap.cpuTotal.totalPercent, 90.0);
     EXPECT_DOUBLE_EQ(snap.cpuTotal.idlePercent, 10.0);
 }
@@ -657,7 +659,7 @@ TEST(SystemModelTest, CpuPercentWithIoWaitAndSteal)
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(2000, 0, 1000, 15000, 1300, 700), makeMemoryCounters(1024, 512)));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_DOUBLE_EQ(snap.cpuTotal.iowaitPercent, 10.0);
     EXPECT_DOUBLE_EQ(snap.cpuTotal.stealPercent, 5.0);
 }
@@ -690,7 +692,7 @@ TEST(SystemModelTest, CpuPercentCountsGuestTimeOnce)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto withGuest = [](std::uint64_t user, std::uint64_t idle, std::uint64_t guest)
+    const auto withGuest = [](std::uint64_t user, std::uint64_t idle, std::uint64_t guest)
     {
         auto c = makeCpuCounters(user, 0, 0, idle);
         c.guest = guest;
@@ -725,7 +727,7 @@ TEST(SystemModelTest, CpuPercentClampsToValidRange)
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 20000), makeMemoryCounters(1024, 512)));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_DOUBLE_EQ(snap.cpuTotal.totalPercent, 0.0);
     EXPECT_DOUBLE_EQ(snap.cpuTotal.idlePercent, 100.0);
 }
@@ -739,9 +741,9 @@ TEST(SystemModelTest, PerCoreCpuTracking)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    std::vector<Platform::CpuCounters> cores1 = {
-        makeCpuCounters(1000, 0, 500, 8500), // Core 0
-        makeCpuCounters(2000, 0, 1000, 7000) // Core 1
+    const std::vector<Platform::CpuCounters> cores1 = {
+        makeCpuCounters(1000, 0, 500, 8500),  // Core 0
+        makeCpuCounters(2000, 0, 1000, 7000), // Core 1
     };
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(3000, 0, 1500, 15500), makeMemoryCounters(1024, 512), 0, cores1));
 
@@ -749,9 +751,9 @@ TEST(SystemModelTest, PerCoreCpuTracking)
     model.refresh();
 
     // Second sample
-    std::vector<Platform::CpuCounters> cores2 = {
+    const std::vector<Platform::CpuCounters> cores2 = {
         makeCpuCounters(2000, 0, 1000, 17000), // Core 0: 15% busy
-        makeCpuCounters(4000, 0, 2000, 14000)  // Core 1: 30% busy
+        makeCpuCounters(4000, 0, 2000, 14000), // Core 1: 30% busy
     };
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(6000, 0, 3000, 31000), makeMemoryCounters(1024, 512), 0, cores2));
     model.refresh();
@@ -906,8 +908,8 @@ TEST(SystemModelTest, HistoryTracksMultipleSamples)
                                              ));
     model.refresh();
 
-    auto cpuHist = model.publication()->cpuHistory;
-    auto memHist = model.publication()->memoryHistory;
+    const auto cpuHist = model.publication()->cpuHistory;
+    const auto memHist = model.publication()->memoryHistory;
 
     EXPECT_EQ(cpuHist.size(), 2);
     EXPECT_EQ(memHist.size(), 2);
@@ -922,7 +924,7 @@ TEST(SystemModelTest, HistoryTracksMultipleSamples)
 TEST(SystemModelTest, HistoryInitiallyEmpty)
 {
     auto probe = std::make_unique<MockSystemProbe>();
-    Domain::SystemModel model(std::move(probe));
+    const Domain::SystemModel model(std::move(probe));
 
     EXPECT_TRUE(model.publication()->cpuHistory.empty());
     EXPECT_TRUE(model.publication()->memoryHistory.empty());
@@ -934,14 +936,14 @@ TEST(SystemModelTest, PerCoreHistoryTracked)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    std::vector<Platform::CpuCounters> cores1 = {makeCpuCounters(0, 0, 0, 10000)};
+    const std::vector<Platform::CpuCounters> cores1 = {makeCpuCounters(0, 0, 0, 10000)};
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 10000), makeMemoryCounters(1024, 512), 0, cores1));
 
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
     // Second sample
-    std::vector<Platform::CpuCounters> cores2 = {makeCpuCounters(2500, 0, 2500, 15000)};
+    const std::vector<Platform::CpuCounters> cores2 = {makeCpuCounters(2500, 0, 2500, 15000)};
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(2500, 0, 2500, 15000), makeMemoryCounters(1024, 512), 0, cores2));
     model.refresh();
 
@@ -962,19 +964,19 @@ TEST(SystemModelTest, PerCoreHistoryStaysAlignedOnCoreCountDecrease)
     auto* rawProbe = probe.get();
 
     // Sample 1: baseline (no delta yet, first refresh is discarded)
-    std::vector<Platform::CpuCounters> cores1 = {makeCpuCounters(0, 0, 0, 10000), makeCpuCounters(0, 0, 0, 10000)};
+    const std::vector<Platform::CpuCounters> cores1 = {makeCpuCounters(0, 0, 0, 10000), makeCpuCounters(0, 0, 0, 10000)};
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 20000), makeMemoryCounters(1024, 512), 0, cores1));
     Domain::SystemModel model(std::move(probe));
     model.refresh(); // establishes baseline, no history entry
 
     // Sample 2: both cores active → 1 entry per core ring
-    std::vector<Platform::CpuCounters> cores2 = {makeCpuCounters(1000, 0, 1000, 8000), makeCpuCounters(2000, 0, 2000, 6000)};
+    const std::vector<Platform::CpuCounters> cores2 = {makeCpuCounters(1000, 0, 1000, 8000), makeCpuCounters(2000, 0, 2000, 6000)};
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(3000, 0, 3000, 14000), makeMemoryCounters(1024, 512), 0, cores2));
     model.refresh();
 
     // Verify both rings have 1 entry after sample 2
     {
-        auto ts = model.publication()->timestamps;
+        const auto ts = model.publication()->timestamps;
         auto cores = model.publication()->perCoreHistory;
         ASSERT_EQ(cores.size(), 2);
         EXPECT_EQ(ts.size(), cores[0].size());
@@ -982,12 +984,12 @@ TEST(SystemModelTest, PerCoreHistoryStaysAlignedOnCoreCountDecrease)
     }
 
     // Sample 3: only one core reported (simulates transient decrease)
-    std::vector<Platform::CpuCounters> cores3 = {makeCpuCounters(2000, 0, 2000, 16000)};
+    const std::vector<Platform::CpuCounters> cores3 = {makeCpuCounters(2000, 0, 2000, 16000)};
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(4000, 0, 4000, 28000), makeMemoryCounters(1024, 512), 0, cores3));
     model.refresh();
 
     {
-        auto ts = model.publication()->timestamps;
+        const auto ts = model.publication()->timestamps;
         auto cores = model.publication()->perCoreHistory;
         ASSERT_EQ(cores.size(), 2);
         // All series must be the same length as the timestamp axis
@@ -1000,12 +1002,12 @@ TEST(SystemModelTest, PerCoreHistoryStaysAlignedOnCoreCountDecrease)
     // Sample 4: two cores return → core 1 still gets NaN this sample because
     // m_PrevCounters has no core 1 from sample 3, so no delta is computable for
     // core 1 yet.  What matters is that the ring stays aligned.
-    std::vector<Platform::CpuCounters> cores4 = {makeCpuCounters(3000, 0, 3000, 24000), makeCpuCounters(4000, 0, 4000, 22000)};
+    const std::vector<Platform::CpuCounters> cores4 = {makeCpuCounters(3000, 0, 3000, 24000), makeCpuCounters(4000, 0, 4000, 22000)};
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(7000, 0, 7000, 46000), makeMemoryCounters(1024, 512), 0, cores4));
     model.refresh();
 
     {
-        auto ts = model.publication()->timestamps;
+        const auto ts = model.publication()->timestamps;
         auto cores = model.publication()->perCoreHistory;
         ASSERT_EQ(cores.size(), 2);
         EXPECT_EQ(cores[0].size(), ts.size());
@@ -1261,11 +1263,11 @@ TEST(SystemModelTest, UpdateFromCountersWorks)
     auto probe = std::make_unique<MockSystemProbe>();
     Domain::SystemModel model(std::move(probe));
 
-    auto counters = makeSystemCounters(
+    const auto counters = makeSystemCounters(
         makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(16ULL * 1024 * 1024 * 1024, 8ULL * 1024 * 1024 * 1024), 12345);
     model.updateFromCounters(counters);
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.uptimeSeconds, 12345);
     EXPECT_EQ(snap.memoryTotalBytes, 16ULL * 1024 * 1024 * 1024);
 }
@@ -1281,7 +1283,7 @@ TEST(SystemModelTest, UpdateFromCountersCalculatesDelta)
     // Second update
     model.updateFromCounters(makeSystemCounters(makeCpuCounters(2000, 0, 1000, 17000), makeMemoryCounters(1024, 512)));
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_DOUBLE_EQ(snap.cpuTotal.totalPercent, 15.0);
 }
 
@@ -1299,16 +1301,17 @@ TEST(SystemModelTest, ConcurrentSnapshotAccess)
     model.refresh();
 
     std::vector<std::thread> readers;
+    readers.reserve(10);
     for (int i = 0; i < 10; ++i)
     {
         readers.emplace_back(
-            [&model]()
+            [&model]
             {
                 for (int j = 0; j < 100; ++j)
                 {
-                    auto snap = model.snapshot();
-                    auto cpuHist = model.publication()->cpuHistory;
-                    auto memHist = model.publication()->memoryHistory;
+                    const auto snap = model.snapshot();
+                    const auto cpuHist = model.publication()->cpuHistory;
+                    const auto memHist = model.publication()->memoryHistory;
                     (void) snap;
                     (void) cpuHist;
                     (void) memHist;
@@ -1322,7 +1325,7 @@ TEST(SystemModelTest, ConcurrentSnapshotAccess)
     }
 
     // Model should be in a consistent state
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.memoryTotalBytes, 8ULL * 1024 * 1024 * 1024);
 }
 
@@ -1339,7 +1342,7 @@ TEST(SystemModelTest, ConcurrentRefreshAndRead)
 
     // Writer thread
     std::thread writer(
-        [&]()
+        [&]
         {
             for (uint64_t i = 0; i < 100 && !done; ++i)
             {
@@ -1352,15 +1355,16 @@ TEST(SystemModelTest, ConcurrentRefreshAndRead)
 
     // Reader threads
     std::vector<std::thread> readers;
+    readers.reserve(5);
     for (int i = 0; i < 5; ++i)
     {
         readers.emplace_back(
-            [&model, &done]()
+            [&model, &done]
             {
                 while (!done)
                 {
-                    auto snap = model.snapshot();
-                    auto cpuHist = model.publication()->cpuHistory;
+                    const auto snap = model.snapshot();
+                    const auto cpuHist = model.publication()->cpuHistory;
                     (void) snap;
                     (void) cpuHist;
                 }
@@ -1374,7 +1378,7 @@ TEST(SystemModelTest, ConcurrentRefreshAndRead)
     }
 
     // Model should be in a consistent state
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_GT(snap.memoryTotalBytes, 0);
 }
 
@@ -1400,6 +1404,13 @@ TEST(SystemModelTest, ZeroTotalCpuDeltaHandled)
     EXPECT_TRUE(std::isnan(snap.cpuTotal.totalPercent)) << snap.cpuTotal.totalPercent;
     EXPECT_TRUE(std::isnan(snap.cpuTotal.userPercent));
     EXPECT_TRUE(std::isnan(snap.cpuTotal.idlePercent));
+
+    // ...and the history keeps it, so the chart draws a gap: clampPercentToFloat() must not turn it into 0 (#4407).
+    const auto publication = model.publication();
+    ASSERT_FALSE(publication->cpuHistory.empty());
+    EXPECT_TRUE(std::isnan(publication->cpuHistory.back())) << publication->cpuHistory.back();
+    EXPECT_TRUE(std::isnan(publication->cpuUserHistory.back()));
+    EXPECT_TRUE(std::isnan(publication->cpuIdleHistory.back()));
 }
 
 TEST(SystemModelTest, RegressedCpuFieldDoesNotUnderflowIntoPinned100Percent)
@@ -1420,7 +1431,7 @@ TEST(SystemModelTest, RegressedCpuFieldDoesNotUnderflowIntoPinned100Percent)
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(2000, 0, 600, 9000, 50, 0), makeMemoryCounters(1024, 512)));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_DOUBLE_EQ(snap.cpuTotal.iowaitPercent, 0.0);
 }
 
@@ -1459,7 +1470,7 @@ TEST(SystemModelTest, UptimeTracked)
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.uptimeSeconds, 86400);
 }
 
@@ -1467,13 +1478,13 @@ TEST(SystemModelTest, CoreCountReported)
 {
     auto probe = std::make_unique<MockSystemProbe>();
 
-    std::vector<Platform::CpuCounters> cores(8, makeCpuCounters(1000, 0, 500, 8500));
+    const std::vector<Platform::CpuCounters> cores(8, makeCpuCounters(1000, 0, 500, 8500));
     probe->setCounters(makeSystemCounters(makeCpuCounters(8000, 0, 4000, 68000), makeMemoryCounters(1024, 512), 0, cores));
 
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_EQ(snap.coreCount, 8);
 }
 
@@ -1515,7 +1526,7 @@ TEST(SystemModelTest, MaxHistorySecondsIsSafeToReadWhileItChanges)
     constexpr int ITERATIONS = 500;
     std::atomic<bool> done{false};
     std::thread writer(
-        [&model, &done]()
+        [&model, &done]
         {
             for (int i = 0; i < ITERATIONS; ++i)
             {
@@ -1617,17 +1628,19 @@ struct PublishedValues
         {
             series.emplace_back(view.begin(), view.end());
         };
-        for (const auto* view : {&publication.cpuHistory,
-                                 &publication.cpuUserHistory,
-                                 &publication.cpuSystemHistory,
-                                 &publication.cpuIowaitHistory,
-                                 &publication.cpuIdleHistory,
-                                 &publication.memoryHistory,
-                                 &publication.memoryCachedHistory,
-                                 &publication.swapHistory,
-                                 &publication.batteryChargeHistory,
-                                 &publication.netRxHistory,
-                                 &publication.netTxHistory})
+        for (const auto* view : {
+                 &publication.cpuHistory,
+                 &publication.cpuUserHistory,
+                 &publication.cpuSystemHistory,
+                 &publication.cpuIowaitHistory,
+                 &publication.cpuIdleHistory,
+                 &publication.memoryHistory,
+                 &publication.memoryCachedHistory,
+                 &publication.swapHistory,
+                 &publication.batteryChargeHistory,
+                 &publication.netRxHistory,
+                 &publication.netTxHistory,
+             })
         {
             add(*view);
         }
@@ -1810,7 +1823,7 @@ TEST(SystemModelTest, NetworkCapabilityExposed)
     caps.hasNetworkCounters = true;
     probe->setCapabilities(caps);
 
-    Domain::SystemModel model(std::move(probe));
+    const Domain::SystemModel model(std::move(probe));
 
     const auto& modelCaps = model.capabilities();
     EXPECT_TRUE(modelCaps.hasNetworkCounters);
@@ -1822,19 +1835,19 @@ TEST(SystemModelTest, NetworkRatesZeroOnFirstSample)
     auto* rawProbe = probe.get();
 
     // Set up counters with network data
-    auto counters = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
-                                       makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                       0,    // uptime
-                                       {},   // per-core
-                                       1000, // netRxBytes
-                                       2000  // netTxBytes
+    const auto counters = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
+                                             makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                             0,    // uptime
+                                             {},   // per-core
+                                             1000, // netRxBytes
+                                             2000  // netTxBytes
     );
     rawProbe->setCounters(counters);
 
     Domain::SystemModel model(std::move(probe));
     model.refresh();
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     // First sample has no previous, so rates should be 0
     EXPECT_DOUBLE_EQ(snap.netRxBytesPerSec, 0.0);
     EXPECT_DOUBLE_EQ(snap.netTxBytesPerSec, 0.0);
@@ -1846,12 +1859,12 @@ TEST(SystemModelTest, NetworkRatesComputedFromDeltas)
     auto* rawProbe = probe.get();
 
     // First sample: set initial network counters
-    auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,    // uptime
-                                        {},   // per-core
-                                        1000, // netRxBytes
-                                        2000  // netTxBytes
+    const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,    // uptime
+                                              {},   // per-core
+                                              1000, // netRxBytes
+                                              2000  // netTxBytes
     );
     rawProbe->setCounters(counters1);
 
@@ -1859,16 +1872,16 @@ TEST(SystemModelTest, NetworkRatesComputedFromDeltas)
     model.updateFromCounters(counters1, 0.0); // t=0
 
     // Second sample: increased counters after 1 second
-    auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        1,    // uptime
-                                        {},   // per-core
-                                        2000, // netRxBytes (+1000)
-                                        4000  // netTxBytes (+2000)
+    const auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              1,    // uptime
+                                              {},   // per-core
+                                              2000, // netRxBytes (+1000)
+                                              4000  // netTxBytes (+2000)
     );
     model.updateFromCounters(counters2, 1.0); // t=1
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     // After 1 second: delta=1000 bytes / 1 second = 1000 bytes/sec
     EXPECT_DOUBLE_EQ(snap.netRxBytesPerSec, 1000.0);
     EXPECT_DOUBLE_EQ(snap.netTxBytesPerSec, 2000.0);
@@ -1880,12 +1893,12 @@ TEST(SystemModelTest, NetworkRatesHandleCounterRollback)
     auto* rawProbe = probe.get();
 
     // First sample
-    auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,
-                                        {},
-                                        5000, // netRxBytes (high)
-                                        8000  // netTxBytes (high)
+    const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,
+                                              {},
+                                              5000, // netRxBytes (high)
+                                              8000  // netTxBytes (high)
     );
     rawProbe->setCounters(counters1);
 
@@ -1893,16 +1906,16 @@ TEST(SystemModelTest, NetworkRatesHandleCounterRollback)
     model.updateFromCounters(counters1, 0.0);
 
     // Second sample: counters lower (system restart or counter overflow)
-    auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        1,
-                                        {},
-                                        100, // netRxBytes (rolled back)
-                                        200  // netTxBytes (rolled back)
+    const auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              1,
+                                              {},
+                                              100, // netRxBytes (rolled back)
+                                              200  // netTxBytes (rolled back)
     );
     model.updateFromCounters(counters2, 1.0);
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     // When counters roll back, rates should be 0 (not negative)
     EXPECT_DOUBLE_EQ(snap.netRxBytesPerSec, 0.0);
     EXPECT_DOUBLE_EQ(snap.netTxBytesPerSec, 0.0);
@@ -1913,12 +1926,12 @@ TEST(SystemModelTest, NetworkHistoryTracked)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,
-                                        {},
-                                        0, // netRxBytes
-                                        0  // netTxBytes
+    const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,
+                                              {},
+                                              0, // netRxBytes
+                                              0  // netTxBytes
     );
     rawProbe->setCounters(counters1);
 
@@ -1928,7 +1941,7 @@ TEST(SystemModelTest, NetworkHistoryTracked)
     // Add several samples
     for (int i = 1; i <= 5; ++i)
     {
-        auto counters = makeSystemCounters(
+        const auto counters = makeSystemCounters(
             makeCpuCounters(100 * static_cast<uint64_t>(i + 1), 0, 50 * static_cast<uint64_t>(i + 1), 850 * static_cast<uint64_t>(i + 1)),
             makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
             static_cast<uint64_t>(i),
@@ -1939,8 +1952,8 @@ TEST(SystemModelTest, NetworkHistoryTracked)
         model.updateFromCounters(counters, static_cast<double>(i));
     }
 
-    auto rxHistory = model.publication()->netRxHistory;
-    auto txHistory = model.publication()->netTxHistory;
+    const auto rxHistory = model.publication()->netRxHistory;
+    const auto txHistory = model.publication()->netTxHistory;
 
     // 5 deltas recorded (from samples 1-5)
     EXPECT_EQ(rxHistory.size(), 5);
@@ -1963,7 +1976,7 @@ TEST(SystemModelTest, NetworkRatesWithVariableTimeDelta)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto counters1 =
+    const auto counters1 =
         makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 0, 0);
     rawProbe->setCounters(counters1);
 
@@ -1971,16 +1984,16 @@ TEST(SystemModelTest, NetworkRatesWithVariableTimeDelta)
     model.updateFromCounters(counters1, 0.0);
 
     // 1000 bytes in 0.5 seconds = 2000 bytes/sec
-    auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,
-                                        {},
-                                        1000, // +1000 RX
-                                        500   // +500 TX
+    const auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,
+                                              {},
+                                              1000, // +1000 RX
+                                              500   // +500 TX
     );
     model.updateFromCounters(counters2, 0.5);
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_DOUBLE_EQ(snap.netRxBytesPerSec, 2000.0); // 1000 bytes / 0.5 sec
     EXPECT_DOUBLE_EQ(snap.netTxBytesPerSec, 1000.0); // 500 bytes / 0.5 sec
 }
@@ -1990,7 +2003,7 @@ TEST(SystemModelTest, NetworkRatesZeroWhenTimeDeltaIsZero)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto counters1 = makeSystemCounters(
+    const auto counters1 = makeSystemCounters(
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1000, 2000);
     rawProbe->setCounters(counters1);
 
@@ -1998,11 +2011,11 @@ TEST(SystemModelTest, NetworkRatesZeroWhenTimeDeltaIsZero)
     model.updateFromCounters(counters1, 1.0);
 
     // Same timestamp - time delta is 0
-    auto counters2 = makeSystemCounters(
+    const auto counters2 = makeSystemCounters(
         makeCpuCounters(200, 0, 100, 1700), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 2000, 4000);
     model.updateFromCounters(counters2, 1.0); // Same time
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     // Division by zero protection: rates should be 0
     EXPECT_DOUBLE_EQ(snap.netRxBytesPerSec, 0.0);
     EXPECT_DOUBLE_EQ(snap.netTxBytesPerSec, 0.0);
@@ -2013,7 +2026,7 @@ TEST(SystemModelTest, NetworkHistoryTrimmedByTime)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto counters =
+    const auto counters =
         makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 0, 0);
     rawProbe->setCounters(counters);
 
@@ -2026,7 +2039,7 @@ TEST(SystemModelTest, NetworkHistoryTrimmedByTime)
     // Add samples spanning 15 seconds
     for (int i = 1; i <= 15; ++i)
     {
-        auto c = makeSystemCounters(
+        const auto c = makeSystemCounters(
             makeCpuCounters(100 * static_cast<uint64_t>(i + 1), 0, 50 * static_cast<uint64_t>(i + 1), 850 * static_cast<uint64_t>(i + 1)),
             makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
             static_cast<uint64_t>(i),
@@ -2036,8 +2049,8 @@ TEST(SystemModelTest, NetworkHistoryTrimmedByTime)
         model.updateFromCounters(c, static_cast<double>(i));
     }
 
-    auto rxHistory = model.publication()->netRxHistory;
-    auto timestamps = model.publication()->timestamps;
+    const auto rxHistory = model.publication()->netRxHistory;
+    const auto timestamps = model.publication()->timestamps;
 
     // Time-based trimming keeps the samples within the 10-second window plus the newest one
     // before it (#1016): cutoff = 15 - 10 = 5, so samples t=4..15 remain (12 entries).
@@ -2061,16 +2074,16 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesZeroOnFirstSample)
     auto* rawProbe = probe.get();
 
     // Create counters with two network interfaces
-    auto iface1 = makeInterfaceCounters("eth0", 1000, 500, true, 1000);
-    auto iface2 = makeInterfaceCounters("wlan0", 2000, 1000, true, 100);
+    const auto iface1 = makeInterfaceCounters("eth0", 1000, 500, true, 1000);
+    const auto iface2 = makeInterfaceCounters("wlan0", 2000, 1000, true, 100);
 
-    auto counters = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
-                                       makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                       0,
-                                       {},
-                                       3000,
-                                       1500,
-                                       {iface1, iface2});
+    const auto counters = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
+                                             makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                             0,
+                                             {},
+                                             3000,
+                                             1500,
+                                             {iface1, iface2});
     rawProbe->setCounters(counters);
 
     Domain::SystemModel model(std::move(probe));
@@ -2101,32 +2114,32 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesComputedFromDeltas)
     auto* rawProbe = probe.get();
 
     // First sample
-    auto iface1_t1 = makeInterfaceCounters("eth0", 1000, 500);
-    auto iface2_t1 = makeInterfaceCounters("wlan0", 2000, 1000);
+    const auto iface1_t1 = makeInterfaceCounters("eth0", 1000, 500);
+    const auto iface2_t1 = makeInterfaceCounters("wlan0", 2000, 1000);
 
-    auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,
-                                        {},
-                                        3000,
-                                        1500,
-                                        {iface1_t1, iface2_t1});
+    const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,
+                                              {},
+                                              3000,
+                                              1500,
+                                              {iface1_t1, iface2_t1});
     rawProbe->setCounters(counters1);
 
     Domain::SystemModel model(std::move(probe));
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample 1 second later with increased counters
-    auto iface1_t2 = makeInterfaceCounters("eth0", 2000, 1500);  // +1000 rx, +1000 tx
-    auto iface2_t2 = makeInterfaceCounters("wlan0", 2500, 1200); // +500 rx, +200 tx
+    const auto iface1_t2 = makeInterfaceCounters("eth0", 2000, 1500);  // +1000 rx, +1000 tx
+    const auto iface2_t2 = makeInterfaceCounters("wlan0", 2500, 1200); // +500 rx, +200 tx
 
-    auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,
-                                        {},
-                                        4500,
-                                        2700,
-                                        {iface1_t2, iface2_t2});
+    const auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,
+                                              {},
+                                              4500,
+                                              2700,
+                                              {iface1_t2, iface2_t2});
     model.updateFromCounters(counters2, 2.0); // 1 second later
 
     auto snap = model.snapshot();
@@ -2464,9 +2477,9 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesHandleNewInterface)
     auto* rawProbe = probe.get();
 
     // First sample with one interface
-    auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
+    const auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
 
-    auto counters1 = makeSystemCounters(
+    const auto counters1 = makeSystemCounters(
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1000, 500, {iface1});
     rawProbe->setCounters(counters1);
 
@@ -2474,16 +2487,16 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesHandleNewInterface)
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample adds a new interface (e.g., VPN connected)
-    auto iface1_t2 = makeInterfaceCounters("eth0", 2000, 1000);
-    auto iface_new = makeInterfaceCounters("tun0", 500, 250); // New interface
+    const auto iface1_t2 = makeInterfaceCounters("eth0", 2000, 1000);
+    const auto iface_new = makeInterfaceCounters("tun0", 500, 250); // New interface
 
-    auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,
-                                        {},
-                                        2500,
-                                        1250,
-                                        {iface1_t2, iface_new});
+    const auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,
+                                              {},
+                                              2500,
+                                              1250,
+                                              {iface1_t2, iface_new});
     model.updateFromCounters(counters2, 2.0);
 
     auto snap = model.snapshot();
@@ -2556,31 +2569,31 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesHandleInterfaceRemoval)
     auto* rawProbe = probe.get();
 
     // First sample with two interfaces
-    auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
-    auto iface2 = makeInterfaceCounters("wlan0", 2000, 1000);
+    const auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
+    const auto iface2 = makeInterfaceCounters("wlan0", 2000, 1000);
 
-    auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,
-                                        {},
-                                        3000,
-                                        1500,
-                                        {iface1, iface2});
+    const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,
+                                              {},
+                                              3000,
+                                              1500,
+                                              {iface1, iface2});
     rawProbe->setCounters(counters1);
 
     Domain::SystemModel model(std::move(probe));
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample - wlan0 is gone (e.g., Wi-Fi disabled)
-    auto iface1_t2 = makeInterfaceCounters("eth0", 2000, 1000);
+    const auto iface1_t2 = makeInterfaceCounters("eth0", 2000, 1000);
 
-    auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
-                                        makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                        0,
-                                        {},
-                                        2000,
-                                        1000,
-                                        {iface1_t2});
+    const auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700),
+                                              makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                              0,
+                                              {},
+                                              2000,
+                                              1000,
+                                              {iface1_t2});
     model.updateFromCounters(counters2, 2.0);
 
     auto snap = model.snapshot();
@@ -2607,15 +2620,15 @@ TEST(SystemModelTest, PerInterfaceHistoryPrunedAfterExtendedAbsence)
     Domain::SystemModel model(std::move(probe));
     model.setMaxHistorySeconds(Domain::Sampling::HISTORY_SECONDS_MIN);
 
-    auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
-    auto iface2 = makeInterfaceCounters("wlan0", 2000, 1000);
-    auto countersWithBoth = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
-                                               makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
-                                               0,
-                                               {},
-                                               3000,
-                                               1500,
-                                               {iface1, iface2});
+    const auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
+    const auto iface2 = makeInterfaceCounters("wlan0", 2000, 1000);
+    const auto countersWithBoth = makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
+                                                     makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024),
+                                                     0,
+                                                     {},
+                                                     3000,
+                                                     1500,
+                                                     {iface1, iface2});
     rawProbe->setCounters(countersWithBoth);
     // History only starts accumulating once a previous sample exists to compute deltas
     // against, so two calls are needed before any history buffer is populated.
@@ -2627,7 +2640,7 @@ TEST(SystemModelTest, PerInterfaceHistoryPrunedAfterExtendedAbsence)
     EXPECT_FALSE(netTxFor(model, "wlan0").empty());
 
     // wlan0 disappears (e.g. Wi-Fi disabled) for longer than the entire history window.
-    auto countersWithoutWlan = makeSystemCounters(
+    const auto countersWithoutWlan = makeSystemCounters(
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 3000, 1500, {iface1});
     model.updateFromCounters(countersWithoutWlan, 2.0 + Domain::Sampling::HISTORY_SECONDS_MIN + 1.0);
 
@@ -2694,9 +2707,9 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesWithVariableTimeDelta)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
+    const auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
 
-    auto counters1 = makeSystemCounters(
+    const auto counters1 = makeSystemCounters(
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1000, 500, {iface1});
     rawProbe->setCounters(counters1);
 
@@ -2704,9 +2717,9 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesWithVariableTimeDelta)
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample 0.5 seconds later
-    auto iface1_t2 = makeInterfaceCounters("eth0", 1500, 750);
+    const auto iface1_t2 = makeInterfaceCounters("eth0", 1500, 750);
 
-    auto counters2 = makeSystemCounters(
+    const auto counters2 = makeSystemCounters(
         makeCpuCounters(200, 0, 100, 1700), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1500, 750, {iface1_t2});
     model.updateFromCounters(counters2, 1.5); // 0.5 seconds later
 
@@ -2731,7 +2744,7 @@ TEST(SystemModelTest, PerInterfaceMetadataPreserved)
     iface.isUp = true;
     iface.linkSpeedMbps = 2500;
 
-    auto counters = makeSystemCounters(
+    const auto counters = makeSystemCounters(
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1000, 500, {iface});
     rawProbe->setCounters(counters);
 
@@ -2754,14 +2767,14 @@ TEST(SystemModelTest, PerInterfaceNetworkEmptyWhenNoInterfaces)
     auto* rawProbe = probe.get();
 
     // No interfaces
-    auto counters = makeSystemCounters(
+    const auto counters = makeSystemCounters(
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 0, 0, {});
     rawProbe->setCounters(counters);
 
     Domain::SystemModel model(std::move(probe));
     model.updateFromCounters(counters, 1.0);
 
-    auto snap = model.snapshot();
+    const auto snap = model.snapshot();
     EXPECT_TRUE(snap.networkInterfaces.empty());
 }
 
@@ -2784,7 +2797,7 @@ TEST(SystemModelTest, CpuIowaitHistoryTracked)
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(2000, 0, 1000, 16000, 1000), makeMemoryCounters(1024, 512)));
     model.refresh();
 
-    auto iowaitHistory = model.publication()->cpuIowaitHistory;
+    const auto iowaitHistory = model.publication()->cpuIowaitHistory;
     EXPECT_FALSE(iowaitHistory.empty());
 }
 
@@ -2803,7 +2816,7 @@ TEST(SystemModelTest, CpuIdleHistoryTracked)
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(2000, 0, 1000, 16000), makeMemoryCounters(1024, 512)));
     model.refresh();
 
-    auto idleHistory = model.publication()->cpuIdleHistory;
+    const auto idleHistory = model.publication()->cpuIdleHistory;
     EXPECT_FALSE(idleHistory.empty());
 }
 
@@ -2813,18 +2826,18 @@ TEST(SystemModelTest, MemoryCachedHistoryTracked)
     auto* rawProbe = probe.get();
 
     // Memory with cached bytes
-    auto mem = makeMemoryCounters(1024ULL * 1024 * 1024, // total
-                                  512ULL * 1024 * 1024,  // available
-                                  256ULL * 1024 * 1024,  // free
-                                  128ULL * 1024 * 1024,  // cached
-                                  64ULL * 1024 * 1024);  // buffers
+    const auto mem = makeMemoryCounters(1024ULL * 1024 * 1024, // total
+                                        512ULL * 1024 * 1024,  // available
+                                        256ULL * 1024 * 1024,  // free
+                                        128ULL * 1024 * 1024,  // cached
+                                        64ULL * 1024 * 1024);  // buffers
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), mem));
 
     Domain::SystemModel model(std::move(probe));
     model.refresh();
     model.refresh(); // Need two samples for history
 
-    auto cachedHistory = model.publication()->memoryCachedHistory;
+    const auto cachedHistory = model.publication()->memoryCachedHistory;
     EXPECT_FALSE(cachedHistory.empty());
 }
 
@@ -2833,24 +2846,25 @@ TEST(SystemModelTest, PerInterfaceRxHistoryTracked)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto iface = makeInterfaceCounters("eth0", 1000, 500);
-    auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024, 512), 0, {}, 1000, 500, {iface});
+    const auto iface = makeInterfaceCounters("eth0", 1000, 500);
+    const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024, 512), 0, {}, 1000, 500, {iface});
     rawProbe->setCounters(counters1);
 
     Domain::SystemModel model(std::move(probe));
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample
-    auto iface2 = makeInterfaceCounters("eth0", 2000, 1000);
-    auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700), makeMemoryCounters(1024, 512), 0, {}, 2000, 1000, {iface2});
+    const auto iface2 = makeInterfaceCounters("eth0", 2000, 1000);
+    const auto counters2 =
+        makeSystemCounters(makeCpuCounters(200, 0, 100, 1700), makeMemoryCounters(1024, 512), 0, {}, 2000, 1000, {iface2});
     model.updateFromCounters(counters2, 2.0);
 
     // Query per-interface history
-    auto eth0RxHistory = netRxFor(model, "eth0");
+    const auto eth0RxHistory = netRxFor(model, "eth0");
     EXPECT_FALSE(eth0RxHistory.empty());
 
     // Non-existent interface should return empty
-    auto fakeHistory = netRxFor(model, "nonexistent");
+    const auto fakeHistory = netRxFor(model, "nonexistent");
     EXPECT_TRUE(fakeHistory.empty());
 }
 
@@ -2859,20 +2873,21 @@ TEST(SystemModelTest, PerInterfaceTxHistoryTracked)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    auto iface = makeInterfaceCounters("eth0", 1000, 500);
-    auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024, 512), 0, {}, 1000, 500, {iface});
+    const auto iface = makeInterfaceCounters("eth0", 1000, 500);
+    const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024, 512), 0, {}, 1000, 500, {iface});
     rawProbe->setCounters(counters1);
 
     Domain::SystemModel model(std::move(probe));
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample
-    auto iface2 = makeInterfaceCounters("eth0", 2000, 1500);
-    auto counters2 = makeSystemCounters(makeCpuCounters(200, 0, 100, 1700), makeMemoryCounters(1024, 512), 0, {}, 2000, 1500, {iface2});
+    const auto iface2 = makeInterfaceCounters("eth0", 2000, 1500);
+    const auto counters2 =
+        makeSystemCounters(makeCpuCounters(200, 0, 100, 1700), makeMemoryCounters(1024, 512), 0, {}, 2000, 1500, {iface2});
     model.updateFromCounters(counters2, 2.0);
 
     // Query per-interface TX history
-    auto eth0TxHistory = netTxFor(model, "eth0");
+    const auto eth0TxHistory = netTxFor(model, "eth0");
     EXPECT_FALSE(eth0TxHistory.empty());
 }
 
@@ -2889,7 +2904,7 @@ TEST(SystemModelTest, BatteryChargeHistoryTracked)
     model.refresh();
 
     // Battery charge history should exist
-    auto chargeHist = model.publication()->batteryChargeHistory;
+    const auto chargeHist = model.publication()->batteryChargeHistory;
     EXPECT_FALSE(chargeHist.empty());
 }
 
@@ -3390,7 +3405,7 @@ TEST(SystemModelTest, InterfaceRatesAndGapsHoldAtHundredsOfChurningInterfaces)
         std::vector<Platform::SystemCounters::InterfaceCounters> interfaces;
         for (std::size_t i = 0; i < KNOWN + ARRIVING; ++i)
         {
-            const bool present = churned ? !(i < KNOWN && departs(i)) : (i < KNOWN);
+            const bool present = churned ? (i >= KNOWN || !departs(i)) : (i < KNOWN);
             if (present)
             {
                 interfaces.push_back(makeInterfaceCounters(name(i), (i + 1) * 10 * second, (i + 1) * 5 * second));
@@ -3483,6 +3498,7 @@ TEST(SystemModelTest, PreviousCountersAndInterfaceIndexStayPairedAsTheInterfaceL
     const auto countersAt = [](std::uint64_t second, const std::vector<std::size_t>& ids)
     {
         std::vector<Platform::SystemCounters::InterfaceCounters> interfaces;
+        interfaces.reserve(ids.size());
         for (const std::size_t i : ids)
         {
             interfaces.push_back(makeInterfaceCounters("if" + std::to_string(i), (i + 1) * 100 * second, (i + 1) * 10 * second));

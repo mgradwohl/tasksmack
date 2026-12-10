@@ -5,6 +5,7 @@
 /// of process actions. We avoid actually terminating processes to keep
 /// tests safe and non-destructive.
 
+#include "Domain/AllocationFailureHook.h"
 #include "Platform/CommandWords.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/Factory.h"
@@ -14,6 +15,7 @@
 #include "Platform/Linux/LinuxCoreDump.h"
 #include "Platform/Linux/LinuxEfficiencyMode.h"
 #include "Platform/Linux/LinuxProcessActions.h"
+#include "Platform/Linux/LinuxProcessActionsDetail.h"
 #include "Platform/Linux/LinuxProcessControl.h"
 #include "Platform/Linux/PosixGuards.h"
 #include "Platform/Linux/ProcParsing.h"
@@ -42,6 +44,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <sstream>
 #include <stop_token>
@@ -1495,6 +1498,51 @@ TEST(LinuxProcessActionsDumpTest, AGcoreThatFailsSaysWhyAndLeavesNothing)
     EXPECT_TRUE(none.error().contains("exit status 0")) << none.error();
 }
 
+// #4402: an exception while gcore runs (what it writes on stderr is kept, which allocates) kills its whole group and
+// reaps it, as runForOutput() does its child (CommandOutputTest.AnAllocationFailureLeavesNoChildBehind): no gdb is left
+// attached to the target, and no zombie behind.
+TEST(LinuxProcessActionsDumpTest, AnAllocationFailureLeavesNoToolBehind)
+{
+#ifdef TASKSMACK_NO_ALLOCATOR_HOOK
+    GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
+#else
+    const LinuxProcessSyscalls syscalls = realProcessSyscalls();
+    const std::vector<std::string> argv{"/bin/sh", "-c", "head -c 200000 /dev/zero >&2; exit 1"};
+    const std::stop_source stop;
+    int failures = 0;
+    // Until the run makes fewer allocations than nth, however many come before the spawn (as root, the environment is
+    // copied first, one string per entry): so the ones after it, the guard's, are always reached.
+    for (std::int64_t nth = 0;; ++nth)
+    {
+        bool threw = false;
+        {
+            const ::TestSupport::FailAllocationAfter failing(nth);
+            try
+            {
+                static_cast<void>(LinuxProcessDetail::runCancellable(syscalls, argv, stop.get_token()));
+            }
+            catch (const std::bad_alloc&)
+            {
+                threw = true;
+            }
+            if (!threw && ::TestSupport::allocationFailurePending())
+            {
+                break; // the run made fewer than nth allocations: every one has been failed in turn
+            }
+        }
+        if (threw)
+        {
+            ++failures;
+            int status = 0;
+            errno = 0;
+            EXPECT_EQ(::waitpid(-1, &status, WNOHANG), -1) << "allocation " << nth << " left a child behind";
+            EXPECT_EQ(errno, ECHILD) << "allocation " << nth;
+        }
+    }
+    EXPECT_GT(failures, 1) << "the arguments before the spawn, and at least one stderr append after it";
+#endif
+}
+
 TEST(LinuxProcessActionsDumpTest, ACancelledDumpKillsGcoreAndDeletesThePartialFile)
 {
     const TestSupport::ScopedTempDir work("tasksmack_dump_cancel_tools");
@@ -1510,6 +1558,90 @@ TEST(LinuxProcessActionsDumpTest, ACancelledDumpKillsGcoreAndDeletesThePartialFi
     EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
     EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(20)) << "didn't wait for the sleep";
     EXPECT_TRUE(filesIn(dumps.path).empty());
+}
+
+// #4402 (the #4926 review): an exception while gcore runs puts the target back as a cancel does. One the dump left
+// stopped (gdb's attach stop, here sent by the fake gcore itself) is woken before the exception goes on.
+TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarget)
+{
+#ifdef TASKSMACK_NO_ALLOCATOR_HOOK
+    GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
+#else
+    const SleepingChild child;
+    ASSERT_TRUE(child.started());
+    const std::int32_t pid = child.target().pid;
+    const TestSupport::ScopedTempDir work("tasksmack_dump_oom_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_oom_out");
+    // Stops the target, then writes enough on stderr that the kept text grows (allocates) while it runs, and marks that
+    // it got to the end.
+    const std::filesystem::path finishedMark = work.path / "gcore-finished";
+    LinuxProcessActions actions(
+        fakeDumpTools(work.path, std::format("kill -STOP \"$3\"\nhead -c 200000 /dev/zero >&2\n: > '{}'\nexit 1\n", finishedMark.string())),
+        syscallsWithPtrace(&ptraceAllowed));
+    const auto stopped = [pid]
+    {
+        std::ifstream stat(std::format("/proc/{}/stat", pid));
+        const std::string line((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
+        return LinuxCoreDump::isStoppedState(LinuxCoreDump::stateFromStat(line).value_or('?'));
+    };
+    // Whether the fake gcore was still running when the allocation failed: started (it records its arguments first) but
+    // not finished. A throw before it starts is no test of the wake, nor one after it exits on its own, when the stop is
+    // the fake's alone (a real gdb's detach would have undone its own).
+    const auto gcoreWasRunning = [&work, &finishedMark]
+    {
+        std::error_code ec;
+        return std::filesystem::exists(work.path / "gcore-args.txt", ec) && !std::filesystem::exists(finishedMark, ec);
+    };
+    const std::stop_source stop;
+    int failures = 0;
+    int failuresWhileGcoreRan = 0;
+    for (std::int64_t nth = 0;; ++nth)
+    {
+        bool threw = false;
+        {
+            const ::TestSupport::FailAllocationAfter failing(nth);
+            try
+            {
+                static_cast<void>(actions.createDump(child.target(), dumps.path, stop.get_token()));
+            }
+            catch (const std::bad_alloc&)
+            {
+                threw = true;
+            }
+            if (!threw && ::TestSupport::allocationFailurePending())
+            {
+                break; // the dump made fewer than nth allocations: every one has been failed in turn
+            }
+        }
+        if (threw)
+        {
+            ++failures;
+            if (gcoreWasRunning())
+            {
+                ++failuresWhileGcoreRan;
+                EXPECT_FALSE(stopped()) << "allocation " << nth << " left the target stopped";
+            }
+        }
+        // A gcore that failed on its own leaves the fake's stop in place (gdb's own would be undone by its detach): woken
+        // here, so each run starts from a running target.
+        ::kill(pid, SIGCONT);
+        for (int wait = 0; wait < 100 && stopped(); ++wait)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        // And from an empty folder: a throw before gcore starts leaves the reserved name behind, and enough of those
+        // would use up every name, so no later run would reach gcore at all.
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(dumps.path, ec))
+        {
+            std::filesystem::remove(entry.path(), ec);
+        }
+        std::filesystem::remove(work.path / "gcore-args.txt", ec);
+        std::filesystem::remove(finishedMark, ec);
+    }
+    EXPECT_GT(failures, 1);
+    EXPECT_GT(failuresWhileGcoreRan, 0) << "at least one allocation failed while gcore ran, after its stop";
+#endif
 }
 
 // #2122: a cancelled dump wakes a target that was running before and that the dump left stopped (gdb's
@@ -1895,6 +2027,42 @@ TEST_F(LinuxProcessActionsFaultTest, AProcessWhoseStartTimeCantBeReadIsNotFound)
     const ProcessTarget gone{.pid = 0x3FFFFFFF, .startTimeTicks = 12345};
     EXPECT_EQ(m_Actions.kill(gone).errorMessage, "Process not found - may have already exited");
     EXPECT_EQ(plan().sendCalls, 0);
+}
+
+/// How many descriptors this process has open now (the listing's own included, the same each time).
+[[nodiscard]] std::size_t openDescriptorCount()
+{
+    std::size_t count = 0;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator entry("/proc/self/fd", ec), end; !ec && entry != end; entry.increment(ec))
+    {
+        ++count;
+    }
+    return count;
+}
+
+// #4401: the one open-then-verify every action uses. The pidfd comes first, then the identity check; each refusal says
+// why, and the descriptor is owned from the start, so neither refusal leaks it.
+TEST_F(LinuxProcessActionsFaultTest, OpenVerifiedTargetOpensThePidfdThenChecksTheTarget)
+{
+    const LinuxProcessSyscalls syscalls{.pidfdOpen = &fakePidfdOpen};
+    const std::size_t before = openDescriptorCount();
+
+    plan().openErrno = ENOSYS;
+    const auto noPidfd = LinuxProcessDetail::openVerifiedTarget(syscalls, ownTarget());
+    ASSERT_FALSE(noPidfd.has_value());
+    EXPECT_TRUE(noPidfd.error().errorMessage.contains("pidfd")) << noPidfd.error().errorMessage;
+
+    // The pidfd opens (the fake's /dev/null), but the PID is above any pid_max: not the target, and closed again.
+    plan().openErrno = 0;
+    const auto notTarget = LinuxProcessDetail::openVerifiedTarget(syscalls, ProcessTarget{.pid = 0x3FFFFFFF, .startTimeTicks = 12345});
+    ASSERT_FALSE(notTarget.has_value());
+    EXPECT_EQ(notTarget.error().errorMessage, "Process not found - may have already exited");
+    EXPECT_EQ(openDescriptorCount(), before) << "the refused pidfd was closed";
+
+    const auto verified = LinuxProcessDetail::openVerifiedTarget(syscalls, ownTarget());
+    ASSERT_TRUE(verified.has_value()) << verified.error().errorMessage;
+    EXPECT_TRUE(verified->valid());
 }
 
 TEST_F(LinuxProcessActionsFaultTest, AnIoPriorityClassOutOfRangeIsRefused)
