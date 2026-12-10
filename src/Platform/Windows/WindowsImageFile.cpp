@@ -136,6 +136,7 @@ struct ImageLocation
     std::wstring name;
 };
 
+#if defined(_M_X64) || defined(__x86_64__)
 /// The end of the image mapping that starts at @p base, in this process: past @p imageEnd (its SizeOfImage) while
 /// VirtualQuery's regions still belong to the same allocation and are image pages. @p imageEnd when it can't tell.
 [[nodiscard]] std::uintptr_t imageAllocationEnd(std::uintptr_t base, std::uintptr_t imageEnd) noexcept
@@ -155,6 +156,7 @@ struct ImageLocation
     }
     return end;
 }
+#endif
 
 /// Whether @p address in @p process is in an image mapping (VirtualQueryEx's MEM_IMAGE), or the call's Win32 error when
 /// it fails: a failed query isn't an answer that the image is elsewhere. Without the call, assumed so.
