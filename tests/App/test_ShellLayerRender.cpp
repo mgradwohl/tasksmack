@@ -524,7 +524,10 @@ TEST_F(ShellLayerDetachTest, TheUpdateNoticeShowsAfterACheckAndCanBeDismissed)
     EXPECT_TRUE(m_Shell->updateButtonForTesting().active);
     EXPECT_EQ(m_Shell->updateButtonForTesting().tooltip, "TaskSmack v99.0.0 is available");
     ASSERT_TRUE(m_Log.updateButton.has_value());
-    EXPECT_EQ(*m_Log.updateButton, m_Shell->updateButtonForTesting());
+    if (m_Log.updateButton.has_value())
+    {
+        EXPECT_EQ(*m_Log.updateButton, m_Shell->updateButtonForTesting());
+    }
 
     const ImGuiWindow* status = ImGui::FindWindowByName("##StatusBar");
     ASSERT_NE(status, nullptr);

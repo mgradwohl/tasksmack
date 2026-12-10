@@ -38,7 +38,6 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -84,7 +83,7 @@ class FakeSystemInfoProbe final : public Platform::ISystemInfoProbe
         return m_HasOs ? Platform::SystemInfoCapabilities{.hasOs = true,
                                                           .unavailableReason = {},
                                                           .wifiDetailsGated = m_Log->wifiGated,
-                                                          .hasPublicIp = m_Log->publicIp}
+                                                          .hasPublicIp = m_Log->publicIp,}
                        : m_Default.capabilities();
     }
     [[nodiscard]] Platform::PublicIpInfo readPublicIp() override
@@ -164,44 +163,64 @@ class FakeSystemInfoProbe final : public Platform::ISystemInfoProbe
         Platform::SensorsInfo info;
         info.available = true;
         info.listed = true;
-        info.devices.push_back({.name = "coretemp",
-                                .id = "hwmon1",
-                                .readings = {{.kind = Platform::SensorKind::Temperature,
-                                              .label = "Package id 0",
-                                              .id = "temp1",
-                                              .value = 40.0 + static_cast<double>(m_Log->sensorReads.load()),
-                                              .high = std::nullopt,
-                                              .critical = std::nullopt}},
-                                .links = {}});
+        info.devices.push_back({
+            .name = "coretemp",
+            .id = "hwmon1",
+            .readings =
+                {
+                    {
+                        .kind = Platform::SensorKind::Temperature,
+                        .label = "Package id 0",
+                        .id = "temp1",
+                        .value = 40.0 + static_cast<double>(m_Log->sensorReads.load()),
+                        .high = std::nullopt,
+                        .critical = std::nullopt,
+                    },
+                },
+            .links = {},
+        });
         if (m_Log->allSensorKinds)
         {
-            info.devices.push_back({.name = "nct6775",
-                                    .id = "hwmon2",
-                                    .readings = {{.kind = Platform::SensorKind::Fan,
-                                                  .label = "fan1",
-                                                  .id = {},
-                                                  .value = 1200.0,
-                                                  .high = std::nullopt,
-                                                  .critical = std::nullopt},
-                                                 {.kind = Platform::SensorKind::Power,
-                                                  .label = "power1",
-                                                  .id = {},
-                                                  .value = 35.0,
-                                                  .high = std::nullopt,
-                                                  .critical = std::nullopt},
-                                                 {.kind = Platform::SensorKind::Voltage,
-                                                  .label = "in0",
-                                                  .id = {},
-                                                  .value = 1.2,
-                                                  .high = std::nullopt,
-                                                  .critical = std::nullopt},
-                                                 {.kind = Platform::SensorKind::Current,
-                                                  .label = "curr1",
-                                                  .id = {},
-                                                  .value = 3.5,
-                                                  .high = std::nullopt,
-                                                  .critical = std::nullopt}},
-                                    .links = {}});
+            info.devices.push_back({
+                .name = "nct6775",
+                .id = "hwmon2",
+                .readings =
+                    {
+                        {
+                            .kind = Platform::SensorKind::Fan,
+                            .label = "fan1",
+                            .id = {},
+                            .value = 1200.0,
+                            .high = std::nullopt,
+                            .critical = std::nullopt,
+                        },
+                        {
+                            .kind = Platform::SensorKind::Power,
+                            .label = "power1",
+                            .id = {},
+                            .value = 35.0,
+                            .high = std::nullopt,
+                            .critical = std::nullopt,
+                        },
+                        {
+                            .kind = Platform::SensorKind::Voltage,
+                            .label = "in0",
+                            .id = {},
+                            .value = 1.2,
+                            .high = std::nullopt,
+                            .critical = std::nullopt,
+                        },
+                        {
+                            .kind = Platform::SensorKind::Current,
+                            .label = "curr1",
+                            .id = {},
+                            .value = 3.5,
+                            .high = std::nullopt,
+                            .critical = std::nullopt,
+                        },
+                    },
+                .links = {},
+            });
         }
         return info;
     }
@@ -900,15 +919,17 @@ TEST_F(SystemInfoPanelRenderTest, SecurityDrawsEveryBitLockerState)
     showTab();
     ASSERT_TRUE(frameUntil("BitLocker (K:)"));
     const std::string text = frame();
-    for (const char* drawn : {"BitLocker (C:)",
-                              "BitLocker (D:)",
-                              "Encrypting",
-                              "Decrypting",
-                              "Suspended",
-                              "Locked",
-                              "Not encryptable",
-                              "Waiting for activation",
-                              "Unknown"})
+    for (const char* drawn : {
+             "BitLocker (C:)",
+             "BitLocker (D:)",
+             "Encrypting",
+             "Decrypting",
+             "Suspended",
+             "Locked",
+             "Not encryptable",
+             "Waiting for activation",
+             "Unknown",
+         })
     {
         EXPECT_TRUE(text.contains(drawn)) << drawn << " in:" << '\n' << text;
     }

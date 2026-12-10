@@ -88,7 +88,8 @@ TEST(UiTrainingPlanTest, EveryMainTabButConnectionsIsTrained)
     for (const App::MainTabName& entry : App::MAIN_TAB_NAMES)
     {
         const Tab tab = entry.tab;
-        EXPECT_EQ(std::ranges::any_of(WORKLOADS, [tab](const TrainingWorkload& w) { return w.tab == tab; }), tab != Tab::Connections) << entry.name;
+        EXPECT_EQ(std::ranges::any_of(WORKLOADS, [tab](const TrainingWorkload& w) { return w.tab == tab; }), tab != Tab::Connections)
+            << entry.name;
     }
 }
 

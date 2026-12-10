@@ -1371,7 +1371,7 @@ TEST_F(SystemMetricsPanelRenderTest, TheDiskAndNetworkChartsShowTheirTooltips)
 // one disk's on the Disk I/O chart, and the battery's under the Battery chart.
 TEST_F(SystemMetricsPanelRenderTest, SensorsAreDrawnWithTheirComponents)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         []
         {
             auto disk = std::make_unique<Mocks::MockDiskProbe>();
@@ -1386,36 +1386,42 @@ TEST_F(SystemMetricsPanelRenderTest, SensorsAreDrawnWithTheirComponents)
 
     const auto temperature = [](std::string label, std::string id, double value)
     {
-        return Platform::SensorReading{.kind = Platform::SensorKind::Temperature,
-                                       .label = std::move(label),
-                                       .id = std::move(id),
-                                       .value = value,
-                                       .high = {},
-                                       .critical = {}};
+        return Platform::SensorReading{
+            .kind = Platform::SensorKind::Temperature,
+            .label = std::move(label),
+            .id = std::move(id),
+            .value = value,
+            .high = {},
+            .critical = {},
+        };
     };
     auto sensors = std::make_shared<Domain::SensorModel>(
-        [&temperature]() -> Domain::SensorModel::Reader
+        [&temperature] -> Domain::SensorModel::Reader
         {
             return [temperature]
             {
                 Platform::SensorsInfo info;
                 info.available = true;
                 info.listed = true;
-                info.devices.push_back({.name = "coretemp",
-                                        .id = "hwmon8",
-                                        .readings = {temperature("Package id 0", "temp1", 59.0), temperature("Core 0", "temp2", 51.0)},
-                                        .links = {.driver = "coretemp", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
-                info.devices.push_back(
-                    {.name = "nvme",
-                     .id = "hwmon2",
-                     .readings = {temperature("Composite", "temp1", 42.0)},
-                     .links = {.driver = "nvme", .pciAddress = {}, .pciClass = 0, .disks = {"nvme0n1"}, .battery = false}});
+                info.devices.push_back({
+                    .name = "coretemp",
+                    .id = "hwmon8",
+                    .readings = {temperature("Package id 0", "temp1", 59.0), temperature("Core 0", "temp2", 51.0)},
+                    .links = {.driver = "coretemp", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false},
+                });
+                info.devices.push_back({
+                    .name = "nvme",
+                    .id = "hwmon2",
+                    .readings = {temperature("Composite", "temp1", 42.0)},
+                    .links = {.driver = "nvme", .pciAddress = {}, .pciClass = 0, .disks = {"nvme0n1"}, .battery = false},
+                });
                 // A drive the storage probe doesn't list: no card, so its line under the chart.
-                info.devices.push_back(
-                    {.name = "drivetemp",
-                     .id = "hwmon5",
-                     .readings = {temperature("temp1", "temp1", 35.0)},
-                     .links = {.driver = "drivetemp", .pciAddress = {}, .pciClass = 0, .disks = {"sda"}, .battery = false}});
+                info.devices.push_back({
+                    .name = "drivetemp",
+                    .id = "hwmon5",
+                    .readings = {temperature("temp1", "temp1", 35.0)},
+                    .links = {.driver = "drivetemp", .pciAddress = {}, .pciClass = 0, .disks = {"sda"}, .battery = false},
+                });
                 info.cpus = {{.cpu = 0, .package = 0, .core = 0}};
                 return info;
             };
