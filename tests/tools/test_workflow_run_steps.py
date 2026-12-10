@@ -3388,15 +3388,27 @@ def _is_release(test: unittest.TestCase) -> bool:
     return type(test).__name__ in _RELEASE_CLASSES
 
 
+def _is_push_scope(test: unittest.TestCase) -> bool:
+    """Heavy Checks' push filter and job scope: about 40% of the processes the rest started (#4947)."""
+    return type(test).__name__ == "HeavyChecksPushScopeTests"
+
+
+def _is_release_draft(test: unittest.TestCase) -> bool:
+    """release.yml's check of the draft's asset digests (bash only, no pwsh): about 18% of the rest (#4947)."""
+    return type(test).__name__ == "ReleaseDraftDigestTests"
+
+
 # Groups ctest runs as entries of their own (--only-<group>), and WorkflowRunStepsScript runs without
 # (--skip-<group>, any of them): each spawns bash (or pwsh) dozens of times, and on the windows-11-arm runner's slow
 # spawns all of them together outran one entry's 120 s timeout (#3643 setup-llvm, #3709 the benchmark gate, #4770
-# release.yml's cases and the release dashboard's).
+# release.yml's cases and the release dashboard's, #4947 Heavy Checks' push scope and release.yml's draft digests).
 GROUPS = {
     "setup-llvm": _is_setup_llvm,
     "benchmark-gate": _is_benchmark_gate,
     "release": _is_release,
     "release-dashboard": _is_release_dashboard,
+    "push-scope": _is_push_scope,
+    "release-draft": _is_release_draft,
 }
 
 
