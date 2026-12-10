@@ -104,9 +104,9 @@ class ScopedFd
 TEST(NetlinkSocketStatsRealKernelTest, ARealConnectionsBytesAreCountedAtBothEnds)
 {
     {
-        // Only a machine that refuses the sock_diag socket itself (a sandbox's seccomp filter) skips: one that
-        // grants it must give TaskSmack a working reader.
-        const ScopedFd probe(::socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG));
+        // Only a machine that refuses the sock_diag socket itself (a sandbox's seccomp filter) skips: one that grants
+        // it must give TaskSmack a working reader. SOCK_DGRAM, as the reader opens it: a sandbox may refuse raw sockets.
+        const ScopedFd probe(::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG));
         if (probe.get() < 0)
         {
             GTEST_SKIP() << "this machine refuses a NETLINK_SOCK_DIAG socket: " << errnoText(errno);
