@@ -11,9 +11,14 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -191,6 +196,56 @@ ReadAt reader(const std::vector<std::byte>& bytes)
 Platform::PeImage::Result compare(const std::vector<std::byte>& file, const std::vector<std::byte>& image, std::uint64_t base)
 {
     return compareMappedImage(reader(file), file.size(), reader(image), base);
+}
+
+constexpr std::uint32_t DVRT_CONFIG_RVA = RDATA_RVA + 0x100;
+constexpr std::uint32_t DVRT_CONFIG_SIZE = 0xE8;
+constexpr std::uint32_t DVRT_RVA = RELOC_RVA + 0x40;
+constexpr std::uint64_t SYMBOL_IMPORT_CONTROL = 3;
+constexpr std::uint64_t SYMBOL_ARM64X = 6;
+
+/// @p file with a load configuration (in read-only data) that places a dynamic value relocation table, version 1, in
+/// .reloc (DynamicValueRelocTableOffset/Section): one IMAGE_DYNAMIC_RELOCATION64 for @p symbol, whose fixups are one
+/// block of @p records for the page at @p page.
+std::vector<std::byte> withDynamicRelocations(std::vector<std::byte> file,
+                                              std::uint64_t symbol,
+                                              const std::vector<std::uint16_t>& records,
+                                              std::uint32_t page = TEXT_RVA)
+{
+    const std::size_t config = rawOf(DVRT_CONFIG_RVA);
+    std::fill_n(file.begin() + static_cast<std::ptrdiff_t>(config), DVRT_CONFIG_SIZE, std::byte{0});
+    put32(file, config, DVRT_CONFIG_SIZE);
+    put32(file, config + 0xE0, DVRT_RVA - RELOC_RVA); // DynamicValueRelocTableOffset
+    put16(file, config + 0xE4, 4);                    // DynamicValueRelocTableSection: .reloc, counted from 1
+    directory(file, 10, DVRT_CONFIG_RVA, DVRT_CONFIG_SIZE);
+    const auto blockSize = static_cast<std::uint32_t>(8 + (records.size() * 2));
+    const std::size_t at = rawOf(DVRT_RVA);
+    put32(file, at, 1);                  // Version
+    put32(file, at + 4, 12 + blockSize); // Size
+    put64(file, at + 8, symbol);         // Symbol
+    put32(file, at + 16, blockSize);     // BaseRelocSize
+    put32(file, at + 20, page);          // VirtualAddress
+    put32(file, at + 24, blockSize);     // SizeOfBlock
+    for (std::size_t i = 0; i < records.size(); ++i)
+    {
+        put16(file, at + 28 + (i * 2), records[i]);
+    }
+    return file;
+}
+
+/// ARM64X fixups (LLVM's Arm64XRelocRef: Offset:12, Type:2, Size:2) at .text + 0x40, + 0x60 and + 0x100.
+std::vector<std::byte> withArm64xFixups()
+{
+    return withDynamicRelocations(makeFile(),
+                                  SYMBOL_ARM64X,
+                                  {
+                                      0x9040,
+                                      0xBEEF,
+                                      0xDEAD, // a value fixup of 4 bytes (Size 2) and its value
+                                      0x2060,
+                                      0x0001, // a delta fixup (+1 * 4) of a 32-bit value
+                                      0xC100, // a zero fill of 8 bytes (Size 3)
+                                  });
 }
 
 } // namespace
@@ -525,6 +580,160 @@ TEST(PeImageMatchTest, AnImportTableOverwrittenInTheFileDiffers)
     const auto result = compare(file, image, PREFERRED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Differs) << result.why;
     EXPECT_NE(result.why.find("import"), std::string::npos) << result.why;
+}
+
+// #4917's ARM64 run: an image whose dynamic value relocations say Windows may patch it skips just those bytes.
+
+TEST(PeImageMatchTest, BytesArm64xFixupsPatchAreSkipped)
+{
+    const auto file = withArm64xFixups();
+    auto image = mapImage(file, PREFERRED_BASE);
+    put32(image, TEXT_RVA + 0x40, 0xDEADBEEFU);                                                   // the value fixup
+    put32(image, TEXT_RVA + 0x60, static_cast<std::uint32_t>(get64(image, TEXT_RVA + 0x60) + 4)); // the delta
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 8, std::byte{0});                               // the zero fill
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+
+    const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+    ASSERT_TRUE(summary.has_value()) << summary.error();
+    EXPECT_TRUE(summary->declared);
+    ASSERT_EQ(summary->fixupsBySymbol.size(), 1U);
+    EXPECT_EQ(summary->fixupsBySymbol[0], (std::pair<std::uint64_t, std::size_t>{SYMBOL_ARM64X, 3}));
+    EXPECT_EQ(summary->skippedBytes, 4U + 4U + 8U);
+}
+
+TEST(PeImageMatchTest, CodeOutsideEveryDynamicFixupIsStillCompared)
+{
+    // Changed, not unreadable: the table was read, so a mismatch outside it is evidence.
+    auto file = withArm64xFixups();
+    auto image = mapImage(file, PREFERRED_BASE);
+    image[TEXT_RVA + 0x44] ^= std::byte{0xFF}; // just past the value fixup
+    const auto patchedPastIt = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(patchedPastIt.verdict, Verdict::Differs) << patchedPastIt.why;
+    EXPECT_NE(patchedPastIt.why.find("0x1044"), std::string::npos) << patchedPastIt.why;
+
+    image = mapImage(file, PREFERRED_BASE);
+    file[TEXT_RAW + 0x80] ^= std::byte{0xFF}; // Herpaderping
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, X64ImportControlSkipsTheCallAndItsPadding)
+{
+    // IMAGE_IMPORT_CONTROL_TRANSFER_DYNAMIC_RELOCATION at .text + 0x100: 12 bytes, the call and the nop after it.
+    const auto file = withDynamicRelocations(makeFile(), SYMBOL_IMPORT_CONTROL, {0x0100, 0x0000});
+    auto image = mapImage(file, PREFERRED_BASE);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto inside = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(inside.verdict, Verdict::Matches) << inside.why;
+    image[TEXT_RVA + 0x10C] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, AnArm64xFixupOfTheMachineFieldIsSkippedInTheHeaders)
+{
+    // The EC view of an ARM64X image gets another Machine: in the headers, which are compared too.
+    const auto file = withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 4)), 0x0000}, 0);
+    auto image = mapImage(file, PREFERRED_BASE);
+    put16(image, NT + 4, 0xAA64);
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+TEST(PeImageMatchTest, ADynamicFixupOverWhatSteersTheComparisonIsntSkipped)
+{
+    // A zero fill over NumberOfSections: the table is refused, so the headers' mismatch there is a change.
+    const auto file = withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 6)), 0x0000}, 0);
+    const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+    EXPECT_FALSE(summary.has_value());
+    auto image = mapImage(file, PREFERRED_BASE);
+    put16(image, NT + 6, 0);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, ADynamicRelocationOfAnUnknownKindIsUnreadableAsBefore)
+{
+    // Return Flow Guard's prologue fixups (1), and a Symbol nothing defines: what they patch can't be sized.
+    for (const std::uint64_t symbol : {1ULL, 0x99ULL})
+    {
+        const auto file = withDynamicRelocations(makeFile(), symbol, {0x0040, 0x0000});
+        auto image = mapImage(file, PREFERRED_BASE);
+        EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches) << "nothing differs";
+        image[TEXT_RVA + 0x40] ^= std::byte{0xFF};
+        const auto result = compare(file, image, PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << symbol;
+        EXPECT_NE(result.why.find("Windows may change it (dynamic relocations"), std::string::npos) << result.why;
+    }
+}
+
+TEST(PeImageMatchTest, ATruncatedDynamicRelocationTableIsUnreadableAsBefore)
+{
+    const auto whole = withArm64xFixups();
+    std::vector<std::vector<std::byte>> damaged(3, whole);
+    put32(damaged[0], rawOf(DVRT_RVA) + 4, 12 + 10); // Size: half the block
+    put32(damaged[1], rawOf(DVRT_RVA) + 4, 0x1000);  // Size: past .reloc's end
+    put32(damaged[2], rawOf(DVRT_RVA) + 24, 0x30);   // SizeOfBlock: past its entry's end
+    for (std::size_t i = 0; i < damaged.size(); ++i)
+    {
+        auto image = mapImage(damaged[i], PREFERRED_BASE);
+        put32(image, TEXT_RVA + 0x40, 0xDEADBEEFU);
+        const auto result = compare(damaged[i], image, PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << i << ": " << result.why;
+        EXPECT_NE(result.why.find("dynamic relocations"), std::string::npos) << result.why;
+        EXPECT_FALSE(Platform::PeImage::readDynamicRelocations(reader(damaged[i]), damaged[i].size()).has_value()) << i;
+    }
+}
+
+TEST(PeImageMatchTest, ADynamicRelocationTableInWritableDataIsUnreadable)
+{
+    auto file = withArm64xFixups();
+    std::copy_n(file.begin() + static_cast<std::ptrdiff_t>(rawOf(DVRT_RVA)), 0x40, file.begin() + DATA_RAW + 0x100);
+    put32(file, rawOf(DVRT_CONFIG_RVA) + 0xE0, 0x100);
+    put16(file, rawOf(DVRT_CONFIG_RVA) + 0xE4, 3); // .data
+    auto image = mapImage(file, PREFERRED_BASE);
+    put32(image, TEXT_RVA + 0x40, 0xDEADBEEFU);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Unreadable);
+}
+
+// Not a check of this machine: what the dynamic relocations of the system's own DLLs read as, printed, where there are
+// any (Windows 11 x64 has import control on many). Skipped elsewhere.
+TEST(PeImageMatchTest, SystemDllsDynamicRelocationsAreRead)
+{
+    std::size_t withTable = 0;
+    for (const char* name : {"ntdll.dll", "kernel32.dll", "kernelbase.dll", "user32.dll", "combase.dll", "win32u.dll", "msvcrt.dll"})
+    {
+        const std::filesystem::path path = std::filesystem::path("C:/Windows/System32") / name;
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(path, error))
+        {
+            continue;
+        }
+        std::ifstream in(path, std::ios::binary);
+        std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::vector<std::byte> bytes(raw.size());
+        std::ranges::transform(raw, bytes.begin(), [](char c) { return static_cast<std::byte>(c); });
+        const auto summary = Platform::PeImage::readDynamicRelocations(reader(bytes), bytes.size());
+        if (!summary.has_value())
+        {
+            ++withTable;
+            std::cout << name << ": not read: " << summary.error() << '\n';
+            continue;
+        }
+        if (!summary->declared)
+        {
+            continue;
+        }
+        ++withTable;
+        std::cout << name << ": " << summary->skippedBytes << " bytes skipped;";
+        for (const auto& [symbol, fixups] : summary->fixupsBySymbol)
+        {
+            std::cout << " symbol " << symbol << " x" << fixups;
+        }
+        std::cout << '\n';
+    }
+    if (withTable == 0)
+    {
+        GTEST_SKIP() << "no system DLL with dynamic relocations here";
+    }
 }
 
 // #4022 review: Windows hides a service's, the system's and another user's token from a standard session, so a hidden

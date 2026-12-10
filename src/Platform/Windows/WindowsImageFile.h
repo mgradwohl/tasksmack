@@ -20,8 +20,9 @@
 // Platform/PeImageMatch.h): the headers, and the code in every executable section that isn't writable, read at the
 // image's base (VirtualQueryEx's AllocationBase at the entry point, which the kernel keeps and the process can't
 // write). A mismatch refuses the image as changed after the process started; a comparison that can't be made refuses
-// it as unconfirmed. What that can't rule out: a file that keeps the code and changes only data, and a process that
-// rewrites its own code pages to match the new file. Nor a process that maps another image where its own would be.
+// it as unconfirmed. What that can't rule out: a file that keeps the code and changes only data, a file changed only in
+// the bytes its dynamic relocations say Windows may patch (a few at each patched call or ARM64X fixup), and a process
+// that rewrites its own code pages to match the new file. Nor a process that maps another image where its own would be.
 //
 // Nor can it confirm an image that isn't mapped at its entry point (a .NET Framework executable, or a native one
 // relocated off a preferred base that was taken), so such an image is refused, never looked for elsewhere (#4021,

@@ -23,9 +23,16 @@
 // its own imports). Not caught: an import slot pointed at another module's code, which only the loader's own
 // bookkeeping could tell apart.
 //
+// Also skipped: what an image's dynamic value relocation table (ARM64X fixups, x64 and ARM64 import control, x64
+// indirect-branch and switch-table fixups, function overrides) says Windows may patch, byte range by byte range, in the
+// headers and the code alike. The table and the load-configuration fields that place it must be compared, and none may
+// patch them, the header fields read here, or the import and relocation tables. Not caught: a file changed only within
+// those ranges (a few bytes at each patched call or fixup).
+//
 // Not compared, so refused as unreadable: a low-alignment image and a 32-bit one without NX_COMPAT, whose data can
-// run. An image Windows may patch itself (dynamic relocations, hot patches) is compared, but a mismatch there is
-// reported as unreadable, not as a changed file. Not caught: writable data, and a process that rewrites its own pages
+// run. An image Windows may patch at places nothing here locates (hot patches, ARM64X metadata's slots, or dynamic
+// relocations this can't read: a kind it can't size, or a damaged table) is compared, but a mismatch there is reported
+// as unreadable, not as a changed file. Not caught: writable data, and a process that rewrites its own pages
 // to match the new file. A debugger's breakpoints, or a packer that decrypts its code, read as a mismatch: the result
 // says the image in memory isn't its file's, never that the file was changed.
 //
@@ -34,9 +41,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Platform::PeImage
 {
@@ -70,5 +80,17 @@ struct AddressSpan
 /// image's load-configuration pointers (the CFG and XFG routines) that aren't the file's own must point into it.
 [[nodiscard]] Result compareMappedImage(
     const ReadAt& file, std::uint64_t fileSize, const ReadAt& memory, std::uint64_t mappedBase, AddressSpan loaderModule = {});
+
+/// What compareMappedImage() reads from a file's dynamic value relocation table.
+struct DynamicRelocationSummary
+{
+    bool declared = false;                                             ///< Its load configuration locates such a table
+    std::vector<std::pair<std::uint64_t, std::size_t>> fixupsBySymbol; ///< Each entry's Symbol, and its fixups
+    std::uint64_t skippedBytes = 0;                                    ///< The bytes they leave uncompared
+};
+
+/// The file's dynamic value relocations, as compareMappedImage() skips them; why it can't read them otherwise. For tests
+/// and diagnostics.
+[[nodiscard]] std::expected<DynamicRelocationSummary, std::string> readDynamicRelocations(const ReadAt& file, std::uint64_t fileSize);
 
 } // namespace Platform::PeImage

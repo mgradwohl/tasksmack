@@ -38,6 +38,27 @@ constexpr std::uint16_t REL_ABSOLUTE = 0;
 constexpr std::uint16_t REL_HIGHLOW = 3;
 constexpr std::uint16_t REL_DIR64 = 10;
 constexpr std::uint64_t PAGE = 0x1000;
+constexpr std::uint16_t MACHINE_AMD64 = 0x8664;
+
+// The dynamic value relocation table's Symbols (winnt.h's IMAGE_DYNAMIC_RELOCATION_*; ARM64X's, 6, isn't in the Windows
+// SDK's winnt.h, and follows LLVM's COFF::IMAGE_DYNAMIC_RELOCATION_ARM64X and Object/COFF.h's Arm64XRelocRef).
+constexpr std::uint64_t DVRT_RF_PROLOGUE = 1;
+constexpr std::uint64_t DVRT_RF_EPILOGUE = 2;
+constexpr std::uint64_t DVRT_IMPORT_CONTROL_TRANSFER = 3;
+constexpr std::uint64_t DVRT_INDIR_CONTROL_TRANSFER = 4;
+constexpr std::uint64_t DVRT_SWITCHTABLE_BRANCH = 5;
+constexpr std::uint64_t DVRT_ARM64X = 6;
+constexpr std::uint64_t DVRT_FUNCTION_OVERRIDE = 7;
+constexpr std::uint64_t DVRT_ARM64_IMPORT_CALL_TRANSFER = 8;
+// What each patches, where the record doesn't say. x64 import control: the 7-byte `call/jmp [rip+IAT]` (REX.W FF 15/25
+// disp32) and the 5-byte nop the compiler leaves after it for the rewrite. x64 indirect control and switch-table
+// branches: the indirect `call/jmp reg` (2-3 bytes, or the 6-7-byte CFG dispatch call) padded for a 5-byte call rel32.
+// ARM64 import calls: the BR/BLR the record locates and the two instructions before it (ADRP, LDR of the IAT slot).
+// These are inferred from the compiler's sequences, not documented, so they are generous.
+constexpr std::uint64_t X64_IMPORT_CONTROL_WIDTH = 12;
+constexpr std::uint64_t X64_INDIRECT_BRANCH_WIDTH = 8;
+constexpr std::uint64_t ARM64_IMPORT_CALL_BEFORE = 8;
+constexpr std::uint64_t ARM64_INSTRUCTION = 4;
 constexpr std::uint64_t BASE_ALIGNMENT = 0x10000; // an image's base is a multiple of the allocation granularity
 
 // Limits on what a header may claim, so a damaged or hostile one can't make this read without end.
@@ -100,6 +121,7 @@ struct Table
     Range range;
     std::size_t firstWrite = 0;
     std::size_t endWrite = 0;
+    bool patchable = false; ///< The load configuration: an ARM64X image's dynamic relocations may patch its fields
 };
 
 [[nodiscard]] bool overlaps(const Range& a, const Range& b) noexcept
@@ -137,7 +159,12 @@ struct Layout
     std::uint64_t sizeOfImage = 0;
     std::vector<Directory> directories = std::vector<Directory>(DIRECTORY_COUNT);
     std::vector<Section> sections;
-    std::string patchedBy; ///< Set when Windows may patch its code in memory: then a mismatch isn't evidence
+    std::uint16_t machine = 0;
+    std::vector<Range> steering; ///< Header fields this reads to decide what is compared: never patched
+    std::string patchedBy;       ///< Set when Windows may patch its code in memory: then a mismatch isn't evidence
+    std::vector<Range> patches;  ///< What its dynamic relocations say Windows may patch: sorted, merged, never compared
+    std::vector<std::pair<std::uint64_t, std::size_t>> patchKinds; ///< Each dynamic relocation's Symbol, and its fixups
+    bool dynamicRelocations = false;                               ///< Its load configuration locates a table of them
 };
 
 /// The file's layout, from its first bytes @p headers, checked so everything after can index it safely.
@@ -200,6 +227,27 @@ struct Layout
     if (!layout.pe32Plus && (dllCharacteristics & DLL_NX_COMPAT) == 0)
     {
         return damaged("it is a 32-bit program without DEP, whose data could run, so it can't be compared");
+    }
+    layout.machine = u16(headers, nt + 4);
+    // What the fields read here and below sit in: e_lfanew, the signature, NumberOfSections, SizeOfOptionalHeader, the
+    // magic, SectionAlignment, SizeOfImage and SizeOfHeaders, DllCharacteristics, NumberOfRvaAndSizes, the directories
+    // that say what is skipped, and the section table.
+    layout.steering = {
+        {.begin = DOS_LFANEW, .end = DOS_LFANEW + 4},
+        {.begin = nt, .end = nt + 4},
+        {.begin = nt + 4 + 2, .end = nt + 4 + 4},
+        {.begin = nt + 4 + 16, .end = nt + 4 + 18},
+        {.begin = optional, .end = optional + 2},
+        {.begin = optional + 32, .end = optional + 36},
+        {.begin = optional + 56, .end = optional + 64},
+        {.begin = optional + 70, .end = optional + 72},
+        {.begin = directoryCountAt, .end = directoryCountAt + 4},
+        {.begin = sectionsAt, .end = sectionsEnd},
+    };
+    for (const std::uint32_t index :
+         {DIRECTORY_IMPORT, DIRECTORY_BASE_RELOCATION, DIRECTORY_TLS, DIRECTORY_LOAD_CONFIG, DIRECTORY_DELAY_IMPORT})
+    {
+        layout.steering.push_back({.begin = directoriesAt + (index * 8ULL), .end = directoriesAt + (index * 8ULL) + 8});
     }
     const std::uint64_t directoryCount = std::min<std::uint64_t>(u32(headers, directoryCountAt), DIRECTORY_COUNT);
     for (std::uint32_t index = 0; index < directoryCount && directoriesAt + ((index + 1ULL) * 8) <= sectionsAt; ++index)
@@ -279,6 +327,399 @@ readRva(const Layout& layout, const ReadAt& file, std::uint64_t rva, std::uint64
     return std::nullopt;
 }
 
+/// Walks @p payload as IMAGE_BASE_RELOCATION blocks (winnt.h: VirtualAddress, SizeOfBlock, then the records), as every
+/// kind sized below lays its fixups out, calling @p each with the block's page and its records.
+template<typename Each> [[nodiscard]] std::optional<Unreadable> forEachBlock(std::span<const std::byte> payload, Each each)
+{
+    for (std::uint64_t at = 0; at < payload.size();)
+    {
+        if (at + 8 > payload.size())
+        {
+            return Unreadable{.why = "its dynamic relocations are truncated"};
+        }
+        const std::uint64_t page = u32(payload, at);
+        const std::uint64_t blockSize = u32(payload, at + 4);
+        if (blockSize < 8 || at + blockSize > payload.size() || page % PAGE != 0)
+        {
+            return Unreadable{.why = "its dynamic relocations are damaged"};
+        }
+        if (std::optional<Unreadable> failed =
+                each(page, payload.subspan(static_cast<std::size_t>(at + 8), static_cast<std::size_t>(blockSize - 8)));
+            failed.has_value())
+        {
+            return failed;
+        }
+        at += blockSize;
+    }
+    return std::nullopt;
+}
+
+/// Where one fixed-size dynamic relocation record patches.
+struct Place
+{
+    std::uint64_t offset = 0; ///< From the block's page
+    std::uint64_t before = 0; ///< Bytes patched before it
+    std::uint64_t width = 0;  ///< Bytes patched in all
+};
+
+/// The bytes one dynamic relocation (@p symbol, its fixups in @p payload) says Windows may patch, added to @p patches;
+/// how many fixups it has. A kind this can't size, or a damaged one, is Unreadable.
+[[nodiscard]] std::expected<std::size_t, Unreadable>
+dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::byte> payload, std::vector<Range>& patches)
+{
+    std::size_t count = 0;
+    std::optional<Unreadable> outside;
+    const auto add = [&](std::uint64_t rva, std::uint64_t width)
+    {
+        if (rva + width > layout.sizeOfImage)
+        {
+            outside = Unreadable{.why = "a dynamic relocation is outside its image"};
+            return;
+        }
+        patches.push_back({.begin = rva, .end = rva + width, .kind = SlotKind::Opaque});
+        ++count;
+    };
+    const auto damaged = []
+    {
+        return Unreadable{.why = "its dynamic relocations are damaged"};
+    };
+    const auto unsizable = [symbol]
+    {
+        return std::unexpected(Unreadable{.why = std::format("it has a dynamic relocation of a kind this can't size ({})", symbol)});
+    };
+    // Fixed-size records of @p recordSize bytes; @p where gives each one's page offset and width. A zero WORD record
+    // closing an even count is IMAGE_BASE_RELOCATION's padding to 4 bytes.
+    const auto records = [&](unsigned recordSize, auto where)
+    {
+        return forEachBlock(payload,
+                            [&](std::uint64_t page, std::span<const std::byte> block) -> std::optional<Unreadable>
+                            {
+                                if (block.size() % recordSize != 0)
+                                {
+                                    return damaged();
+                                }
+                                const std::uint64_t total = block.size() / recordSize;
+                                for (std::uint64_t index = 0; index < total && !outside.has_value(); ++index)
+                                {
+                                    const std::uint64_t record = readLe(block, index * recordSize, recordSize);
+                                    if (record == 0 && recordSize == 2 && index + 1 == total && total % 2 == 0)
+                                    {
+                                        break;
+                                    }
+                                    const auto [offset, before, width] = where(record);
+                                    if (page + offset < before)
+                                    {
+                                        return damaged();
+                                    }
+                                    add(page + offset - before, width);
+                                }
+                                return outside;
+                            });
+    };
+
+    std::optional<Unreadable> failed;
+    switch (symbol)
+    {
+    case DVRT_IMPORT_CONTROL_TRANSFER:
+        // IMAGE_IMPORT_CONTROL_TRANSFER_DYNAMIC_RELOCATION (DWORD: PageRelativeOffset:12, IndirectCall:1, IATIndex:19),
+        // x64's layout: on ARM64 this kind is laid out as Symbol 8, so another machine's can't be read.
+        if (layout.machine != MACHINE_AMD64)
+        {
+            return unsizable();
+        }
+        failed = records(4, [](std::uint64_t record) { return Place{.offset = record & 0xFFFU, .width = X64_IMPORT_CONTROL_WIDTH}; });
+        break;
+    case DVRT_INDIR_CONTROL_TRANSFER:
+    case DVRT_SWITCHTABLE_BRANCH:
+        // IMAGE_INDIR_CONTROL_TRANSFER_DYNAMIC_RELOCATION and IMAGE_SWITCHTABLE_BRANCH_DYNAMIC_RELOCATION (WORD:
+        // PageRelativeOffset:12, then x64 flags or a register): x64 only.
+        if (layout.machine != MACHINE_AMD64)
+        {
+            return unsizable();
+        }
+        failed = records(2, [](std::uint64_t record) { return Place{.offset = record & 0xFFFU, .width = X64_INDIRECT_BRANCH_WIDTH}; });
+        break;
+    case DVRT_ARM64_IMPORT_CALL_TRANSFER:
+        // IMAGE_IMPORT_CONTROL_TRANSFER_ARM64_RELOCATION (DWORD: PageRelativeOffset:10, the call's offset >> 2, then
+        // IndirectCall:1, RegisterIndex:5, ImportType:1, IATIndex:15).
+        failed = records(4,
+                         [](std::uint64_t record)
+                         {
+                             return Place{
+                                 .offset = (record & 0x3FFU) << 2U,
+                                 .before = ARM64_IMPORT_CALL_BEFORE,
+                                 .width = ARM64_IMPORT_CALL_BEFORE + ARM64_INSTRUCTION,
+                             };
+                         });
+        break;
+    case DVRT_ARM64X:
+        // LLVM's Arm64XRelocRef (IMAGE_DVRT_ARM64X_FIXUP_RECORD): a WORD of Offset:12, Type:2, Size:2. Type 0 zero-fills
+        // 1 << Size bytes; 1 writes the 1 << Size bytes that follow the record; 2 adds a WORD that follows it (scaled by
+        // 4 or 8, signed by Size's bits) to a 32-bit value. A zero record ending the block is padding.
+        failed =
+            forEachBlock(payload,
+                         [&](std::uint64_t page, std::span<const std::byte> block) -> std::optional<Unreadable>
+                         {
+                             for (std::uint64_t at = 0; at < block.size() && !outside.has_value();)
+                             {
+                                 if (at + 2 > block.size())
+                                 {
+                                     return damaged();
+                                 }
+                                 const std::uint16_t record = u16(block, at);
+                                 if (record == 0 && at + 2 == block.size())
+                                 {
+                                     break;
+                                 }
+                                 const std::uint64_t offset = record & 0xFFFU;
+                                 const unsigned type = (record >> 12U) & 3U;
+                                 const std::uint64_t size = 1ULL << (record >> 14U);
+                                 std::uint64_t width = 0;
+                                 if (type == 0)
+                                 {
+                                     width = size;
+                                     at += 2;
+                                 }
+                                 else if (type == 1 && size >= 2)
+                                 {
+                                     width = size;
+                                     at += 2 + size;
+                                 }
+                                 else if (type == 2)
+                                 {
+                                     width = 4;
+                                     at += 4;
+                                 }
+                                 else
+                                 {
+                                     return Unreadable{.why = std::format("it has an ARM64X fixup of a kind this can't size ({})", type)};
+                                 }
+                                 if (at > block.size())
+                                 {
+                                     return damaged();
+                                 }
+                                 add(page + offset, width);
+                             }
+                             return outside;
+                         });
+        break;
+    case DVRT_FUNCTION_OVERRIDE:
+    {
+        // IMAGE_FUNCTION_OVERRIDE_HEADER (FuncOverrideSize), then that many bytes of
+        // IMAGE_FUNCTION_OVERRIDE_DYNAMIC_RELOCATION (OriginalRva, BDDOffset, RvaSize, BaseRelocSize, the RVAs, then
+        // IMAGE_BASE_RELOCATION blocks whose records' types are IMAGE_FUNCTION_OVERRIDE_*), then the BDD region, which
+        // patches nothing. X64_REL32 and ARM64_BRANCH26 patch 4 bytes; ARM64_THUNK's size isn't documented.
+        if (payload.size() < 4 || u32(payload, 0) > payload.size() - 4)
+        {
+            return std::unexpected(damaged());
+        }
+        const std::span<const std::byte> overrides = payload.subspan(4, u32(payload, 0));
+        for (std::uint64_t at = 0; at < overrides.size() && !failed.has_value();)
+        {
+            constexpr std::uint64_t ENTRY = 16;
+            if (at + ENTRY > overrides.size())
+            {
+                return std::unexpected(damaged());
+            }
+            const std::uint64_t rvaSize = u32(overrides, at + 8);
+            const std::uint64_t relocSize = u32(overrides, at + 12);
+            if (rvaSize % 4 != 0 || rvaSize > overrides.size() - at - ENTRY || relocSize > overrides.size() - at - ENTRY - rvaSize)
+            {
+                return std::unexpected(damaged());
+            }
+            failed = forEachBlock(overrides.subspan(static_cast<std::size_t>(at + ENTRY + rvaSize), static_cast<std::size_t>(relocSize)),
+                                  [&](std::uint64_t page, std::span<const std::byte> block) -> std::optional<Unreadable>
+                                  {
+                                      if (block.size() % 2 != 0)
+                                      {
+                                          return damaged();
+                                      }
+                                      for (std::uint64_t entry = 0; entry < block.size() && !outside.has_value(); entry += 2)
+                                      {
+                                          const std::uint16_t record = u16(block, entry);
+                                          const unsigned type = record >> 12U;
+                                          if (type == 0) // IMAGE_FUNCTION_OVERRIDE_INVALID: padding
+                                          {
+                                              continue;
+                                          }
+                                          if (type != 1 && type != 2)
+                                          {
+                                              return Unreadable{
+                                                  .why = std::format("it has a function override of a kind this can't size ({})", type),
+                                              };
+                                          }
+                                          add(page + (record & 0xFFFU), 4);
+                                      }
+                                      return outside;
+                                  });
+            at += ENTRY + rvaSize + relocSize;
+        }
+        break;
+    }
+    case DVRT_RF_PROLOGUE: // Return Flow Guard's, which never shipped: how much each patches isn't documented
+    case DVRT_RF_EPILOGUE:
+    default:
+        return unsizable();
+    }
+    if (failed.has_value())
+    {
+        return std::unexpected(std::move(*failed));
+    }
+    if (outside.has_value())
+    {
+        return std::unexpected(std::move(*outside));
+    }
+    return count;
+}
+
+/// What Windows may patch in the image itself, from the dynamic value relocation table its load configuration locates
+/// (DynamicValueRelocTable, a VA, or DynamicValueRelocTableOffset into the 1-based DynamicValueRelocTableSection), into
+/// @p layout's patches. The table follows winnt.h's IMAGE_DYNAMIC_RELOCATION_TABLE (Version 1 or 2, Size), then its
+/// entries: version 1's IMAGE_DYNAMIC_RELOCATION32/64 (Symbol, BaseRelocSize, then the fixups), version 2's
+/// IMAGE_DYNAMIC_RELOCATION32/64_V2 (HeaderSize, FixupInfoSize, Symbol, ..., the fixups at HeaderSize), the Symbol a
+/// pointer wide. The load configuration and the table must be compared, so the file can't steer what is skipped; no
+/// patch may lie on them or on a header field this reads. Unreadable when any of that fails, or a kind can't be sized.
+[[nodiscard]] std::expected<void, Unreadable> dynamicRelocations(Layout& layout, const ReadAt& file)
+{
+    const auto malformed = [](std::string why)
+    {
+        return std::unexpected(Unreadable{.why = std::move(why)});
+    };
+    const Directory& config = layout.directories[DIRECTORY_LOAD_CONFIG];
+    if (config.rva == 0 || config.size == 0)
+    {
+        return {};
+    }
+    auto header = readRva(layout, file, config.rva, 4, "load configuration");
+    if (!header.has_value())
+    {
+        return std::unexpected(std::move(header.error()));
+    }
+    const std::uint64_t size = u32(*header, 0);
+    auto bytes = readRva(layout, file, config.rva, size, "load configuration");
+    if (!bytes.has_value())
+    {
+        return std::unexpected(std::move(bytes.error()));
+    }
+    const unsigned p = layout.pointerSize;
+    const std::uint64_t vaAt = layout.pe32Plus ? 0xC0 : 0x78;
+    const std::uint64_t offsetAt = layout.pe32Plus ? 0xE0 : 0x88; // then the section's WORD
+    const std::uint64_t va = vaAt + p <= size ? readLe(*bytes, vaAt, p) : 0;
+    const std::uint64_t offset = offsetAt + 4 <= size ? u32(*bytes, offsetAt) : 0;
+    const std::uint64_t sectionIndex = offsetAt + 6 <= size ? u16(*bytes, offsetAt + 4) : 0;
+    if (va == 0 && offset == 0 && sectionIndex == 0)
+    {
+        return {};
+    }
+    layout.dynamicRelocations = true;
+    // Placed by the section and offset, by the VA, or by both alike.
+    std::uint64_t at = 0;
+    if (sectionIndex != 0)
+    {
+        if (sectionIndex > layout.sections.size())
+        {
+            return malformed("its dynamic relocation table is in no section");
+        }
+        at = layout.sections[static_cast<std::size_t>(sectionIndex - 1)].virtualAddress + offset;
+    }
+    else if (offset != 0)
+    {
+        return malformed("its dynamic relocation table is in no section");
+    }
+    if (va != 0)
+    {
+        if (va < layout.preferredBase || va - layout.preferredBase >= layout.sizeOfImage ||
+            (sectionIndex != 0 && at != va - layout.preferredBase))
+        {
+            return malformed("its load configuration places its dynamic relocation table in two places");
+        }
+        at = va - layout.preferredBase;
+    }
+    if (std::optional<Unreadable> notCompared =
+            mustBeCompared(layout, {.begin = config.rva, .end = config.rva + size}, "load configuration");
+        notCompared.has_value())
+    {
+        return std::unexpected(std::move(*notCompared));
+    }
+    auto tableHeader = readRva(layout, file, at, 8, "dynamic relocation table");
+    if (!tableHeader.has_value())
+    {
+        return std::unexpected(std::move(tableHeader.error()));
+    }
+    const std::uint32_t version = u32(*tableHeader, 0);
+    if (version != 1 && version != 2)
+    {
+        return malformed(std::format("its dynamic relocation table is of an unknown version ({})", version));
+    }
+    const Range table{.begin = at, .end = at + 8 + u32(*tableHeader, 4)};
+    if (std::optional<Unreadable> notCompared = mustBeCompared(layout, table, "dynamic relocation table"); notCompared.has_value())
+    {
+        return std::unexpected(std::move(*notCompared));
+    }
+    auto data = readRva(layout, file, table.begin, table.end - table.begin, "dynamic relocation table");
+    if (!data.has_value())
+    {
+        return std::unexpected(std::move(data.error()));
+    }
+
+    std::vector<Range> patches;
+    for (std::uint64_t entry = 8; entry < data->size();)
+    {
+        // Each entry is at least 8 bytes long, so this ends within the table's (bounded) size.
+        const std::uint64_t fixedSize = version == 1 ? p + 4ULL : 8ULL + p + 8ULL;
+        if (entry + fixedSize > data->size())
+        {
+            return malformed("its dynamic relocation table is truncated");
+        }
+        const std::uint64_t symbol = readLe(*data, version == 1 ? entry : entry + 8, p);
+        const std::uint64_t headerSize = version == 1 ? fixedSize : u32(*data, entry);
+        const std::uint64_t fixupSize = version == 1 ? u32(*data, entry + p) : u32(*data, entry + 4);
+        if (headerSize < fixedSize || headerSize > data->size() - entry || fixupSize > data->size() - entry - headerSize)
+        {
+            return malformed("its dynamic relocation table is truncated");
+        }
+        const std::span<const std::byte> payload =
+            std::span<const std::byte>(*data).subspan(static_cast<std::size_t>(entry + headerSize), static_cast<std::size_t>(fixupSize));
+        std::expected<std::size_t, Unreadable> fixups = dynamicFixups(layout, symbol, payload, patches);
+        if (!fixups.has_value())
+        {
+            return std::unexpected(std::move(fixups.error()));
+        }
+        layout.patchKinds.emplace_back(symbol, *fixups);
+        entry += headerSize + fixupSize;
+    }
+
+    // Sorted and merged: the generous widths above may overlap.
+    std::ranges::sort(patches, {}, [](const Range& range) { return std::pair{range.begin, range.end}; });
+    std::vector<Range> merged;
+    for (const Range& patch : patches)
+    {
+        if (!merged.empty() && patch.begin <= merged.back().end)
+        {
+            merged.back().end = std::max(merged.back().end, patch.end);
+        }
+        else
+        {
+            merged.push_back(patch);
+        }
+    }
+    // Nothing that says where the table is, or what is compared, may be patched.
+    std::vector<Range> fixed = layout.steering;
+    fixed.push_back(table);
+    fixed.push_back({.begin = config.rva, .end = config.rva + 4});
+    fixed.push_back({.begin = config.rva + vaAt, .end = config.rva + vaAt + p});
+    fixed.push_back({.begin = config.rva + offsetAt, .end = config.rva + offsetAt + 6});
+    for (const Range& patch : merged)
+    {
+        if (std::ranges::any_of(fixed, [&patch](const Range& field) { return overlaps(patch, field); }))
+        {
+            return malformed("a dynamic relocation patches what says what is compared");
+        }
+    }
+    layout.patches = std::move(merged);
+    return {};
+}
+
 /// The thunk slots of one import table: @p count pointer-size slots from @p firstThunk, counted from the name table at
 /// @p nameTable (the IAT itself where there is none).
 [[nodiscard]] std::expected<Range, Unreadable>
@@ -320,9 +761,9 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
 {
     std::vector<Range> writes;
     std::vector<Table> tables;
-    const auto table = [&](Range range, std::size_t firstWrite)
+    const auto table = [&](Range range, std::size_t firstWrite, bool patchable = false)
     {
-        tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size()});
+        tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size(), .patchable = patchable});
     };
     const auto pointerAt = [&](std::uint64_t va, SlotKind kind) -> std::optional<Unreadable>
     {
@@ -435,12 +876,13 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         {
             return offset + 4 <= size ? u32(*bytes, offset) : 0;
         };
-        // What the loader patches in the image itself, and what it can't be compared past.
+        // What the loader patches in the image itself, and what it can't be compared past. Dynamic relocations (ARM64X,
+        // import control) are skipped where their table says (dynamicRelocations()), which set this when it couldn't
+        // read it. Hot patches are applied by Windows to the code itself, at places nothing here locates.
         const bool wide = layout.pe32Plus;
-        // Dynamic relocations (ARM64X, import control) and hot patches are applied by Windows to the code itself.
-        if (field(wide ? 0xC0 : 0x78) != 0 || field32(wide ? 0xE0 : 0x88) != 0)
+        if (!layout.patchedBy.empty())
         {
-            layout.patchedBy = "dynamic relocations";
+            // Already: dynamic relocations this couldn't read.
         }
         else if (field32(wide ? 0xF0 : 0x94) != 0)
         {
@@ -466,7 +908,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
                 return std::unexpected(std::move(*outside));
             }
         }
-        table({.begin = config.rva, .end = config.rva + size}, first);
+        table({.begin = config.rva, .end = config.rva + size}, first, true);
     }
     if (const Directory& tls = layout.directories[DIRECTORY_TLS]; tls.rva != 0 && tls.size != 0)
     {
@@ -512,6 +954,15 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
                 notCompared.has_value())
             {
                 return std::unexpected(std::move(*notCompared));
+            }
+            // Nor may Windows patch it, or the file could change it there unseen: then nothing is skipped for them, and
+            // a mismatch is unreadable, as before they were read. The load configuration's fields that place them are
+            // held to that in dynamicRelocations(); an ARM64X image's EC view patches others.
+            if (!source.patchable &&
+                std::ranges::any_of(layout.patches, [&source](const Range& patch) { return overlaps(patch, source.range); }))
+            {
+                layout.patches.clear();
+                layout.patchedBy = "dynamic relocations: they patch its import tables";
             }
         }
     }
@@ -559,8 +1010,6 @@ struct Fixup
     unsigned width = 0;
 };
 
-/// The base relocations in the sections compared, sorted. The relocation table must be in a compared section itself,
-/// so the file can't invent it; a duplicate, an overlap, or one that crosses a section's end is refused.
 /// Whether the import and delay-import descriptor tables read differently from the file and from memory. Both hold only
 /// RVAs and the loader writes neither, so a difference means the file changed. A table that can't be read from either
 /// side counts as no difference: the caller then reports why it couldn't compare.
@@ -591,6 +1040,9 @@ struct Fixup
     return false;
 }
 
+/// The base relocations in the sections compared, sorted. The relocation table must be in a compared section itself,
+/// so the file can't invent it, and no dynamic relocation may patch it; a duplicate, an overlap, or one that crosses a
+/// section's end is refused.
 [[nodiscard]] std::expected<std::vector<Fixup>, Unreadable> relocations(const Layout& layout, const ReadAt& file)
 {
     std::vector<Fixup> fixups;
@@ -603,6 +1055,10 @@ struct Fixup
     if (std::optional<Unreadable> notCompared = mustBeCompared(layout, table, "relocation table"); notCompared.has_value())
     {
         return std::unexpected(std::move(*notCompared));
+    }
+    if (std::ranges::any_of(layout.patches, [&table](const Range& patch) { return overlaps(patch, table); }))
+    {
+        return std::unexpected(Unreadable{.why = "its dynamic relocations patch its relocation table"});
     }
     auto bytes = readRva(layout, file, directory.rva, directory.size, "relocation table");
     if (!bytes.has_value())
@@ -701,8 +1157,16 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     {
         return unreadable(std::move(layout.error().why));
     }
+    // Where its dynamic relocations say Windows may patch it, those bytes alone are skipped. A table this can't read
+    // leaves a mismatch anywhere unreadable, not changed, as before it was read.
+    if (std::expected<void, Unreadable> dynamic = dynamicRelocations(*layout, file); !dynamic.has_value())
+    {
+        layout->patches.clear();
+        layout->patchedBy = std::format("dynamic relocations: {}", dynamic.error().why);
+    }
 
-    // The headers, section table included: the loader rewrites only ImageBase, when it relocates the image.
+    // The headers, section table included: the loader rewrites only ImageBase, when it relocates the image, and what
+    // an ARM64X image's dynamic relocations patch (its machine, entry point and directories, in its EC view).
     fileHeaders.resize(static_cast<std::size_t>(layout->headersSize));
     std::vector<std::byte> mappedHeaders(fileHeaders.size());
     if (!memory(0, mappedHeaders))
@@ -712,6 +1176,13 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     const auto imageBase = static_cast<std::ptrdiff_t>(layout->imageBaseAt);
     std::fill_n(fileHeaders.begin() + imageBase, layout->pointerSize, std::byte{0});
     std::fill_n(mappedHeaders.begin() + imageBase, layout->pointerSize, std::byte{0});
+    for (const Range& patch : layout->patches)
+    {
+        for (std::uint64_t byte = patch.begin; byte < std::min(patch.end, layout->headersSize); ++byte)
+        {
+            fileHeaders[static_cast<std::size_t>(byte)] = mappedHeaders[static_cast<std::size_t>(byte)];
+        }
+    }
     if (fileHeaders != mappedHeaders)
     {
         return differs("its headers in memory aren't its file's");
@@ -831,6 +1302,16 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
                     fromFile[static_cast<std::size_t>(byte - rva)] = fromMemory[static_cast<std::size_t>(byte - rva)];
                 }
             }
+            // What Windows may patch: sorted and disjoint, so the ones in this chunk follow the first that ends past it.
+            for (auto patch = std::ranges::upper_bound(layout->patches, rva, {}, &Range::end);
+                 patch != layout->patches.end() && patch->begin < end;
+                 ++patch)
+            {
+                for (std::uint64_t byte = std::max(patch->begin, rva); byte < std::min(patch->end, end); ++byte)
+                {
+                    fromFile[static_cast<std::size_t>(byte - rva)] = fromMemory[static_cast<std::size_t>(byte - rva)];
+                }
+            }
             if (fromFile != fromMemory)
             {
                 if (!layout->patchedBy.empty())
@@ -847,6 +1328,30 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         }
     }
     return Result{.verdict = Verdict::Matches, .why = {}};
+}
+
+std::expected<DynamicRelocationSummary, std::string> readDynamicRelocations(const ReadAt& file, std::uint64_t fileSize)
+{
+    std::vector<std::byte> headers(static_cast<std::size_t>(std::min(fileSize, MAX_HEADERS)));
+    if (headers.empty() || !file(0, headers))
+    {
+        return std::unexpected(std::string("its file's headers can't be read"));
+    }
+    std::expected<Layout, Unreadable> layout = parse(headers, fileSize);
+    if (!layout.has_value())
+    {
+        return std::unexpected(std::move(layout.error().why));
+    }
+    if (std::expected<void, Unreadable> dynamic = dynamicRelocations(*layout, file); !dynamic.has_value())
+    {
+        return std::unexpected(std::move(dynamic.error().why));
+    }
+    DynamicRelocationSummary summary{.declared = layout->dynamicRelocations, .fixupsBySymbol = std::move(layout->patchKinds)};
+    for (const Range& patch : layout->patches)
+    {
+        summary.skippedBytes += patch.end - patch.begin;
+    }
+    return summary;
 }
 
 } // namespace Platform::PeImage
