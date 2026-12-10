@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 
@@ -70,6 +71,16 @@ TEST(NumericTest, ClampPercentToFloatBelowMin)
 {
     EXPECT_FLOAT_EQ(clampPercentToFloat(-50.0), 0.0F);
     EXPECT_FLOAT_EQ(clampPercentToFloat(-1.0), 0.0F);
+}
+
+TEST(NumericTest, ClampPercentToFloatKeepsNaN)
+{
+    // NaN is a sample with no reading, which the CPU chart draws as a gap: it must not read 0% (#2534, #4407).
+    constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
+    constexpr double INF = std::numeric_limits<double>::infinity();
+    EXPECT_TRUE(std::isnan(clampPercentToFloat(NaN)));
+    EXPECT_FLOAT_EQ(clampPercentToFloat(INF), 100.0F);
+    EXPECT_FLOAT_EQ(clampPercentToFloat(-INF), 0.0F);
 }
 
 // ========== narrowOr Tests ==========

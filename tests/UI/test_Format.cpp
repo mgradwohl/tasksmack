@@ -255,6 +255,54 @@ TEST(FormatTest, PercentHelpersTreatNaNAsNoReading)
     EXPECT_DOUBLE_EQ(UI::Format::percent01(NaN), 0.0);
 }
 
+// Converting NaN or infinity to an integer is undefined, and std::clamp requires ordered arguments, which NaN
+// isn't. Each split helper checks first, so the ASan+UBSan job sees no cast of a value that isn't finite (#4407).
+TEST(FormatTest, SplitHelpersTreatNonFiniteAsZero)
+{
+    constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
+    constexpr double INF = std::numeric_limits<double>::infinity();
+    for (const double value : {NaN, INF, -INF})
+    {
+        SCOPED_TRACE(value);
+
+        const auto fast = UI::Format::splitBytesForAlignmentFast(value, UI::Format::BYTE_UNIT_MB);
+        EXPECT_EQ(fast.wholePart(), "0.");
+        EXPECT_EQ(fast.decimalDigit, '0');
+        EXPECT_EQ(fast.unitPart, " MiB");
+
+        const auto rate = UI::Format::splitBytesPerSecForAlignmentFast(value, UI::Format::BYTE_UNIT_KB);
+        EXPECT_EQ(rate.wholePart(), "0.");
+        EXPECT_EQ(rate.decimalDigit, '0');
+        EXPECT_EQ(rate.unitPart, " KiB/s");
+
+        const auto slow = UI::Format::splitBytesForAlignment(value, UI::Format::BYTE_UNIT_MB);
+        EXPECT_EQ(slow.wholePart, "0.");
+        EXPECT_EQ(slow.decimalPart, "0");
+        EXPECT_EQ(slow.unitPart, " MiB");
+
+        const UI::Format::ByteUnit wholeUnit{.suffix = "KiB", .scale = 1024.0, .decimals = 0};
+        const auto whole = UI::Format::splitBytesForAlignment(value, wholeUnit);
+        EXPECT_EQ(whole.wholePart, "0");
+        EXPECT_TRUE(whole.decimalPart.empty());
+
+        const auto power = UI::Format::splitPowerForAlignment(value);
+        EXPECT_EQ(power.wholePart, "0.");
+        EXPECT_EQ(power.decimalPart, "0");
+        EXPECT_EQ(power.unitPart, " W");
+    }
+
+    // A percentage reads as clampPercent() reads it: NaN and -inf are 0, +inf is 100.
+    const auto nan = UI::Format::splitPercentForAlignment(NaN);
+    EXPECT_EQ(nan.wholePart, "0.");
+    EXPECT_EQ(nan.decimalDigit, '0');
+    const auto negInf = UI::Format::splitPercentForAlignment(-INF);
+    EXPECT_EQ(negInf.wholePart, "0.");
+    EXPECT_EQ(negInf.decimalDigit, '0');
+    const auto posInf = UI::Format::splitPercentForAlignment(INF);
+    EXPECT_EQ(posInf.wholePart, "100.");
+    EXPECT_EQ(posInf.decimalDigit, '0');
+}
+
 // =============================================================================
 // clampPercent Tests (Heavily Used - 30+ call sites)
 // =============================================================================

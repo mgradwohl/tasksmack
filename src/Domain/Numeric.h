@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <concepts>
 #include <limits>
 #include <utility>
@@ -39,10 +40,17 @@ template<std::unsigned_integral T> [[nodiscard]] constexpr auto counterRate(T cu
     return std::min(percent, 100.0);
 }
 
+/// A history sample's percentage clamped to [0, 100], as a float; +inf reads 100 and -inf 0. Unlike
+/// clampPercent(), NaN stays NaN: it is a sample with no reading, and the charts draw it as a gap. The CPU
+/// chart relies on that -- no CPU time passed is NaN, a gap, not 0% busy (#2534) -- so don't make NaN read
+/// 0 here. It's checked before the clamp, since std::clamp requires ordered arguments and NaN isn't (#4407).
 [[nodiscard]] inline auto clampPercentToFloat(double percent) noexcept -> float
 {
-    const double clamped = std::clamp(percent, 0.0, 100.0);
-    return static_cast<float>(clamped);
+    if (std::isnan(percent))
+    {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    return static_cast<float>(std::clamp(percent, 0.0, 100.0));
 }
 
 /// Safe narrowing conversion with fallback value.
