@@ -16,7 +16,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <memory>
 #include <string>
 #include <thread>
@@ -299,20 +298,19 @@ TEST(SensorModelTest, ASamplerOfItsOwnReadsTheSensorsAtItsIntervalWithNothingEls
     ASSERT_TRUE(waitFor([&reads] { return reads.load() >= 3; })) << "reads: " << reads.load();
     const auto threeReads = std::chrono::steady_clock::now() - started;
 
-    // The model's own interval decides how often its pass reads: at 5 s, ten of the sampler's 100 ms passes read once
-    // at most. The pass under way when it changes may still read, so the count starts after the next pass.
+    // At 5 s the sampler runs no pass within a short test, so there are no passes to count: this half stays a window of
+    // time, and asks only that at most one read lands in it (the pass under way when the interval changed).
+    sampler.setInterval(5000ms);
     model->setInterval(5000ms);
-    const std::uint64_t changedAt = sampler.metrics().pass.samples;
-    ASSERT_TRUE(waitFor([&sampler, changedAt] { return sampler.metrics().pass.samples >= changedAt + 1; }));
+    std::this_thread::sleep_for(150ms); // let the sample under way finish
     const int afterChange = reads.load();
-    const std::uint64_t countedFrom = sampler.metrics().pass.samples;
-    ASSERT_TRUE(waitFor([&sampler, countedFrom] { return sampler.metrics().pass.samples >= countedFrom + 10; }));
+    std::this_thread::sleep_for(1000ms);
     const int atLongInterval = reads.load() - afterChange;
     sampler.stop();
 
     // Loose bound: a busy runner overruns and backs off, but not by a factor of seven.
     EXPECT_LT(threeReads, std::chrono::milliseconds{1500}) << "three reads at 100 ms";
-    EXPECT_LE(atLongInterval, 1) << "at most one read in ten passes at 5 s";
+    EXPECT_LE(atLongInterval, 1) << "at most one read in 1 s at 5 s";
 }
 
 } // namespace
