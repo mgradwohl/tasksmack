@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <ctime>
@@ -1937,8 +1938,10 @@ TEST(FormatTest, RoundingUsesTheSamePowersOfTenWithOrWithoutTheTable)
     {
         for (int decimals = 0; decimals <= 8; ++decimals) // 7 and 8 are past the table
         {
+            // The same bits, not merely within a few ULPs: the table must change no printed digit (#4945).
             const double factor = std::pow(10.0, decimals);
-            EXPECT_EQ(UI::Format::roundHalfAwayFromZero(value, decimals), std::round(value * factor) / factor)
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(UI::Format::roundHalfAwayFromZero(value, decimals)),
+                      std::bit_cast<std::uint64_t>(std::round(value * factor) / factor))
                 << value << " at " << decimals << " decimals";
         }
     }
