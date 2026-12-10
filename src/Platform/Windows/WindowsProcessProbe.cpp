@@ -1103,6 +1103,26 @@ WindowsProcessProbe::WindowsProcessProbe(const WindowsProcessProbeFunctions& fun
 // it, after the members declared after it are destroyed.
 WindowsProcessProbe::~WindowsProcessProbe() = default;
 
+bool WindowsProcessProbe::waitForStartupWorkersIdle(std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto remaining = [&deadline]
+    {
+        return std::max(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()),
+                        std::chrono::milliseconds{0});
+    };
+    bool idle = true;
+    if (m_AppNameLookup != nullptr)
+    {
+        idle = m_AppNameLookup->waitUntilIdle(remaining());
+    }
+    if (m_Signatures != nullptr)
+    {
+        idle = m_Signatures->waitUntilIdle(remaining()) && idle;
+    }
+    return idle;
+}
+
 std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
 {
     std::vector<ProcessCounters> results;
