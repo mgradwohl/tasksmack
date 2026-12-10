@@ -136,6 +136,26 @@ struct ImageLocation
     std::wstring name;
 };
 
+/// The end of the image mapping that starts at @p base, in this process: past @p imageEnd (its SizeOfImage) while
+/// VirtualQuery's regions still belong to the same allocation and are image pages. @p imageEnd when it can't tell.
+[[nodiscard]] std::uintptr_t imageAllocationEnd(std::uintptr_t base, std::uintptr_t imageEnd) noexcept
+{
+    constexpr int MAX_REGIONS = 16; // a few stub pages at most; bounded so a strange layout can't loop
+    std::uintptr_t end = imageEnd;
+    for (int region = 0; region < MAX_REGIONS; ++region)
+    {
+        MEMORY_BASIC_INFORMATION info{};
+        // NOLINTNEXTLINE(performance-no-int-to-ptr) - an address in this process, only queried
+        if (VirtualQuery(reinterpret_cast<const void*>(end), &info, sizeof(info)) != sizeof(info) ||
+            reinterpret_cast<std::uintptr_t>(info.AllocationBase) != base || info.Type != MEM_IMAGE || info.State != MEM_COMMIT)
+        {
+            break;
+        }
+        end = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+    }
+    return end;
+}
+
 /// Whether @p address in @p process is in an image mapping (VirtualQueryEx's MEM_IMAGE), or the call's Win32 error when
 /// it fails: a failed query isn't an answer that the image is elsewhere. Without the call, assumed so.
 [[nodiscard]] std::expected<bool, DWORD> isImageAt(const ImageFileFunctions& fns, HANDLE process, const void* address)
@@ -366,8 +386,10 @@ namespace
         while (!out.empty())
         {
             OVERLAPPED at{};
+            // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access) - OVERLAPPED's file offset is a union member by design
             at.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFU);
             at.OffsetHigh = static_cast<DWORD>(offset >> 32U);
+            // NOLINTEND(cppcoreguidelines-pro-type-union-access)
             const auto want = static_cast<DWORD>(std::min<std::size_t>(out.size(), 1U << 30U));
             DWORD got = 0;
             if (ReadFile(file, out.data(), want, &got, &at) == 0 || got == 0)
@@ -387,7 +409,10 @@ namespace
         return fns.readProcessMemory(process, address, out.data(), out.size(), &got) != 0 && got == out.size();
     };
     // ntdll is mapped at one address in every process of a boot, so TaskSmack's own says where the target's is: a 64-bit
-    // image's CFG pointers must point there. Only on x64, where TaskSmack's ntdll is the one a 64-bit image loads.
+    // image's CFG pointers must point there. Only on x64, where TaskSmack's ntdll is the one a 64-bit image loads. The
+    // span is ntdll's whole image mapping, not its SizeOfImage: Windows maps the CFG and XFG dispatch stubs the loader
+    // points those slots at on a page past SizeOfImage, in the same allocation (#4917's CI: every CFG pointer read as
+    // outside ntdll).
     PeImage::AddressSpan loaderModule{};
 #if defined(_M_X64) || defined(__x86_64__)
     if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"); ntdll != nullptr)
@@ -395,13 +420,13 @@ namespace
         if (MODULEINFO info{}; GetModuleInformation(GetCurrentProcess(), ntdll, &info, sizeof(info)) != 0)
         {
             const auto start = reinterpret_cast<std::uintptr_t>(info.lpBaseOfDll);
-            loaderModule = {.begin = start, .end = start + info.SizeOfImage};
+            loaderModule = {.begin = start, .end = imageAllocationEnd(start, start + info.SizeOfImage)};
         }
     }
 #endif
     const PeImage::Result result =
         PeImage::compareMappedImage(fromFile, static_cast<std::uint64_t>(fileSize), fromMemory, base, loaderModule);
-    LARGE_INTEGER start{};
+    const LARGE_INTEGER start{};
     if (SetFilePointerEx(file, start, nullptr, FILE_BEGIN) == 0)
     {
         return std::unexpected(
