@@ -689,6 +689,8 @@ void BM_WindowsProcessProbe_FirstEnumerate(benchmark::State& state)
         CoUninitialize();
     }
 }
+constexpr std::chrono::milliseconds STARTUP_IDLE_TIMEOUT{10000}; // Bounds the wait for the probe's start-up workers (#4281)
+
 /// The process sampler's second pass (#3718): a new probe built and seeded (untimed, as FirstEnumerate times
 /// it), then its second enumerate() timed. The first sample names no app (#3714), so this is the pass that asks
 /// for every packaged app's name, the shell's Apps folder loaded with the first. The seam counters are this
@@ -708,6 +710,9 @@ void BM_WindowsProcessProbe_SecondEnumerate(benchmark::State& state)
         state.PauseTiming();
         auto probe = std::make_unique<Platform::WindowsProcessProbe>(functions);
         (void) probe->enumerate();
+        // The first pass's start-up work (the signature worker's checks) is done before the timed pass starts,
+        // so the pass is timed against a quiet probe (#4281).
+        (void) probe->waitForStartupWorkersIdle(STARTUP_IDLE_TIMEOUT);
         const std::array<std::int64_t, SEAM_COUNT> before = seamTicks();
         state.ResumeTiming();
         const std::int64_t start = performanceCounter();
@@ -720,7 +725,7 @@ void BM_WindowsProcessProbe_SecondEnumerate(benchmark::State& state)
         }
         processes = counters.size();
         benchmark::DoNotOptimize(counters.data());
-        std::this_thread::sleep_for(std::chrono::milliseconds(500)); // The app-name worker's lookups, if any
+        (void) probe->waitForStartupWorkersIdle(STARTUP_IDLE_TIMEOUT); // The app-name worker's lookups, if any
         probe.reset();
         state.ResumeTiming();
     }

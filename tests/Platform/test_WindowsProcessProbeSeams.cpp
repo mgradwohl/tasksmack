@@ -2412,6 +2412,35 @@ TEST_F(WindowsProcessAppIdentityTest, APackageIsReadAndNamedOnceAProcess)
     EXPECT_EQ(fakeApps().packageReads, 2);
 }
 
+// The benchmarks' seam (#4281): after the second sample asks for the app's name, waiting for idle returns once the
+// app-name worker has answered, with no sleep.
+TEST_F(WindowsProcessAppIdentityTest, WaitingForTheStartupWorkersReturnsOnceTheAppNameIsLooked)
+{
+    fakeApps().package = {
+        .family = "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+        .appUserModelId = "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+    };
+    fakeApps().names["Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"] = "Windows Terminal";
+    WindowsProcessProbe probe(appFunctions());
+    (void) probe.enumerate();
+    (void) probe.enumerate(); // Asks for the name
+    EXPECT_TRUE(probe.waitForStartupWorkersIdle(std::chrono::seconds(10)));
+    EXPECT_EQ(fakeNameLookups(), 1);
+    EXPECT_EQ(find(probe.enumerate()).appName, "Windows Terminal");
+}
+
+// With nothing queued, and with no worker at all (a fake probe without the calls), it returns at once, true.
+TEST_F(WindowsProcessAppIdentityTest, WaitingForTheStartupWorkersWithNothingToWaitForReturnsAtOnce)
+{
+    WindowsProcessProbe withWorkers(appFunctions());
+    EXPECT_TRUE(withWorkers.waitForStartupWorkersIdle(std::chrono::seconds(10)));
+    EXPECT_TRUE(withWorkers.waitForStartupWorkersIdle(std::chrono::milliseconds(0)));
+
+    WindowsProcessProbe bare(fakeFunctions());
+    (void) bare.enumerate();
+    EXPECT_TRUE(bare.waitForStartupWorkersIdle(std::chrono::milliseconds(0)));
+}
+
 // An unpackaged process: its windows are looked at from the sample after it is first listed, again only
 // once a heavy TTL has passed, and no more once one sets an AppUserModelID, which it then keeps.
 TEST_F(WindowsProcessAppIdentityTest, AnUnpackagedProcesssWindowsAreLookedAtUntilOneSetsAnId)
