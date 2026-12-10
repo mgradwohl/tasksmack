@@ -11,7 +11,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -20,12 +19,12 @@
 #ifdef TASKSMACK_HAS_SDBUS
 
 #include "FakeSystemBus.h"
+#include "Support/ScopedEnv.h"
 
 #include <mutex>
 #include <ranges>
 #include <utility>
 
-#include <stdlib.h>                  // NOLINT(modernize-deprecated-headers) - POSIX setenv()/unsetenv(), which <cstdlib> doesn't declare
 #include <systemd/sd-bus-protocol.h> // NOLINT(misc-include-cleaner) - sd_bus_message here on newer libsystemd, sd-bus.h on older
 #include <systemd/sd-bus.h>
 
@@ -235,9 +234,13 @@ TEST_F(LogindSessionsTest, TheLinuxSessionsReadThroughTheBusAndSayWhyWhenLogindI
 {
     serveLogind();
     ASSERT_TRUE(m_Bus.start(LOGIN1)) << m_Bus.error();
-    setenv("XDG_SESSION_ID", "5", 1); // NOLINT(concurrency-mt-unsafe) - before the sessions object reads it
-    LinuxUserSessions sessions;
-    unsetenv("XDG_SESSION_ID"); // NOLINT(concurrency-mt-unsafe)
+    std::optional<LinuxUserSessions> made;
+    {
+        // Only while the sessions object reads it, then the real one is back (#4361: it was unset for every later test)
+        const ::TestSupport::ScopedEnv sessionId("XDG_SESSION_ID", "5");
+        made.emplace();
+    }
+    LinuxUserSessions& sessions = *made;
     EXPECT_TRUE(sessions.hasSessions());
     EXPECT_TRUE(sessions.canAct(SessionAction::Lock));
     EXPECT_TRUE(sessions.canAct(SessionAction::SignOut));
@@ -319,18 +322,12 @@ TEST_F(LogindSessionsTest, AnUnexpectedErrorFromLogindIsPassedOn)
 // #3374: with no system bus at all, the read says so rather than that logind is away.
 TEST(LogindSessionsNoBusTest, WithoutASystemBusTheReadSaysSo)
 {
-    const char* saved = std::getenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - single-threaded test
-    const std::optional<std::string> savedAddress = saved != nullptr ? std::optional<std::string>(saved) : std::nullopt;
-    ASSERT_EQ(setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/tasksmack-test-bus", 1), 0); // NOLINT(concurrency-mt-unsafe)
-    const SystemdBus::LoginSessionsRead read = SystemdBus::readLoginSessions("2");
-    if (savedAddress.has_value())
+    const SystemdBus::LoginSessionsRead read = [&]
     {
-        setenv("DBUS_SYSTEM_BUS_ADDRESS", savedAddress->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-    else
-    {
-        unsetenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe)
-    }
+        const ::TestSupport::ScopedEnv address("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/tasksmack-test-bus");
+        EXPECT_TRUE(address.applied());
+        return SystemdBus::readLoginSessions("2");
+    }();
     EXPECT_FALSE(read.ok);
     EXPECT_TRUE(read.error.starts_with("The system bus couldn't be reached")) << read.error;
 }

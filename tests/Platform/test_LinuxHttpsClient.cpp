@@ -6,6 +6,7 @@
 #include "Platform/Factory.h"
 #include "Platform/IHttpsClient.h"
 #include "Platform/Linux/LinuxHttpsClient.h"
+#include "Support/ScopedEnv.h"
 
 #include <gtest/gtest.h>
 
@@ -27,39 +28,6 @@ namespace
 {
 
 using namespace std::chrono_literals;
-
-/// Sets an environment variable for the scope, putting back what was there.
-class ScopedEnv
-{
-  public:
-    ScopedEnv(const char* name, const char* value) : m_Name(name)
-    {
-        if (const char* const before = std::getenv(name); before != nullptr) // NOLINT(concurrency-mt-unsafe) - test thread
-        {
-            m_Before = before;
-        }
-        ::setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe) - test thread
-    }
-    ~ScopedEnv()
-    {
-        if (m_Before.has_value())
-        {
-            ::setenv(m_Name, m_Before->c_str(), 1); // NOLINT(concurrency-mt-unsafe) - test thread
-        }
-        else
-        {
-            ::unsetenv(m_Name); // NOLINT(concurrency-mt-unsafe) - test thread
-        }
-    }
-    ScopedEnv(const ScopedEnv&) = delete;
-    ScopedEnv& operator=(const ScopedEnv&) = delete;
-    ScopedEnv(ScopedEnv&&) = delete;
-    ScopedEnv& operator=(ScopedEnv&&) = delete;
-
-  private:
-    const char* m_Name;
-    std::optional<std::string> m_Before;
-};
 
 [[nodiscard]] HttpsRequest linuxValidRequest()
 {
@@ -187,8 +155,8 @@ TEST(LinuxHttpsClientTest, ARequestThatCantConnectSaysWhyAndTheFactoryFollowsThe
     }
     ASSERT_NE(made, nullptr);
     // Straight to the local port, whatever proxy the machine has set (a proxy would answer instead).
-    const ScopedEnv noProxy("NO_PROXY", "*");
-    const ScopedEnv noProxyLower("no_proxy", "*");
+    const ::TestSupport::ScopedEnv noProxy("NO_PROXY", "*");
+    const ::TestSupport::ScopedEnv noProxyLower("no_proxy", "*");
     HttpsRequest request = linuxValidRequest();
     request.host = "127.0.0.1"; // port 443, where a test machine runs no server
     request.accept.clear();

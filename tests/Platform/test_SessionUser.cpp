@@ -4,6 +4,7 @@
 #include "Platform/Linux/DetachedSpawn.h"
 #include "Platform/Linux/SessionUser.h"
 #include "Platform/SessionAccount.h"
+#include "Support/ScopedEnv.h"
 
 #include <gtest/gtest.h>
 
@@ -248,10 +249,13 @@ TEST(SessionUserTest, TheSystemSourcesReadThisUsersEntryAndVariables)
     EXPECT_TRUE(userGroups("tasksmack-no-such-user", 4242).size() <= 1U) << "an unknown user is in its primary group at most";
     EXPECT_FALSE(systemAccount(static_cast<uid_t>(-2)).has_value()) << "a UID no entry has";
 
-    ASSERT_EQ(::setenv("TASKSMACK_SESSION_USER_TEST", "value", 1), 0);
-    EXPECT_EQ(processVariable("TASKSMACK_SESSION_USER_TEST"), std::optional<std::string>("value"));
-    ASSERT_EQ(::unsetenv("TASKSMACK_SESSION_USER_TEST"), 0);
-    EXPECT_FALSE(processVariable("TASKSMACK_SESSION_USER_TEST").has_value());
+    {
+        const ::TestSupport::ScopedEnv variable("TASKSMACK_SESSION_USER_TEST", "value");
+        ASSERT_TRUE(variable.applied());
+        EXPECT_EQ(processVariable("TASKSMACK_SESSION_USER_TEST"), std::optional<std::string>("value"));
+        ASSERT_TRUE(variable.set(std::nullopt));
+        EXPECT_FALSE(processVariable("TASKSMACK_SESSION_USER_TEST").has_value());
+    }
 
     if (::geteuid() != 0)
     {

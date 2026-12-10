@@ -6,13 +6,13 @@
 
 #include "Domain/AllocationFailureHook.h"
 #include "Platform/Linux/CommandOutput.h"
+#include "Support/ScopedEnv.h"
 
 #include <gtest/gtest.h>
 
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <new>
 #include <string>
 #include <vector>
@@ -68,7 +68,8 @@ TEST(CommandOutputTest, TheChildInheritsNoDescriptorOfTaskSmacks)
 
 TEST(CommandOutputTest, AGivenEnvironmentReplacesTaskSmacksOwn)
 {
-    ASSERT_EQ(::setenv("TASKSMACK_TEST_3760", "inherited", 1), 0);
+    const ::TestSupport::ScopedEnv inherited("TASKSMACK_TEST_3760", "inherited");
+    ASSERT_TRUE(inherited.applied());
     const std::vector<std::string> environment{"PATH=/usr/bin:/bin", "ONLY_THIS=given"};
     CommandOutput run = runForOutput({"/bin/sh", "-c", "printf '%s|%s' \"$ONLY_THIS\" \"$TASKSMACK_TEST_3760\""}, 5s, 1024, &environment);
     EXPECT_TRUE(run.started);
@@ -76,7 +77,6 @@ TEST(CommandOutputTest, AGivenEnvironmentReplacesTaskSmacksOwn)
 
     run = runForOutput({"/bin/sh", "-c", "printf '%s' \"$TASKSMACK_TEST_3760\""}, 5s, 1024);
     EXPECT_EQ(run.output, "inherited") << "without one, TaskSmack's own";
-    ::unsetenv("TASKSMACK_TEST_3760");
 }
 
 TEST(CommandOutputTest, AProgramThatIsntThereDoesntStart)

@@ -1241,6 +1241,7 @@ set(LINUX_PLATFORM_TEST_SOURCES
     Platform/test_ReplaceFile.cpp  # a file replaced whole, through an unpredictable O_EXCL staging file (#3771)
     Platform/test_CronTab.cpp # cron tables for the Linux Startup tab (#3425)
     Platform/test_CommandOutput.cpp # a short command's output, for crontab -l (#3425)
+    Platform/test_ScopedEnv.cpp  # the tests' one environment-variable guard, tests/Support/ScopedEnv.h (#4361)
     Platform/test_LinuxHttpsClient.cpp  # the update check's HTTPS client on Linux: libcurl (#3238)
     Platform/test_LinuxStartAtLogin.cpp  # start at sign-in on Linux: the XDG autostart entry (#3254)
     Platform/test_LinuxIoPriority.cpp

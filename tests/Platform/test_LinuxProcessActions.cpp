@@ -61,7 +61,6 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h> // NOLINT(modernize-deprecated-headers) - POSIX signal.h provides kill(), csignal does not
-#include <stdlib.h> // NOLINT(modernize-deprecated-headers) - POSIX setenv()/unsetenv()
 #include <sys/poll.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -75,6 +74,7 @@
 
 #ifdef TASKSMACK_HAS_SDBUS
 #include "FakeSystemBus.h"
+#include "Support/ScopedEnv.h"
 
 #include <systemd/sd-bus.h>
 #endif
@@ -3158,11 +3158,10 @@ TEST(LinuxProcessActionsTest, OpenFileLocationCallsShowItemsOnTheSessionBus)
                          return sd_bus_reply_method_return(call, "");
                      });
     ASSERT_TRUE(bus.start("org.freedesktop.FileManager1")) << bus.error();
-    const char* saved = std::getenv("DBUS_SESSION_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - single-threaded test
-    const std::optional<std::string> savedAddress = saved != nullptr ? std::optional<std::string>(saved) : std::nullopt;
     const char* fake = std::getenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - set by bus.start()
     ASSERT_NE(fake, nullptr);
-    ASSERT_EQ(setenv("DBUS_SESSION_BUS_ADDRESS", fake, 1), 0); // NOLINT(concurrency-mt-unsafe) - the fake stands in for the session bus
+    const ::TestSupport::ScopedEnv userBus("DBUS_SESSION_BUS_ADDRESS", fake); // restored however the test ends (#4361)
+    ASSERT_TRUE(userBus.applied());
 
     // The real showItemInFileManager: left null, so LinuxProcessActions fills in the session-bus call.
     LinuxProcessSyscalls syscalls = realProcessSyscalls();
@@ -3173,14 +3172,6 @@ TEST(LinuxProcessActionsTest, OpenFileLocationCallsShowItemsOnTheSessionBus)
         syscalls);
     const auto result = actions.openFileLocation(ownTarget());
 
-    if (savedAddress.has_value())
-    {
-        setenv("DBUS_SESSION_BUS_ADDRESS", savedAddress->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-    else
-    {
-        unsetenv("DBUS_SESSION_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe)
-    }
     ASSERT_TRUE(result.success) << result.errorMessage;
     const std::scoped_lock lock(callsMutex);
     ASSERT_EQ(calls.size(), 1U);
@@ -4848,24 +4839,16 @@ TEST(LinuxProcessActionsRootTest, AsRootToolsComeOnlyFromTheSystemsOwnDirectorie
                                          std::filesystem::perms::group_exec | std::filesystem::perms::others_read |
                                          std::filesystem::perms::others_exec);
     }
-    // NOLINTBEGIN(concurrency-mt-unsafe) - the test's own environment, restored below
-    const char* const oldPath = std::getenv("PATH");
-    const std::string savedPath = oldPath != nullptr ? oldPath : "";
-    const char* const oldTerminal = std::getenv("TERMINAL");
-    const std::optional<std::string> savedTerminal = oldTerminal != nullptr ? std::optional<std::string>(oldTerminal) : std::nullopt;
-    ASSERT_EQ(::setenv("PATH", (planted.path.string() + ":" + savedPath).c_str(), 1), 0);
-    ASSERT_EQ(::setenv("TERMINAL", (planted.path / "xterm").c_str(), 1), 0);
-    const SyscallTrace::Tools tools = LinuxProcessActions::discoverSyscallTraceTools();
-    static_cast<void>(::setenv("PATH", savedPath.c_str(), 1));
-    if (savedTerminal.has_value())
+    const SyscallTrace::Tools tools = [&]
     {
-        static_cast<void>(::setenv("TERMINAL", savedTerminal->c_str(), 1));
-    }
-    else
-    {
-        static_cast<void>(::unsetenv("TERMINAL"));
-    }
-    // NOLINTEND(concurrency-mt-unsafe)
+        // The planted folder first on PATH, and the planted terminal, only while the tools are found (#4361)
+        const char* const oldPath = std::getenv("PATH"); // NOLINT(concurrency-mt-unsafe) - the test's own thread
+        // No PATH before: the system's folders, not an empty entry, which would search the working directory
+        const ::TestSupport::ScopedEnv path("PATH", planted.path.string() + ":" + (oldPath != nullptr ? oldPath : "/usr/bin:/bin"));
+        const ::TestSupport::ScopedEnv terminal("TERMINAL", (planted.path / "xterm").string());
+        EXPECT_TRUE(path.applied() && terminal.applied());
+        return LinuxProcessActions::discoverSyscallTraceTools();
+    }();
 
     const std::string plantedDir = planted.path.string();
     const auto fromSystem = [&plantedDir](const std::string& path)

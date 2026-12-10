@@ -507,7 +507,7 @@ TEST(ProcessModelTest, SameProcessRetainsCpuHistory)
 
     auto snaps = model.snapshots();
     ASSERT_EQ(snaps.size(), 1);
-    EXPECT_EQ(snaps[0].cpuPercent, 1.5); // History preserved
+    EXPECT_DOUBLE_EQ(snaps[0].cpuPercent, 1.5); // History preserved
 }
 
 TEST(ProcessModelTest, UniqueKeyIsConsistentForSameProcess)
