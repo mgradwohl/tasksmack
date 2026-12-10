@@ -9,7 +9,6 @@
 #include "Domain/ISamplable.h"
 
 #include <atomic>
-#include <cstdint>
 #include <memory>
 #include <utility>
 
@@ -40,7 +39,6 @@ class SamplingGate final : public Domain::ISamplable
         m_Forwarded.store(false, std::memory_order_relaxed);
         if (!isOpen())
         {
-            m_Passes.fetch_add(1, std::memory_order_release);
             return;
         }
         if (const auto target = m_Target.lock())
@@ -49,14 +47,6 @@ class SamplingGate final : public Domain::ISamplable
             target->sample();
             m_Forwarded.store(target->lastSampleMayHavePublished(), std::memory_order_relaxed);
         }
-        m_Passes.fetch_add(1, std::memory_order_release);
-    }
-
-    /// How many sample() calls have finished, open or closed: the sampler's passes, so a test can wait for passes rather
-    /// than for time (#4360). One whose target threw isn't counted.
-    [[nodiscard]] std::uint64_t passes() const noexcept
-    {
-        return m_Passes.load(std::memory_order_acquire);
     }
 
     /// Whether the last sample() reached the target (and the target says it may have published): a
@@ -70,7 +60,6 @@ class SamplingGate final : public Domain::ISamplable
     std::weak_ptr<Domain::ISamplable> m_Target;
     std::atomic<bool> m_Open{false};
     std::atomic<bool> m_Forwarded{false}; ///< Written and read on the sampler thread; atomic in case two share it.
-    std::atomic<std::uint64_t> m_Passes{0};
 };
 
 } // namespace App

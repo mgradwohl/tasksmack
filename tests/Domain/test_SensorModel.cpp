@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <thread>
@@ -282,25 +283,36 @@ TEST(SensorModelTest, ASamplerOfItsOwnReadsTheSensorsAtItsIntervalWithNothingEls
     BackgroundSampler sampler(SamplerConfig{.interval = 100ms, .firstSampleAfterInterval = false, .threadName = "ts-test-sensors"});
     sampler.addSamplable(model, "sensors");
     sampler.start();
-    // Three reads, waited for rather than counted in a fixed second (#4360): a loaded runner may take longer, but a
-    // sampler that reads once and stops never gets there.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
-    while (reads.load() < 3 && std::chrono::steady_clock::now() < deadline)
+    // Counted in reads and in the sampler's passes, not in a fixed second (#4360): a starved sampler waits longer but
+    // can't pass the test by running no pass.
+    const auto waitFor = [](auto done)
     {
-        std::this_thread::sleep_for(10ms);
-    }
-    const int atShortInterval = reads.load();
-    sampler.setInterval(5000ms);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        while (!done() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return done();
+    };
+    // Three reads at 100 ms take about 200 ms; at a 1 s cadence they'd take 2 s.
+    const auto started = std::chrono::steady_clock::now();
+    ASSERT_TRUE(waitFor([&reads] { return reads.load() >= 3; })) << "reads: " << reads.load();
+    const auto threeReads = std::chrono::steady_clock::now() - started;
+
+    // The model's own interval decides how often its pass reads: at 5 s, ten of the sampler's 100 ms passes read once
+    // at most. The pass under way when it changes may still read, so the count starts after the next pass.
     model->setInterval(5000ms);
-    std::this_thread::sleep_for(150ms); // let the sample under way and the one due finish
+    const std::uint64_t changedAt = sampler.metrics().pass.samples;
+    ASSERT_TRUE(waitFor([&sampler, changedAt] { return sampler.metrics().pass.samples >= changedAt + 1; }));
     const int afterChange = reads.load();
-    std::this_thread::sleep_for(1000ms);
+    const std::uint64_t countedFrom = sampler.metrics().pass.samples;
+    ASSERT_TRUE(waitFor([&sampler, countedFrom] { return sampler.metrics().pass.samples >= countedFrom + 10; }));
     const int atLongInterval = reads.load() - afterChange;
     sampler.stop();
 
-    // Loose bound: a busy runner overruns and backs off, but not by a factor of five.
-    EXPECT_GE(atShortInterval, 3) << "reads at 100 ms";
-    EXPECT_LE(atLongInterval, 1) << "at most one read in 1 s at 5 s";
+    // Loose bound: a busy runner overruns and backs off, but not by a factor of seven.
+    EXPECT_LT(threeReads, std::chrono::milliseconds{1500}) << "three reads at 100 ms";
+    EXPECT_LE(atLongInterval, 1) << "at most one read in ten passes at 5 s";
 }
 
 } // namespace
