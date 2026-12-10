@@ -75,10 +75,10 @@ class MockSamplable : public Domain::ISamplable
         return m_SampleCount;
     }
 
-    void waitForSamples(int targetCount)
+    void waitForSamples(int targetCount, std::chrono::milliseconds timeout = std::chrono::milliseconds{2000})
     {
         std::unique_lock lock(m_Mtx);
-        const bool success = m_Cv.wait_for(lock, 2000ms, [this, targetCount] { return m_SampleCount >= targetCount; });
+        const bool success = m_Cv.wait_for(lock, timeout, [this, targetCount] { return m_SampleCount >= targetCount; });
         if (!success)
         {
             ADD_FAILURE() << "Timeout waiting for " << targetCount << " samples. Actual: " << m_SampleCount;
@@ -89,6 +89,16 @@ class MockSamplable : public Domain::ISamplable
     mutable std::mutex m_Mtx;
     std::condition_variable m_Cv;
     int m_SampleCount = 0;
+};
+
+/// A samplable that is called but reads nothing, as a closed App::SamplingGate is (#3285).
+class IdleSamplable final : public MockSamplable
+{
+  public:
+    [[nodiscard]] bool lastSampleMayHavePublished() const noexcept override
+    {
+        return false;
+    }
 };
 
 /// A sample that blocks until the test releases it, to hold a sample in flight.
@@ -1066,6 +1076,8 @@ TEST(BackgroundSamplerTest, SamplableDestroyedWhileSamplerRunningDoesNotCrash)
 
     Domain::BackgroundSampler sampler(config);
     sampler.addSamplable(samplable);
+    const auto clock = std::make_shared<MockSamplable>(); // counts the passes after the reset (#4360)
+    sampler.addSamplable(clock);
     sampler.start();
 
     samplable->waitForSamples(1);
@@ -1074,7 +1086,8 @@ TEST(BackgroundSamplerTest, SamplableDestroyedWhileSamplerRunningDoesNotCrash)
     // is still running, with no explicit stop-then-reset ordering. Under TSan this would flag a
     // use-after-free with the old raw-pointer storage; with weak_ptr it's simply skipped.
     samplable.reset();
-    std::this_thread::sleep_for(50ms); // Give the sampler thread several iterations to observe the expired weak_ptr
+    const int passesBefore = clock->getSampleCount();
+    clock->waitForSamples(passesBefore + 3, 10000ms); // several passes that each find the weak_ptr expired
 
     sampler.stop();
 
@@ -1822,26 +1835,16 @@ TEST(BackgroundSamplerTest, APassThatSampledNothingDoesNotWakeTheFrameLoop)
         const auto released = std::make_shared<MockSamplable>();
         sampler.addSamplable(released);
     } // its owner released it: every pass skips it
+    // The passes are counted by a samplable that reads nothing, so it wakes nothing itself (#4360: a fixed sleep let a
+    // sampler that ran no pass pass the test).
+    const auto clock = std::make_shared<IdleSamplable>();
+    sampler.addSamplable(clock);
     sampler.start();
-    std::this_thread::sleep_for(350ms); // three passes or so
+    clock->waitForSamples(3, 10000ms);
     sampler.stop();
+    EXPECT_GE(clock->getSampleCount(), 3);
     EXPECT_EQ(PublicationWakeCounter::wakes(), 0);
 }
-
-namespace
-{
-
-/// A samplable that is called but reads nothing, as a closed App::SamplingGate is (#3285).
-class IdleSamplable final : public MockSamplable
-{
-  public:
-    [[nodiscard]] bool lastSampleMayHavePublished() const noexcept override
-    {
-        return false;
-    }
-};
-
-} // namespace
 
 TEST(BackgroundSamplerTest, APassWhoseSamplesPublishedNothingDoesNotWakeTheFrameLoop)
 {

@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <thread>
 
@@ -41,6 +42,21 @@ class IdleSamplable final : public CountingSamplable
         return false;
     }
 };
+
+/// Waits until @p gate has finished @p count passes, with a deadline long enough for a loaded runner (#4360).
+[[nodiscard]] bool waitForPasses(const SamplingGate& gate, std::uint64_t count)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (gate.passes() < count)
+    {
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    return true;
+}
 
 TEST(SamplingGateTest, ForwardsOnlyWhileOpen)
 {
@@ -100,11 +116,26 @@ TEST(SamplingGateTest, AClosedGateDoesNotWakeItsSamplersFrameLoop)
     Domain::BackgroundSampler sampler(config);
     sampler.addSamplable(gate);
     sampler.start();
-    std::this_thread::sleep_for(300ms); // several passes, every one through the closed gate
+    // Three passes, counted by the gate itself, every one through it closed (#4360: a fixed sleep let a sampler that
+    // ran no pass at all pass the test).
+    EXPECT_TRUE(waitForPasses(*gate, 3)) << "passes: " << gate->passes();
     sampler.stop();
+    EXPECT_GE(gate->passes(), 3U);
     EXPECT_EQ(wakes.load(), 0);
     EXPECT_EQ(target->count, 0);
     static_cast<void>(Domain::PublicationWake::setHandler(previous));
+}
+
+TEST(SamplingGateTest, CountsEveryPassOpenOrClosed)
+{
+    const auto target = std::make_shared<CountingSamplable>();
+    SamplingGate gate(target);
+    EXPECT_EQ(gate.passes(), 0U);
+    gate.sample(); // closed
+    gate.setOpen(true);
+    gate.sample(); // open
+    EXPECT_EQ(gate.passes(), 2U);
+    EXPECT_EQ(target->count, 1);
 }
 
 TEST(SamplingGateTest, ATargetReleasedByItsOwnerIsSkipped)

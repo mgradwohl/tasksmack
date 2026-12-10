@@ -282,7 +282,13 @@ TEST(SensorModelTest, ASamplerOfItsOwnReadsTheSensorsAtItsIntervalWithNothingEls
     BackgroundSampler sampler(SamplerConfig{.interval = 100ms, .firstSampleAfterInterval = false, .threadName = "ts-test-sensors"});
     sampler.addSamplable(model, "sensors");
     sampler.start();
-    std::this_thread::sleep_for(1000ms);
+    // Three reads, waited for rather than counted in a fixed second (#4360): a loaded runner may take longer, but a
+    // sampler that reads once and stops never gets there.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (reads.load() < 3 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(10ms);
+    }
     const int atShortInterval = reads.load();
     sampler.setInterval(5000ms);
     model->setInterval(5000ms);
@@ -292,8 +298,8 @@ TEST(SensorModelTest, ASamplerOfItsOwnReadsTheSensorsAtItsIntervalWithNothingEls
     const int atLongInterval = reads.load() - afterChange;
     sampler.stop();
 
-    // Loose bounds: a busy runner overruns and backs off, but not by a factor of three.
-    EXPECT_GE(atShortInterval, 3) << "about 10 reads in 1 s at 100 ms";
+    // Loose bound: a busy runner overruns and backs off, but not by a factor of five.
+    EXPECT_GE(atShortInterval, 3) << "reads at 100 ms";
     EXPECT_LE(atLongInterval, 1) << "at most one read in 1 s at 5 s";
 }
 

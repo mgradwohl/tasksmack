@@ -340,10 +340,10 @@ TEST(SessionActionTest, ConfirmationsNameTheAccountWithItsDomain)
     EXPECT_TRUE(UserGrouping::signOutQuestion(plain).starts_with("Sign out alice from "));
 }
 
-/// Waits up to five seconds for @p done.
-template<typename Done> [[nodiscard]] bool waitFor(Done done)
+/// Waits up to @p timeout (five seconds unless given) for @p done.
+template<typename Done> [[nodiscard]] bool waitFor(Done done, std::chrono::milliseconds timeout = std::chrono::seconds(5))
 {
-    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto giveUp = std::chrono::steady_clock::now() + timeout;
     while (!done() && std::chrono::steady_clock::now() < giveUp)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -391,12 +391,15 @@ TEST(UserSessionsFeedTest, ReadsOnlyOnDemandAndStopsCleanly)
     const std::uint64_t shownAt = feed.publishedVersion();
     ASSERT_TRUE(waitFor([&feed, shownAt] { return feed.publishedVersion() >= shownAt + 2; })) << "not read again at the interval";
 
-    // Hidden: the gate closes at once; a read already running may still finish.
+    // Hidden: the gate closes at once; a read already running may still finish, so the count starts a pass later. Then
+    // four passes, counted by the gate, none of which reads (#4360: a fixed sleep let a starved sampler pass).
     feed.setProcessesView(false, ProcessGrouping::GroupBy::User);
     EXPECT_FALSE(feed.demanded());
-    std::this_thread::sleep_for(interval);
+    const std::uint64_t hiddenAt = feed.samplerPassesForTesting();
+    ASSERT_TRUE(waitFor([&feed, hiddenAt] { return feed.samplerPassesForTesting() >= hiddenAt + 1; }, std::chrono::seconds(10)));
     const int readsHidden = fake->m_Reads.load();
-    std::this_thread::sleep_for(interval * 4);
+    const std::uint64_t countedFrom = feed.samplerPassesForTesting();
+    ASSERT_TRUE(waitFor([&feed, countedFrom] { return feed.samplerPassesForTesting() >= countedFrom + 4; }, std::chrono::seconds(10)));
     EXPECT_EQ(fake->m_Reads.load(), readsHidden) << "read while hidden";
 
     // Shown again: the running sampler reads at once, and again when an action asks.

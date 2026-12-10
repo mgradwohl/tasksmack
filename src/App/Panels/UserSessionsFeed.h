@@ -92,6 +92,12 @@ class UserSessionsFeed
         return m_Model ? m_Model->version() : 0;
     }
 
+    /// The sampler's finished passes, read or gated (tests: wait for passes, not time, #4360); 0 before start().
+    [[nodiscard]] std::uint64_t samplerPassesForTesting() const noexcept
+    {
+        return m_Gate ? m_Gate->passes() : 0;
+    }
+
     /// Whether the platform offers @p action on a session (the menus' items).
     [[nodiscard]] bool canAct(Platform::SessionAction action) const
     {

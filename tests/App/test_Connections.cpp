@@ -819,7 +819,9 @@ TEST_F(ConnectionsPanelRenderTest, SamplesOnlyOnceShownAndAClickSelectsTheHolder
                            });
     panel.onAttach();
     EXPECT_TRUE(frame(panel).contains("Reading connections..."));
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Hidden, the panel hasn't started a sampler, so nothing can read (#4360: a fixed sleep proved only that nothing
+    // read within it).
+    EXPECT_FALSE(panel.samplerStartedForTesting()) << "a sampler with the tab hidden";
     EXPECT_EQ(reads->load(), 0) << "sampled with the tab hidden";
 
     show(panel, "Connections");
@@ -858,7 +860,7 @@ TEST_F(ConnectionsPanelRenderTest, AnUnsupportedReaderSaysSoAndNeverSamples)
     EXPECT_TRUE(text.contains("Connections aren't available"));
     EXPECT_TRUE(text.contains("doesn't list the machine's TCP and UDP sockets")) << text;
     EXPECT_FALSE(text.contains("#3356")); // both platforms list them now (#3356)
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_FALSE(panel.samplerStartedForTesting()) << "a reader that lists nothing gets no sampler (#4360)";
     EXPECT_EQ(reads->load(), 0);
     panel.onDetach();
 }
