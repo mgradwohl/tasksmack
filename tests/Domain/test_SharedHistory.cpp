@@ -3,6 +3,7 @@
 
 #include "Domain/History.h"
 #include "Domain/SharedHistory.h"
+#include "Support/HistoryOracle.h"
 
 #include <gtest/gtest.h>
 
