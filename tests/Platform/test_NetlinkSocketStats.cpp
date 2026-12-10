@@ -25,6 +25,8 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -39,6 +41,7 @@
 // NOLINTEND(misc-include-cleaner)
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 namespace Platform
@@ -46,75 +49,151 @@ namespace Platform
 namespace
 {
 
-// ========== NetlinkSocketStats Tests ==========
+// ========== The real kernel (#4393) ==========
 
-TEST(NetlinkSocketStatsTest, IsAvailableDoesNotThrow)
+/// A socket descriptor closed with its scope.
+class ScopedFd
 {
-    NetlinkSocketStats stats;
-    // Verify isAvailable() doesn't throw an exception
-    // (availability depends on system capabilities, but method should be noexcept)
-    EXPECT_NO_THROW([[maybe_unused]] auto available = stats.isAvailable());
-}
-
-TEST(NetlinkSocketStatsTest, IsAvailableReturnsConsistentValue)
-{
-    NetlinkSocketStats stats;
-    const bool available1 = stats.isAvailable();
-    const bool available2 = stats.isAvailable();
-    EXPECT_EQ(available1, available2);
-}
-
-TEST(NetlinkSocketStatsTest, QueryAllSocketsReturnsEmptyWhenUnavailable)
-{
-    NetlinkSocketStats stats;
-    if (!stats.isAvailable())
+  public:
+    explicit ScopedFd(int fd) noexcept : m_Fd(fd)
+    {}
+    ~ScopedFd()
     {
-        auto sockets = stats.queryAllSockets();
-        EXPECT_TRUE(sockets.empty());
+        if (m_Fd >= 0)
+        {
+            ::close(m_Fd);
+        }
     }
-}
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+    ScopedFd(ScopedFd&&) = delete;
+    ScopedFd& operator=(ScopedFd&&) = delete;
 
-TEST(NetlinkSocketStatsTest, QueryAllSocketsDoesNotCrash)
-{
-    NetlinkSocketStats stats;
-    // Should not crash regardless of availability
-    auto sockets = stats.queryAllSockets();
-    // Result may be empty or contain sockets; reaching here without a crash is success
-    SUCCEED() << "QueryAllSockets completed with " << sockets.size() << " sockets";
-}
-
-TEST(NetlinkSocketStatsTest, QueryAllSocketsReturnsSocketsWhenAvailable)
-{
-    NetlinkSocketStats stats;
-    if (stats.isAvailable())
+    [[nodiscard]] int get() const noexcept
     {
-        // Query existing system sockets - most systems will have at least some
-        // (e.g., systemd services, dbus, the test process itself may have sockets)
-        auto sockets = stats.queryAllSockets();
-        // We expect at least some sockets on a typical system
-        // But we can't guarantee any specific number
-        SUCCEED() << "Query returned " << sockets.size() << " sockets";
-    }
-    else
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-}
-
-TEST(NetlinkSocketStatsTest, SocketStatsHaveValidInodes)
-{
-    NetlinkSocketStats stats;
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
+        return m_Fd;
     }
 
-    auto sockets = stats.queryAllSockets();
-    for (const auto& socket : sockets)
+  private:
+    int m_Fd;
+};
+
+/// errno's text, without strerror(), which isn't thread-safe.
+[[nodiscard]] std::string errnoText(int error)
+{
+    return std::system_category().message(error);
+}
+
+[[nodiscard]] std::uint64_t inodeOf(int fd)
+{
+    struct stat info{};
+    return ::fstat(fd, &info) == 0 ? static_cast<std::uint64_t>(info.st_ino) : 0;
+}
+
+/// The socket with `inode` in `sockets`, if it's there.
+[[nodiscard]] std::optional<SocketStats> socketWithInode(const std::vector<SocketStats>& sockets, std::uint64_t inode)
+{
+    const auto it = std::ranges::find(sockets, inode, &SocketStats::inode);
+    return it != sockets.end() ? std::optional<SocketStats>(*it) : std::nullopt;
+}
+
+// A real loopback TCP connection, 4096 bytes each way, read back through the real kernel's sock_diag dump: both ends
+// are there, by their inodes, with the bytes counted. The scripted tests build their replies from the same tcp_info
+// the parser reads, so only this one catches a wrong offset or attribute walk against the kernel, or a dump that
+// comes back empty (#4393; it replaces eleven tests that couldn't fail).
+TEST(NetlinkSocketStatsRealKernelTest, ARealConnectionsBytesAreCountedAtBothEnds)
+{
     {
-        // Each socket should have a non-zero inode
-        EXPECT_NE(socket.inode, 0UL) << "Socket has invalid inode";
+        // Only a machine that refuses the sock_diag socket itself (a sandbox's seccomp filter) skips: one that grants
+        // it must give TaskSmack a working reader. SOCK_DGRAM, as the reader opens it: a sandbox may refuse raw sockets.
+        const ScopedFd probe(::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG));
+        if (probe.get() < 0)
+        {
+            GTEST_SKIP() << "this machine refuses a NETLINK_SOCK_DIAG socket: " << errnoText(errno);
+        }
     }
+
+    const ScopedFd listener(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    ASSERT_GE(listener.get(), 0) << errnoText(errno);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0; // any free port
+    ASSERT_EQ(::bind(listener.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0) << errnoText(errno);
+    ASSERT_EQ(::listen(listener.get(), 1), 0) << errnoText(errno);
+    socklen_t length = sizeof(address);
+    ASSERT_EQ(::getsockname(listener.get(), reinterpret_cast<sockaddr*>(&address), &length), 0) << errnoText(errno);
+    const ScopedFd client(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    ASSERT_GE(client.get(), 0) << errnoText(errno);
+    ASSERT_EQ(::connect(client.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0) << errnoText(errno);
+    const ScopedFd server(::accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC));
+    ASSERT_GE(server.get(), 0) << errnoText(errno);
+
+    constexpr std::size_t BYTES = 4096;
+    const std::vector<char> sent(BYTES, 'x');
+    std::vector<char> received(BYTES);
+    const auto exchange = [&](int from, int to) -> bool
+    {
+        std::size_t done = 0;
+        while (done < BYTES)
+        {
+            const auto written = ::send(from, sent.data() + done, BYTES - done, MSG_NOSIGNAL);
+            if (written <= 0)
+            {
+                return false;
+            }
+            done += static_cast<std::size_t>(written);
+        }
+        done = 0;
+        while (done < BYTES)
+        {
+            const auto got = ::recv(to, received.data() + done, BYTES - done, 0);
+            if (got <= 0)
+            {
+                return false;
+            }
+            done += static_cast<std::size_t>(got);
+        }
+        return true;
+    };
+    ASSERT_TRUE(exchange(client.get(), server.get())) << errnoText(errno);
+    ASSERT_TRUE(exchange(server.get(), client.get())) << errnoText(errno);
+
+    const std::uint64_t clientInode = inodeOf(client.get());
+    const std::uint64_t serverInode = inodeOf(server.get());
+    ASSERT_NE(clientInode, 0U);
+    ASSERT_NE(serverInode, 0U);
+
+    NetlinkSocketStats stats(std::chrono::milliseconds{0}); // no cache: each query is the kernel's answer now
+    ASSERT_TRUE(stats.isAvailable()) << "the machine grants a sock_diag socket, so TaskSmack's reader must work";
+
+    // Bytes sent count once the peer acknowledges them (tcpi_bytes_acked): loopback does that at once, but allow it
+    // a moment.
+    std::optional<SocketStats> clientEnd;
+    std::optional<SocketStats> serverEnd;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    for (bool first = true; first || std::chrono::steady_clock::now() < deadline; first = false)
+    {
+        const std::vector<SocketStats> sockets = stats.queryAllSockets();
+        clientEnd = socketWithInode(sockets, clientInode);
+        serverEnd = socketWithInode(sockets, serverInode);
+        const bool acknowledged =
+            clientEnd.has_value() && serverEnd.has_value() && clientEnd->bytesSent >= BYTES && serverEnd->bytesSent >= BYTES;
+        if (acknowledged)
+        {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+
+    ASSERT_TRUE(clientEnd.has_value()) << "the client's socket (inode " << clientInode << ") isn't in the dump";
+    ASSERT_TRUE(serverEnd.has_value()) << "the server's socket (inode " << serverInode << ") isn't in the dump";
+    const SocketStats clientSide = clientEnd.value_or(SocketStats{});
+    const SocketStats serverSide = serverEnd.value_or(SocketStats{});
+    EXPECT_GE(clientSide.bytesSent, BYTES);
+    EXPECT_GE(clientSide.bytesReceived, BYTES);
+    EXPECT_GE(serverSide.bytesSent, BYTES);
+    EXPECT_GE(serverSide.bytesReceived, BYTES);
 }
 
 // ========== buildInodeToPidMap Tests ==========
@@ -148,28 +227,6 @@ TEST(BuildInodeToPidMapTest, MapsSocketsToValidPids)
     }
 }
 
-TEST(BuildInodeToPidMapTest, FindsOwnProcessSockets)
-{
-    // Get our own PID
-    const auto ownPid = static_cast<std::int32_t>(getpid());
-
-    auto inodeToPid = buildInodeToPidMap();
-
-    // Check if any sockets are mapped to our process
-    bool foundOwnSocket = false;
-    for (const auto& [inode, owner] : inodeToPid)
-    {
-        if (owner.pid == ownPid)
-        {
-            foundOwnSocket = true;
-            break;
-        }
-    }
-
-    // We may or may not have sockets, so just verify the map doesn't crash
-    SUCCEED() << "Found " << (foundOwnSocket ? "own process sockets" : "no own process sockets");
-}
-
 // ----- Cache Tests -----
 
 TEST(NetlinkSocketStatsCacheTest, DefaultConstructorUsesDEFAULT_SOCKET_STATS_CACHE_TTL)
@@ -200,57 +257,6 @@ TEST(NetlinkSocketStatsCacheTest, CacheTtlReturnsConfiguredValue)
     EXPECT_EQ(stats.cacheTtl(), customTtl);
 }
 
-TEST(NetlinkSocketStatsCacheTest, InvalidateCacheWorks)
-{
-    NetlinkSocketStats stats;
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-
-    // First query populates cache
-    auto result1 = stats.queryAllSockets();
-
-    // Invalidate cache
-    stats.invalidateCacheForTesting();
-
-    // Next query should hit the kernel again. Direct verification would require
-    // mocking kernel calls, but cache behavior is thoroughly tested by
-    // CachedQueryReturnsSameResults, CacheInvalidationAfterTTLExpiry, and
-    // EmptyResultsAreCached tests. Here we verify invalidateCacheForTesting() doesn't break.
-    auto result2 = stats.queryAllSockets();
-
-    // Both should return valid results (may differ if sockets changed)
-    // The test passes implicitly if no exception is thrown
-}
-
-TEST(NetlinkSocketStatsCacheTest, CachedQueryReturnsSameResults)
-{
-    using namespace std::chrono_literals;
-    NetlinkSocketStats stats(5000ms); // Long TTL to ensure cache hit
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-
-    // First query
-    auto result1 = stats.queryAllSockets();
-
-    // Second query should return cached results (identical)
-    auto result2 = stats.queryAllSockets();
-
-    // Results should be identical since we're returning the same cached vector
-    EXPECT_EQ(result1.size(), result2.size());
-
-    // If both have results, verify they're identical
-    if (!result1.empty() && !result2.empty())
-    {
-        EXPECT_EQ(result1[0].inode, result2[0].inode);
-        EXPECT_EQ(result1[0].bytesReceived, result2[0].bytesReceived);
-        EXPECT_EQ(result1[0].bytesSent, result2[0].bytesSent);
-    }
-}
-
 // #4392: a new TTL is set on the instance itself, no second one built: a long TTL caches, and dropped to 0 the next
 // query reads afresh.
 TEST(NetlinkSocketStatsCacheTest, ANewTtlIsSetOnTheInstance)
@@ -261,60 +267,6 @@ TEST(NetlinkSocketStatsCacheTest, ANewTtlIsSetOnTheInstance)
     EXPECT_EQ(stats.cacheTtl(), 0ms);
     stats.setCacheTtl(750ms);
     EXPECT_EQ(stats.cacheTtl(), 750ms);
-}
-
-TEST(NetlinkSocketStatsCacheTest, EmptyResultsAreCached)
-{
-    using namespace std::chrono_literals;
-    // This test verifies that empty results (system with no sockets) are properly cached.
-    // We can't easily simulate a system with no sockets, but we can verify the cache
-    // logic handles empty results correctly by checking that the cache state is updated
-    // even when results might be empty.
-    NetlinkSocketStats stats(5000ms); // Long TTL
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-
-    // First query - populates cache
-    auto result1 = stats.queryAllSockets();
-
-    // Invalidate and immediately re-query twice
-    // If empty results weren't cached, every call would hit the kernel
-    stats.invalidateCacheForTesting();
-    auto result2 = stats.queryAllSockets();
-    auto result3 = stats.queryAllSockets();
-
-    // Third query should be a cache hit (same as result2)
-    EXPECT_EQ(result2.size(), result3.size());
-}
-
-// ========== Integration Tests ==========
-
-TEST(NetlinkSocketStatsIntegrationTest, EndToEndPidMapping)
-{
-    NetlinkSocketStats stats;
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-
-    // Query sockets and build PID map
-    auto sockets = stats.queryAllSockets();
-    auto inodeToPid = buildInodeToPidMap();
-
-    // Every socket that maps to a process maps to a valid PID
-    std::size_t mapped = 0;
-    for (const auto& socket : sockets)
-    {
-        if (const auto it = inodeToPid.find(socket.inode); it != inodeToPid.end())
-        {
-            EXPECT_GT(it->second.pid, 0) << "PID should be positive";
-            ++mapped;
-        }
-    }
-
-    SUCCEED() << "Mapped " << mapped << " of " << sockets.size() << " sockets to processes";
 }
 
 // ========== Scripted-kernel tests (#1101, #1160) ==========
