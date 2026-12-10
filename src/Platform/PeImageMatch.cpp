@@ -362,6 +362,121 @@ struct Place
     std::uint64_t width = 0;  ///< Bytes patched in all
 };
 
+/// The dynamic relocations' "damaged" verdict, shared by the readers below.
+[[nodiscard]] Unreadable damagedDynamicRelocations()
+{
+    return Unreadable{.why = "its dynamic relocations are damaged"};
+}
+
+/// One IMAGE_BASE_RELOCATION block of ARM64X fixups at @p page, each one's bytes handed to @p add until @p outside is
+/// set. LLVM's Arm64XRelocRef (IMAGE_DVRT_ARM64X_FIXUP_RECORD): a WORD of Offset:12, Type:2, Size:2. Type 0 zero-fills
+/// 1 << Size bytes; 1 writes the 1 << Size bytes that follow the record; 2 adds a WORD that follows it (scaled by 4 or
+/// 8, signed by Size's bits) to a 32-bit value. A zero record ending the block is padding.
+template<typename Add>
+[[nodiscard]] std::optional<Unreadable>
+arm64xBlock(std::uint64_t page, std::span<const std::byte> block, const Add& add, const std::optional<Unreadable>& outside)
+{
+    for (std::uint64_t at = 0; at < block.size() && !outside.has_value();)
+    {
+        if (at + 2 > block.size())
+        {
+            return damagedDynamicRelocations();
+        }
+        const std::uint16_t record = u16(block, at);
+        if (record == 0 && at + 2 == block.size())
+        {
+            break;
+        }
+        const std::uint64_t offset = record & 0xFFFU;
+        const unsigned type = (record >> 12U) & 3U;
+        const std::uint64_t size = 1ULL << (record >> 14U);
+        std::uint64_t width = 0;
+        if (type == 0)
+        {
+            width = size;
+            at += 2;
+        }
+        else if (type == 1 && size >= 2)
+        {
+            width = size;
+            at += 2 + size;
+        }
+        else if (type == 2)
+        {
+            width = 4;
+            at += 4;
+        }
+        else
+        {
+            return Unreadable{.why = std::format("it has an ARM64X fixup of a kind this can't size ({})", type)};
+        }
+        if (at > block.size())
+        {
+            return damagedDynamicRelocations();
+        }
+        add(page + offset, width);
+    }
+    return outside;
+}
+
+/// A function-override dynamic relocation's patched bytes, each handed to @p add until @p outside is set.
+/// IMAGE_FUNCTION_OVERRIDE_HEADER (FuncOverrideSize), then that many bytes of IMAGE_FUNCTION_OVERRIDE_DYNAMIC_RELOCATION
+/// (OriginalRva, BDDOffset, RvaSize, BaseRelocSize, the RVAs, then IMAGE_BASE_RELOCATION blocks whose records' types
+/// are IMAGE_FUNCTION_OVERRIDE_*), then the BDD region, which patches nothing. X64_REL32 and ARM64_BRANCH26 patch 4
+/// bytes; ARM64_THUNK's size isn't documented.
+template<typename Add>
+[[nodiscard]] std::optional<Unreadable>
+functionOverrides(std::span<const std::byte> payload, const Add& add, const std::optional<Unreadable>& outside)
+{
+    if (payload.size() < 4 || u32(payload, 0) > payload.size() - 4)
+    {
+        return damagedDynamicRelocations();
+    }
+    const std::span<const std::byte> overrides = payload.subspan(4, u32(payload, 0));
+    std::optional<Unreadable> failed;
+    for (std::uint64_t at = 0; at < overrides.size() && !failed.has_value();)
+    {
+        constexpr std::uint64_t ENTRY = 16;
+        if (at + ENTRY > overrides.size())
+        {
+            return damagedDynamicRelocations();
+        }
+        const std::uint64_t rvaSize = u32(overrides, at + 8);
+        const std::uint64_t relocSize = u32(overrides, at + 12);
+        if (rvaSize % 4 != 0 || rvaSize > overrides.size() - at - ENTRY || relocSize > overrides.size() - at - ENTRY - rvaSize)
+        {
+            return damagedDynamicRelocations();
+        }
+        failed = forEachBlock(overrides.subspan(static_cast<std::size_t>(at + ENTRY + rvaSize), static_cast<std::size_t>(relocSize)),
+                              [&](std::uint64_t page, std::span<const std::byte> block) -> std::optional<Unreadable>
+                              {
+                                  if (block.size() % 2 != 0)
+                                  {
+                                      return damagedDynamicRelocations();
+                                  }
+                                  for (std::uint64_t entry = 0; entry < block.size() && !outside.has_value(); entry += 2)
+                                  {
+                                      const std::uint16_t record = u16(block, entry);
+                                      const unsigned type = record >> 12U;
+                                      if (type == 0) // IMAGE_FUNCTION_OVERRIDE_INVALID: padding
+                                      {
+                                          continue;
+                                      }
+                                      if (type != 1 && type != 2)
+                                      {
+                                          return Unreadable{
+                                              .why = std::format("it has a function override of a kind this can't size ({})", type),
+                                          };
+                                      }
+                                      add(page + (record & 0xFFFU), 4);
+                                  }
+                                  return outside;
+                              });
+        at += ENTRY + rvaSize + relocSize;
+    }
+    return failed;
+}
+
 /// The bytes one dynamic relocation (@p symbol, its fixups in @p payload) says Windows may patch, added to @p patches;
 /// how many fixups it has. A kind this can't size, or a damaged one, is Unreadable.
 [[nodiscard]] std::expected<std::size_t, Unreadable>
@@ -381,7 +496,7 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     };
     const auto damaged = []
     {
-        return Unreadable{.why = "its dynamic relocations are damaged"};
+        return damagedDynamicRelocations();
     };
     const auto unsizable = [symbol]
     {
@@ -453,109 +568,13 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
                          });
         break;
     case DVRT_ARM64X:
-        // LLVM's Arm64XRelocRef (IMAGE_DVRT_ARM64X_FIXUP_RECORD): a WORD of Offset:12, Type:2, Size:2. Type 0 zero-fills
-        // 1 << Size bytes; 1 writes the 1 << Size bytes that follow the record; 2 adds a WORD that follows it (scaled by
-        // 4 or 8, signed by Size's bits) to a 32-bit value. A zero record ending the block is padding.
-        failed =
-            forEachBlock(payload,
-                         [&](std::uint64_t page, std::span<const std::byte> block) -> std::optional<Unreadable>
-                         {
-                             for (std::uint64_t at = 0; at < block.size() && !outside.has_value();)
-                             {
-                                 if (at + 2 > block.size())
-                                 {
-                                     return damaged();
-                                 }
-                                 const std::uint16_t record = u16(block, at);
-                                 if (record == 0 && at + 2 == block.size())
-                                 {
-                                     break;
-                                 }
-                                 const std::uint64_t offset = record & 0xFFFU;
-                                 const unsigned type = (record >> 12U) & 3U;
-                                 const std::uint64_t size = 1ULL << (record >> 14U);
-                                 std::uint64_t width = 0;
-                                 if (type == 0)
-                                 {
-                                     width = size;
-                                     at += 2;
-                                 }
-                                 else if (type == 1 && size >= 2)
-                                 {
-                                     width = size;
-                                     at += 2 + size;
-                                 }
-                                 else if (type == 2)
-                                 {
-                                     width = 4;
-                                     at += 4;
-                                 }
-                                 else
-                                 {
-                                     return Unreadable{.why = std::format("it has an ARM64X fixup of a kind this can't size ({})", type)};
-                                 }
-                                 if (at > block.size())
-                                 {
-                                     return damaged();
-                                 }
-                                 add(page + offset, width);
-                             }
-                             return outside;
-                         });
+        // LLVM's Arm64XRelocRef (IMAGE_DVRT_ARM64X_FIXUP_RECORD), read by arm64xBlock().
+        failed = forEachBlock(payload,
+                              [&](std::uint64_t page, std::span<const std::byte> block) { return arm64xBlock(page, block, add, outside); });
         break;
     case DVRT_FUNCTION_OVERRIDE:
-    {
-        // IMAGE_FUNCTION_OVERRIDE_HEADER (FuncOverrideSize), then that many bytes of
-        // IMAGE_FUNCTION_OVERRIDE_DYNAMIC_RELOCATION (OriginalRva, BDDOffset, RvaSize, BaseRelocSize, the RVAs, then
-        // IMAGE_BASE_RELOCATION blocks whose records' types are IMAGE_FUNCTION_OVERRIDE_*), then the BDD region, which
-        // patches nothing. X64_REL32 and ARM64_BRANCH26 patch 4 bytes; ARM64_THUNK's size isn't documented.
-        if (payload.size() < 4 || u32(payload, 0) > payload.size() - 4)
-        {
-            return std::unexpected(damaged());
-        }
-        const std::span<const std::byte> overrides = payload.subspan(4, u32(payload, 0));
-        for (std::uint64_t at = 0; at < overrides.size() && !failed.has_value();)
-        {
-            constexpr std::uint64_t ENTRY = 16;
-            if (at + ENTRY > overrides.size())
-            {
-                return std::unexpected(damaged());
-            }
-            const std::uint64_t rvaSize = u32(overrides, at + 8);
-            const std::uint64_t relocSize = u32(overrides, at + 12);
-            if (rvaSize % 4 != 0 || rvaSize > overrides.size() - at - ENTRY || relocSize > overrides.size() - at - ENTRY - rvaSize)
-            {
-                return std::unexpected(damaged());
-            }
-            failed = forEachBlock(overrides.subspan(static_cast<std::size_t>(at + ENTRY + rvaSize), static_cast<std::size_t>(relocSize)),
-                                  [&](std::uint64_t page, std::span<const std::byte> block) -> std::optional<Unreadable>
-                                  {
-                                      if (block.size() % 2 != 0)
-                                      {
-                                          return damaged();
-                                      }
-                                      for (std::uint64_t entry = 0; entry < block.size() && !outside.has_value(); entry += 2)
-                                      {
-                                          const std::uint16_t record = u16(block, entry);
-                                          const unsigned type = record >> 12U;
-                                          if (type == 0) // IMAGE_FUNCTION_OVERRIDE_INVALID: padding
-                                          {
-                                              continue;
-                                          }
-                                          if (type != 1 && type != 2)
-                                          {
-                                              return Unreadable{
-                                                  .why = std::format("it has a function override of a kind this can't size ({})", type),
-                                              };
-                                          }
-                                          add(page + (record & 0xFFFU), 4);
-                                      }
-                                      return outside;
-                                  });
-            at += ENTRY + rvaSize + relocSize;
-        }
+        failed = functionOverrides(payload, add, outside);
         break;
-    }
     case DVRT_RF_PROLOGUE: // Return Flow Guard's, which never shipped: how much each patches isn't documented
     case DVRT_RF_EPILOGUE:
     default:
