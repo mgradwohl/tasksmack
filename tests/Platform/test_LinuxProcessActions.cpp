@@ -3753,6 +3753,26 @@ TEST(LinuxProcessActionsDumpTest, GdbWritesIntoAnOwnerOnlyFileTaskSmackMadeAndNo
     EXPECT_TRUE(std::filesystem::exists(elsewhere));
 }
 
+// #4931 review: a core that is still TaskSmack's own but can't be reopened to make it private is removed, not left
+// behind with only its reserved name given back.
+TEST(LinuxProcessActionsDumpTest, ADumpThatCantBeReopenedIsRemovedNotLeftBehind)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root opens a mode-000 file anyway";
+    }
+    const TestSupport::ScopedTempDir work("tasksmack_dump_reopen_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_reopen_out");
+    const std::stop_source stop;
+    // gcore writes the core, then takes every permission away, so TaskSmack can't reopen it.
+    LinuxProcessActions unreadable(fakeDumpTools(work.path, "printf 'CORE' > \"$2.$3\" && chmod 000 \"$2.$3\"\n"),
+                                   syscallsWithPtrace(&ptraceAllowed));
+    const ProcessDumpResult refused = unreadable.createDump(ownTarget(), dumps.path, stop.get_token());
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error().contains("so it was removed")) << refused.error();
+    EXPECT_EQ(filesIn(dumps.path), std::vector<std::string>{}) << "neither the core nor its reserved name is left";
+}
+
 TEST(LinuxProcessActionsDumpTest, ADumpSaysWhenItsFileCantBeCreatedOrNamed)
 {
     const TestSupport::ScopedTempDir work("tasksmack_dump_name_tools");

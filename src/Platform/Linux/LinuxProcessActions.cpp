@@ -1035,13 +1035,21 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     {
         // POSIX open() is variadic
         const int finished = ::open(written.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        const int openError = errno;
         struct stat current = {};
+        const bool opened = finished >= 0 && ::fstat(finished, &current) == 0;
+        if (!opened && ::lstat(written.c_str(), &current) != 0)
+        {
+            current = {}; // nothing at that name
+        }
+        // Whether the name still holds the file made above, asked apart from whether it could be made private (#4931
+        // review): one that is still ours stays the guard's to remove whatever fails next, so no core is left behind.
+        const bool ours = S_ISREG(current.st_mode) && current.st_dev == workingFile.st_dev && current.st_ino == workingFile.st_ino &&
+                          current.st_uid == ::geteuid();
         // And owner-only as the filesystem now says (#4648): one that ignores the fchmod (cifs without unix extensions)
         // returns 0 and leaves the file readable by everyone, with the process's memory in it.
-        const bool same = finished >= 0 && ::fstat(finished, &current) == 0 && S_ISREG(current.st_mode) &&
-                          current.st_dev == workingFile.st_dev && current.st_ino == workingFile.st_ino && current.st_uid == ::geteuid() &&
-                          ::fchmod(finished, S_IRUSR | S_IWUSR) == 0;
-        const int error = errno;
+        const bool same = opened && ours && ::fchmod(finished, S_IRUSR | S_IWUSR) == 0;
+        const int error = opened ? errno : openError;
         struct stat made = {};
         const bool ownerOnly = same && ::fstat(finished, &made) == 0 && (made.st_mode & static_cast<mode_t>(S_IRWXG | S_IRWXO)) == 0;
         if (finished >= 0)
@@ -1065,6 +1073,13 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
             spdlog::info(
                 "The dump of PID {} at {} is readable by others: its filesystem ignores Linux permissions", target.pid, file.string());
             permissionsIgnored = true;
+        }
+        if (!same && ours)
+        {
+            // The file made above, which couldn't be reopened or made private: the guard removes it with the reserved name.
+            return std::unexpected(std::format("Couldn't make the dump file {} private, so it was removed: {}",
+                                               file.string(),
+                                               std::system_category().message(error)));
         }
         if (!same)
         {
