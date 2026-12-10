@@ -712,7 +712,11 @@ void BM_WindowsProcessProbe_SecondEnumerate(benchmark::State& state)
         (void) probe->enumerate();
         // The first pass's start-up work (the signature worker's checks) is done before the timed pass starts,
         // so the pass is timed against a quiet probe (#4281).
-        (void) probe->waitForStartupWorkersIdle(STARTUP_IDLE_TIMEOUT);
+        if (!probe->waitForStartupWorkersIdle(STARTUP_IDLE_TIMEOUT))
+        {
+            state.SkipWithError("the first pass's start-up workers were still busy after 10 s (#4281)");
+            break;
+        }
         const std::array<std::int64_t, SEAM_COUNT> before = seamTicks();
         state.ResumeTiming();
         const std::int64_t start = performanceCounter();
@@ -725,7 +729,12 @@ void BM_WindowsProcessProbe_SecondEnumerate(benchmark::State& state)
         }
         processes = counters.size();
         benchmark::DoNotOptimize(counters.data());
-        (void) probe->waitForStartupWorkersIdle(STARTUP_IDLE_TIMEOUT); // The app-name worker's lookups, if any
+        // The app-name worker's lookups, which this pass started: drained before the next iteration builds a probe.
+        if (!probe->waitForStartupWorkersIdle(STARTUP_IDLE_TIMEOUT))
+        {
+            state.SkipWithError("the second pass's app-name lookups were still running after 10 s (#4281)");
+            break;
+        }
         probe.reset();
         state.ResumeTiming();
     }

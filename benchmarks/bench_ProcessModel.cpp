@@ -28,25 +28,33 @@ namespace
 /// Before timing a per-sample benchmark: two untimed samples (the second asks for the app names, #3714), then,
 /// on Windows, a wait until the probe's start-up workers are idle (#4281), so the timed samples are steady
 /// state rather than the first ~2 s of a fresh probe's app-name and signature passes. The cold start is
-/// BM_WindowsProcessProbe_FirstEnumerate's to measure.
-void settleProbe(Platform::IProcessProbe& probe)
+/// BM_WindowsProcessProbe_FirstEnumerate's to measure. False when the workers are still busy after ten seconds: the
+/// caller then skips the benchmark rather than publish a time measured against them.
+[[nodiscard]] bool settleProbe(Platform::IProcessProbe& probe)
 {
     (void) probe.enumerate();
     (void) probe.enumerate();
 #if defined(_WIN32)
     if (auto* windows = dynamic_cast<Platform::WindowsProcessProbe*>(&probe))
     {
-        (void) windows->waitForStartupWorkersIdle(std::chrono::seconds(10));
+        return windows->waitForStartupWorkersIdle(std::chrono::seconds(10));
     }
 #endif
+    return true;
 }
+
+constexpr const char* STARTUP_BUSY = "the probe's start-up workers were still busy after 10 s (#4281)";
 
 // Benchmark real process enumeration via platform probe
 // This measures actual OS API performance and memory allocation
 static void BM_ProcessProbe_Enumerate(benchmark::State& state)
 {
     auto probe = Platform::makeProcessProbe();
-    settleProbe(*probe);
+    if (!settleProbe(*probe))
+    {
+        state.SkipWithError(STARTUP_BUSY);
+        return;
+    }
 
     BenchmarkUtils::MemoryDeltaTracker memTracker;
 
@@ -71,7 +79,11 @@ BENCHMARK(BM_ProcessProbe_Enumerate);
 static void BM_ProcessModel_Refresh(benchmark::State& state)
 {
     auto probe = Platform::makeProcessProbe();
-    settleProbe(*probe);
+    if (!settleProbe(*probe))
+    {
+        state.SkipWithError(STARTUP_BUSY);
+        return;
+    }
     Domain::ProcessModel model(std::move(probe));
 
     // Initial refresh to populate previous counters
