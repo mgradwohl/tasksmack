@@ -622,6 +622,10 @@ add_test(NAME CheckUtf8Script
 add_test(NAME CheckDisabledNolintScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_disabled_nolint.py)
 
+# README.md and the user guide give the count of assets/themes/*.toml; the WinGet description gives none (#4465).
+add_test(NAME ThemeCountScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_theme_count.py)
+
 # src/main.cpp enables SeDebugPrivilege on Windows before the Application and its probes exist (#2128).
 add_test(NAME StartupWiringScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_startup_wiring.py)
