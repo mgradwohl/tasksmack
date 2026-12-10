@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -486,6 +487,44 @@ TEST(PeImageMatchTest, ALoadConfigPointerOutsideNtdllIsUnreadable)
     EXPECT_EQ(compareMappedImage(reader(file), file.size(), reader(image), PREFERRED_BASE, NTDLL).verdict, Verdict::Unreadable);
     put64(image, SLOT_RVA, get64(file, rawOf(SLOT_RVA))); // CFG off: the file's own value
     EXPECT_EQ(compareMappedImage(reader(file), file.size(), reader(image), PREFERRED_BASE, NTDLL).verdict, Verdict::Matches);
+}
+
+// #4917's CI run on real Windows: ordinary processes read as unconfirmed, and an overwritten file as unconfirmed, not
+// changed.
+
+TEST(PeImageMatchTest, TheSecurityCookieAndCastGuardsFailureModeAreValuesNotPointers)
+{
+    // The loader writes a random cookie: it points nowhere, so it must not be held to "points into ntdll".
+    constexpr std::uint32_t CONFIG_RVA = RDATA_RVA + 0xA0;
+    constexpr std::uint32_t CONFIG_SIZE = 0x140;
+    constexpr std::uint32_t COOKIE_RVA = RDATA_RVA + 0x1E8;
+    constexpr std::uint32_t FAILURE_MODE_RVA = RDATA_RVA + 0x1F0;
+    constexpr Platform::PeImage::AddressSpan NTDLL{.begin = 0x7FFE00000000ULL, .end = 0x7FFE00200000ULL};
+    auto file = makeFile();
+    std::fill_n(file.begin() + static_cast<std::ptrdiff_t>(rawOf(CONFIG_RVA)), CONFIG_SIZE + 0x18, std::byte{0});
+    put32(file, rawOf(CONFIG_RVA), CONFIG_SIZE);
+    put64(file, rawOf(CONFIG_RVA) + 0x58, PREFERRED_BASE + COOKIE_RVA);        // SecurityCookie
+    put64(file, rawOf(CONFIG_RVA) + 0x130, PREFERRED_BASE + FAILURE_MODE_RVA); // CastGuardOsDeterminedFailureMode
+    put64(file, rawOf(COOKIE_RVA), 0x00002B992DDFA232ULL);                     // the compiler's default cookie
+    directory(file, 10, CONFIG_RVA, CONFIG_SIZE);
+    auto image = mapImage(file, PREFERRED_BASE);
+    put64(image, COOKIE_RVA, 0x4D1C8A07B6E3ULL); // the loader's random one
+    put64(image, FAILURE_MODE_RVA, 2);
+    const auto result = compareMappedImage(reader(file), file.size(), reader(image), PREFERRED_BASE, NTDLL);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+TEST(PeImageMatchTest, AnImportTableOverwrittenInTheFileDiffers)
+{
+    // Herpaderping that overwrites everything past the headers leaves the file's import tables unfollowable: that the
+    // file changed is what matters, not only that it couldn't be confirmed.
+    const auto original = makeFile();
+    const auto image = mapImage(original, PREFERRED_BASE);
+    auto file = original;
+    put32(file, rawOf(IMPORTS_RVA), 0xCCCCCCCCU); // OriginalFirstThunk, out of every section
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Differs) << result.why;
+    EXPECT_NE(result.why.find("import"), std::string::npos) << result.why;
 }
 
 // #4022 review: Windows hides a service's, the system's and another user's token from a standard session, so a hidden

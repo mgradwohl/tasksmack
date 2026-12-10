@@ -77,7 +77,7 @@ struct Unreadable
 
 /// [begin, end) in RVAs.
 /// What a skipped range holds: import slots (thunks, a delay import's module handle), load-configuration pointers, or a
-/// value that isn't a pointer (the TLS index).
+/// value that isn't a pointer (the TLS index, the security cookie, CastGuard's failure mode).
 enum class SlotKind : std::uint8_t
 {
     Import,
@@ -324,7 +324,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
     {
         tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size()});
     };
-    const auto pointerAt = [&](std::uint64_t va) -> std::optional<Unreadable>
+    const auto pointerAt = [&](std::uint64_t va, SlotKind kind) -> std::optional<Unreadable>
     {
         if (va == 0)
         {
@@ -334,8 +334,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         {
             return Unreadable{.why = "its load configuration points outside its image"};
         }
-        writes.push_back(
-            {.begin = va - layout.preferredBase, .end = va - layout.preferredBase + layout.pointerSize, .kind = SlotKind::LoadConfig});
+        writes.push_back({.begin = va - layout.preferredBase, .end = va - layout.preferredBase + layout.pointerSize, .kind = kind});
         return std::nullopt;
     };
 
@@ -451,11 +450,18 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         {
             layout.patchedBy = "ARM64X metadata"; // the ARM64 loader fills its __os_arm64x_* slots
         }
-        // The security cookie, the CFG and XFG function pointers, CastGuard's failure mode and the memcpy guard.
-        for (const std::uint64_t offset : wide ? std::vector<std::uint64_t>{0x58, 0x70, 0x78, 0xD8, 0xE8, 0x118, 0x120, 0x128, 0x130, 0x138}
-                                               : std::vector<std::uint64_t>{0x3C, 0x48, 0x4C, 0x84, 0x90, 0xAC, 0xB0, 0xB4, 0xB8, 0xBC})
+        // The security cookie, the CFG and XFG function pointers, CastGuard's failure mode and the memcpy guard. The
+        // cookie (the first) and CastGuard's failure mode (the ninth) are values the loader picks, not pointers: a
+        // random cookie points nowhere, so neither is checked for where it points.
+        const std::vector<std::uint64_t> offsets =
+            wide ? std::vector<std::uint64_t>{0x58, 0x70, 0x78, 0xD8, 0xE8, 0x118, 0x120, 0x128, 0x130, 0x138}
+                 : std::vector<std::uint64_t>{0x3C, 0x48, 0x4C, 0x84, 0x90, 0xAC, 0xB0, 0xB4, 0xB8, 0xBC};
+        constexpr std::size_t COOKIE = 0;
+        constexpr std::size_t CAST_GUARD_FAILURE_MODE = 8;
+        for (std::size_t index = 0; index < offsets.size(); ++index)
         {
-            if (std::optional<Unreadable> outside = pointerAt(field(offset)); outside.has_value())
+            const SlotKind kind = index == COOKIE || index == CAST_GUARD_FAILURE_MODE ? SlotKind::Opaque : SlotKind::LoadConfig;
+            if (std::optional<Unreadable> outside = pointerAt(field(offsets[index]), kind); outside.has_value())
             {
                 return std::unexpected(std::move(*outside));
             }
@@ -555,6 +561,36 @@ struct Fixup
 
 /// The base relocations in the sections compared, sorted. The relocation table must be in a compared section itself,
 /// so the file can't invent it; a duplicate, an overlap, or one that crosses a section's end is refused.
+/// Whether the import and delay-import descriptor tables read differently from the file and from memory. Both hold only
+/// RVAs and the loader writes neither, so a difference means the file changed. A table that can't be read from either
+/// side counts as no difference: the caller then reports why it couldn't compare.
+[[nodiscard]] bool importTablesDiffer(const Layout& layout, const ReadAt& file, const ReadAt& memory)
+{
+    for (const std::uint32_t index : {DIRECTORY_IMPORT, DIRECTORY_DELAY_IMPORT})
+    {
+        const Directory& directory = layout.directories[index];
+        if (directory.rva == 0 || directory.size == 0)
+        {
+            continue;
+        }
+        std::expected<std::vector<std::byte>, Unreadable> fromFile = readRva(layout, file, directory.rva, directory.size, "import table");
+        if (!fromFile.has_value())
+        {
+            continue;
+        }
+        std::vector<std::byte> fromMemory(fromFile->size());
+        if (!memory(directory.rva, fromMemory))
+        {
+            continue;
+        }
+        if (*fromFile != fromMemory)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] std::expected<std::vector<Fixup>, Unreadable> relocations(const Layout& layout, const ReadAt& file)
 {
     std::vector<Fixup> fixups;
@@ -684,6 +720,13 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     std::expected<std::vector<Range>, Unreadable> writes = loaderWrites(*layout, file);
     if (!writes.has_value())
     {
+        // The file's import tables couldn't be followed. They hold only RVAs, which the loader never relocates or
+        // rewrites, so where they differ from memory the file was changed: say so, rather than only that it couldn't be
+        // confirmed.
+        if (importTablesDiffer(*layout, file, memory))
+        {
+            return differs("its import tables in memory aren't its file's");
+        }
         return unreadable(std::move(writes.error().why));
     }
     const std::uint64_t delta = mappedBase - layout->preferredBase; // modulo 2^64, as the loader adds it
