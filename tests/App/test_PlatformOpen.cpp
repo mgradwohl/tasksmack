@@ -5,6 +5,7 @@
 #include "App/PlatformOpen.h"
 #include "LogWarningGuard.h"
 #include "Platform/Linux/DetachedSpawn.h"
+#include "Support/ScopedEnv.h"
 
 #include <gtest/gtest.h>
 
@@ -21,7 +22,6 @@
 #include <thread>
 
 #include <fcntl.h>
-#include <stdlib.h> // NOLINT(modernize-deprecated-headers) - POSIX setenv()/unsetenv(), which cstdlib does not declare
 #include <unistd.h>
 
 namespace App::PlatformOpen
@@ -47,24 +47,14 @@ class PlatformOpenTest : public ::testing::Test
         }
         std::filesystem::permissions(script, std::filesystem::perms::owner_all);
 
-        if (const char* path = std::getenv("PATH"); path != nullptr) // NOLINT(concurrency-mt-unsafe) - single-threaded test setup
-        {
-            m_SavedPath = path;
-        }
-        const std::string path = m_Dir.string() + ":" + m_SavedPath.value_or("/usr/bin:/bin");
-        ASSERT_EQ(::setenv("PATH", path.c_str(), 1), 0); // NOLINT(concurrency-mt-unsafe) - as above
+        const char* const before = std::getenv("PATH"); // NOLINT(concurrency-mt-unsafe) - single-threaded test setup
+        m_Path.emplace("PATH", m_Dir.string() + ":" + (before != nullptr ? before : "/usr/bin:/bin"));
+        ASSERT_TRUE(m_Path->applied());
     }
 
     void TearDown() override
     {
-        if (m_SavedPath.has_value())
-        {
-            ::setenv("PATH", m_SavedPath->c_str(), 1); // NOLINT(concurrency-mt-unsafe) - single-threaded teardown
-        }
-        else
-        {
-            ::unsetenv("PATH"); // NOLINT(concurrency-mt-unsafe) - as above
-        }
+        m_Path.reset(); // the PATH from before the test
         std::error_code ec;
         std::filesystem::remove_all(m_Dir, ec);
     }
@@ -89,7 +79,7 @@ class PlatformOpenTest : public ::testing::Test
     std::filesystem::path m_Dir;
 
   private:
-    std::optional<std::string> m_SavedPath;
+    std::optional<::TestSupport::ScopedEnv> m_Path; // the fake xdg-open's folder first, for the test (#4361)
 };
 
 TEST_F(PlatformOpenTest, AUrlIsHandedToXdgOpen)
@@ -131,8 +121,9 @@ TEST_F(PlatformOpenTest, NoXdgOpenIsAFailure)
 {
     // #2138: xdg-open is looked up before anything starts, so a missing one is reported, not lost in a
     // detached grandchild.
-    ASSERT_EQ(::setenv("PATH", "/nonexistent-tasksmack-path", 1), 0); // NOLINT(concurrency-mt-unsafe) - single-threaded test
-    TestSupport::expectLogWarning("xdg-open isn't installed");        // the failure is logged too (#2718)
+    const ::TestSupport::ScopedEnv path("PATH", "/nonexistent-tasksmack-path");
+    ASSERT_TRUE(path.applied());
+    TestSupport::expectLogWarning("xdg-open isn't installed"); // the failure is logged too (#2718)
     EXPECT_EQ(open(std::string_view{"https://example.invalid/"}), OpenResult::Failed);
 }
 

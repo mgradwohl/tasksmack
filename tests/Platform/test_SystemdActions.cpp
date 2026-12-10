@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -27,13 +26,13 @@
 
 #ifdef TASKSMACK_HAS_SDBUS
 #include "FakeSystemBus.h"
+#include "Support/ScopedEnv.h"
 
 #include <map>
 #include <mutex>
 #include <thread>
 #include <utility>
 
-#include <stdlib.h>                  // NOLINT(modernize-deprecated-headers) - POSIX setenv()/unsetenv(), which <cstdlib> doesn't declare
 #include <systemd/sd-bus-protocol.h> // NOLINT(misc-include-cleaner) - sd_bus_message here on newer libsystemd, sd-bus.h on older
 #include <systemd/sd-bus.h>
 #endif
@@ -886,47 +885,28 @@ TEST_F(SystemdActionsFakeTest, AUserUnitIsSwitchedThroughTheUserManager)
                            return sd_bus_reply_method_return(call, "");
                        });
     ASSERT_TRUE(m_Bus.start(ACTIONS_SYSTEMD)) << m_Bus.error();
-    const char* saved = std::getenv("DBUS_SESSION_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - single-threaded test
-    const std::optional<std::string> savedAddress = saved != nullptr ? std::optional<std::string>(saved) : std::nullopt;
     const char* fake = std::getenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - set by m_Bus.start()
     ASSERT_NE(fake, nullptr);
-    ASSERT_EQ(setenv("DBUS_SESSION_BUS_ADDRESS", fake, 1), 0); // NOLINT(concurrency-mt-unsafe)
+    const ::TestSupport::ScopedEnv userBus("DBUS_SESSION_BUS_ADDRESS", fake); // restored however the test ends (#4361)
+    ASSERT_TRUE(userBus.applied());
 
     EXPECT_TRUE(SystemdBus::setUserUnitEnabled("syncd.service", false).ok);
     EXPECT_TRUE(SystemdBus::setUserUnitEnabled("syncd.service", true).ok);
     EXPECT_EQ(calls(), (std::vector<std::string>{"DisableUnitFiles syncd.service", "Reload", "EnableUnitFiles syncd.service", "Reload"}));
-
-    if (savedAddress.has_value())
-    {
-        setenv("DBUS_SESSION_BUS_ADDRESS", savedAddress->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-    else
-    {
-        unsetenv("DBUS_SESSION_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe)
-    }
 }
 
 TEST_F(SystemdActionsFakeTest, AUserUnitWithNoInstallSectionCantBeEnabled)
 {
     serveUnitFileCall("EnableUnitFiles", /*carriesInstallInfo=*/false);
     ASSERT_TRUE(m_Bus.start(ACTIONS_SYSTEMD)) << m_Bus.error();
-    const char* saved = std::getenv("DBUS_SESSION_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - single-threaded test
-    const std::optional<std::string> savedAddress = saved != nullptr ? std::optional<std::string>(saved) : std::nullopt;
     const char* fake = std::getenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - set by m_Bus.start()
     ASSERT_NE(fake, nullptr);
-    ASSERT_EQ(setenv("DBUS_SESSION_BUS_ADDRESS", fake, 1), 0); // NOLINT(concurrency-mt-unsafe)
+    const ::TestSupport::ScopedEnv userBus("DBUS_SESSION_BUS_ADDRESS", fake); // restored however the test ends (#4361)
+    ASSERT_TRUE(userBus.applied());
     const ServiceActionResult result = SystemdBus::setUserUnitEnabled("oneshot.service", true);
     EXPECT_FALSE(result.ok);
     EXPECT_EQ(result.message, SystemdActions::NO_INSTALL_SECTION_MESSAGE);
     EXPECT_EQ(calls(), (std::vector<std::string>{"EnableUnitFiles oneshot.service"})) << "no Reload after a refusal";
-    if (savedAddress.has_value())
-    {
-        setenv("DBUS_SESSION_BUS_ADDRESS", savedAddress->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-    else
-    {
-        unsetenv("DBUS_SESSION_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe)
-    }
 }
 
 // #2472, #3767, #3867: no service action asks for a password prompt: each step is sent without the interactive
@@ -1107,42 +1087,25 @@ TEST_F(SystemdActionsFakeTest, LinuxServiceActionsActThroughSystemdWhereItRuns)
 // #3374: a user unit's switch with no user bus to reach says so, naming the user manager.
 TEST(SystemdActionsNoBusTest, WithoutAUserBusAUserUnitSaysItsManagerCantBeReached)
 {
-    const char* saved = std::getenv("DBUS_SESSION_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - single-threaded test
-    const std::optional<std::string> savedAddress = saved != nullptr ? std::optional<std::string>(saved) : std::nullopt;
-    ASSERT_EQ(setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/tasksmack-test-user-bus", 1), 0); // NOLINT(concurrency-mt-unsafe)
+    const ::TestSupport::ScopedEnv userBus("DBUS_SESSION_BUS_ADDRESS",
+                                           "unix:path=/nonexistent/tasksmack-test-user-bus"); // restored however the test ends (#4361)
+    ASSERT_TRUE(userBus.applied());
     const ServiceActionResult result = SystemdBus::setUserUnitEnabled("syncd.service", true);
-    if (savedAddress.has_value())
-    {
-        setenv("DBUS_SESSION_BUS_ADDRESS", savedAddress->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-    else
-    {
-        unsetenv("DBUS_SESSION_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe)
-    }
     EXPECT_FALSE(result.ok);
     EXPECT_TRUE(result.message.starts_with("Your systemd user manager couldn't be reached: ")) << result.message;
 }
 
 TEST(SystemdActionsNoBusTest, WithoutASystemBusEveryActionSaysSo)
 {
-    const char* saved = std::getenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - single-threaded test
-    const std::optional<std::string> savedAddress = saved != nullptr ? std::optional<std::string>(saved) : std::nullopt;
-    ASSERT_EQ(setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/tasksmack-test-bus", 1), 0); // NOLINT(concurrency-mt-unsafe)
+    const ::TestSupport::ScopedEnv systemBus("DBUS_SYSTEM_BUS_ADDRESS",
+                                             "unix:path=/nonexistent/tasksmack-test-bus"); // restored however the test ends (#4361)
+    ASSERT_TRUE(systemBus.applied());
 
     const std::string unreachable = "The system bus couldn't be reached";
     const std::stop_source stop;
     EXPECT_TRUE(SystemdBus::startUnit("cron.service", stop.get_token(), QUICK).message.starts_with(unreachable));
     EXPECT_TRUE(SystemdBus::stopUnit("cron.service", stop.get_token(), QUICK).message.starts_with(unreachable));
     EXPECT_TRUE(SystemdBus::setUnitStartType("cron.service", ServiceStartType::Manual).message.starts_with(unreachable));
-
-    if (savedAddress.has_value())
-    {
-        setenv("DBUS_SYSTEM_BUS_ADDRESS", savedAddress->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-    else
-    {
-        unsetenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe)
-    }
 }
 
 #endif // TASKSMACK_HAS_SDBUS
