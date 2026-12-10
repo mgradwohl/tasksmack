@@ -16,10 +16,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Platform
@@ -152,6 +154,14 @@ class NetlinkSocketStats
     /// Tests only: drop the cached reading, so the next query hits the kernel (or the scripted transport).
     void invalidateCacheForTesting() noexcept;
 
+    /// What reads the time, so a test steps a fake clock past the TTL instead of sleeping (#4394).
+    using SteadyClock = std::function<std::chrono::steady_clock::time_point()>;
+    /// Test seam: read the time from `clock` (empty: steady_clock). Not thread-safe; call before querying.
+    void setClockForTesting(SteadyClock clock)
+    {
+        m_Clock = std::move(clock);
+    }
+
   private:
     std::unique_ptr<INetlinkTransport> m_Transport; // Netlink socket (null when unavailable)
     bool m_Available = false;                       // Whether INET_DIAG is functional
@@ -163,6 +173,7 @@ class NetlinkSocketStats
     std::chrono::steady_clock::time_point m_LastQueryTime;  // When cache was last populated
     std::vector<SocketStats> m_CachedResults;               // Cached socket stats
     std::chrono::steady_clock::time_point m_LastSampleTime; // When the last kernel query ran (even with TTL 0)
+    SteadyClock m_Clock;                                    // See setClockForTesting(); empty: steady_clock
 
     /// Dump every TCP socket (IPv4 and IPv6) into `results`. False if a dump timed out or failed
     /// mid-way (`results` then holds a partial reading the caller must not use).

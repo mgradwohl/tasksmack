@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -226,6 +227,28 @@ class ScriptedNetlinkTransport final : public INetlinkTransport
     reply.emplace_back(doneDatagram(request.sequence, ScriptedNetlinkTransport::PORT_ID));
     return reply;
 }
+
+/// A steady clock a test steps by hand (#4394), for NetlinkSocketStats' and LinuxProcessProbe's setClockForTesting(),
+/// so a TTL or an interval passes without a sleep and a slow machine can't make it pass early. It starts an hour past
+/// the epoch: a zero time_point means "never" to both classes.
+struct FakeSteadyClock
+{
+    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::time_point{} + std::chrono::hours{1};
+
+    /// The clock to hand to setClockForTesting(): it reads `now`, so this object must outlive the instance using it.
+    [[nodiscard]] std::function<std::chrono::steady_clock::time_point()> clock()
+    {
+        return [this]
+        {
+            return now;
+        };
+    }
+
+    void advance(std::chrono::steady_clock::duration by)
+    {
+        now += by;
+    }
+};
 
 } // namespace Platform::TestSupport
 

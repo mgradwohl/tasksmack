@@ -25,7 +25,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -264,35 +263,6 @@ TEST(NetlinkSocketStatsCacheTest, ANewTtlIsSetOnTheInstance)
     EXPECT_EQ(stats.cacheTtl(), 750ms);
 }
 
-TEST(NetlinkSocketStatsCacheTest, CacheInvalidationAfterTTLExpiry)
-{
-    using namespace std::chrono_literals;
-    NetlinkSocketStats stats(50ms); // Short TTL for testing
-    if (!stats.isAvailable())
-    {
-        GTEST_SKIP() << "Netlink INET_DIAG not available on this system";
-    }
-
-    // First query
-    auto result1 = stats.queryAllSockets();
-
-    // Wait for cache to expire (generous 2x margin to avoid flakiness on loaded systems)
-    std::this_thread::sleep_for(100ms);
-
-    // This should be a fresh query (cache miss)
-    auto result2 = stats.queryAllSockets();
-
-    // Both should return valid results (structure verification)
-    for (const auto& sock : result1)
-    {
-        EXPECT_GE(sock.inode, 0UL);
-    }
-    for (const auto& sock : result2)
-    {
-        EXPECT_GE(sock.inode, 0UL);
-    }
-}
-
 TEST(NetlinkSocketStatsCacheTest, EmptyResultsAreCached)
 {
     using namespace std::chrono_literals;
@@ -383,6 +353,42 @@ struct ScriptedStats
     }
     std::ranges::sort(inodes);
     return inodes;
+}
+
+// #4394: the cache's TTL, on a clock the test steps. A query within the TTL is served from the cache with the first
+// query's time; the first one past it goes to the kernel again. It replaced a test that slept past a 50 ms TTL against
+// the real kernel and asserted nothing about the cache.
+TEST(NetlinkSocketStatsScriptedTest, AQueryWithinTheTtlIsCachedAndOnePastItIsNot)
+{
+    using namespace std::chrono_literals;
+    constexpr auto TTL = 50ms;
+    TestSupport::FakeSteadyClock clock; // first, so it outlives the stats that read it
+    ScriptedStats scripted(TTL);
+    scripted.stats->setClockForTesting(clock.clock());
+    std::vector<FakeSocket> current{{.inode = 11, .bytesReceived = 10}};
+    scripted.transport->onRequest = [&current](const ScriptedNetlinkTransport::Request& request)
+    {
+        return completeDump(request, request.family == AF_INET ? current : std::vector<FakeSocket>{});
+    };
+
+    std::chrono::steady_clock::time_point firstAt;
+    EXPECT_EQ(inodesOf(scripted.stats->queryAllSockets(&firstAt)), (std::vector<std::uint64_t>{11}));
+    const std::size_t requestsPerQuery = scripted.transport->requests.size();
+    ASSERT_GT(requestsPerQuery, 0U);
+    EXPECT_EQ(firstAt, clock.now);
+
+    current.push_back({.inode = 12, .bytesReceived = 20});
+    clock.advance(TTL - 1ms);
+    std::chrono::steady_clock::time_point cachedAt;
+    EXPECT_EQ(inodesOf(scripted.stats->queryAllSockets(&cachedAt)), (std::vector<std::uint64_t>{11})) << "within the TTL";
+    EXPECT_EQ(scripted.transport->requests.size(), requestsPerQuery) << "no kernel query within the TTL";
+    EXPECT_EQ(cachedAt, firstAt) << "a cached reading keeps the time it was read";
+
+    clock.advance(1ms);
+    std::chrono::steady_clock::time_point freshAt;
+    EXPECT_EQ(inodesOf(scripted.stats->queryAllSockets(&freshAt)), (std::vector<std::uint64_t>{11, 12})) << "at the TTL";
+    EXPECT_EQ(scripted.transport->requests.size(), 2 * requestsPerQuery);
+    EXPECT_EQ(freshAt, clock.now);
 }
 
 // #4387, the #4581 review: the attribute walk had RTA_NEXT's same unsigned wrap. A socket whose last attribute's
