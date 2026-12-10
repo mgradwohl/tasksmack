@@ -4,29 +4,29 @@
 /// The loop below has the shape of ShellLayer::renderTabBar(): SetSelected on the wanted tab, and each
 /// BeginTabItem() result reported back to the request.
 
+#include "App/MainTabId.h"
 #include "App/SelectOverride.h"
 
 #include <gtest/gtest.h>
 #include <imgui.h>
 
 #include <optional>
-#include <string>
-#include <string_view>
 #include <vector>
 
 namespace
 {
 
+using App::MainTab;
 using App::SelectOverride::PendingMainTab;
 using App::SelectOverride::resolveMainTab;
 using App::SelectOverride::TabInfo;
 
 constexpr float WINDOW_SIZE = 1200.0F;
 
-/// A tab as the tab bar draws it: its registered id and its ImGui label (a fixed "###" ID, as the shell's).
+/// A tab as the tab bar draws it: which tab and its ImGui label (a fixed "###" ID, as the shell's).
 struct DrawnTab
 {
-    std::string_view id;
+    MainTab id;
     const char* label;
 };
 
@@ -34,21 +34,22 @@ struct DrawnTab
 const std::vector<TabInfo>& registered()
 {
     static const std::vector<TabInfo> tabs{
-        {.id = "SystemOverview", .text = "MYHOST"},
-        {.id = "Processes", .text = "Processes"},
-        {.id = "ProcessDetails", .text = "Select a process"},
-        {.id = "Services", .text = "Services"},
-        {.id = "Startup", .text = "Startup"},
+        {.id = MainTab::SystemOverview, .text = "MYHOST"},
+        {.id = MainTab::Processes, .text = "Processes"},
+        {.id = MainTab::ProcessDetails, .text = "Select a process"},
+        {.id = MainTab::Services, .text = "Services"},
+        {.id = MainTab::Startup, .text = "Startup"},
     };
     return tabs;
 }
 
-constexpr DrawnTab SYSTEM{.id = "SystemOverview", .label = "MYHOST###SystemTab"};
-constexpr DrawnTab PROCESSES{.id = "Processes", .label = "Processes###ProcessesTab"};
-constexpr DrawnTab DETAILS{.id = "ProcessDetails", .label = "Select a process###ProcessDetailsTab"};
-constexpr DrawnTab EXTRA{.id = "Extra", .label = "Extra###ExtraTab"};
-constexpr DrawnTab SERVICES{.id = "Services", .label = "Services###ServicesTab"};
-constexpr DrawnTab STARTUP{.id = "Startup", .label = "Startup###StartupTab"};
+constexpr DrawnTab SYSTEM{.id = MainTab::SystemOverview, .label = "MYHOST###SystemTab"};
+constexpr DrawnTab PROCESSES{.id = MainTab::Processes, .label = "Processes###ProcessesTab"};
+constexpr DrawnTab DETAILS{.id = MainTab::ProcessDetails, .label = "Select a process###ProcessDetailsTab"};
+// A tab the shell's list above doesn't register.
+constexpr DrawnTab EXTRA{.id = MainTab::Connections, .label = "Connections###ConnectionsTab"};
+constexpr DrawnTab SERVICES{.id = MainTab::Services, .label = "Services###ServicesTab"};
+constexpr DrawnTab STARTUP{.id = MainTab::Startup, .label = "Startup###StartupTab"};
 
 class MainTabSelectionRenderTest : public ::testing::Test
 {
@@ -70,11 +71,11 @@ class MainTabSelectionRenderTest : public ::testing::Test
         ImGui::DestroyContext(m_Context);
     }
 
-    /// One frame of the main tab bar drawing @p order; returns the id of the tab BeginTabItem() reported
-    /// selected (empty when none did).
-    static std::string runFrame(PendingMainTab& request, const std::vector<DrawnTab>& order)
+    /// One frame of the main tab bar drawing @p order; returns the tab BeginTabItem() reported selected
+    /// (nullopt when none did).
+    static std::optional<MainTab> runFrame(PendingMainTab& request, const std::vector<DrawnTab>& order)
     {
-        std::string selectedId;
+        std::optional<MainTab> selectedId;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0.0F, 0.0F));
         ImGui::SetNextWindowSize(ImVec2(WINDOW_SIZE, WINDOW_SIZE));
@@ -121,12 +122,12 @@ TEST_F(MainTabSelectionRenderTest, SelectsTheRequestedIdWhenTheBarDrawsTabsInAno
         ASSERT_TRUE(choice.id.has_value());
         PendingMainTab request(choice.id);
 
-        std::string selected;
+        std::optional<MainTab> selected;
         for (int frame = 0; frame < 3; ++frame)
         {
             selected = runFrame(request, drawn);
         }
-        const std::string wanted = choice.id.value_or("");
+        const std::optional<MainTab> wanted = choice.id;
         EXPECT_EQ(selected, wanted);
         EXPECT_FALSE(request.pending());
 
@@ -142,11 +143,11 @@ TEST_F(MainTabSelectionRenderTest, RequestStaysPendingUntilItsTabReportsSelected
     PendingMainTab request(resolveMainTab("startup", registered()).id);
     const std::vector<DrawnTab> drawn{SYSTEM, PROCESSES, DETAILS, SERVICES, STARTUP};
 
-    const std::string first = runFrame(request, drawn);
-    EXPECT_NE(first, "Startup");
+    const std::optional<MainTab> first = runFrame(request, drawn);
+    EXPECT_NE(first, MainTab::Startup);
     EXPECT_TRUE(request.pending());
 
-    EXPECT_EQ(runFrame(request, drawn), "Startup");
+    EXPECT_EQ(runFrame(request, drawn), MainTab::Startup);
     EXPECT_FALSE(request.pending());
 }
 
@@ -158,17 +159,17 @@ TEST_F(MainTabSelectionRenderTest, RequestWaitsForItsTabToBeDrawn)
     const std::vector<DrawnTab> withoutStartup{SYSTEM, PROCESSES, DETAILS, SERVICES};
     for (int frame = 0; frame < 5; ++frame)
     {
-        EXPECT_NE(runFrame(request, withoutStartup), "Startup") << frame;
+        EXPECT_NE(runFrame(request, withoutStartup), MainTab::Startup) << frame;
         EXPECT_TRUE(request.pending()) << frame;
     }
 
     const std::vector<DrawnTab> withStartup{SYSTEM, PROCESSES, DETAILS, SERVICES, STARTUP};
-    std::string selected;
+    std::optional<MainTab> selected;
     for (int frame = 0; frame < 3 && request.pending(); ++frame)
     {
         selected = runFrame(request, withStartup);
     }
-    EXPECT_EQ(selected, "Startup");
+    EXPECT_EQ(selected, MainTab::Startup);
     EXPECT_FALSE(request.pending());
 }
 

@@ -1,5 +1,6 @@
 #include "ShellLayer.h"
 
+#include "ActiveTabChangedEvent.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/EnvRead.h"
 #include "Core/Event.h"
@@ -13,6 +14,7 @@
 #include "KeyboardInput.h"
 #include "KeyboardShortcuts.h"
 #include "MainTabBarView.h"
+#include "MainTabId.h"
 #include "Panels/NiceStep.h"
 #include "Panels/ProcessDetailsPanel.h"
 #include "Panels/ProcessIconView.h"
@@ -104,44 +106,44 @@ ShellLayer::ShellLayer(std::unique_ptr<IShellHost> host,
       m_Tabs({
           {
               .panel = *m_Panels.inTabOrder().at(0),
-              .eventName = "SystemOverview",
+              .id = MainTab::SystemOverview,
               .label = [this] { return m_CachedSystemTabLabel.c_str(); },
               .text = [this] { return std::string_view(m_Panels.hostname()); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(1),
-              .eventName = "Processes",
+              .id = MainTab::Processes,
               .label = [] { return PROCESSES_TAB_LABEL; },
               .text = [] { return std::string_view(PROCESSES_TAB_TEXT); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(2),
-              .eventName = "ProcessDetails",
+              .id = MainTab::ProcessDetails,
               .label = [this]
               { return (m_DetailsTabIcon != ImTextureID_Invalid ? m_DetailsTabIconLabel : m_DetailsTabLabel).label().c_str(); },
               .text = [this] { return std::string_view(m_ProcessDetailsPanel.tabLabel()); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(3),
-              .eventName = "Services",
+              .id = MainTab::Services,
               .label = [] { return SERVICES_TAB_LABEL; },
               .text = [] { return std::string_view(SERVICES_TAB_TEXT); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(4),
-              .eventName = "Startup",
+              .id = MainTab::Startup,
               .label = [] { return STARTUP_TAB_LABEL; },
               .text = [] { return std::string_view(STARTUP_TAB_TEXT); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(5),
-              .eventName = "Connections",
+              .id = MainTab::Connections,
               .label = [] { return CONNECTIONS_TAB_LABEL; },
               .text = [] { return std::string_view(CONNECTIONS_TAB_TEXT); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(6),
-              .eventName = "SystemInfo",
+              .id = MainTab::SystemInfo,
               .label = [] { return SYSTEM_INFO_TAB_LABEL; },
               .text = [] { return std::string_view(SYSTEM_INFO_TAB_TEXT); },
           },
@@ -151,12 +153,12 @@ ShellLayer::ShellLayer(std::unique_ptr<IShellHost> host,
     // Processes panel's to the Services and Startup tabs.
 }
 
-std::vector<std::pair<std::string, std::string>> ShellLayer::tabPanelsForTesting() const
+std::vector<std::pair<MainTab, std::string>> ShellLayer::tabPanelsForTesting() const
 {
-    std::vector<std::pair<std::string, std::string>> pairs;
+    std::vector<std::pair<MainTab, std::string>> pairs;
     for (const auto& tab : m_Tabs.tabs())
     {
-        pairs.emplace_back(tab.eventName, tab.panel.get().name());
+        pairs.emplace_back(tab.id, tab.panel.get().name());
     }
     return pairs;
 }
@@ -278,7 +280,7 @@ void ShellLayer::updateSystemTabLabel()
     m_TabBarMinimumLabels.clear();
     for (const auto& tab : m_Tabs.tabs())
     {
-        m_TabBarMinimumLabels.push_back(tab.eventName == "ProcessDetails" ? m_DetailsTabNoSelectionLabel.c_str() : tab.label());
+        m_TabBarMinimumLabels.push_back(tab.id == MainTab::ProcessDetails ? m_DetailsTabNoSelectionLabel.c_str() : tab.label());
     }
 }
 
@@ -287,7 +289,7 @@ std::vector<SelectOverride::TabInfo> ShellLayer::tabInfos() const
     std::vector<SelectOverride::TabInfo> infos;
     for (const auto& tab : m_Tabs.tabs())
     {
-        infos.push_back({.id = tab.eventName, .text = tab.text ? tab.text() : std::string_view{}});
+        infos.push_back({.id = tab.id, .text = tab.text ? tab.text() : std::string_view{}});
     }
     return infos;
 }
@@ -302,7 +304,7 @@ bool ShellLayer::requestMainTab(const std::string_view name)
     {
         return false;
     }
-    m_DemoTab = SelectOverride::PendingMainTab(std::string(infos[*index].id));
+    m_DemoTab = SelectOverride::PendingMainTab(infos[*index].id);
     return true;
 }
 
@@ -838,7 +840,7 @@ void ShellLayer::handleTabShortcut(KeyboardShortcuts::ShortcutAction action)
     // F5 only where the table is on screen (a hidden view change would be a surprise later); F9 to the
     // panel showing the selection, which opens its own confirm dialog -- neither kills without the
     // dialog's own Kill button. The request is taken by that panel's render this frame.
-    switch (KeyboardShortcuts::tabShortcutTarget(action, m_Tabs.activeTab().eventName))
+    switch (KeyboardShortcuts::tabShortcutTarget(action, m_Tabs.activeTab().id))
     {
     case KeyboardShortcuts::ShortcutTarget::Processes:
         if (action == KeyboardShortcuts::ShortcutAction::ToggleTreeView)
@@ -915,11 +917,11 @@ void ShellLayer::renderTabBar()
     m_TabBarItems.clear();
     for (const auto& tab : m_Tabs.tabs())
     {
-        const bool details = tab.eventName == "ProcessDetails";
+        const bool details = tab.id == MainTab::ProcessDetails;
         m_TabBarItems.push_back({
             .label = tab.label(),
-            .selectRequested = (m_ShowDetailsTabRequested && details) || (m_ShowServicesTabRequested && tab.eventName == "Services") ||
-                               m_StartupTab.wantsSelected(tab.eventName) || m_DemoTab.wantsSelected(tab.eventName),
+            .selectRequested = (m_ShowDetailsTabRequested && details) || (m_ShowServicesTabRequested && tab.id == MainTab::Services) ||
+                               m_StartupTab.wantsSelected(tab.id) || m_DemoTab.wantsSelected(tab.id),
             .icon = details ? m_DetailsTabIcon : ImTextureID_Invalid,
             .iconSize = details ? m_DetailsTabIconSize : 0.0F,
         });
@@ -933,8 +935,8 @@ void ShellLayer::renderTabBar()
     std::size_t index = 0;
     for (const auto& tab : m_Tabs.tabs())
     {
-        m_StartupTab.onTabSubmitted(tab.eventName, bar.selected == index);
-        m_DemoTab.onTabSubmitted(tab.eventName, bar.selected == index);
+        m_StartupTab.onTabSubmitted(tab.id, bar.selected == index);
+        m_DemoTab.onTabSubmitted(tab.id, bar.selected == index);
         ++index;
     }
     if (bar.selected.has_value())
@@ -943,22 +945,23 @@ void ShellLayer::renderTabBar()
     }
     m_ShowDetailsTabRequested = false;
     m_ShowServicesTabRequested = false;
-    if (const std::optional<std::string> dropped = m_StartupTab.onFrameEnd(); dropped.has_value())
+    if (const std::optional<MainTab> dropped = m_StartupTab.onFrameEnd(); dropped.has_value())
     {
         spdlog::warn("{}: tab '{}' was not selected after {} frames; ignored",
                      SelectOverride::MAIN_TAB_ENV_VAR,
-                     *dropped,
+                     mainTabName(*dropped),
                      SelectOverride::MAX_MAIN_TAB_FRAMES);
     }
-    if (const std::optional<std::string> dropped = m_DemoTab.onFrameEnd(); dropped.has_value())
+    if (const std::optional<MainTab> dropped = m_DemoTab.onFrameEnd(); dropped.has_value())
     {
-        spdlog::warn("Requested tab '{}' was not selected after {} frames; ignored", *dropped, SelectOverride::MAX_MAIN_TAB_FRAMES);
+        spdlog::warn(
+            "Requested tab '{}' was not selected after {} frames; ignored", mainTabName(*dropped), SelectOverride::MAX_MAIN_TAB_FRAMES);
     }
 
     // Emit ActiveTabChangedEvent when tab selection changes
     if (previousTab != &m_Tabs.activeTab())
     {
-        Core::ActiveTabChangedEvent evt(m_Tabs.activeTab().eventName);
+        ActiveTabChangedEvent evt(m_Tabs.activeTab().id);
         m_Host->raiseEvent(evt);
     }
 }

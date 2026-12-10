@@ -3,55 +3,30 @@
 /// container, user and session, the sessions feed, and Find handles. Split from test_ProcessesPanelRender.cpp by feature (#3850); the
 /// fixture is in ProcessesPanelRenderFixture.h.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
+#include "App/PanelPlatformTypes.h"
 #include "App/Panels/AuthorizeWording.h"
 #include "App/Panels/ExitingProcessRows.h"
 #include "App/Panels/FindHandlesDialog.h"
-#include "App/Panels/NiceStep.h"
-#include "App/Panels/PriorityChangesInFlight.h"
-#include "App/Panels/ProcessActionsView.h"
-#include "App/Panels/ProcessColumnAvailability.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
-#include "App/Panels/ProcessDumpView.h"
 #include "App/Panels/ProcessGrouping.h"
-#include "App/Panels/ProcessPins.h"
-#include "App/Panels/ProcessRowFormat.h"
-#include "App/Panels/ProcessRowMeter.h"
-#include "App/Panels/ProcessSignatureText.h"
-#include "App/Panels/ProcessTreeIndent.h"
-#include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/ProcessesPanel.h"
-#include "App/Panels/StuckProcesses.h"
 #include "App/Panels/UserGrouping.h"
 #include "App/Panels/UserSessionsFeed.h"
 #include "App/ProcessColumnConfig.h"
-#include "App/SelectOverride.h"
-#include "App/UdpCountingStatus.h"
 #include "App/UserConfig.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
-#include "Domain/GPUModel.h"
 #include "Domain/HandleSearch.h"
-#include "Domain/PriorityConfig.h"
-#include "Domain/ProcessModel.h"
 #include "Domain/ProcessSnapshot.h"
 #include "Domain/SamplingConfig.h"
-#include "Domain/ServiceModel.h"
-#include "Mocks/FakeClipboard.h"
-#include "Mocks/FakeHttpsClient.h"
 #include "Mocks/FakeUserSessions.h"
-#include "Mocks/MockGPUProbe.h"
 #include "Mocks/MockProbes.h"
-#include "Platform/CpuAffinity.h"
-#include "Platform/GPUTypes.h"
-#include "Platform/IHttpsClient.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/IProcessOpenFiles.h"
-#include "Platform/IServiceProbe.h"
 #include "Platform/IUserSessions.h"
-#include "Platform/ImageSignature.h"
 #include "Platform/ProcessTypes.h"
-#include "Platform/SchedPolicy.h"
-#include "Platform/WaitChain.h"
 #include "ProcessesPanelRenderFixture.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
@@ -63,24 +38,19 @@
 #include <toml++/toml.hpp>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <format>
 #include <functional>
 #include <latch>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <regex>
 #include <sstream>
 #include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -91,6 +61,15 @@ namespace App
 {
 namespace
 {
+
+/// The feed's sessions factory: hands out @p sessions on every call, a copy, so the test keeps its own.
+[[nodiscard]] std::function<std::shared_ptr<Platform::IUserSessions>()> sessionsFactory(std::shared_ptr<Platform::IUserSessions> sessions)
+{
+    return [sessions = std::move(sessions)]
+    {
+        return sessions;
+    };
+}
 
 // #2731: onAttach() builds no probe and takes no read on the thread that calls it. The platform factory
 // runs on the sampler thread, once, and the model is seeded there; the attaching thread finds the model
@@ -153,7 +132,7 @@ TEST_F(ProcessesPanelRenderTest, TheFirstFrameDrawsWithoutASnapshot)
         },
         ignoreEvents());
     panel->onAttach();
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     panel->onUpdate(1.0F / 60.0F);
     static_cast<void>(renderAndCapture(*panel));
@@ -263,7 +242,7 @@ class ProcessesPanelExitingRowsTest : public ProcessesPanelRenderTest
             },
             ignoreEvents());
         attachAndSeed(*panel);
-        Core::ActiveTabChangedEvent shown("Processes");
+        App::ActiveTabChangedEvent shown(App::MainTab::Processes);
         panel->onEvent(shown);
         return panel;
     }
@@ -362,7 +341,7 @@ TEST_F(ProcessesPanelRenderTest, RunNewTaskStartsTheCommandAndRemembersIt)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < 1; ++frame)
     {
@@ -412,7 +391,7 @@ TEST_F(ProcessesPanelRenderTest, ACancelledRunNewTaskShowsInTheNormalTextColour)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     for (int frame = 0; frame < LOAD_FRAMES && panel->processCount() < 1; ++frame)
     {
@@ -492,7 +471,7 @@ TEST_F(ProcessesPanelRenderTest, GroupByContainerShowsHeadersWithTotalsAndCollap
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
 
@@ -564,7 +543,7 @@ TEST_F(ProcessesPanelRenderTest, GroupHeadersAreFormattedOncePerRebuildNotEveryF
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     std::string text = renderAndCapture(*panel);
@@ -669,7 +648,7 @@ TEST_F(ProcessesPanelRenderTest, TheGroupControlOffersOnlyTheModesThisSystemHasD
         [](Core::Event& /*event*/) {});
     panel->setUserSessions(&feed);
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     return panel;
 }
@@ -737,8 +716,9 @@ TEST_F(ProcessesPanelUserGroupsTest, GroupByUserShowsEachSignedInAccountsSession
     desktop.tty = "tty2";
     desktop.type = "wayland";
     desktop.current = true;
-    auto fake = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{desktop, signIn("9", "carol", "online")});
-    UserSessionsFeed feed([fake] { return fake; });
+    const auto fake =
+        std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{desktop, signIn("9", "carol", "online")});
+    UserSessionsFeed feed(sessionsFactory(fake));
     feed.start();
     feed.setInterval(std::chrono::milliseconds(Domain::Sampling::REFRESH_INTERVAL_MIN_MS));
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::None;
@@ -770,7 +750,7 @@ TEST_F(ProcessesPanelUserGroupsTest, GroupByUserShowsEachSignedInAccountsSession
     EXPECT_EQ(panel->selectedPid(), 100);
 
     // Another tab shown: the table reads nothing.
-    Core::ActiveTabChangedEvent hidden("Services");
+    App::ActiveTabChangedEvent hidden(App::MainTab::Services);
     panel->onEvent(hidden);
     panel->onUpdate(1.0F / 60.0F);
     EXPECT_FALSE(feed.demanded());
@@ -783,9 +763,9 @@ TEST_F(ProcessesPanelUserGroupsTest, GroupByUserShowsEachSignedInAccountsSession
 // account with one session offers the same menu on its header: Lock runs at once.
 TEST_F(ProcessesPanelUserGroupsTest, ASessionsMenuSignsOutAfterAskingAndTheHeaderLocksItsOneSession)
 {
-    auto fake =
+    const auto fake =
         std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice"), signIn("5", "carol")});
-    UserSessionsFeed feed([fake] { return fake; });
+    UserSessionsFeed feed(sessionsFactory(fake));
     feed.start();
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
     const auto panel = userSessionsPanel(feed);
@@ -801,7 +781,8 @@ TEST_F(ProcessesPanelUserGroupsTest, ASessionsMenuSignsOutAfterAskingAndTheHeade
     EXPECT_FALSE(menu.contains("Disconnect...")) << menu;
     pressPopupItem(*panel, ICON_FA_RIGHT_FROM_BRACKET "  Sign out...");
     ASSERT_TRUE(feed.actions()->pending().has_value());
-    EXPECT_EQ(feed.actions()->pending()->id, "5");
+    // A plain value: bugprone-unchecked-optional-access doesn't model ASSERT_TRUE's early return.
+    EXPECT_EQ(feed.actions()->pending().value_or(Platform::UserSession{}).id, "5");
     static_cast<void>(renderAndCapture(*panel));
     EXPECT_TRUE(renderAndCapture(*panel).contains("Sign out carol")) << "the confirm names the session";
     pressModalFilledButton(*panel, "Sign out");
@@ -833,9 +814,9 @@ TEST_F(ProcessesPanelUserGroupsTest, ASessionsMenuSignsOutAfterAskingAndTheHeade
 // and asks for a fresh read, so Group: User doesn't come back to a stale line.
 TEST_F(ProcessesPanelUserGroupsTest, AnActionThatFinishesAfterTheGroupingChangesLeavesNoStaleLine)
 {
-    auto fake =
+    const auto fake =
         std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice"), signIn("5", "carol")});
-    UserSessionsFeed feed([fake] { return fake; });
+    UserSessionsFeed feed(sessionsFactory(fake));
     feed.start();
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
     const auto panel = userSessionsPanel(feed);
@@ -876,9 +857,9 @@ TEST_F(ProcessesPanelUserGroupsTest, AnActionThatFinishesAfterTheGroupingChanges
 // disconnected; on another, it opens its own confirm.
 TEST_F(ProcessesPanelUserGroupsTest, WindowsSessionMenusOfferDisconnectInLocksPlace)
 {
-    auto fake = std::make_shared<TestMocks::FakeUserSessions>(
+    const auto fake = std::make_shared<TestMocks::FakeUserSessions>(
         std::vector<Platform::UserSession>{signIn("1", "alice"), signIn("4", "carol", "disconnected")}, true, true);
-    UserSessionsFeed feed([fake] { return fake; });
+    UserSessionsFeed feed(sessionsFactory(fake));
     feed.start();
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
     const auto panel = userSessionsPanel(feed);
@@ -900,7 +881,8 @@ TEST_F(ProcessesPanelUserGroupsTest, WindowsSessionMenusOfferDisconnectInLocksPl
     ASSERT_NE(topPopup(), nullptr);
     pressPopupItem(*panel, ICON_FA_LINK_SLASH "  Disconnect...");
     ASSERT_TRUE(feed.actions()->pending().has_value());
-    EXPECT_EQ(feed.actions()->pending()->id, "1");
+    // A plain value: bugprone-unchecked-optional-access doesn't model ASSERT_TRUE's early return.
+    EXPECT_EQ(feed.actions()->pending().value_or(Platform::UserSession{}).id, "1");
     EXPECT_EQ(feed.actions()->pendingAction(), Platform::SessionAction::Disconnect);
     static_cast<void>(renderAndCapture(*panel));
     EXPECT_TRUE(renderAndCapture(*panel).contains("Disconnect alice")) << "the Disconnect confirm";
@@ -914,9 +896,9 @@ TEST_F(ProcessesPanelUserGroupsTest, WindowsSessionMenusOfferDisconnectInLocksPl
 // shows, its header and its sessions, with a line saying none matches; an account not signed in doesn't.
 TEST_F(ProcessesPanelUserGroupsTest, AnAccountWithSessionsAndNoMatchingProcessesStillShowsWhileFiltered)
 {
-    auto fake =
+    const auto fake =
         std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice"), signIn("9", "carol")});
-    UserSessionsFeed feed([fake] { return fake; });
+    UserSessionsFeed feed(sessionsFactory(fake));
     feed.start();
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
     const auto panel = userSessionsPanel(feed);
@@ -952,7 +934,7 @@ TEST_F(ProcessesPanelUserGroupsTest, AnAccountWithSessionsAndNoMatchingProcesses
 TEST_F(ProcessesPanelUserGroupsTest, ThePanelStartsTheFeedAtAttachHandsItTheIntervalAndStopsItAtDetach)
 {
     const auto fake = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice")});
-    UserSessionsFeed feed([fake] { return fake; });
+    UserSessionsFeed feed(sessionsFactory(fake));
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::None;
     ASSERT_EQ(feed.model(), nullptr);
     const auto panel = userSessionsPanel(feed); // attached here, the feed not started by the test
@@ -980,11 +962,11 @@ TEST_F(ProcessesPanelUserGroupsTest, ThePanelStartsTheFeedAtAttachHandsItTheInte
 // platform lists no sessions (a synthetic run), there are no session rows and no message, and nothing is read.
 TEST_F(ProcessesPanelUserGroupsTest, FailedAndUnsupportedSessionReads)
 {
-    auto failing = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{});
+    const auto failing = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{});
     failing->m_Failure = "systemd-logind isn't running";
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
     {
-        UserSessionsFeed feed([failing] { return failing; });
+        UserSessionsFeed feed(sessionsFactory(failing));
         feed.start();
         const auto panel = userSessionsPanel(feed);
         renderUntilLoaded(*panel);
@@ -995,8 +977,8 @@ TEST_F(ProcessesPanelUserGroupsTest, FailedAndUnsupportedSessionReads)
         feed.stop();
     }
 
-    auto unsupported = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice")}, false);
-    UserSessionsFeed feed([unsupported] { return unsupported; });
+    const auto unsupported = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice")}, false);
+    UserSessionsFeed feed(sessionsFactory(unsupported));
     feed.start();
     const auto panel = userSessionsPanel(feed);
     renderUntilLoaded(*panel);
@@ -1123,7 +1105,7 @@ TEST_F(ProcessesPanelRenderTest, AFindHandlesReaderThatThrowsEndsTheSearchAndSay
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
 
@@ -1189,7 +1171,7 @@ TEST_F(ProcessesPanelRenderTest, FindHandlesListsTheProcessesHoldingAFile)
         },
         ignoreEvents());
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
 

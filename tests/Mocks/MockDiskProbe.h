@@ -54,7 +54,12 @@ class MockDiskProbe : public Platform::IDiskProbe
   private:
     Platform::SystemDiskCounters m_NextCounters;
     Platform::DiskCapabilities m_Capabilities{
-        .hasDiskStats = true, .hasReadWriteBytes = true, .hasIoTime = true, .hasDeviceInfo = true, .canFilterPhysical = true};
+        .hasDiskStats = true,
+        .hasReadWriteBytes = true,
+        .hasIoTime = true,
+        .hasDeviceInfo = true,
+        .canFilterPhysical = true,
+    };
     std::atomic<int> m_ReadCount{0};
 };
 

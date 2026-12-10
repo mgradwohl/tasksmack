@@ -1,6 +1,8 @@
 // The Connections tab (#3066): its model, the table's rows, filter and sort, and the panel on display
 // (sampling only while shown; a row click selects its process).
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/Panels/ConnectionCloseControl.h"
 #include "App/Panels/ConnectionsPanel.h"
@@ -795,9 +797,9 @@ class ConnectionsPanelRenderTest : public ::testing::Test
         return text;
     }
 
-    static void show(Panel& panel, const char* tab)
+    static void show(Panel& panel, const App::MainTab tab)
     {
-        Core::ActiveTabChangedEvent event(tab);
+        App::ActiveTabChangedEvent event(tab);
         panel.onEvent(event);
     }
 
@@ -824,7 +826,7 @@ TEST_F(ConnectionsPanelRenderTest, SamplesOnlyOnceShownAndAClickSelectsTheHolder
     EXPECT_FALSE(panel.samplerStartedForTesting()) << "a sampler with the tab hidden";
     EXPECT_EQ(reads->load(), 0) << "sampled with the tab hidden";
 
-    show(panel, "Connections");
+    show(panel, App::MainTab::Connections);
     const std::string text = frameUntil(panel, "firefox");
     EXPECT_TRUE(text.contains("142.250.80.46:443")) << text;
     EXPECT_TRUE(text.contains("4 of 4 connections")) << text;
@@ -855,7 +857,7 @@ TEST_F(ConnectionsPanelRenderTest, AnUnsupportedReaderSaysSoAndNeverSamples)
     const auto reads = std::make_shared<std::atomic<int>>(0);
     ConnectionsPanel panel([reads] { return std::make_unique<FakeReader>(reads, false); }, [](Core::Event&) {});
     panel.onAttach();
-    show(panel, "Connections");
+    show(panel, App::MainTab::Connections);
     const std::string text = frame(panel);
     EXPECT_TRUE(text.contains("Connections aren't available"));
     EXPECT_TRUE(text.contains("doesn't list the machine's TCP and UDP sockets")) << text;
@@ -872,7 +874,7 @@ TEST_F(ConnectionsPanelRenderTest, AFailedReadSaysWhyAndADoubleClickShowsDetails
     ConnectionsPanel failing([] { return std::make_unique<ListReader>(std::vector<SystemConnection>{}, "Permission denied"); },
                              [](Core::Event&) {});
     failing.onAttach();
-    show(failing, "Connections");
+    show(failing, App::MainTab::Connections);
     const std::string failed = frameUntil(failing, "couldn't be read");
     EXPECT_TRUE(failed.contains("Connections couldn't be read")) << failed;
     EXPECT_TRUE(failed.contains("Permission denied")) << failed;
@@ -889,16 +891,16 @@ TEST_F(ConnectionsPanelRenderTest, AFailedReadSaysWhyAndADoubleClickShowsDetails
                                }
                            });
     panel.onAttach();
-    show(panel, "Connections");
+    show(panel, App::MainTab::Connections);
     static_cast<void>(frameUntil(panel, "firefox"));
     Core::RefreshRateChangedEvent faster(250);
     panel.onEvent(faster);
 
     // Hidden, then shown again: the running sampler reads at once.
-    show(panel, "Processes");
+    show(panel, App::MainTab::Processes);
     static_cast<void>(frame(panel));
     const int before = reads->load();
-    show(panel, "Connections");
+    show(panel, App::MainTab::Connections);
     const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (reads->load() == before && std::chrono::steady_clock::now() < giveUp)
     {
@@ -943,7 +945,7 @@ TEST_F(ConnectionsPanelRenderTest, TheRowMenuClosesAConnectionAfterTheConfirm)
                            });
     panel.onAttach();
     ASSERT_NE(actions, nullptr);
-    show(panel, "Connections");
+    show(panel, App::MainTab::Connections);
     static_cast<void>(frameUntil(panel, "firefox"));
     ImVec2 row(-1.0F, -1.0F);
     static_cast<void>(frame(panel, &row));
@@ -971,7 +973,7 @@ TEST_F(ConnectionsPanelRenderTest, TheRowMenuClosesAConnectionAfterTheConfirm)
     // No actions that can close connections: right-clicking opens no menu.
     ConnectionsPanel unable([reads] { return std::make_unique<FakeReader>(reads); }, [](Core::Event&) {});
     unable.onAttach();
-    show(unable, "Connections");
+    show(unable, App::MainTab::Connections);
     static_cast<void>(frameUntil(unable, "firefox"));
     static_cast<void>(frame(unable, &row));
     ImGuiIO& io = ImGui::GetIO();

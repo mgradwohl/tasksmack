@@ -7,6 +7,9 @@
 /// samplers (system, storage, GPU) run at the refresh setting in every UI state, each on its own named
 /// thread, and a stalled one never delays another (#2731).
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
+#include "App/PanelPlatformTypes.h"
 #include "App/Panels/SystemMetricsPanel.h"
 #include "App/SelectOverride.h"
 #include "Core/ApplicationEvents.h"
@@ -140,10 +143,12 @@ mockSystem(bool network = false, const char* interfaceName = "eth0", std::uint64
     Platform::SystemCounters counters = TestMocks::makeSystemCounters(TestMocks::makeCpuAtUsage(25.0),
                                                                       TestMocks::makeMemoryAtUsage(50.0),
                                                                       3600,
-                                                                      {TestMocks::makeCpuAtUsage(10.0),
-                                                                       TestMocks::makeCpuAtUsage(20.0),
-                                                                       TestMocks::makeCpuAtUsage(30.0),
-                                                                       TestMocks::makeCpuAtUsage(40.0)});
+                                                                      {
+                                                                          TestMocks::makeCpuAtUsage(10.0),
+                                                                          TestMocks::makeCpuAtUsage(20.0),
+                                                                          TestMocks::makeCpuAtUsage(30.0),
+                                                                          TestMocks::makeCpuAtUsage(40.0),
+                                                                      });
     counters.hostname = "testhost";
     if (network)
     {
@@ -453,18 +458,19 @@ TEST_F(SystemMetricsPanelRenderTest, AnNpuRequestWaitsForTheGpuSeedNotJustTheSys
         GateOpener(GateOpener&&) = delete;
         GateOpener& operator=(GateOpener&&) = delete;
     };
-    const auto panel = std::make_unique<SystemMetricsPanel>(
-        SystemMetricsProbeFactories{.system = [] { return SystemModelProbes{.system = mockSystem(), .power = nullptr}; },
-                                    .disk = {},
-                                    .gpu =
-                                        [gate]
-                                    {
-                                        gate->wait();
-                                        auto gpu = std::make_unique<TestMocks::MockGPUProbe>();
-                                        gpu->withGPU("iGPU", "Intel(R) Arc(TM) 140T GPU", "Intel", true);
-                                        gpu->withAccelerator("NPU", "Intel(R) AI Boost", "GPU_0x00000000_0x00018103");
-                                        return gpu;
-                                    }});
+    const auto panel = std::make_unique<SystemMetricsPanel>(SystemMetricsProbeFactories{
+        .system = [] { return SystemModelProbes{.system = mockSystem(), .power = nullptr}; },
+        .disk = {},
+        .gpu =
+            [gate]
+        {
+            gate->wait();
+            auto gpu = std::make_unique<TestMocks::MockGPUProbe>();
+            gpu->withGPU("iGPU", "Intel(R) Arc(TM) 140T GPU", "Intel", true);
+            gpu->withAccelerator("NPU", "Intel(R) AI Boost", "GPU_0x00000000_0x00018103");
+            return gpu;
+        },
+    });
     panel->onAttach();
     GateOpener opener(gate);
     panel->requestTab(SelectOverride::MachineTab::Npu);
@@ -567,11 +573,11 @@ TEST_F(SystemMetricsPanelRenderTest, TheNpuTabDrawsTheAccelerator)
 TEST_F(SystemMetricsPanelRenderTest, AnInactivePanelDrawsNothingAndADetachedOneSaysSo)
 {
     const auto panel = attachedPanel();
-    Core::ActiveTabChangedEvent away("Processes");
+    App::ActiveTabChangedEvent away(App::MainTab::Processes);
     panel->onEvent(away);
     EXPECT_TRUE(renderAndCapture(*panel).empty());
 
-    Core::ActiveTabChangedEvent back("SystemOverview");
+    App::ActiveTabChangedEvent back(App::MainTab::SystemOverview);
     panel->onEvent(back);
     EXPECT_TRUE(renderAndCapture(*panel).contains("CPU Usage"));
 
@@ -630,7 +636,7 @@ TEST_F(SystemMetricsPanelRenderTest, AnInactivePanelDrawsNothingAndADetachedOneS
 // its tooltip.
 TEST_F(SystemMetricsPanelRenderTest, OverviewChartsDrawTheirHistoryAsSamplesArrive)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         [] { return SystemMetricsProbes{.system = mockSystem(), .power = mockBattery(), .disk = nullptr, .gpu = nullptr}; });
     attachAndSeed(*panel);
     const std::shared_ptr<Domain::ProcessModel> processes = mockProcessModel();
@@ -675,7 +681,7 @@ TEST_F(SystemMetricsPanelRenderTest, OverviewChartsDrawTheirHistoryAsSamplesArri
 // arrives), rather than swept down one line of the window, which never rested on a plot.
 TEST_F(SystemMetricsPanelRenderTest, EachOverviewChartShowsItsTooltipWhenHovered)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         [] { return SystemMetricsProbes{.system = mockSystem(), .power = mockBattery(), .disk = nullptr, .gpu = nullptr}; });
     attachAndSeed(*panel);
     const std::shared_ptr<Domain::ProcessModel> processes = mockProcessModel();
@@ -737,7 +743,7 @@ TEST_F(SystemMetricsPanelRenderTest, EachOverviewChartShowsItsTooltipWhenHovered
 // #1891: where the platform reports I/O wait (Linux), the CPU chart's tooltip lists it as its own row.
 TEST_F(SystemMetricsPanelRenderTest, TheCpuTooltipListsIoWaitWhereItIsReported)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         []
         {
             auto system = mockSystem();
@@ -790,7 +796,7 @@ TEST_F(SystemMetricsPanelRenderTest, UpdatingAPanelThatWasNeverAttachedDoesNothi
 // battery's charge and its health, and how many samples the chart holds.
 TEST_F(SystemMetricsPanelRenderTest, ThePowerHeadingSaysWhatTheChartShows)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         []
         {
             auto battery = mockBattery();
@@ -869,7 +875,7 @@ TEST_F(SystemMetricsPanelRenderTest, ThePowerHeadingSaysWhatTheChartShows)
 // and the page notes the missing temperature.
 TEST_F(SystemMetricsPanelRenderTest, TheGpuTabMarksReadingsItDoesntHave)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         []
         {
             auto gpu = std::make_unique<TestMocks::MockGPUProbe>();
@@ -912,7 +918,7 @@ TEST_F(SystemMetricsPanelRenderTest, TheGpuTabMarksReadingsItDoesntHave)
 // still has a Memory bar -- its percent alone, not "unavailable".
 TEST_F(SystemMetricsPanelRenderTest, AGpuMemoryReadingWithoutATotalStillHasItsBar)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         []
         {
             auto gpu = std::make_unique<TestMocks::MockGPUProbe>();
@@ -947,7 +953,7 @@ TEST_F(SystemMetricsPanelRenderTest, AGpuMemoryReadingWithoutATotalStillHasItsBa
 
 TEST_F(SystemMetricsPanelRenderTest, AnInterfaceWithoutALinkSpeedSaysSo)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         [] { return SystemMetricsProbes{.system = mockSystem(true, "eth1", 0), .power = nullptr, .disk = nullptr, .gpu = nullptr}; });
     attachAndSeed(*panel);
     static_cast<void>(renderAndCapture(*panel));
@@ -1139,12 +1145,14 @@ TEST_F(SystemMetricsPanelRenderTest, AResourceTotalTheProbeCannotCountHasAnUnava
         const char* missing;
         void (*drop)(Platform::ProcessCapabilities&);
     };
-    const std::array<Case, 4> cases{{
-        {.missing = "nothing", .drop = [](Platform::ProcessCapabilities&) {}},
-        {.missing = "threads", .drop = [](Platform::ProcessCapabilities& caps) { caps.hasThreadCount = false; }},
-        {.missing = "page faults", .drop = [](Platform::ProcessCapabilities& caps) { caps.hasPageFaults = false; }},
-        {.missing = "handles", .drop = [](Platform::ProcessCapabilities& caps) { caps.hasHandleCount = false; }},
-    }};
+    const std::array<Case, 4> cases{
+        {
+            {.missing = "nothing", .drop = [](Platform::ProcessCapabilities&) {}},
+            {.missing = "threads", .drop = [](Platform::ProcessCapabilities& caps) { caps.hasThreadCount = false; }},
+            {.missing = "page faults", .drop = [](Platform::ProcessCapabilities& caps) { caps.hasPageFaults = false; }},
+            {.missing = "handles", .drop = [](Platform::ProcessCapabilities& caps) { caps.hasHandleCount = false; }},
+        },
+    };
     for (const Case& probeCase : cases)
     {
         SCOPED_TRACE(probeCase.missing);
@@ -1289,7 +1297,7 @@ TEST_F(SystemMetricsPanelRenderTest, APickedInterfacesChartAndLinkSpeedShowTheir
 // pointer on each of the tab's charts shows its tooltip: Read/Write, and the Network chart's totals.
 TEST_F(SystemMetricsPanelRenderTest, TheDiskAndNetworkChartsShowTheirTooltips)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         []
         {
             auto disk = std::make_unique<Mocks::MockDiskProbe>();
@@ -1363,7 +1371,7 @@ TEST_F(SystemMetricsPanelRenderTest, TheDiskAndNetworkChartsShowTheirTooltips)
 // one disk's on the Disk I/O chart, and the battery's under the Battery chart.
 TEST_F(SystemMetricsPanelRenderTest, SensorsAreDrawnWithTheirComponents)
 {
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         []
         {
             auto disk = std::make_unique<Mocks::MockDiskProbe>();
@@ -1378,36 +1386,42 @@ TEST_F(SystemMetricsPanelRenderTest, SensorsAreDrawnWithTheirComponents)
 
     const auto temperature = [](std::string label, std::string id, double value)
     {
-        return Platform::SensorReading{.kind = Platform::SensorKind::Temperature,
-                                       .label = std::move(label),
-                                       .id = std::move(id),
-                                       .value = value,
-                                       .high = {},
-                                       .critical = {}};
+        return Platform::SensorReading{
+            .kind = Platform::SensorKind::Temperature,
+            .label = std::move(label),
+            .id = std::move(id),
+            .value = value,
+            .high = {},
+            .critical = {},
+        };
     };
     auto sensors = std::make_shared<Domain::SensorModel>(
-        [&temperature]() -> Domain::SensorModel::Reader
+        [&temperature] -> Domain::SensorModel::Reader
         {
             return [temperature]
             {
                 Platform::SensorsInfo info;
                 info.available = true;
                 info.listed = true;
-                info.devices.push_back({.name = "coretemp",
-                                        .id = "hwmon8",
-                                        .readings = {temperature("Package id 0", "temp1", 59.0), temperature("Core 0", "temp2", 51.0)},
-                                        .links = {.driver = "coretemp", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
-                info.devices.push_back(
-                    {.name = "nvme",
-                     .id = "hwmon2",
-                     .readings = {temperature("Composite", "temp1", 42.0)},
-                     .links = {.driver = "nvme", .pciAddress = {}, .pciClass = 0, .disks = {"nvme0n1"}, .battery = false}});
+                info.devices.push_back({
+                    .name = "coretemp",
+                    .id = "hwmon8",
+                    .readings = {temperature("Package id 0", "temp1", 59.0), temperature("Core 0", "temp2", 51.0)},
+                    .links = {.driver = "coretemp", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false},
+                });
+                info.devices.push_back({
+                    .name = "nvme",
+                    .id = "hwmon2",
+                    .readings = {temperature("Composite", "temp1", 42.0)},
+                    .links = {.driver = "nvme", .pciAddress = {}, .pciClass = 0, .disks = {"nvme0n1"}, .battery = false},
+                });
                 // A drive the storage probe doesn't list: no card, so its line under the chart.
-                info.devices.push_back(
-                    {.name = "drivetemp",
-                     .id = "hwmon5",
-                     .readings = {temperature("temp1", "temp1", 35.0)},
-                     .links = {.driver = "drivetemp", .pciAddress = {}, .pciClass = 0, .disks = {"sda"}, .battery = false}});
+                info.devices.push_back({
+                    .name = "drivetemp",
+                    .id = "hwmon5",
+                    .readings = {temperature("temp1", "temp1", 35.0)},
+                    .links = {.driver = "drivetemp", .pciAddress = {}, .pciClass = 0, .disks = {"sda"}, .battery = false},
+                });
                 info.cpus = {{.cpu = 0, .package = 0, .core = 0}};
                 return info;
             };
@@ -1465,12 +1479,13 @@ TEST_F(SystemMetricsPanelRenderTest, TheSamplerIntervalIsTheRefreshSettingInEver
     const auto expectThroughEveryUiState = [&panel, &expectEverySampler](std::chrono::milliseconds expected)
     {
         // Each main tab shown in turn, with a frame on each: this panel's tab, and the others.
-        for (const char* tab : {"SystemOverview", "Processes", "ProcessDetails", "Services", "Startup", "SystemInfo", "SystemOverview"})
+        using enum App::MainTab;
+        for (const App::MainTab tab : {SystemOverview, Processes, ProcessDetails, Services, Startup, SystemInfo, SystemOverview})
         {
-            Core::ActiveTabChangedEvent shown(tab);
+            App::ActiveTabChangedEvent shown(tab);
             panel->onEvent(shown);
             panel->onUpdate(1.0F / 60.0F);
-            expectEverySampler(expected, tab);
+            expectEverySampler(expected, App::mainTabName(tab));
         }
         // Frames at the display rate of a resize or move, at 60 Hz, at the 5 Hz of a minimized window,
         // and after the gap of a window left minimized or covered.
@@ -1520,27 +1535,28 @@ TEST_F(SystemMetricsPanelRenderTest, EachDomainSeedsOnItsOwnNamedSamplerThread)
         run.thread = std::this_thread::get_id();
         run.threadName = currentThreadName();
     };
-    const auto panel = std::make_unique<SystemMetricsPanel>(
-        SystemMetricsProbeFactories{.system =
-                                        [system, record]
-                                    {
-                                        record(*system);
-                                        return SystemModelProbes{.system = mockSystem(), .power = nullptr};
-                                    },
-                                    .disk =
-                                        [disk, record]
-                                    {
-                                        record(*disk);
-                                        return std::make_unique<Mocks::MockDiskProbe>();
-                                    },
-                                    .gpu =
-                                        [gpu, record]
-                                    {
-                                        record(*gpu);
-                                        auto probe = std::make_unique<TestMocks::MockGPUProbe>();
-                                        probe->withGPU("gpu0", "Test GPU");
-                                        return probe;
-                                    }});
+    const auto panel = std::make_unique<SystemMetricsPanel>(SystemMetricsProbeFactories{
+        .system =
+            [system, record]
+        {
+            record(*system);
+            return SystemModelProbes{.system = mockSystem(), .power = nullptr};
+        },
+        .disk =
+            [disk, record]
+        {
+            record(*disk);
+            return std::make_unique<Mocks::MockDiskProbe>();
+        },
+        .gpu =
+            [gpu, record]
+        {
+            record(*gpu);
+            auto probe = std::make_unique<TestMocks::MockGPUProbe>();
+            probe->withGPU("gpu0", "Test GPU");
+            return probe;
+        },
+    });
     panel->onAttach();
     ASSERT_TRUE(panel->waitForFirstSample());
 
@@ -1568,7 +1584,10 @@ TEST_F(SystemMetricsPanelRenderTest, EachDomainSeedsOnItsOwnNamedSamplerThread)
 TEST_F(SystemMetricsPanelRenderTest, FactoriesLeftOutAreNoDevice)
 {
     const auto panel = std::make_unique<SystemMetricsPanel>(SystemMetricsProbeFactories{
-        .system = [] { return SystemModelProbes{.system = mockSystem(), .power = nullptr}; }, .disk = {}, .gpu = {}});
+        .system = [] { return SystemModelProbes{.system = mockSystem(), .power = nullptr}; },
+        .disk = {},
+        .gpu = {},
+    });
     EXPECT_FALSE(panel->waitForFirstSample(std::chrono::milliseconds(1))) << "not attached";
     const SystemMetricsPanel::SamplerIntervals unattached = panel->samplerIntervals();
     EXPECT_EQ(unattached.system, panel->samplingInterval());
@@ -1594,16 +1613,17 @@ TEST_F(SystemMetricsPanelRenderTest, AStalledStorageProbeDoesNotDelayTheSystemSa
     const auto diskRead = std::make_shared<std::atomic<bool>>(false);
     // The model owns the mock from the factory on; read while the panel is attached.
     std::atomic<TestMocks::MockSystemProbe*> systemProbe{nullptr};
-    const auto panel = std::make_unique<SystemMetricsPanel>(
-        SystemMetricsProbeFactories{.system =
-                                        [&systemProbe]
-                                    {
-                                        auto probe = mockSystem();
-                                        systemProbe.store(probe.get());
-                                        return SystemModelProbes{.system = std::move(probe), .power = nullptr};
-                                    },
-                                    .disk = [diskRead] { return std::make_unique<StalledDiskProbe>(STALL, diskRead); },
-                                    .gpu = {}});
+    const auto panel = std::make_unique<SystemMetricsPanel>(SystemMetricsProbeFactories{
+        .system =
+            [&systemProbe]
+        {
+            auto probe = mockSystem();
+            systemProbe.store(probe.get());
+            return SystemModelProbes{.system = std::move(probe), .power = nullptr};
+        },
+        .disk = [diskRead] { return std::make_unique<StalledDiskProbe>(STALL, diskRead); },
+        .gpu = {},
+    });
     panel->setSamplingInterval(INTERVAL);
     const auto start = std::chrono::steady_clock::now();
     panel->onAttach();
@@ -1662,8 +1682,8 @@ TEST_F(SystemMetricsPanelRenderTest, OnAttachLeavesTheProbeFactoryToTheSamplerTh
 // once the seed arrives.
 TEST_F(SystemMetricsPanelRenderTest, TheFirstFrameDrawsWithoutASnapshot)
 {
-    auto gate = std::make_shared<std::latch>(1); // holds the factory, so no publication can arrive yet
-    auto panel = std::make_unique<SystemMetricsPanel>(
+    const auto gate = std::make_shared<std::latch>(1); // holds the factory, so no publication can arrive yet
+    const auto panel = std::make_unique<SystemMetricsPanel>(
         [gate]
         {
             gate->wait();

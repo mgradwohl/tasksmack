@@ -167,9 +167,12 @@ function(tasksmack_apply_default_warnings target_name)
             -Wno-nonportable-system-include-path
         )
     else()
-        # Linux/macOS-specific warnings
+        # Linux/macOS-specific warnings. -Wthread-safety (#4346): libc++'s mutexes are capabilities, so the
+        # TS_GUARDED_BY/TS_REQUIRES annotations (src/Domain/ThreadSafety.h) are checked here; they expand to nothing on
+        # Windows, whose STL mutex isn't one.
         target_compile_options(${target_name} PRIVATE
             -Wmisleading-indentation
+            -Wthread-safety
         )
     endif()
 

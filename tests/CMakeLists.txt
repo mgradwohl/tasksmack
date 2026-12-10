@@ -641,11 +641,12 @@ if(TASKSMACK_BASH)
     # entry (#3643), as do Heavy Checks' benchmark-gate cases (#3709), which run its steps' bash launches
     # dozens of times: together with the rest they outran the 120 s timeout on the slow bash spawns of the
     # windows-11-arm runner. They grew back to 114-120 s there (#4770), so release.yml's cases (the ones that
-    # start pwsh) and the release dashboard's have entries of their own too. WorkflowRunStepsScript runs
-    # everything else.
+    # start pwsh) and the release dashboard's have entries of their own too. By 2026-12-10 the rest took
+    # 107-111 s there and timed out twice (#4946), so main-health.yml's cases have one as well.
+    # WorkflowRunStepsScript runs everything else.
     add_test(NAME WorkflowRunStepsScript
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_workflow_run_steps.py --skip-setup-llvm
-                --skip-benchmark-gate --skip-release --skip-release-dashboard)
+                --skip-benchmark-gate --skip-release --skip-release-dashboard --skip-main-health)
     set_tests_properties(WorkflowRunStepsScript PROPERTIES
         ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}"
         TIMEOUT 120)
@@ -666,6 +667,11 @@ if(TASKSMACK_BASH)
     add_test(NAME SetupLlvmInstallScript
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_workflow_run_steps.py --only-setup-llvm)
     set_tests_properties(SetupLlvmInstallScript PROPERTIES
+        ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}"
+        TIMEOUT 120)
+    add_test(NAME MainHealthStepsScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_workflow_run_steps.py --only-main-health)
+    set_tests_properties(MainHealthStepsScript PROPERTIES
         ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}"
         TIMEOUT 120)
     add_test(NAME BenchmarkGateStepsScript
@@ -950,6 +956,7 @@ set(COMMON_TEST_SOURCES
     App/test_LinuxHeldFolder.cpp  # root for a user's held config folder (#4167, #4257); Linux only, guarded
     App/test_DebugLogFile.cpp
     App/test_PanelTabs.cpp
+    App/test_MainTabId.cpp  # the main tabs' ids, their parse and ActiveTabChangedEvent (#4413)
     App/test_MainTabBarViewRender.cpp
     App/test_TabLabel.cpp
     App/test_PriorityHelpers.cpp
@@ -1241,6 +1248,7 @@ set(LINUX_PLATFORM_TEST_SOURCES
     Platform/test_ReplaceFile.cpp  # a file replaced whole, through an unpredictable O_EXCL staging file (#3771)
     Platform/test_CronTab.cpp # cron tables for the Linux Startup tab (#3425)
     Platform/test_CommandOutput.cpp # a short command's output, for crontab -l (#3425)
+    Platform/test_ScopedEnv.cpp  # the tests' one environment-variable guard, tests/Support/ScopedEnv.h (#4361)
     Platform/test_LinuxHttpsClient.cpp  # the update check's HTTPS client on Linux: libcurl (#3238)
     Platform/test_LinuxStartAtLogin.cpp  # start at sign-in on Linux: the XDG autostart entry (#3254)
     Platform/test_LinuxIoPriority.cpp

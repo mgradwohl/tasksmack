@@ -10,6 +10,8 @@
 
 #ifdef TASKSMACK_HAS_SDBUS
 
+#include "Support/ScopedEnv.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -32,7 +34,6 @@
 
 #include <signal.h> // NOLINT(modernize-deprecated-headers) - POSIX kill(), which <csignal> doesn't declare
 #include <spawn.h>
-#include <stdlib.h> // NOLINT(modernize-deprecated-headers) - POSIX setenv()/unsetenv(), which <cstdlib> doesn't declare
 #include <sys/wait.h>
 // Newer libsystemd declares sd_bus and sd_bus_error in sd-bus-protocol.h, older releases in sd-bus.h
 // (as SystemdBus.cpp notes), so include-cleaner wants this line on one and not the other.
@@ -225,9 +226,7 @@ class FakeSystemBus
         {
             return false;
         }
-        m_SavedAddress = readEnv("DBUS_SYSTEM_BUS_ADDRESS");
-        setenv("DBUS_SYSTEM_BUS_ADDRESS", address().c_str(), 1); // NOLINT(concurrency-mt-unsafe) - before the readers run
-        m_EnvSet = true;
+        m_Address.emplace("DBUS_SYSTEM_BUS_ADDRESS", address()); // before the readers run; put back by stop() (#4361)
         m_Thread = std::thread([this] { serve(); });
         return true;
     }
@@ -377,20 +376,7 @@ class FakeSystemBus
             waitpid(m_Daemon, &status, 0);
             m_Daemon = 0;
         }
-        if (m_EnvSet)
-        {
-            // NOLINTBEGIN(concurrency-mt-unsafe) - after the readers ran, single-threaded again
-            if (m_SavedAddress.has_value())
-            {
-                setenv("DBUS_SYSTEM_BUS_ADDRESS", m_SavedAddress->c_str(), 1);
-            }
-            else
-            {
-                unsetenv("DBUS_SYSTEM_BUS_ADDRESS");
-            }
-            // NOLINTEND(concurrency-mt-unsafe)
-            m_EnvSet = false;
-        }
+        m_Address.reset(); // after the readers ran, single-threaded again
         if (!m_Dir.empty())
         {
             std::error_code ec;
@@ -780,8 +766,7 @@ class FakeSystemBus
     sd_bus* m_Service = nullptr;
     std::thread m_Thread;
     std::atomic<bool> m_Stop{false};
-    std::optional<std::string> m_SavedAddress;
-    bool m_EnvSet = false;
+    std::optional<::TestSupport::ScopedEnv> m_Address; // DBUS_SYSTEM_BUS_ADDRESS pointed at this bus while it runs
     std::string m_Error;
 };
 

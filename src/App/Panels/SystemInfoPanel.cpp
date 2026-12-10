@@ -1,5 +1,7 @@
 #include "SystemInfoPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/SystemInfoSections.h"
@@ -44,7 +46,6 @@ namespace App
 
 namespace
 {
-constexpr const char* TAB_EVENT_NAME = "SystemInfo";
 // How many numbered names ("report (2).txt", ...) are tried before giving up on a free one (#2144).
 constexpr int MAX_NUMBERED_REPORT_NAMES = 999;
 
@@ -203,11 +204,11 @@ void SystemInfoPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
             // Static facts: read the first time the tab shows, then only on Refresh.
-            if (e.tabName() == TAB_EVENT_NAME && m_Model && m_Model->version() == 0)
+            if (e.tab() == MainTab::SystemInfo && m_Model && m_Model->version() == 0)
             {
                 startRead();
             }

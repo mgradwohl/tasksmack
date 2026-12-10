@@ -5,6 +5,7 @@
 #include "FpsCounter.h"
 #include "KeyboardShortcuts.h"
 #include "MainTabBarView.h"
+#include "MainTabId.h"
 #include "PanelTabs.h"
 #include "Platform/IHttpsClient.h"
 #include "Platform/ProcessTypes.h"
@@ -82,9 +83,9 @@ class ShellLayer : public Core::Layer
         return m_Panels.processes();
     }
 
-    /// Each tab's event name and the name of the panel it shows, in tab order: the tabs take their panels by position in
+    /// Each tab's id and the name of the panel it shows, in tab order: the tabs take their panels by position in
     /// ShellPanels::inTabOrder() (#3717), so a test checks the two lists still agree.
-    [[nodiscard]] std::vector<std::pair<std::string, std::string>> tabPanelsForTesting() const;
+    [[nodiscard]] std::vector<std::pair<MainTab, std::string>> tabPanelsForTesting() const;
 
     /// The Process Details tab's panel, for tests that check what it took in while hidden (#3156).
     [[nodiscard]] const ProcessDetailsPanel& processDetailsPanelForTesting() const noexcept

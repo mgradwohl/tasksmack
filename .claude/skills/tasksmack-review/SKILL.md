@@ -55,6 +55,8 @@ TaskSmack has a strict layered architecture: App → UI → Core → Domain → 
 - Verify mutex usage and `std::atomic` correctness in `BackgroundSampler` and snapshot publication paths.
 - Snapshots published to UI must be immutable and versioned; flag shared mutable state crossed between sampler threads and render code.
 - A new background thread uses `Domain::Worker` (`src/Domain/Worker.h`, #3343); a raw `std::jthread` or detached `std::thread` needs a stated reason at the thread.
+- A new member a mutex guards is annotated `TS_GUARDED_BY` (`src/Domain/ThreadSafety.h`, #4346), and a function that
+  expects the lock held `TS_REQUIRES`. Flag a `TS_NO_ANALYSIS` without a reason beside it.
 
 ### Timing and cadence (#2731)
 

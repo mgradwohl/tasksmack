@@ -26,6 +26,7 @@
 #ifdef TASKSMACK_HAS_SDBUS
 
 #include "FakeSystemBus.h"
+#include "Support/ScopedEnv.h"
 
 #include <algorithm>
 #include <atomic>
@@ -39,7 +40,6 @@
 #include <utility>
 #include <vector>
 
-#include <stdlib.h> // NOLINT(modernize-deprecated-headers) - POSIX setenv()/unsetenv(), which <cstdlib> doesn't declare
 #include <unistd.h>
 
 namespace Platform
@@ -557,9 +557,8 @@ TEST_F(SystemdBusFakeTest, AnAtaDiskMissingASmartPropertyIsAnError)
 TEST(SystemdBusNoBusTest, WithoutASystemBusEveryReaderSaysSo)
 {
     // A bus address nothing listens on: every reader's first call fails to connect.
-    const char* saved = std::getenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe) - single-threaded test
-    const std::optional<std::string> savedAddress = saved != nullptr ? std::optional<std::string>(saved) : std::nullopt;
-    ASSERT_EQ(setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/tasksmack-test-bus", 1), 0); // NOLINT(concurrency-mt-unsafe)
+    const ::TestSupport::ScopedEnv address("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/tasksmack-test-bus");
+    ASSERT_TRUE(address.applied());
 
     const std::string unreachable = "The system bus couldn't be reached";
     EXPECT_FALSE(SystemdBus::readBootTimestamps().ok);
@@ -577,15 +576,6 @@ TEST(SystemdBusNoBusTest, WithoutASystemBusEveryReaderSaysSo)
     EXPECT_TRUE(networkd(4).error.starts_with(unreachable));              // remembered for the reader's other adapters
     const SystemdBus::ServicesRead services = SystemdBus::readServices(); // #1891: the Services list too
     EXPECT_TRUE(services.error.starts_with(unreachable)) << services.error;
-
-    if (savedAddress.has_value())
-    {
-        setenv("DBUS_SYSTEM_BUS_ADDRESS", savedAddress->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-    else
-    {
-        unsetenv("DBUS_SYSTEM_BUS_ADDRESS"); // NOLINT(concurrency-mt-unsafe)
-    }
 }
 
 TEST_F(SystemdBusFakeTest, BootTimestampsMissingOneAreAnError)

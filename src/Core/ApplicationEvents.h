@@ -178,23 +178,8 @@ class UdpEventTraceChangedEvent : public Event
 // Such an event only ever made ProcessesPanel run an extra process enumeration for a purely visual
 // change.
 
-/// Active tab changed event - emitted when the main tab selection changes
-class ActiveTabChangedEvent : public Event
-{
-  public:
-    explicit ActiveTabChangedEvent(std::string tabName) : m_TabName(std::move(tabName))
-    {}
-
-    [[nodiscard]] auto tabName() const -> const std::string&
-    {
-        return m_TabName;
-    }
-
-    EVENT_CLASS_TYPE(ActiveTabChanged)
-
-  private:
-    std::string m_TabName;
-};
+// The active-tab-changed event is App's, App/ActiveTabChangedEvent.h (#4413): it carries App::MainTab, which
+// Core must not know. Its type id, EventType::ActiveTabChanged, stays in Event.h with the others.
 
 /// Settings dialog request event - emitted when user wants to open settings
 class OpenSettingsEvent : public Event

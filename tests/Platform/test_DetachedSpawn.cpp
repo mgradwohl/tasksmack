@@ -8,6 +8,7 @@
 #include "Platform/Linux/RootTools.h"
 #include "Platform/Linux/SyscallTrace.h"
 #include "ScopedTempDir.h"
+#include "Support/ScopedEnv.h"
 
 #include <gtest/gtest.h>
 
@@ -510,15 +511,17 @@ TEST(DetachedSpawnTest, RefusesAnEmptyOrRelativeArgv)
 TEST(DetachedSpawnTest, AsARunAsTheProgramGetsOnlyItsEnvironment)
 {
     const ScopedTempDir dir("tasksmack_detached_runas");
-    // NOLINTNEXTLINE(concurrency-mt-unsafe,misc-include-cleaner) - setenv() from <stdlib.h>; no other thread reads it here
-    ASSERT_EQ(::setenv("TASKSMACK_RUNAS_LEAK", "1", 1), 0); // TaskSmack's own: must not reach the program
     const std::filesystem::path out = dir.path / "env.txt";
     const std::array<std::string, 3> argv{
         "/bin/sh", "-c", std::format("{{ env; id -u; id -g; }} > '{0}.tmp' && mv '{0}.tmp' '{0}'", out.string())};
     const RunAs self{.uid = ::getuid(), .gid = ::getgid(), .environment = {"ONLY=this", "PATH=/usr/bin:/bin"}, .groups = {}};
-    const auto result = spawnDetached(argv, self);
-    // NOLINTNEXTLINE(concurrency-mt-unsafe,misc-include-cleaner) - unsetenv() from <stdlib.h>
-    ::unsetenv("TASKSMACK_RUNAS_LEAK");
+    const auto result = [&]
+    {
+        // TaskSmack's own, only while the program is spawned (#4361): it must not reach the program
+        const ::TestSupport::ScopedEnv leak("TASKSMACK_RUNAS_LEAK", "1");
+        EXPECT_TRUE(leak.applied());
+        return spawnDetached(argv, self);
+    }();
     ASSERT_TRUE(result.has_value()) << spawnFailureMessage(result.error(), argv[0]);
 
     const std::string recorded = waitForFile(out).value_or("");
@@ -576,15 +579,17 @@ TEST(DetachedSpawnTest, AsRootAProgramGetsTheSystemsPath)
     {
         GTEST_SKIP() << "only a root TaskSmack's children get the system's PATH";
     }
-    const char* const previous = std::getenv("PATH"); // NOLINT(concurrency-mt-unsafe) - this test's thread only
-    const std::string saved = previous != nullptr ? previous : "";
-    ASSERT_EQ(::setenv("PATH", "/tmp/tasksmack-3855-planted:/usr/bin:/bin", 1), 0);
     const ScopedTempDir dir("tasksmack_detached_root_path");
     const std::filesystem::path out = dir.path / "path.txt";
     const std::array<std::string, 3> argv{
         "/bin/sh", "-c", std::format("printf '%s' \"$PATH\" > '{0}.tmp' && mv '{0}.tmp' '{0}'", out.string())};
-    const auto result = spawnDetached(argv);
-    ::setenv("PATH", saved.c_str(), 1);
+    const auto result = [&]
+    {
+        // A planted PATH only while the program is spawned, and the real one back however the test ends (#4361)
+        const ::TestSupport::ScopedEnv path("PATH", "/tmp/tasksmack-3855-planted:/usr/bin:/bin");
+        EXPECT_TRUE(path.applied());
+        return spawnDetached(argv);
+    }();
     ASSERT_TRUE(result.has_value()) << spawnFailureMessage(result.error(), argv[0]);
     EXPECT_EQ(waitForFile(out).value_or(""), Platform::RootTools::trustedRootPath()); // ROOT_TOOL_PATH's root-only folders (#4396)
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MainTabId.h"
 #include "Panel.h"
 
 #include <spdlog/spdlog.h>
@@ -12,14 +13,13 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <string_view>
 #include <vector>
 
 namespace App
 {
 
-/// Registry owns event names and label-provider callables, but not panels.
+/// Registry owns tab ids and label-provider callables, but not panels.
 /// Panels and objects referenced by provider captures must outlive the registry.
 /// Providers return null-terminated display labels valid until the caller consumes them.
 /// Registration order defines tab/attach/update/event order; detach runs in reverse.
@@ -29,10 +29,10 @@ class PanelTabs
     struct Tab
     {
         std::reference_wrapper<Panel> panel;
-        std::string eventName;
+        MainTab id; ///< which tab: what ActiveTabChangedEvent carries when it is selected
         std::function<const char*()> label;
         /// The label's visible text, unescaped (no icon, no "###" ID): what TASKSMACK_TAB matches by
-        /// name (#1559). Optional; a tab without it is matched by its event name only.
+        /// name (#1559). Optional; a tab without it is matched by its id only.
         std::function<std::string_view()> text = nullptr;
     };
 
@@ -87,17 +87,17 @@ class PanelTabs
                 if (const auto took = std::chrono::steady_clock::now() - stopping; took >= SLOW_PANEL_STOP)
                 {
                     spdlog::info("Exit: the {} panel stopped in {} ms",
-                                 tab.eventName,
+                                 mainTabName(tab.id),
                                  std::chrono::duration_cast<std::chrono::milliseconds>(took).count());
                 }
             }
             catch (const std::exception& e)
             {
-                logDetachFailure(tab.eventName, e.what());
+                logDetachFailure(mainTabName(tab.id), e.what());
             }
             catch (...)
             {
-                logDetachFailure(tab.eventName, "unknown exception");
+                logDetachFailure(mainTabName(tab.id), "unknown exception");
             }
         }
     }
@@ -129,7 +129,7 @@ class PanelTabs
     /// How long a panel's onDetach() may take before the exit log names it (#4590).
     static constexpr std::chrono::milliseconds SLOW_PANEL_STOP{100};
 
-    static void logDetachFailure(const std::string& panel, const char* what) noexcept
+    static void logDetachFailure(const std::string_view panel, const char* what) noexcept
     {
         try
         {

@@ -1,5 +1,7 @@
 #include "ProcessDetailsPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/ProcessArchitectureNote.h"
@@ -670,10 +672,10 @@ void ProcessDetailsPanel::onEvent(Core::Event& event)
     Core::EventDispatcher dispatcher(event);
 
     // Listen for active tab changes
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
-            m_IsActiveTab = (e.tabName() == "ProcessDetails");
+            m_IsActiveTab = (e.tab() == MainTab::ProcessDetails);
             return false;
         });
 

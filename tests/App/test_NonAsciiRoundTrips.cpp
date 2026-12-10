@@ -9,13 +9,14 @@
 /// convert paths explicitly (Core/Utf8Path.h, W APIs, the native path), never through the code page.
 /// Everything is written under a fresh temporary directory with a non-ASCII name, removed afterwards.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/PanelPlatformTypes.h"
 #include "App/Panels/ProcessesPanel.h"
 #include "App/Panels/SystemInfoSections.h"
 #include "App/PlatformOpen.h"
 #include "App/SelectOverride.h"
 #include "App/UserConfig.h"
-#include "Core/ApplicationEvents.h"
 #include "Core/ConfigDirOverride.h"
 #include "Core/Event.h"
 #include "Core/LogFileSink.h"
@@ -622,7 +623,7 @@ TEST_F(NonAsciiProcessesPanelTest, TheTableDrawsNonAsciiAndInvalidNamesWithoutCr
         [](Core::Event& /*event*/) {});
     panel->onAttach();
     ASSERT_TRUE(panel->waitForFirstSample()); // the probe is built and the seed taken on the sampler thread (#2731)
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
 
     static_cast<void>(renderAndCapture(*panel));

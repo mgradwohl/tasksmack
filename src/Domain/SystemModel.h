@@ -170,7 +170,7 @@ class SystemModel : public ISamplable
     // seen in a live sample, so a name absent for longer than the configured history window
     // (at which point its buffers hold nothing but NaN padding) can be pruned instead of
     // retained forever -- otherwise a machine with churning interfaces (container veth*/br-*,
-    // VPN reconnects, WiFi cycling) leaks one HistoryBuffer pair per distinct interface name
+    // VPN reconnects, WiFi cycling) leaks one SharedHistoryBuffer pair per distinct interface name
     // ever seen (#776). Deliberately time-based, matching trimHistory()'s own cutoff, rather
     // than counting refresh cycles: historyCapacityForSeconds() sizes ring buffers for the
     // fastest *supported* refresh cadence, not the actual one, so a cycle-count threshold

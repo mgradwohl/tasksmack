@@ -3,58 +3,32 @@
 /// wait chain, VirusTotal, scheduling policy), action results, F9 and the meters. Split from test_ProcessesPanelRender.cpp by feature
 /// (#3850); the fixture is in ProcessesPanelRenderFixture.h.
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
+#include "App/PanelPlatformTypes.h"
 #include "App/Panels/AuthorizeWording.h"
-#include "App/Panels/ExitingProcessRows.h"
-#include "App/Panels/FindHandlesDialog.h"
-#include "App/Panels/NiceStep.h"
-#include "App/Panels/PriorityChangesInFlight.h"
 #include "App/Panels/ProcessActionsView.h"
-#include "App/Panels/ProcessColumnAvailability.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/ProcessDumpView.h"
-#include "App/Panels/ProcessGrouping.h"
-#include "App/Panels/ProcessPins.h"
-#include "App/Panels/ProcessRowFormat.h"
 #include "App/Panels/ProcessRowMeter.h"
-#include "App/Panels/ProcessSignatureText.h"
-#include "App/Panels/ProcessTreeIndent.h"
 #include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/ProcessesPanel.h"
-#include "App/Panels/StuckProcesses.h"
-#include "App/Panels/UserGrouping.h"
-#include "App/Panels/UserSessionsFeed.h"
 #include "App/ProcessColumnConfig.h"
 #include "App/SelectOverride.h"
-#include "App/UdpCountingStatus.h"
 #include "App/UserConfig.h"
-#include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
 #include "Domain/GPUModel.h"
-#include "Domain/HandleSearch.h"
-#include "Domain/PriorityConfig.h"
 #include "Domain/ProcessModel.h"
-#include "Domain/ProcessSnapshot.h"
-#include "Domain/SamplingConfig.h"
-#include "Domain/ServiceModel.h"
-#include "Mocks/FakeClipboard.h"
 #include "Mocks/FakeHttpsClient.h"
-#include "Mocks/FakeUserSessions.h"
-#include "Mocks/MockGPUProbe.h"
 #include "Mocks/MockProbes.h"
 #include "Platform/CpuAffinity.h"
-#include "Platform/GPUTypes.h"
 #include "Platform/IHttpsClient.h"
 #include "Platform/IProcessActions.h"
-#include "Platform/IProcessOpenFiles.h"
-#include "Platform/IServiceProbe.h"
-#include "Platform/IUserSessions.h"
-#include "Platform/ImageSignature.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/SchedPolicy.h"
 #include "Platform/WaitChain.h"
 #include "ProcessesPanelRenderFixture.h"
 #include "UI/IconsFontAwesome6.h"
-#include "UI/Theme.h"
 
 #include <gtest/gtest.h>
 #include <imgui.h>
@@ -72,15 +46,9 @@
 #include <expected>
 #include <format>
 #include <functional>
-#include <latch>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <regex>
-#include <sstream>
-#include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -170,7 +138,7 @@ TEST_F(ProcessesPanelRenderTest, TheTreeViewKeepsEveryProcess)
 TEST_F(ProcessesPanelRenderTest, AnInactivePanelDrawsNothing)
 {
     const auto panel = attachedPanel();
-    Core::ActiveTabChangedEvent away("SystemOverview");
+    App::ActiveTabChangedEvent away(App::MainTab::SystemOverview);
     panel->onEvent(away);
     EXPECT_TRUE(renderAndCapture(*panel).empty());
     panel->onDetach();
@@ -272,7 +240,7 @@ TEST_F(ProcessesPanelRenderTest, CopyNameAndCopyCommandLinePutThemOnTheClipboard
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     renderUntilLoaded(*panel);
     const std::map<std::int32_t, std::string> names{{1, "init"}, {100, "server"}, {101, "worker"}};
@@ -356,7 +324,7 @@ TEST_F(ProcessesPanelRenderTest, CreateDumpFromTheRowMenuAsksFirst)
     panel->dumpViewForTesting().setNoDefaultFolder(false);
     panel->dumpViewForTesting().setDefaultFolder(&DumpDetail::tempDumpDirectory);
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
@@ -402,7 +370,7 @@ TEST_F(ProcessesPanelRenderTest, TheBatchIoPriorityDialogOffersRealtimeWhereTheA
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
@@ -503,7 +471,7 @@ TEST_F(ProcessesPanelRenderTest, SetRealtimePriorityFromTheRowMenuWarnsThenSetsR
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
@@ -583,7 +551,7 @@ TEST_F(ProcessesPanelRenderTest, AnalyzeWaitChainFromTheRowMenuReadsThatProcesss
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
@@ -847,7 +815,7 @@ TEST_F(ProcessesPanelRenderTest, SetAffinityFromTheRowMenuAppliesTheDialogsCpus)
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
@@ -905,7 +873,7 @@ TEST_F(ProcessesPanelRenderTest, SetSchedulingPolicyFromTheRowMenuAppliesTheDial
     TestMocks::MockProcessActions* actions = nullptr;
     const auto panel = schedPolicyPanel(Platform::SchedPolicy::Batch, actions);
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
@@ -938,7 +906,7 @@ TEST_F(ProcessesPanelRenderTest, ARefusedSchedulingPolicyOffersNoRetry)
     TestMocks::MockProcessActions* actions = nullptr;
     const auto panel = schedPolicyPanel(Platform::SchedPolicy::Idle, actions);
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     actions->setSchedPolicyResult(Platform::ProcessActionResult::denied("Permission denied"));
@@ -968,7 +936,7 @@ TEST_F(ProcessesPanelRenderTest, RoundRobinFromTheRowMenuIsSetAfterTheConfirm)
     TestMocks::MockProcessActions* actions = nullptr;
     const auto panel = schedPolicyPanel(Platform::SchedPolicy::Normal, actions);
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     actions->setSchedPolicyResult(Platform::ProcessActionResult::denied("Permission denied"));
@@ -1071,7 +1039,7 @@ TEST_F(ProcessesPanelRenderTest, ARowActionRunsOffTheFrameAndShowsItsProgress)
         },
         [](Core::Event&) {});
     attachAndSeed(*panel);
-    Core::ActiveTabChangedEvent shown("Processes");
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
     panel->onEvent(shown);
     ASSERT_NE(actions, nullptr);
     const GateOpener guard(gate); // the gate opens at the end whatever happens, before the panel waits for its worker
