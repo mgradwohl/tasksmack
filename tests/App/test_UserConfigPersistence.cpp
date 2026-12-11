@@ -1268,8 +1268,7 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
                  windowWidth,
                  windowHeight,
                  windowScale,
-                 windowPosX,
-                 windowPosY,
+                 windowPosition,
                  windowMaximized,
                  showPrivilegeNotice,
                  showProcessIcons,
@@ -1314,8 +1313,7 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
     EXPECT_EQ(windowHeight, 720);
     ASSERT_TRUE(windowScale.has_value()); // the default size is for 100 %, converted to the display's scale
     EXPECT_FLOAT_EQ(windowScale.value_or(0.0F), 1.0F);
-    EXPECT_FALSE(windowPosX.has_value()); // no position: the window opens where it is created
-    EXPECT_FALSE(windowPosY.has_value());
+    EXPECT_FALSE(windowPosition.has_value()); // no position: the window opens where it is created
     EXPECT_FALSE(windowMaximized);
     EXPECT_TRUE(showPrivilegeNotice);
     EXPECT_TRUE(showProcessIcons);
@@ -1535,32 +1533,22 @@ TEST_F(UserConfigSaveLoadFixture, ForceNativeWindowDecorationsOnWaylandRoundTrip
 TEST_F(UserConfigSaveLoadFixture, WindowPositionSaneValuesRoundTrip)
 {
     auto& config = UserConfig::get();
-    config.settings().windowPosX = 200;
-    config.settings().windowPosY = 150;
+    config.settings().windowPosition = App::WindowPosition{.x = 200, .y = 150};
     config.save();
-    config.settings().windowPosX = std::nullopt;
-    config.settings().windowPosY = std::nullopt;
+    config.settings().windowPosition.reset();
     config.load();
-    ASSERT_TRUE(config.settings().windowPosX.has_value());
-    ASSERT_TRUE(config.settings().windowPosY.has_value());
-    EXPECT_EQ(*config.settings().windowPosX, 200);
-    EXPECT_EQ(*config.settings().windowPosY, 150);
+    EXPECT_EQ(config.settings().windowPosition, std::optional(App::WindowPosition{.x = 200, .y = 150}));
 }
 
 TEST_F(UserConfigSaveLoadFixture, WindowPositionNegativeValidRoundTrip)
 {
     // Negative window positions are valid for multi-monitor setups.
     auto& config = UserConfig::get();
-    config.settings().windowPosX = -1920;
-    config.settings().windowPosY = -100;
+    config.settings().windowPosition = App::WindowPosition{.x = -1920, .y = -100};
     config.save();
-    config.settings().windowPosX = std::nullopt;
-    config.settings().windowPosY = std::nullopt;
+    config.settings().windowPosition.reset();
     config.load();
-    ASSERT_TRUE(config.settings().windowPosX.has_value());
-    ASSERT_TRUE(config.settings().windowPosY.has_value());
-    EXPECT_EQ(*config.settings().windowPosX, -1920);
-    EXPECT_EQ(*config.settings().windowPosY, -100);
+    EXPECT_EQ(config.settings().windowPosition, std::optional(App::WindowPosition{.x = -1920, .y = -100}));
 }
 
 TEST_F(UserConfigSaveLoadFixture, WindowPositionInsaneValueIsRejected)
@@ -1575,8 +1563,25 @@ TEST_F(UserConfigSaveLoadFixture, WindowPositionInsaneValueIsRejected)
     config.load();
 
     // isSaneWindowPositionComponent rejects abs > 100,000 — positions stay unset.
-    EXPECT_FALSE(config.settings().windowPosX.has_value());
-    EXPECT_FALSE(config.settings().windowPosY.has_value());
+    EXPECT_FALSE(config.settings().windowPosition.has_value());
+}
+
+// #4415: the position is both coordinates or neither. One alone, or one out of bounds, is no position.
+TEST_F(UserConfigSaveLoadFixture, AWindowPositionWithOneGoodCoordinateIsNone)
+{
+    for (const char* window : {"x = 200\n", "y = 150\n", "x = 200\ny = 999999\n", "x = -999999\ny = 150\n"})
+    {
+        {
+            std::ofstream file(m_TempDir / "config.toml");
+            ASSERT_TRUE(file.is_open());
+            file << "[window]\n" << window;
+        }
+        auto& config = UserConfig::get();
+        config.resetConfigPathForTesting(m_TempDir / "config.toml");            // read it again
+        config.settings().windowPosition = App::WindowPosition{.x = 1, .y = 2}; // a load replaces it
+        config.load();
+        EXPECT_FALSE(config.settings().windowPosition.has_value()) << window;
+    }
 }
 
 TEST_F(UserConfigSaveLoadFixture, WindowPositionAbsentStaysUnset)
@@ -1590,8 +1595,7 @@ TEST_F(UserConfigSaveLoadFixture, WindowPositionAbsentStaysUnset)
     auto& config = UserConfig::get();
     config.load();
 
-    EXPECT_FALSE(config.settings().windowPosX.has_value());
-    EXPECT_FALSE(config.settings().windowPosY.has_value());
+    EXPECT_FALSE(config.settings().windowPosition.has_value());
 }
 
 // ========== Load/Save: UI Parameters Round-Trip ==========
@@ -2374,8 +2378,7 @@ void expectV080Settings(const UserSettings& settings)
     // The window, resized and moved. v0.8.0 recorded no scale, so the size is restored unconverted (#1168).
     EXPECT_EQ(settings.windowWidth, 1500);
     EXPECT_EQ(settings.windowHeight, 860);
-    EXPECT_EQ(settings.windowPosX, std::optional<int>{150});
-    EXPECT_EQ(settings.windowPosY, std::optional<int>{90});
+    EXPECT_EQ(settings.windowPosition, std::optional(App::WindowPosition{.x = 150, .y = 90}));
     EXPECT_FALSE(settings.windowMaximized);
     EXPECT_FALSE(settings.windowScale.has_value());
 

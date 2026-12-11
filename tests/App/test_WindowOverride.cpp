@@ -150,8 +150,7 @@ TEST(WindowOverrideParseTest, Describe)
     settings.windowWidth = 3000;
     settings.windowHeight = 1800;
     settings.windowScale = 1.0F;
-    settings.windowPosX = 100;
-    settings.windowPosY = 200;
+    settings.windowPosition = App::WindowPosition{.x = 100, .y = 200};
     settings.windowMaximized = false;
     return settings;
 }
@@ -161,8 +160,7 @@ void expectSameWindowSettings(const App::UserSettings& actual, const App::UserSe
     EXPECT_EQ(actual.windowWidth, expected.windowWidth);
     EXPECT_EQ(actual.windowHeight, expected.windowHeight);
     EXPECT_EQ(actual.windowScale, expected.windowScale);
-    EXPECT_EQ(actual.windowPosX, expected.windowPosX);
-    EXPECT_EQ(actual.windowPosY, expected.windowPosY);
+    EXPECT_EQ(actual.windowPosition, expected.windowPosition);
     EXPECT_EQ(actual.windowMaximized, expected.windowMaximized);
 }
 
@@ -181,8 +179,7 @@ TEST(WindowOverrideSaveTest, WithoutAnOverrideTheLiveGeometryIsCaptured)
     EXPECT_EQ(settings.windowWidth, 1600);
     EXPECT_EQ(settings.windowHeight, 900);
     EXPECT_EQ(settings.windowScale, std::optional<float>{1.25F});
-    EXPECT_EQ(settings.windowPosX, std::optional<int>{40});
-    EXPECT_EQ(settings.windowPosY, std::optional<int>{50});
+    EXPECT_EQ(settings.windowPosition, std::optional(App::WindowPosition{.x = 40, .y = 50}));
     EXPECT_TRUE(settings.windowMaximized);
 }
 
@@ -209,8 +206,7 @@ TEST(WindowOverrideSaveTest, WithoutPositioningOrScaleOnlyTheSizeAndStateAreCapt
     EXPECT_EQ(settings.windowWidth, 1600);
     EXPECT_EQ(settings.windowHeight, 900);
     EXPECT_FALSE(settings.windowScale.has_value());
-    EXPECT_EQ(settings.windowPosX, std::optional<int>{100});
-    EXPECT_EQ(settings.windowPosY, std::optional<int>{200});
+    EXPECT_EQ(settings.windowPosition, std::optional(App::WindowPosition{.x = 100, .y = 200}));
     EXPECT_TRUE(settings.windowMaximized);
 }
 

@@ -321,31 +321,25 @@ void readSettings(const toml::table& config, UserSettings& settings)
     {
         settings.windowScale.reset();
     }
-    if (auto val = config["window"]["x"].value<std::int64_t>())
+    const auto rawX = config["window"]["x"].value<std::int64_t>();
+    const auto rawY = config["window"]["y"].value<std::int64_t>();
+    if (rawX.has_value() || rawY.has_value())
     {
-        // Use default x position of 100 if narrowOr fails
-        const int x = Domain::Numeric::narrowOr<int>(*val, 100);
-        if (isSaneWindowPositionComponent(x))
+        // Both or neither (#4415): one missing, or either out of bounds, reads as no position, so the window
+        // opens where it is created. narrowOr()'s 100 stands in for a value beyond int, as it always has.
+        const auto sane = [](const std::optional<std::int64_t>& raw) -> std::optional<int>
         {
-            settings.windowPosX = x;
-        }
-        else
-        {
-            settings.windowPosX.reset();
-        }
-    }
-    if (auto val = config["window"]["y"].value<std::int64_t>())
-    {
-        // Use default y position of 100 if narrowOr fails
-        const int y = Domain::Numeric::narrowOr<int>(*val, 100);
-        if (isSaneWindowPositionComponent(y))
-        {
-            settings.windowPosY = y;
-        }
-        else
-        {
-            settings.windowPosY.reset();
-        }
+            if (!raw.has_value())
+            {
+                return std::nullopt;
+            }
+            const int value = Domain::Numeric::narrowOr<int>(*raw, 100);
+            return isSaneWindowPositionComponent(value) ? std::optional<int>{value} : std::nullopt;
+        };
+        const std::optional<int> x = sane(rawX);
+        const std::optional<int> y = sane(rawY);
+        settings.windowPosition =
+            x.has_value() && y.has_value() ? std::optional<WindowPosition>{WindowPosition{.x = *x, .y = *y}} : std::nullopt;
     }
     if (auto val = config["window"]["maximized"].value<bool>())
     {
@@ -576,13 +570,10 @@ void readSettings(const toml::table& config, UserSettings& settings)
         {"force_native_decorations_on_wayland", settings.forceNativeWindowDecorationsOnWayland},
     };
 
-    if (settings.windowPosX.has_value())
+    if (settings.windowPosition.has_value())
     {
-        windowTable.insert("x", *settings.windowPosX);
-    }
-    if (settings.windowPosY.has_value())
-    {
-        windowTable.insert("y", *settings.windowPosY);
+        windowTable.insert("x", settings.windowPosition->x);
+        windowTable.insert("y", settings.windowPosition->y);
     }
     if (settings.windowScale.has_value())
     {

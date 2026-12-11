@@ -400,8 +400,7 @@ TEST_F(ShellLayerDetachTest, SavesTheWindowsNormalGeometryFromTheHost)
     const UserSettings& settings = UserConfig::get().settings();
     EXPECT_EQ(settings.windowWidth, 1111);
     EXPECT_EQ(settings.windowHeight, 777);
-    EXPECT_EQ(settings.windowPosX, 120);
-    EXPECT_EQ(settings.windowPosY, 80);
+    EXPECT_EQ(settings.windowPosition, std::optional(App::WindowPosition{.x = 120, .y = 80}));
     EXPECT_EQ(settings.windowScale, std::optional<float>{1.5F});
     EXPECT_TRUE(settings.windowMaximized);
 

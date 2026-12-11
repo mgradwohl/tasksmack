@@ -119,8 +119,7 @@ TEST(UserSettingsTest, DefaultWindowDimensions)
     const UserSettings settings;
     EXPECT_EQ(settings.windowWidth, 1280);
     EXPECT_EQ(settings.windowHeight, 720);
-    EXPECT_FALSE(settings.windowPosX.has_value());
-    EXPECT_FALSE(settings.windowPosY.has_value());
+    EXPECT_FALSE(settings.windowPosition.has_value());
     EXPECT_FALSE(settings.windowMaximized);
     // The custom title bar is the default everywhere; native decorations are opt-in (#745).
     EXPECT_FALSE(settings.forceNativeWindowDecorationsOnWayland);
@@ -187,26 +186,21 @@ TEST(UserSettingsTest, WindowPositionCanBeSet)
 {
     UserSettings settings;
 
-    settings.windowPosX = 100;
-    settings.windowPosY = 200;
+    settings.windowPosition = App::WindowPosition{.x = 100, .y = 200};
 
-    EXPECT_TRUE(settings.windowPosX.has_value());
-    EXPECT_TRUE(settings.windowPosY.has_value());
-    EXPECT_EQ(*settings.windowPosX, 100);
-    EXPECT_EQ(*settings.windowPosY, 200);
+    ASSERT_TRUE(settings.windowPosition.has_value());
+    EXPECT_EQ(settings.windowPosition->x, 100);
+    EXPECT_EQ(settings.windowPosition->y, 200);
 }
 
 TEST(UserSettingsTest, WindowPositionCanBeReset)
 {
     UserSettings settings;
 
-    settings.windowPosX = 100;
-    settings.windowPosY = 200;
-    settings.windowPosX.reset();
-    settings.windowPosY.reset();
+    settings.windowPosition = App::WindowPosition{.x = 100, .y = 200};
+    settings.windowPosition.reset();
 
-    EXPECT_FALSE(settings.windowPosX.has_value());
-    EXPECT_FALSE(settings.windowPosY.has_value());
+    EXPECT_FALSE(settings.windowPosition.has_value());
 }
 
 TEST(UserSettingsTest, WindowPositionHandlesNegativeValues)
@@ -214,11 +208,9 @@ TEST(UserSettingsTest, WindowPositionHandlesNegativeValues)
     UserSettings settings;
 
     // Negative positions are valid (multi-monitor setups)
-    settings.windowPosX = -500;
-    settings.windowPosY = -300;
+    settings.windowPosition = App::WindowPosition{.x = -500, .y = -300};
 
-    EXPECT_EQ(*settings.windowPosX, -500);
-    EXPECT_EQ(*settings.windowPosY, -300);
+    EXPECT_EQ(settings.windowPosition, std::optional(App::WindowPosition{.x = -500, .y = -300}));
 }
 
 // ========== Process Column Settings Integration ==========
@@ -252,15 +244,14 @@ TEST(UserSettingsTest, CopySemantics)
     UserSettings original;
     original.themeId = "custom-theme";
     original.refreshIntervalMs = 2000;
-    original.windowPosX = 500;
+    original.windowPosition = App::WindowPosition{.x = 500, .y = 0};
 
     // Copy
     const UserSettings copy = original;
 
     EXPECT_EQ(copy.themeId, "custom-theme");
     EXPECT_EQ(copy.refreshIntervalMs, 2000);
-    EXPECT_TRUE(copy.windowPosX.has_value());
-    EXPECT_EQ(*copy.windowPosX, 500);
+    EXPECT_EQ(copy.windowPosition, std::optional(App::WindowPosition{.x = 500, .y = 0}));
 
     // Modifying original shouldn't affect copy (no aliasing)
     original.themeId = "modified";
@@ -271,15 +262,14 @@ TEST(UserSettingsTest, MoveSemantics)
 {
     UserSettings original;
     original.themeId = "move-theme";
-    original.windowPosX = 123;
+    original.windowPosition = App::WindowPosition{.x = 123, .y = 0};
 
     // Move
     UserSettings moved = std::move(original);
 
     // Verify moved object has expected values
     EXPECT_EQ(moved.themeId, "move-theme");
-    EXPECT_TRUE(moved.windowPosX.has_value());
-    EXPECT_EQ(*moved.windowPosX, 123);
+    EXPECT_EQ(moved.windowPosition, std::optional(App::WindowPosition{.x = 123, .y = 0}));
 
     // Note: We don't verify the moved-from state of 'original' because the C++ standard
     // only guarantees that moved-from objects are in a valid but unspecified state.
@@ -635,8 +625,7 @@ TEST_F(UserConfigLoadSaveTest, LoadClampsInsaneWindowPosition)
         f << "y = -999999999\n";
     }
     UserConfig::get().load();
-    EXPECT_FALSE(UserConfig::get().settings().windowPosX.has_value());
-    EXPECT_FALSE(UserConfig::get().settings().windowPosY.has_value());
+    EXPECT_FALSE(UserConfig::get().settings().windowPosition.has_value());
 }
 
 TEST_F(UserConfigLoadSaveTest, LoadClampsSettingsAndAppliesConfiguredColumns)
@@ -723,8 +712,7 @@ TEST_F(UserConfigLoadSaveTest, SaveCreatesFileAndRoundTrips)
     auto& cfg = UserConfig::get();
     cfg.settings().refreshIntervalMs = 2000;
     cfg.settings().themeId = "dracula";
-    cfg.settings().windowPosX = 150;
-    cfg.settings().windowPosY = 250;
+    cfg.settings().windowPosition = App::WindowPosition{.x = 150, .y = 250};
     cfg.save();
 
     ASSERT_TRUE(std::filesystem::exists(m_ConfigPath));
@@ -733,25 +721,20 @@ TEST_F(UserConfigLoadSaveTest, SaveCreatesFileAndRoundTrips)
     cfg.load();
     EXPECT_EQ(cfg.settings().refreshIntervalMs, 2000);
     EXPECT_EQ(cfg.settings().themeId, "dracula");
-    EXPECT_TRUE(cfg.settings().windowPosX.has_value());
-    EXPECT_EQ(*cfg.settings().windowPosX, 150);
-    EXPECT_TRUE(cfg.settings().windowPosY.has_value());
-    EXPECT_EQ(*cfg.settings().windowPosY, 250);
+    EXPECT_EQ(cfg.settings().windowPosition, std::optional(App::WindowPosition{.x = 150, .y = 250}));
 }
 
 TEST_F(UserConfigLoadSaveTest, SaveWithNoOptionalWindowPos)
 {
     auto& cfg = UserConfig::get();
-    cfg.settings().windowPosX.reset();
-    cfg.settings().windowPosY.reset();
+    cfg.settings().windowPosition.reset();
     cfg.save();
 
     ASSERT_TRUE(std::filesystem::exists(m_ConfigPath));
 
     cfg.resetConfigPathForTesting(m_ConfigPath);
     cfg.load();
-    EXPECT_FALSE(cfg.settings().windowPosX.has_value());
-    EXPECT_FALSE(cfg.settings().windowPosY.has_value());
+    EXPECT_FALSE(cfg.settings().windowPosition.has_value());
 }
 
 // #3375: the point size is written as [font] point_size, a whole number in range, and the old name is not written.

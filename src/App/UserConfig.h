@@ -42,6 +42,15 @@ struct FileOwner;
 /// rewritten in the new format on the next save.
 inline constexpr std::int64_t CONFIG_FORMAT_VERSION = 2;
 
+/// Where the window's top-left corner was, in screen coordinates ([window] x and y).
+struct WindowPosition
+{
+    int x = 0;
+    int y = 0;
+
+    [[nodiscard]] bool operator==(const WindowPosition&) const = default;
+};
+
 /// User configuration settings that persist across sessions
 struct UserSettings
 {
@@ -127,8 +136,8 @@ struct UserSettings
     // on (#1168). The default size is for 100 %; a config saved before the scale was recorded has
     // none, and its size is restored unconverted, as it always was.
     std::optional<float> windowScale = 1.0F;
-    std::optional<int> windowPosX;
-    std::optional<int> windowPosY;
+    // The window's top-left corner, both or neither (#4415): a config with only one is read as none.
+    std::optional<WindowPosition> windowPosition;
     bool windowMaximized = false;
 
     // Whether to show the reduced-privileges notice dialog on startup.
