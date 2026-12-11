@@ -360,6 +360,36 @@ TEST(PeImageMatchTest, ReadOnlyDataRewrittenInTheFileDiffers)
     EXPECT_NE(result.why.find("read-only data"), std::string::npos) << result.why;
 }
 
+// #4959: clang's coverage build adds .lcovfun and .lcovmap, flagged discardable and nothing else. Windows maps them
+// PAGE_NOACCESS, so they can't be read in memory: they aren't compared, and the image still matches.
+TEST(PeImageMatchTest, ASectionMappedWithNoAccessIsntCompared)
+{
+    auto file = makeFile();
+    put32(file, SECTION_TABLE + (3 * 40) + 36, 0x02000000U); // .reloc: discardable, no read, write or execute
+    const auto image = mapImage(file, PREFERRED_BASE);
+    const ReadAt noAccessUnreadable = [&image](std::uint64_t offset, std::span<std::byte> out)
+    {
+        if (offset + out.size() > RELOC_RVA && offset < RELOC_RVA + SECTION_SIZE)
+        {
+            return false;
+        }
+        std::copy_n(image.begin() + static_cast<std::ptrdiff_t>(offset), out.size(), out.begin());
+        return true;
+    };
+    const auto result = compareMappedImage(reader(file), file.size(), noAccessUnreadable, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+// A file rewritten so its code reads as no-access doesn't escape the comparison: the section header is compared.
+TEST(PeImageMatchTest, CodeMarkedNoAccessInTheFileDiffers)
+{
+    auto file = makeFile();
+    const auto image = mapImage(file, PREFERRED_BASE);
+    put32(file, SECTION_TABLE + 36, 0x02000000U);
+    file[TEXT_RAW + 0x80] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
 TEST(PeImageMatchTest, AWritableCodeSectionIsStillCompared)
 {
     auto file = makeFile();
