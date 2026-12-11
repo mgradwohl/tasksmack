@@ -5,6 +5,7 @@
 #include "Domain/StartupImpact.h"
 #include "Platform/IStartupProbe.h"
 #include "Platform/TextEquals.h"
+#include "ThreadSafety.h"
 
 #include <chrono>
 #include <cstdint>
@@ -49,7 +50,7 @@ class StartupModel : public ISamplable
     /// measurement the impact comes from is read with the first sample, then at most every
     /// Sampling::STARTUP_IMPACT_REFRESH_SECONDS, never with every sample. Thread-safe; samples are
     /// serialised.
-    void sample() override;
+    void sample() override TS_EXCLUDES(m_SampleMutex);
 
     /// The newest generation (an empty version-0 one before the first sample).
     [[nodiscard]] std::shared_ptr<const StartupPublication> publication() const noexcept
@@ -69,14 +70,14 @@ class StartupModel : public ISamplable
     }
 
   private:
-    std::unique_ptr<Platform::IStartupProbe> m_Probe; // used under m_SampleMutex only
+    std::unique_ptr<Platform::IStartupProbe> m_Probe TS_PT_GUARDED_BY(m_SampleMutex);
     Platform::TextEquals m_PathsEqual;
     NowFunction m_Now;
     Platform::StartupCapabilities m_Capabilities;
     std::mutex m_SampleMutex;
-    std::uint64_t m_LastVersion = 0;               // guarded by m_SampleMutex
-    Platform::StartupImpactReading m_Impact;       // guarded by m_SampleMutex
-    std::optional<Clock::time_point> m_ImpactRead; // when m_Impact was read; guarded by m_SampleMutex
+    std::uint64_t m_LastVersion TS_GUARDED_BY(m_SampleMutex) = 0;
+    Platform::StartupImpactReading m_Impact TS_GUARDED_BY(m_SampleMutex);
+    std::optional<Clock::time_point> m_ImpactRead TS_GUARDED_BY(m_SampleMutex); // when m_Impact was read
     PublicationSlot<StartupPublication> m_Slot;
 };
 

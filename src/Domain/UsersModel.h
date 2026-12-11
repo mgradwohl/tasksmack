@@ -3,6 +3,7 @@
 #include "Domain/ISamplable.h"
 #include "Domain/PublicationSlot.h"
 #include "Platform/IUserSessions.h"
+#include "ThreadSafety.h"
 
 #include <cstdint>
 #include <memory>
@@ -32,7 +33,7 @@ class UsersModel : public ISamplable
     explicit UsersModel(std::shared_ptr<Platform::IUserSessions> sessions);
 
     /// Reads the sessions and publishes them. Thread-safe; samples are serialised.
-    void sample() override;
+    void sample() override TS_EXCLUDES(m_SampleMutex);
 
     /// The newest generation (an empty version-0 one before the first sample).
     [[nodiscard]] std::shared_ptr<const UsersPublication> publication() const noexcept
@@ -52,10 +53,12 @@ class UsersModel : public ISamplable
     }
 
   private:
-    std::shared_ptr<Platform::IUserSessions> m_Sessions; // read() under m_SampleMutex only
+    // The lock covers this model's read() calls only: the object is shared with the session actions
+    // (UserSessionsFeed), which call it without this lock, so it keeps its own thread safety.
+    std::shared_ptr<Platform::IUserSessions> m_Sessions TS_PT_GUARDED_BY(m_SampleMutex);
     bool m_HasSessions = false;
     std::mutex m_SampleMutex;
-    std::uint64_t m_LastVersion = 0; // guarded by m_SampleMutex
+    std::uint64_t m_LastVersion TS_GUARDED_BY(m_SampleMutex) = 0;
     PublicationSlot<UsersPublication> m_Slot;
 };
 

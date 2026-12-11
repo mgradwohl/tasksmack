@@ -3,6 +3,7 @@
 #include "Domain/ISamplable.h"
 #include "Domain/PublicationSlot.h"
 #include "Platform/ISystemConnections.h"
+#include "ThreadSafety.h"
 
 #include <chrono>
 #include <cstdint>
@@ -60,7 +61,7 @@ class ConnectionsModel : public ISamplable
     explicit ConnectionsModel(std::unique_ptr<Platform::ISystemConnectionsReader> reader, NowFunction now = [] { return Clock::now(); });
 
     /// Reads the sockets and publishes them. Thread-safe; samples are serialised.
-    void sample() override;
+    void sample() override TS_EXCLUDES(m_SampleMutex);
 
     /// The newest generation (an empty version-0 one before the first sample).
     [[nodiscard]] std::shared_ptr<const ConnectionsPublication> publication() const noexcept
@@ -80,15 +81,15 @@ class ConnectionsModel : public ISamplable
     }
 
   private:
-    std::unique_ptr<Platform::ISystemConnectionsReader> m_Reader; // used under m_SampleMutex only
+    std::unique_ptr<Platform::ISystemConnectionsReader> m_Reader TS_PT_GUARDED_BY(m_SampleMutex);
     NowFunction m_Now;
     bool m_HasConnections = false;
     std::mutex m_SampleMutex;
-    std::uint64_t m_LastVersion = 0; // guarded by m_SampleMutex
-    // The last reading's byte counters and when it was taken, for the next one's rates (#3079); guarded by m_SampleMutex.
-    std::unordered_map<std::uint64_t, ConnectionBytes> m_PreviousBytes;
+    std::uint64_t m_LastVersion TS_GUARDED_BY(m_SampleMutex) = 0;
+    // The last reading's byte counters and when it was taken, for the next one's rates (#3079).
+    std::unordered_map<std::uint64_t, ConnectionBytes> m_PreviousBytes TS_GUARDED_BY(m_SampleMutex);
     // Both change together, at the end of a sample that can no longer throw (#3400).
-    Clock::time_point m_PreviousAt;
+    Clock::time_point m_PreviousAt TS_GUARDED_BY(m_SampleMutex);
     PublicationSlot<ConnectionsPublication> m_Slot;
 };
 
