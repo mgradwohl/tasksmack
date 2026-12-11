@@ -1,5 +1,6 @@
 #if defined(__linux__) && __has_include(<unistd.h>)
 
+#include "Domain/AllocationFailureHook.h"
 #include "Platform/GPUTypes.h"
 #include "Platform/GpuMockLibraryTestUtils.h"
 #include "Platform/Linux/NVMLGPUProbe.h"
@@ -220,6 +221,135 @@ TEST(NVMLProcessUtilizationTest, EachProcessKeepsItsNewestSample)
         return NVML::NVML_ERROR_NOT_SUPPORTED;
     };
     EXPECT_FALSE(NVMLProcessUtilization::query(failing, 0).ok);
+}
+
+namespace
+{
+
+/// A scripted nvmlDeviceGetProcessUtilization for query()'s edge cases (#4297): the count call answers
+/// countStatus/countReply; the sized call answers sizedStatus and copies sizedSamples. Each call is logged with
+/// whether it had a buffer and the capacity it was given.
+struct ScriptedUtilization
+{
+    struct Call
+    {
+        bool sized = false;
+        unsigned int capacity = 0;
+    };
+
+    NVML::nvmlReturn_t countStatus = NVML::NVML_ERROR_INSUFFICIENT_SIZE;
+    unsigned int countReply = 0;
+    NVML::nvmlReturn_t sizedStatus = NVML::NVML_SUCCESS;
+    // NOLINTNEXTLINE(readability-redundant-member-init) - {} lets designated initializers omit it without a warning
+    std::vector<NVML::nvmlProcessUtilizationSample_t> sizedSamples{};
+    // NOLINTNEXTLINE(readability-redundant-member-init) - {} lets designated initializers omit it without a warning
+    mutable std::vector<Call> calls{};
+
+    NVML::nvmlReturn_t operator()(NVML::nvmlProcessUtilizationSample_t* samples, unsigned int* count, unsigned long long /*lastSeen*/) const
+    {
+        calls.push_back(Call{.sized = samples != nullptr, .capacity = *count});
+        if (samples == nullptr)
+        {
+            *count = countReply;
+            return countStatus;
+        }
+        const std::size_t copied = std::min<std::size_t>(*count, sizedSamples.size());
+        std::copy_n(sizedSamples.begin(), copied, samples);
+        *count = static_cast<unsigned int>(sizedSamples.size());
+        return sizedStatus;
+    }
+};
+
+[[nodiscard]] NVML::nvmlProcessUtilizationSample_t utilizationSample(std::uint32_t pid, unsigned long long timeStamp, unsigned int sm)
+{
+    return {.pid = pid, .timeStamp = timeStamp, .smUtil = sm, .memUtil = 0U, .encUtil = 0U, .decUtil = 0U};
+}
+
+} // namespace
+
+TEST(NVMLProcessUtilizationTest, ASuccessfulCountOfZeroIsAnAnswerWithNoSamples)
+{
+    const ScriptedUtilization fn{.countStatus = NVML::NVML_SUCCESS, .countReply = 0};
+    const NVMLProcessUtilization::Query result = NVMLProcessUtilization::query(fn, 42);
+    EXPECT_TRUE(result.ok) << "the driver answered: every process idle";
+    EXPECT_TRUE(result.byPid.empty());
+    EXPECT_EQ(result.newestTimeStamp, 42ULL);
+    ASSERT_EQ(fn.calls.size(), 1U) << "nothing to fetch, so no sized call";
+}
+
+TEST(NVMLProcessUtilizationTest, AnImplausibleCountIsRejectedBeforeAnythingIsAllocated)
+{
+    const ScriptedUtilization fn{.countReply = NVMLProcessUtilization::MAX_PLAUSIBLE_SAMPLE_COUNT + 1};
+    fn.calls.reserve(4); // so logging a call allocates nothing during the query
+#ifndef TASKSMACK_NO_ALLOCATOR_HOOK
+    const std::uint64_t before = ::TestSupport::allocationsOnThisThread();
+#endif
+    const NVMLProcessUtilization::Query result = NVMLProcessUtilization::query(fn, 42);
+#ifndef TASKSMACK_NO_ALLOCATOR_HOOK
+    // Counted by the test binary's operator new: the query allocated nothing, so no sample vector, whatever order
+    // the check and the allocation were in (#4297 review). Where the hook is compiled out, the call count below is
+    // what's left: the sized call is the only one with a buffer.
+    EXPECT_EQ(::TestSupport::allocationsOnThisThread() - before, 0U);
+#endif
+    EXPECT_FALSE(result.ok);
+    EXPECT_TRUE(result.byPid.empty());
+    EXPECT_EQ(result.newestTimeStamp, 42ULL);
+    ASSERT_EQ(fn.calls.size(), 1U);
+    EXPECT_FALSE(fn.calls.front().sized);
+}
+
+TEST(NVMLProcessUtilizationTest, TheLargestPlausibleCountIsStillFetched)
+{
+    const ScriptedUtilization fn{
+        .countReply = NVMLProcessUtilization::MAX_PLAUSIBLE_SAMPLE_COUNT,
+        .sizedSamples = {utilizationSample(5U, 60ULL, 12U)},
+    };
+    const NVMLProcessUtilization::Query result = NVMLProcessUtilization::query(fn, 0);
+    ASSERT_EQ(fn.calls.size(), 2U);
+    EXPECT_TRUE(fn.calls.back().sized);
+    EXPECT_EQ(fn.calls.back().capacity, NVMLProcessUtilization::MAX_PLAUSIBLE_SAMPLE_COUNT);
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.byPid.size(), 1U) << "only the samples the sized call reported are read";
+    EXPECT_EQ(result.byPid.at(5).smPercent, 12U);
+    EXPECT_EQ(result.newestTimeStamp, 60ULL);
+}
+
+TEST(NVMLProcessUtilizationTest, AnInsufficientSizeWithNoCountIsAFailure)
+{
+    const ScriptedUtilization fn{.countStatus = NVML::NVML_ERROR_INSUFFICIENT_SIZE, .countReply = 0};
+    EXPECT_FALSE(NVMLProcessUtilization::query(fn, 0).ok);
+    EXPECT_EQ(fn.calls.size(), 1U);
+}
+
+// The driver's sample set can change between the count and the sized call (#4297).
+TEST(NVMLProcessUtilizationTest, NoSamplesLeftOnTheSizedCallIsAnAnswerAndAnErrorIsNot)
+{
+    const ScriptedUtilization gone{.countReply = 3, .sizedStatus = NVML::NVML_ERROR_NOT_FOUND};
+    const NVMLProcessUtilization::Query none = NVMLProcessUtilization::query(gone, 42);
+    EXPECT_TRUE(none.ok) << "NOT_FOUND on the sized call: none newer by then, every process idle";
+    EXPECT_TRUE(none.byPid.empty());
+    EXPECT_EQ(none.newestTimeStamp, 42ULL);
+    EXPECT_EQ(gone.calls.size(), 2U);
+
+    for (const NVML::nvmlReturn_t status : {NVML::NVML_ERROR_UNKNOWN, NVML::NVML_ERROR_GPU_IS_LOST, NVML::NVML_ERROR_INSUFFICIENT_SIZE})
+    {
+        const ScriptedUtilization failing{.countReply = 3, .sizedStatus = status, .sizedSamples = {utilizationSample(5U, 60ULL, 12U)}};
+        const NVMLProcessUtilization::Query failed = NVMLProcessUtilization::query(failing, 42);
+        EXPECT_FALSE(failed.ok) << "status " << status;
+        EXPECT_TRUE(failed.byPid.empty()) << "status " << status << ": a failed call's buffer isn't read";
+        EXPECT_EQ(failed.newestTimeStamp, 42ULL) << "status " << status;
+    }
+}
+
+TEST(NVMLProcessUtilizationTest, AShrunkenSetOnTheSizedCallReadsOnlyWhatItReported)
+{
+    // Counted 3, then 1 by the sized call: the two slots it didn't fill are never read as processes.
+    const ScriptedUtilization fn{.countReply = 3, .sizedSamples = {utilizationSample(9U, 80ULL, 33U)}};
+    const NVMLProcessUtilization::Query result = NVMLProcessUtilization::query(fn, 0);
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.byPid.size(), 1U);
+    EXPECT_EQ(result.byPid.at(9).smPercent, 33U);
+    EXPECT_EQ(result.newestTimeStamp, 80ULL);
 }
 
 // #4421: _v2's 24-byte layout never changed; some R535 drivers' _v3 wrote 32-byte entries.
