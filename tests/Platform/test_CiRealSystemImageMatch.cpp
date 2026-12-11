@@ -6,6 +6,7 @@
 /// overwritten through the handle it was made from) is refused as changed; and no process the runner can open is
 /// refused as changed when nothing was done to it, which would be a false refusal in the Signature column.
 
+#include "Core/Utf8Path.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsImageFile.h"
 #include "Platform/Windows/WindowsNtQuery.h"
@@ -71,8 +72,14 @@ struct Scratch
             TerminateProcess(process, 1);
             CloseHandle(process);
         }
-        std::error_code ignored;
-        std::filesystem::remove_all(folder, ignored);
+        // remove_all() can still throw std::bad_alloc; a destructor mustn't.
+        try
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(folder, ignored);
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) - cleanup only: a folder left in %TEMP% is harmless
+        {}
     }
 };
 
@@ -220,9 +227,15 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
         }
         EXPECT_EQ(opened.error().find(CHANGED), std::string::npos) << "PID " << pid << ": " << opened.error();
         EXPECT_EQ(opened.error().find(NOT_ITS_IMAGE), std::string::npos) << "PID " << pid << ": " << opened.error();
-        if (opened.error().find("couldn't be confirmed") != std::string::npos)
+        if (opened.error().contains("couldn't be confirmed"))
         {
-            unconfirmed += std::format("\n  PID {}: {}", pid, opened.error());
+            // Its path, so the log says which program it is (#4927): a kind of image that can't be confirmed is seen.
+            std::array<wchar_t, 1024> path{};
+            auto length = static_cast<DWORD>(path.size());
+            const std::string name = QueryFullProcessImageNameW(process.get(), 0, path.data(), &length) != 0
+                                       ? Core::pathToUtf8(std::filesystem::path(std::wstring_view(path.data(), length)))
+                                       : std::string("(path unreadable)");
+            unconfirmed += std::format("\n  PID {} ({}): {}", pid, name, opened.error());
             ++unconfirmedCount;
         }
     }
