@@ -59,8 +59,13 @@ class LinuxProcessActions : public LinuxProcessControl
     /// least (LinuxCoreDump::coreBytesFromStatus()), read from the target itself through the identity
     /// check (#807, #2001).
     [[nodiscard]] DumpSpace dumpSpace(const ProcessTarget& target, const std::filesystem::path& directory) override;
-    /// Not root (#4761): MayIgnorePermissions when @p directory's filesystem may ignore Linux permissions
-    /// (LinuxCoreDump::mayIgnorePermissions()); NotChecked otherwise, and as root, which refuses such a folder itself.
+    /// What the dump's confirm and result need to know about @p directory:
+    /// - As root run for a user (sudo, pkexec; #4765): AdministratorsOnly when that user can't open @p directory
+    ///   (UserFolderAccess::canOpenFolder()), so the result names it with Copy instead of opening it in their file
+    ///   manager; NotChecked otherwise, and as root with no user. Root refuses a folder that ignores permissions itself
+    ///   (RootDumpFolder::rootDumpRefusal()), so it isn't checked here.
+    /// - Not root (#4761): MayIgnorePermissions when @p directory's filesystem may ignore Linux permissions
+    ///   (LinuxCoreDump::mayIgnorePermissions()); NotChecked otherwise.
     [[nodiscard]] DumpFolderCheck dumpFolderAccess(const std::filesystem::path& directory) override;
     /// The executable /proc/<pid>/exe names, read through the identity check, shown selected by the
     /// session's file manager, or its folder opened with xdg-open (#3064). Running as root for another
