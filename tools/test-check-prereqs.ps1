@@ -129,6 +129,31 @@ $checkerText = Get-Content -LiteralPath $checker -Raw
 Assert-True ($checkerText -match '(?s)Write-SmartAppControlStatus -State \$smartAppControl\)\) \{\s*\$AllOK = \$false') 'check-prereqs.ps1 must fail the summary when Smart App Control enforces'
 Assert-True ($checkerText.Contains('Get-SmartAppControlMessage')) 'check-prereqs.ps1 must print the Smart App Control message'
 
+# A removed MSVC toolset in INCLUDE, LIB or LIBPATH (#4906) is reported once, an existing one and unrelated
+# directories are not, and the checker prints the warning row.
+$staleFunction = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-StaleMsvcToolsetDirs'
+    }, $true)
+Assert-True ($null -ne $staleFunction) 'Get-StaleMsvcToolsetDirs not found in check-prereqs.ps1'
+. ([scriptblock]::Create($staleFunction.Extent.Text))
+$vsRoot = Join-Path ([IO.Path]::GetTempPath()) "tasksmack-stale-toolset-$([guid]::NewGuid().ToString('N'))"
+try {
+    $current = Join-Path $vsRoot 'VC\Tools\MSVC\14.52.1'
+    $removed = Join-Path $vsRoot 'VC\Tools\MSVC\14.51.0'
+    New-Item -ItemType Directory -Path (Join-Path $current 'include') -Force | Out-Null
+    $stale = @(Get-StaleMsvcToolsetDirs -Values @("$current\include;$removed\include;C:\other\include", "$removed\lib\x64", "$removed", $null))
+    Assert-True ($stale.Count -eq 1 -and $stale[0] -eq $removed) "Expected only the removed toolset, got [$($stale -join ' | ')]"
+    $stale = @(Get-StaleMsvcToolsetDirs -Values @("$current\include;$current\lib\x64", 'C:\Windows\System32;C:\nowhere\include'))
+    Assert-True ($stale.Count -eq 0) "An existing toolset and unrelated paths are not stale: [$($stale -join ' | ')]"
+    Assert-True ((@(Get-StaleMsvcToolsetDirs -Values @()).Count -eq 0)) 'no values, nothing stale'
+}
+finally {
+    Remove-Item -LiteralPath $vsRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+$checkerText = Get-Content -LiteralPath $checker -Raw
+Assert-True ($checkerText.Contains('Get-StaleMsvcToolsetDirs -Values') -and $checkerText.Contains('. tools/dev-env.ps1')) 'check-prereqs.ps1 must warn about a stale toolset and name tools/dev-env.ps1'
+
 # The RAM-per-core row (#4825): under 1 GB per logical processor warns and names the cap, else it passes.
 $ramFunction = $ast.Find({
         param($node)

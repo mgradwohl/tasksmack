@@ -400,6 +400,24 @@ per logical processor (`tools/check-prereqs.ps1` warns), cap the jobs: `cmake --
 `export CMAKE_BUILD_PARALLEL_LEVEL=4` (PowerShell: `$env:CMAKE_BUILD_PARALLEL_LEVEL = 4`) before `cmake --workflow`,
 which takes no `-j`. Use about one job per GB of RAM.
 
+### Windows: the Visual Studio environment (`tools/dev-env.ps1`)
+
+A Visual Studio update that removes an MSVC toolset (14.51 to 14.52, say) leaves the `INCLUDE` and `LIB` of every
+shell that was already open pointing at folders that are gone, and builds and clang-tidy fail on missing headers
+(`'excpt.h' file not found`). `pwsh tools/check-prereqs.ps1` warns about it (a `VS env STALE` row). A new shell fixes
+it. So does `tools/dev-env.ps1`, which loads the newest Visual Studio's x64 developer environment (`-Arch arm64` for
+ARM64) in place of the stale one, rather than adding to it. Scripts and agents use it too. Two ways:
+
+```powershell
+. tools/dev-env.ps1                     # dot-sourced: this session now has the environment
+pwsh -NoProfile -File tools/dev-env.ps1 -Command 'build\win-debug\bin\TaskSmackTests.exe --gtest_filter=-*OnDisplay*:UiScenario*'
+```
+
+The second form takes the whole command line as one string and exits with its exit code. Don't forward arguments
+through `pwsh -File wrapper.ps1 <exe> <args...>`: PowerShell splits an argument that starts with `-` at its first `:`,
+so a colon-separated `--gtest_filter` arrives in two pieces. It needs a Visual Studio with the C++ tools
+(`tools/setup-dev.ps1` installs one) and exits non-zero with a message when it finds none.
+
 ### Source encoding
 
 Every TaskSmack target compiles its sources as UTF-8, with UTF-8 narrow string literals
