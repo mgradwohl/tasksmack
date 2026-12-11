@@ -105,6 +105,10 @@ if(WIN32)
         # tools/check-prereqs.ps1 reads a two-component ccache version (#2350); one full checker run.
         add_test(NAME CheckPrereqsScript
             COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-check-prereqs.ps1)
+        # tools/dev-env.ps1 replaces a stale Visual Studio environment, takes a whole command line, and fails clearly
+        # with no Visual Studio (#4906); a fake installation, so none is needed.
+        add_test(NAME DevEnvScript
+            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-dev-env.ps1)
         # Windows PowerShell 5.1 gets a clear "needs PowerShell 7" message from the tools scripts, not parse
         # errors from a non-ASCII byte (#4319): #Requires lines, ASCII-only newcomer scripts, the 5.1 parser.
         add_test(NAME Ps1CompatScript
@@ -193,13 +197,13 @@ if(WIN32)
         # reusable-build-test.yml gives these entries, and no others, a second attempt on that leg.
         # A new pwsh test joins both lists below (#3746: MeasureIdleScript, left out, died that way).
         set_tests_properties(ResizeCaptureScript EtwCaptureScript EtwAnalysisScript CMakeCacheScript BenchScript
-            BenchAcrossLaunchesPs1Script CheckPrereqsScript SetupDevScript NewcomerCheckScript VerifyWindowsSignaturesScript
+            BenchAcrossLaunchesPs1Script CheckPrereqsScript DevEnvScript SetupDevScript NewcomerCheckScript VerifyWindowsSignaturesScript
             BuildWindowsInstallerScript ResizePerfSummaryScript MeasureIdleScript WingetManifestScript
             ClangTidyHeadersScript FormatSourcesScript ReleaseSmokeCheckScript WindowsUpgradeCheckScript
             CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript AgentGatePs1Script PROPERTIES
             RESOURCE_LOCK pwsh-script-tests
             LABELS pwsh-script)
-        set_tests_properties(ResizeCaptureScript EtwAnalysisScript CMakeCacheScript CheckPrereqsScript SetupDevScript
+        set_tests_properties(ResizeCaptureScript EtwAnalysisScript CMakeCacheScript CheckPrereqsScript DevEnvScript SetupDevScript
             NewcomerCheckScript VerifyWindowsSignaturesScript BuildWindowsInstallerScript ResizePerfSummaryScript MeasureIdleScript
             WingetManifestScript ClangTidyHeadersScript FormatSourcesScript ReleaseSmokeCheckScript WindowsUpgradeCheckScript
             CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript
@@ -210,7 +214,7 @@ if(WIN32)
         # Say so rather than leave the ETW script tests silently missing from ctest (#1187).
         message(WARNING "pwsh (PowerShell 7) not found: the ResizeCaptureScript, EtwCaptureScript, "
                         "EtwAnalysisScript, CMakeCacheScript, BenchScript, BenchAcrossLaunchesPs1Script, "
-                        "CheckPrereqsScript, SetupDevScript, VerifyWindowsSignaturesScript, "
+                        "CheckPrereqsScript, DevEnvScript, SetupDevScript, VerifyWindowsSignaturesScript, "
                         "BuildWindowsInstallerScript, ResizePerfSummaryScript, MeasureIdleScript, "
                         "WingetManifestScript, ClangTidyHeadersScript, FormatSourcesScript, "
                         "ReleaseSmokeCheckScript, WindowsUpgradeCheckScript, CheckWingetManifestsScript, ReleaseScript and "
