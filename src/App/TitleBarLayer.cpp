@@ -669,23 +669,24 @@ void TitleBarLayer::updateResize(
     // than the wanted minimum, the drag keeps the window's size there rather than jumping it (#1945).
     const auto [minimumWidth, minimumHeight] = window.getMinimumSize();
     const ResizeTracker::Step step = m_Resize.step(mx, my, minimumWidth, minimumHeight, Core::Application::getTime());
-    if (step.move)
+    if (const auto moveTo = step.moveTo; moveTo.has_value())
     {
-        timedOp(m_TraceEnabled, setPositionMs, [&] { window.setPosition(step.x, step.y); });
+        timedOp(m_TraceEnabled, setPositionMs, [&] { window.setPosition(moveTo->first, moveTo->second); });
         Core::Application::get().signalWindowGeometryChanged();
     }
-    if (!step.commitSize)
+    if (!step.size.has_value())
     {
         return;
     }
+    const auto [width, height] = *step.size;
     timedOp(m_TraceEnabled,
             setSizeMs,
             [&]
             {
                 Core::traceResizePerfSDL(Core::ResizePerfOperation::SizeCommit,
-                                         step.width,
-                                         step.height,
-                                         [&] { return SDL_SetWindowSize(window.getHandle(), step.width, step.height); });
+                                         width,
+                                         height,
+                                         [&] { return SDL_SetWindowSize(window.getHandle(), width, height); });
             });
     Core::Application::get().signalWindowGeometryChanged();
 

@@ -209,14 +209,12 @@ class ResizeTracker
     static constexpr double SIZE_COMMIT_INTERVAL_SECONDS = 1.0 / 20.0;
     static constexpr double RESIZE_EVENT_INTERVAL_SECONDS = 1.0 / 120.0;
 
+    /// What one sample asks of the window (#4415): each part is there or not, with its values, so neither can be
+    /// read without them.
     struct Step
     {
-        bool move = false; // move the window to (x, y)
-        int x = 0;
-        int y = 0;
-        bool commitSize = false; // resize the window to width x height
-        int width = 0;
-        int height = 0;
+        std::optional<std::pair<int, int>> moveTo; ///< move the window to (x, y)
+        std::optional<std::pair<int, int>> size;   ///< resize the window to (width, height): a commit
     };
 
     /// The press on @p edge: the pointer and the window's rectangle in global coordinates, at @p now.
@@ -246,9 +244,7 @@ class ResizeTracker
         Step result;
         if (target.x != m_LastApplied.x || target.y != m_LastApplied.y)
         {
-            result.move = true;
-            result.x = target.x;
-            result.y = target.y;
+            result.moveTo = std::pair{target.x, target.y};
             m_LastApplied.x = target.x;
             m_LastApplied.y = target.y;
         }
@@ -256,9 +252,7 @@ class ResizeTracker
         {
             if (now - m_LastSizeCommitTime >= SIZE_COMMIT_INTERVAL_SECONDS)
             {
-                result.commitSize = true;
-                result.width = target.width;
-                result.height = target.height;
+                result.size = std::pair{target.width, target.height};
                 m_LastApplied.width = target.width;
                 m_LastApplied.height = target.height;
                 m_LastSizeCommitTime = now;
