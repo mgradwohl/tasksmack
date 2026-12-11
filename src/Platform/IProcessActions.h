@@ -110,9 +110,23 @@ struct ProcessTarget
     std::uint64_t startTimeTicks = 0; ///< 0 means unknown; an action on an unknown identity is refused.
 
     /// The same process: the same PID and the same start time. The Processes table's selection is
-    /// keyed on this exact identity, never on a hash of it (#1503).
+    /// keyed on this exact identity, never on a hash of it (#1503). An unknown start time (0) matches only
+    /// another unknown one; mayStillBe() is the looser rule (#4385).
     [[nodiscard]] friend constexpr bool operator==(const ProcessTarget&, const ProcessTarget&) noexcept = default;
 };
+
+/// Whether @p captured (taken when a confirm or a dialog opened) may still be @p live: the same PID and, when
+/// both know it, the same start time, so a reused PID is not taken for it (#973). A start time of 0 on either
+/// side matches any: that is safe only because every IProcessActions refuses a target whose start time is 0, so
+/// a match on an unknown identity can show a confirm but never act (#4385). Use == where identity must be exact.
+[[nodiscard]] constexpr bool mayStillBe(const ProcessTarget& captured, const ProcessTarget& live) noexcept
+{
+    if (captured.pid != live.pid)
+    {
+        return false;
+    }
+    return captured.startTimeTicks == 0 || live.startTimeTicks == 0 || captured.startTimeTicks == live.startTimeTicks;
+}
 
 /// An IPv4 TCP connection, by its endpoints: what closeTcpConnection() closes (#3358). Windows names no socket by
 /// an inode, and SetTcpEntry() takes the four endpoint values, so they are the connection's name. Addresses in

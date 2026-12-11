@@ -87,17 +87,6 @@ namespace Detail
     return false;
 }
 
-/// Whether @p captured (taken when a confirm was requested) and @p live are the same process: the same
-/// PID and, when both know it, the same start time, so a reused PID is not taken for it (#973).
-[[nodiscard]] constexpr bool isSameProcessTarget(const Platform::ProcessTarget& captured, const Platform::ProcessTarget& live) noexcept
-{
-    if (captured.pid != live.pid)
-    {
-        return false;
-    }
-    return captured.startTimeTicks == 0 || live.startTimeTicks == 0 || captured.startTimeTicks == live.startTimeTicks;
-}
-
 /// Whether F9 may ask to confirm Kill on @p target (#170): the platform can kill, there is a target
 /// (PID > 0), and no confirm is pending (@p confirmPending: requested, open, or holding a captured action
 /// and target), so the shortcut never replaces an action already being confirmed. Shared by the Actions
@@ -673,7 +662,7 @@ class ProcessActionsView
     [[nodiscard]] bool takeDismiss(const Platform::ProcessTarget& liveTarget) noexcept
     {
         const bool selectionChanged = std::exchange(m_DismissPending, false);
-        const bool targetMoved = m_ShowConfirmDialog && !Detail::isSameProcessTarget(m_ConfirmTarget.target, liveTarget);
+        const bool targetMoved = m_ShowConfirmDialog && !Platform::mayStillBe(m_ConfirmTarget.target, liveTarget);
         if (targetMoved)
         {
             cancelConfirm();
