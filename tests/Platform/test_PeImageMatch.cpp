@@ -1839,6 +1839,64 @@ TEST(PeImageMatchTest, AnMsysImageWhosePseudoRelocationsCantBeReadIsUnreadableNo
     EXPECT_NE(result.why.find("told apart"), std::string::npos) << result.why;
 }
 
+// #5000 review: a list where bytes aren't compared as they are could name other targets than the image's does.
+TEST(PeImageMatchTest, APseudoRelocationListWhereBytesArentComparedIsUnreadable)
+{
+    // In the import's slots, which the loader fills: memory holds other values there.
+    {
+        const Bytes file = withPseudoRelocations(makeFile(), usualPseudoList(), "msys-2.0.dll", IAT_RVA);
+        const auto result = rewrittenAt(file, {PSEUDO_DATA_TARGET, TEXT_RVA + 0x80});
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+        EXPECT_NE(result.why.find("isn't compared as it is"), std::string::npos) << result.why;
+    }
+    // Under a base relocation: the runtime reads the relocated value, which isn't the file's.
+    {
+        Bytes file = withPseudoRelocations(makeFile(), usualPseudoList());
+        setRelocations(
+            file,
+            {{TEXT_RVA, {relocEntry(10, FIXUP_RVA - TEXT_RVA), 0}}, {RDATA_RVA, {relocEntry(10, PSEUDO_LIST_RVA + 12 - RDATA_RVA), 0}}});
+        auto image = mapImage(file, RELOCATED_BASE);
+        put64(image, PSEUDO_LIST_RVA + 12, get64(image, PSEUDO_LIST_RVA + 12) + (RELOCATED_BASE - PREFERRED_BASE));
+        image[PSEUDO_DATA_TARGET] ^= std::byte{0x5A};
+        const auto result = compare(file, image, RELOCATED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+        EXPECT_NE(result.why.find("isn't compared as it is"), std::string::npos) << result.why;
+        // At its preferred base nothing is relocated, so the list is the image's.
+        EXPECT_EQ(rewrittenAt(file, {PSEUDO_DATA_TARGET}).verdict, Verdict::Matches);
+    }
+}
+
+// #5000 review: a pseudo-relocation over the dynamic value relocation table could hide a changed record there, which
+// would move what Windows may patch onto changed code.
+TEST(PeImageMatchTest, APseudoRelocationCantHideAChangedDynamicRelocation)
+{
+    // The load configuration fills read-only data from 0x100, so the module's name moves to 0x90 and the list to the end.
+    constexpr std::uint32_t NAME_RVA = RDATA_RVA + 0x90;
+    constexpr std::uint32_t LIST_RVA = RDATA_RVA + 0x1E8;
+    constexpr std::uint32_t RECORD_RVA = DVRT_RVA + 28; // the table's one record
+    const auto build = [](std::uint16_t record)
+    {
+        Bytes file = withDynamicRelocations(makeFile(), SYMBOL_INDIR_CONTROL, {record});
+        put32(file, rawOf(IMPORTS_RVA) + 12, NAME_RVA);
+        const std::string_view module = "msys-2.0.dll";
+        for (std::size_t i = 0; i < module.size(); ++i)
+        {
+            file[rawOf(NAME_RVA) + i] = static_cast<std::byte>(module[i]);
+        }
+        std::ranges::copy(pseudoList({RUNTIME_SLOT, RECORD_RVA, 16}), file.begin() + static_cast<std::ptrdiff_t>(rawOf(LIST_RVA)));
+        return file;
+    };
+    // What runs says Windows may patch the code at +0x100; the file says +0x180, where its code was changed.
+    const Bytes running = build(0x0100);
+    Bytes file = build(0x0180);
+    file[rawOf(TEXT_RVA + 0x180)] ^= std::byte{0xFF};
+    const auto result = compare(file, mapImage(running, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_NE(result.why.find("pseudo-relocation"), std::string::npos) << result.why;
+    // Unchanged, it matches: the record's own bytes are compared, nothing skipped for the list.
+    EXPECT_EQ(compare(running, mapImage(running, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Matches);
+}
+
 // #4022 review: Windows hides a service's, the system's and another user's token from a standard session, so a hidden
 // token in another session is Windows' refusal (checked as its file, with a note), and one in TaskSmack's own session is
 // the process's own (unconfirmed).
