@@ -61,14 +61,16 @@ when the checks it can make pass. Run it on every pull request a lane opened, on
 4. **No review thread is unresolved,** on any page; GitHub has worked out that the pull request merges cleanly;
    and no other pull request holds the `merging` lock ([labels.md](labels.md)). It waits up to 10 minutes for one
    that does.
-5. **A `performance` pull request has passed Heavy Checks** (#4962, the maintainer's benchmark rule D4). The
-   gate needs a successful `Heavy Checks` run on the head.
-   - **Carried over:** a pass on an earlier head still counts when that head is an ancestor of this one and
-     nothing between them changed a file the pull request changes, so only `main`'s commits came in.
+5. **A `performance` pull request has passed Heavy Checks' benchmarks** (#4962, the maintainer's benchmark rule
+   D4): the `benchmark-regression` job, and `benchmark-second-runner` when it ran, on the head. The run's other
+   jobs don't count, and a run whose scope skipped the benchmarks (`coverage`, `windows-asan`) says nothing.
+   - **Carried over:** a pass on an earlier head still counts when that head is an ancestor of this one and the
+     pull request's own changes, every file and blob from its merge base with the base branch, are the same at
+     both. Only `main`'s commits came in, and a revert inside the pull request counts as a change.
    - **Dispatched:** with neither, the gate runs `heavy-checks.yml` with scope `benchmark` on the branch and
      waits. It records the head in the state folder (`heavy-<repo>-<PR>`), so the next tick's gate waits for
      that run instead of starting another.
-   - **Failed:** a run that ends in anything but success stops the gate with exit 1, like a real check failure.
+   - **Failed:** benchmarks that fail stop the gate with exit 1, like a real check failure.
 
    A pull request without the label skips this step.
 6. **Then the merge.** It puts `merging` on the pull request and runs
@@ -98,7 +100,7 @@ without reading the log:
 | Exit | Meaning | What to do |
 |---|---|---|
 | 0 | ready, and queued to merge (or ready, with `--no-merge`) | nothing |
-| 1 | a real check failure, a flake still failing after 3 reruns, or a `performance` pull request's failed Heavy Checks run | fix it, push, gate again |
+| 1 | a real check failure, a flake still failing after 3 reruns, or a `performance` pull request's failed Heavy Checks benchmarks | fix it, push, gate again |
 | 2 | a usage error, or a pull request the gate refuses | read the message |
 | 3 | a gate is already running for it | leave it to that one |
 | 4 | unresolved review threads | answer them, then gate again |

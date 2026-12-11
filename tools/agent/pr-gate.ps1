@@ -27,11 +27,12 @@
 #      times per head; any other failure stops the gate. Every check counts, not only the required ones.
 #   3. No review thread is unresolved, GitHub has worked out that the pull request merges cleanly, and no other
 #      open pull request holds the `merging` lock (docs/dev/labels.md; waited for up to 10 minutes).
-#   4. A pull request labelled `performance` has a successful Heavy Checks run (the benchmark gate) on its head
-#      (#4962, the maintainer's rule D4). A pass on an earlier head carries over when that head is an ancestor of
-#      this one and nothing between them changed a file the pull request changes: only main's commits came in.
-#      With neither, the gate dispatches one (heavy-checks.yml, scope benchmark) on the branch, once per head
-#      (recorded in the state folder), and waits for it; a run that doesn't succeed is a real failure.
+#   4. A pull request labelled `performance` has passed Heavy Checks' benchmarks (benchmark-regression, and the
+#      second runner when it ran) on its head (#4962, the maintainer's rule D4); a run whose scope skipped them
+#      doesn't count. A pass on an earlier head carries over when that head is an ancestor of this one and the pull
+#      request's own changes (every file and blob from its merge base) are the same at both: only main came in.
+#      With neither, the gate dispatches a run (heavy-checks.yml, scope benchmark) on the branch, once per head
+#      (recorded in the state folder), and waits for it; benchmarks that fail are a real failure.
 # Then it puts `merging` on the pull request, runs `gh pr merge --auto --squash --match-head-commit <the head it
 # checked>`, waits up to 10 minutes for the merge, and takes `merging` off again. A push after the checks passed
 # makes GitHub refuse the merge. It never uses --admin, never pushes, and never updates the branch.
@@ -46,8 +47,8 @@
 # $env:LOCALAPPDATA\tasksmack-agent), created atomically, refuses a second one while the first runs. The rerun
 # counts are kept there too. $env:GH overrides the gh executable (tests use a stub).
 #
-# Exit codes: 0 ready (and queued to merge, unless -NoMerge), 1 a real check failure (or a failed Heavy Checks
-# run on a performance pull request), 2 usage error or a pull
+# Exit codes: 0 ready (and queued to merge, unless -NoMerge), 1 a real check failure (or failed Heavy Checks
+# benchmarks on a performance pull request), 2 usage error or a pull
 # request the gate refuses, 3 a gate is already running for it, 4 unresolved review threads, 5 a merge conflict,
 # 6 timed out waiting, 7 GitHub couldn't be reached.
 #
@@ -199,56 +200,54 @@ function Split-JsonDocuments {
     }
 }
 
-# The benchmark rule for a `performance` pull request (#4962): 'pass' or 'wait', or stops the gate with exit 1 on a
-# failed run.
+# The benchmark rule for a `performance` pull request (#4962): 'pass' or 'wait', or stops the gate with exit 1 on
+# failed benchmarks.
 function Get-HeavyChecks {
-    param([string]$Pr, [string]$Repo, [string]$HeadRef, [string]$HeadSha, [string]$Record)
+    param([string]$Pr, [string]$Repo, [string]$Base, [string]$HeadRef, [string]$HeadSha, [string]$Record)
     $view = ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'view', $Pr, '--repo', $Repo, '--json', 'labels'))
     $labels = @(if ($view -and $view.PSObject.Properties['labels']) { @($view.labels) | Where-Object { $_ } | ForEach-Object { [string]$_.name } })
     if ($labels -notcontains 'performance') { return 'pass' }
 
     # Heavy Checks runs on the branch, newest first.
     $runs = @(@(ConvertFrom-GhJson (Invoke-GhRetry @('run', 'list', '--repo', $Repo, '--workflow', $HEAVY_WORKFLOW, '--branch', $HeadRef,
-                    '--limit', '50', '--json', 'headSha,status,conclusion,createdAt,url'))) |
+                    '--limit', '50', '--json', 'databaseId,headSha,status,createdAt,url'))) |
             Where-Object { $_ } | Sort-Object -Property { [string]$_.createdAt } -Descending)
-    $onHead = @($runs | Where-Object { [string]$_.headSha -eq $HeadSha })
-    if ($onHead.Count -gt 0) {
-        # The newest run on this head decides.
-        $run = $onHead[0]
+
+    # A finished run is judged by its benchmark jobs, not its conclusion: a run whose scope skipped them (coverage,
+    # windows-asan) says nothing, and a coverage failure says nothing about speed (#4964 review).
+    foreach ($run in @($runs | Where-Object { [string]$_.headSha -eq $HeadSha })) {
         if ([string]$run.status -ne 'completed') {
             Write-GateLog "Heavy Checks is running on this head ($($run.url)); waiting"
             return 'wait'
         }
-        if ([string]$run.conclusion -eq 'success') {
-            Write-GateLog "Heavy Checks passed on this head ($($run.url))"
-            return 'pass'
+        switch (Get-BenchmarkVerdict -Repo $Repo -RunId ([string]$run.databaseId)) {
+            'pass' { Write-GateLog "Heavy Checks' benchmarks passed on this head ($($run.url))"; return 'pass' }
+            'fail' { Stop-Gate 1 "Heavy Checks' benchmarks failed on head $(Get-ShortSha $HeadSha), a performance pull request's benchmark gate ($($run.url))" }
         }
-        $conclusion = if ([string]$run.conclusion) { [string]$run.conclusion } else { 'ended without a conclusion' }
-        Stop-Gate 1 "Heavy Checks $conclusion on head $(Get-ShortSha $HeadSha), a performance pull request's benchmark gate ($($run.url))"
+        # This run didn't benchmark: an older one on the head may have.
     }
 
-    # No run on this head: a pass on an earlier one carries over when only main's commits came in since.
-    $ownFiles = $null
+    # None on this head: a pass on an earlier one carries over when that head is an ancestor of this one and the pull
+    # request's own changes are the same at both, file for file and blob for blob: only main came in since.
+    $ownNow = $null
     $tried = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($run in $runs) {
         $sha = [string]$run.headSha
-        if (-not $sha -or [string]$run.status -ne 'completed' -or [string]$run.conclusion -ne 'success' -or -not $tried.Add($sha)) { continue }
+        if (-not $sha -or $sha -eq $HeadSha -or [string]$run.status -ne 'completed' -or -not $tried.Add($sha)) { continue }
+        if ((Get-BenchmarkVerdict -Repo $Repo -RunId ([string]$run.databaseId)) -ne 'pass') { continue }
         # Not Invoke-GhRetry: an old head GitHub no longer has (a force-push) answers 404, which only means it can't
         # carry over. Any failure here just dispatches a fresh run.
         $answer = Invoke-Gh @('api', "repos/$Repo/compare/$sha...$HeadSha")
         if ($answer.Code -ne 0) { continue }
-        $compare = ConvertFrom-GhJson $answer.Out
-        if (-not $compare -or -not $compare.PSObject.Properties['status'] -or [string]$compare.status -ne 'ahead') { continue }
-        $changed = @(if ($compare.PSObject.Properties['files']) { @($compare.files) | Where-Object { $_ } | ForEach-Object { [string]$_.filename } })
-        if ($changed.Count -ge $COMPARE_FILE_LIMIT) { continue }
-        if ($null -eq $ownFiles) {
-            $pages = Invoke-GhRetry @('api', "repos/$Repo/pulls/$Pr/files", '--paginate')
-            $ownFiles = @(foreach ($page in (Split-JsonDocuments $pages)) {
-                    @(ConvertFrom-GhJson $page) | Where-Object { $_ } | ForEach-Object { [string]$_.filename }
-                })
+        $relation = ConvertFrom-GhJson $answer.Out
+        if (-not $relation -or -not $relation.PSObject.Properties['status'] -or [string]$relation.status -ne 'ahead') { continue }
+        if ($null -eq $ownNow) {
+            $ownNow = Get-OwnChanges -Repo $Repo -Base $Base -Sha $HeadSha
+            if ($null -eq $ownNow) { break }
         }
-        if (-not @($changed | Where-Object { $ownFiles -contains $_ })) {
-            Write-GateLog "Heavy Checks passed on $(Get-ShortSha $sha), and only main's changes came in since ($($run.url)); it carries over"
+        $ownThen = Get-OwnChanges -Repo $Repo -Base $Base -Sha $sha
+        if ($null -ne $ownThen -and $ownThen -ceq $ownNow) {
+            Write-GateLog "Heavy Checks' benchmarks passed on $(Get-ShortSha $sha), and this pull request's own changes are the same since ($($run.url)); it carries over"
             return 'pass'
         }
     }
@@ -260,8 +259,41 @@ function Get-HeavyChecks {
     }
     [void](Invoke-GhRetry @('workflow', 'run', $HEAVY_WORKFLOW, '--repo', $Repo, '--ref', $HeadRef, '-f', 'scope=benchmark'))
     Add-Content -LiteralPath $Record -Value $HeadSha
-    Write-GateLog "performance: no Heavy Checks run on this head; dispatched one (scope benchmark) on $HeadRef, waiting"
+    Write-GateLog "performance: no Heavy Checks benchmarks on this head; dispatched a run (scope benchmark) on $HeadRef, waiting"
     return 'wait'
+}
+
+# pass, fail or none for a Heavy Checks run's benchmarks: its benchmark-regression job, and the second runner when
+# that ran. 'none' when the run's scope skipped them.
+function Get-BenchmarkVerdict {
+    param([string]$Repo, [string]$RunId)
+    $view = ConvertFrom-GhJson (Invoke-GhRetry @('run', 'view', $RunId, '--repo', $Repo, '--json', 'jobs'))
+    $conclusions = @{}
+    if ($view -and $view.PSObject.Properties['jobs']) {
+        foreach ($job in @($view.jobs | Where-Object { $_ })) {
+            $conclusions[[string]$job.name] = $(if ($job.PSObject.Properties['conclusion']) { [string]$job.conclusion } else { '' })
+        }
+    }
+    $first = if ($conclusions.ContainsKey('benchmark-regression')) { $conclusions['benchmark-regression'] } else { 'skipped' }
+    $second = if ($conclusions.ContainsKey('benchmark-second-runner')) { $conclusions['benchmark-second-runner'] } else { 'skipped' }
+    if ($first -in 'skipped', '') { return 'none' }
+    if ($first -ne 'success') { return 'fail' }
+    if ($second -in 'success', 'skipped', '') { return 'pass' }
+    return 'fail'
+}
+
+# The pull request's own changes at head $Sha, from its merge base with $Base: "file<TAB>blob" lines, sorted, as one
+# string. $null on no answer, and at the compare API's file limit, where the list would be cut short.
+function Get-OwnChanges {
+    param([string]$Repo, [string]$Base, [string]$Sha)
+    $answer = Invoke-Gh @('api', "repos/$Repo/compare/$Base...$Sha")
+    if ($answer.Code -ne 0) { return $null }
+    $compare = ConvertFrom-GhJson $answer.Out
+    if (-not $compare -or -not $compare.PSObject.Properties['files']) { return $null }
+    $files = @(@($compare.files) | Where-Object { $_ })
+    if ($files.Count -eq 0 -or $files.Count -ge $COMPARE_FILE_LIMIT) { return $null }
+    $lines = @($files | ForEach-Object { "$([string]$_.filename)`t$(if ($_.PSObject.Properties['sha']) { [string]$_.sha } else { '' })" })
+    return (@($lines | Sort-Object -CaseSensitive -Culture '') -join "`n")
 }
 
 function Get-RunId { param([string]$Url) if ($Url -match '/actions/runs/(\d+)') { $Matches[1] } else { '' } }
@@ -539,7 +571,7 @@ function Invoke-PrGate {
                     elseif ($mergeable -ne 'MERGEABLE') {
                         Write-GateLog "GitHub hasn't worked out whether it merges cleanly ($(if ($mergeable) { $mergeable } else { 'no answer' })); waiting"
                     }
-                    elseif ((Get-HeavyChecks -Pr $pr -Repo $repo -HeadRef $headRef -HeadSha $headSha -Record $heavyRecord) -ne 'pass') {
+                    elseif ((Get-HeavyChecks -Pr $pr -Repo $repo -Base $baseRef -HeadRef $headRef -HeadSha $headSha -Record $heavyRecord) -ne 'pass') {
                         # A performance pull request's Heavy Checks run is still to come or still running.
                     }
                     elseif ($NoMerge) {
