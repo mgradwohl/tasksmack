@@ -22,7 +22,9 @@
 // write). A mismatch refuses the image as changed after the process started; a comparison that can't be made refuses
 // it as unconfirmed. What that can't rule out: a file that keeps the code and changes only data, a file changed only in
 // the bytes its dynamic relocations say Windows may patch (a few at each patched call or ARM64X fixup), and a process
-// that rewrites its own code pages to match the new file.
+// that rewrites its own code pages to match the new file. The comparison, the hash and the signature check read the held
+// file in turn; nothing can write it in between, not even a writable view mapped before it was opened, which makes the
+// open fail instead (#4986, measured: see openProcessImageFile()).
 //
 // What the mapping alone can't rule out is a process that maps another image where its own would be: it unmaps its
 // image (or its parent does, while it is suspended), maps a signed decoy's image section at the same address, and pads

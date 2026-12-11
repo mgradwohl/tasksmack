@@ -173,6 +173,7 @@ struct Layout
     std::vector<Range> patches;  ///< What its dynamic relocations say Windows may patch: sorted, merged, never compared
     std::vector<std::pair<std::uint64_t, std::size_t>> patchKinds; ///< Each dynamic relocation's Symbol, and its fixups
     bool dynamicRelocations = false;                               ///< Its load configuration locates a table of them
+    std::optional<Range> dynamicTable;                             ///< Where that table is, once it is placed
 };
 
 /// The file's layout, from its first bytes @p headers, checked so everything after can index it safely.
@@ -599,6 +600,25 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     return count;
 }
 
+/// @p ranges sorted, and those that overlap or touch merged into one.
+[[nodiscard]] std::vector<Range> sortedAndMerged(std::vector<Range> ranges)
+{
+    std::ranges::sort(ranges, {}, [](const Range& range) { return std::pair{range.begin, range.end}; });
+    std::vector<Range> merged;
+    for (const Range& range : ranges)
+    {
+        if (!merged.empty() && range.begin <= merged.back().end)
+        {
+            merged.back().end = std::max(merged.back().end, range.end);
+        }
+        else
+        {
+            merged.push_back(range);
+        }
+    }
+    return merged;
+}
+
 /// What Windows may patch in the image itself, from the dynamic value relocation table its load configuration locates
 /// (DynamicValueRelocTable, a VA, or DynamicValueRelocTableOffset into the 1-based DynamicValueRelocTableSection), into
 /// @p layout's patches. The table follows winnt.h's IMAGE_DYNAMIC_RELOCATION_TABLE (Version 1 or 2, Size), then its
@@ -679,6 +699,7 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
         return malformed(std::format("its dynamic relocation table is of an unknown version ({})", version));
     }
     const Range table{.begin = at, .end = at + 8 + u32(*tableHeader, 4)};
+    layout.dynamicTable = table;
     if (std::optional<Unreadable> notCompared = mustBeCompared(layout, table, "dynamic relocation table"); notCompared.has_value())
     {
         return std::unexpected(std::move(*notCompared));
@@ -717,19 +738,7 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     }
 
     // Sorted and merged: the generous widths above may overlap.
-    std::ranges::sort(patches, {}, [](const Range& range) { return std::pair{range.begin, range.end}; });
-    std::vector<Range> merged;
-    for (const Range& patch : patches)
-    {
-        if (!merged.empty() && patch.begin <= merged.back().end)
-        {
-            merged.back().end = std::max(merged.back().end, patch.end);
-        }
-        else
-        {
-            merged.push_back(patch);
-        }
-    }
+    std::vector<Range> merged = sortedAndMerged(std::move(patches));
     // Nothing that says where the table is, or what is compared, may be patched.
     std::vector<Range> fixed = layout.steering;
     fixed.push_back(table);
@@ -779,6 +788,184 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         }
     }
     return std::unexpected(Unreadable{.why = "an import's name table has no end"});
+}
+
+/// Whether the NUL-terminated module name at the start of @p bytes is Cygwin's or MSYS2's runtime, any case.
+[[nodiscard]] bool isCygwinRuntime(std::span<const std::byte> bytes)
+{
+    std::string name;
+    for (const std::byte byte : bytes)
+    {
+        const auto c = std::to_integer<char>(byte);
+        if (c == '\0')
+        {
+            break;
+        }
+        name.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+    }
+    return name == "cygwin1.dll" || name == "msys-2.0.dll";
+}
+
+/// What Cygwin's or MSYS2's runtime patches in an image that imports it (#4988), into @p layout's patches. Their
+/// runtime (cygwin1.dll, msys-2.0.dll) applies the image's pseudo-relocations after the loader is done: references
+/// to imported data, in read-only data too, rewritten from each import's slot. binutils' ld lays the list out at the
+/// end of .rdata, between __RUNTIME_PSEUDO_RELOC_LIST__ and its _END__ (mingw-w64's and Cygwin's pseudo-reloc.c): in
+/// version 2, a header of three DWORDs, 0, 0 and 1, then entries of three DWORDs: the RVA of the import slot read
+/// (sym), the RVA patched (target), and flags whose low byte is the bits patched (8, 16, 32 or 64).
+///
+/// A stripped image says nowhere where the list is, so it is found in the file's bytes: the one place in read-only
+/// data that holds the header followed by an entry whose sym is an import's slot; it ends where the next entry's
+/// sym isn't. The list must lie in bytes compared as they are: none of it in @p skipped (what the loader writes, or
+/// Windows may patch) or @p relocated (base relocations, which the runtime would read relocated), or a file could
+/// name other targets than the image does. Each entry must patch whole bytes of one section, none another's, the
+/// list itself, a header field, any table this reads (the dynamic relocation table too) or anything in @p skipped.
+/// Unreadable when the list can't be found, is found twice, or breaks those rules; a version 1 list, which has no
+/// header, can't be found. Nothing at all happens for an image that doesn't import the runtime, or whose imports
+/// can't be followed (loaderWrites() refuses those).
+[[nodiscard]] std::expected<void, Unreadable>
+pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> skipped, std::span<const Range> relocated)
+{
+    const auto malformed = [](std::string why)
+    {
+        return std::unexpected(Unreadable{.why = std::move(why)});
+    };
+    const Directory& imports = layout.directories[DIRECTORY_IMPORT];
+    if (imports.rva == 0 || imports.size == 0)
+    {
+        return {};
+    }
+    bool cygwin = false;
+    std::vector<Range> slots;
+    std::vector<Range> fixed = layout.steering; // what no pseudo-relocation may patch
+    constexpr std::uint64_t DESCRIPTOR = 20;
+    for (std::uint64_t at = imports.rva;; at += DESCRIPTOR)
+    {
+        if (at - imports.rva > MAX_DESCRIPTORS * DESCRIPTOR)
+        {
+            return {};
+        }
+        auto descriptor = readRva(layout, file, at, DESCRIPTOR, "import table");
+        if (!descriptor.has_value())
+        {
+            return {};
+        }
+        const std::uint64_t nameTable = u32(*descriptor, 0);
+        const std::uint64_t name = u32(*descriptor, 12);
+        const std::uint64_t firstThunk = u32(*descriptor, 16);
+        if (nameTable == 0 && firstThunk == 0)
+        {
+            fixed.push_back({.begin = imports.rva, .end = at + DESCRIPTOR});
+            break;
+        }
+        auto thunks = thunkSlots(layout, file, nameTable, firstThunk);
+        if (!thunks.has_value())
+        {
+            return {};
+        }
+        slots.push_back(*thunks);
+        fixed.push_back(*thunks);
+        if (nameTable != 0)
+        {
+            fixed.push_back({.begin = nameTable, .end = nameTable + (thunks->end - thunks->begin) + layout.pointerSize});
+        }
+        if (const Section* holding = sectionHolding(layout, {.begin = name, .end = name + 1}); holding != nullptr)
+        {
+            constexpr std::uint64_t MAX_NAME = 256;
+            const std::uint64_t length = std::min(MAX_NAME, holding->virtualAddress + holding->length - name);
+            auto bytes = readRva(layout, file, name, length, "import's name");
+            cygwin = cygwin || (bytes.has_value() && isCygwinRuntime(*bytes));
+        }
+    }
+    if (!cygwin)
+    {
+        return {};
+    }
+    for (const std::uint32_t index :
+         {DIRECTORY_IMPORT, DIRECTORY_BASE_RELOCATION, DIRECTORY_TLS, DIRECTORY_LOAD_CONFIG, DIRECTORY_DELAY_IMPORT})
+    {
+        const Directory& directory = layout.directories[index];
+        fixed.push_back({.begin = directory.rva, .end = directory.rva + directory.size});
+    }
+    if (layout.dynamicTable.has_value())
+    {
+        fixed.push_back(*layout.dynamicTable);
+    }
+    fixed.insert(fixed.end(), skipped.begin(), skipped.end());
+    const auto isSlot = [&slots, &layout](std::uint64_t rva)
+    {
+        return std::ranges::any_of(
+            slots,
+            [&](const Range& range)
+            { return rva >= range.begin && rva + layout.pointerSize <= range.end && (rva - range.begin) % layout.pointerSize == 0; });
+    };
+
+    constexpr std::uint64_t ENTRY = 12; // the header is as long as an entry
+    constexpr std::uint64_t MAX_PSEUDO_RELOCATIONS = 1U << 16U;
+    std::optional<Range> list;
+    std::vector<Range> targets;
+    for (const Section& section : layout.sections)
+    {
+        if (!section.compared() || (section.characteristics & SCN_MEM_EXECUTE) != 0 || section.length < 2 * ENTRY)
+        {
+            continue;
+        }
+        auto bytes = readRva(layout, file, section.virtualAddress, section.length, "read-only data");
+        if (!bytes.has_value())
+        {
+            return std::unexpected(std::move(bytes.error()));
+        }
+        // Every field of an entry is nonzero, so no header can be read inside a list.
+        for (std::uint64_t at = 0; at + (2 * ENTRY) <= bytes->size(); at += 4)
+        {
+            if (u32(*bytes, at) != 0 || u32(*bytes, at + 4) != 0 || u32(*bytes, at + 8) != 1 || !isSlot(u32(*bytes, at + ENTRY)))
+            {
+                continue;
+            }
+            if (list.has_value())
+            {
+                return malformed("its pseudo-relocation list can't be told apart from other data");
+            }
+            std::uint64_t entry = at + ENTRY;
+            for (; entry + ENTRY <= bytes->size() && isSlot(u32(*bytes, entry)); entry += ENTRY)
+            {
+                const std::uint64_t target = u32(*bytes, entry + 4);
+                const std::uint32_t flags = u32(*bytes, entry + 8);
+                if (flags != 8 && flags != 16 && flags != 32 && flags != 64)
+                {
+                    return malformed(std::format("a pseudo-relocation is of a kind this can't size (0x{:X})", flags));
+                }
+                const Range range{.begin = target, .end = target + (flags / 8), .kind = SlotKind::Opaque};
+                if (sectionHolding(layout, range) == nullptr || targets.size() >= MAX_PSEUDO_RELOCATIONS)
+                {
+                    return malformed("a pseudo-relocation patches outside its sections");
+                }
+                targets.push_back(range);
+            }
+            list = Range{.begin = section.virtualAddress + at, .end = section.virtualAddress + entry};
+        }
+    }
+    if (!list.has_value())
+    {
+        return malformed("its pseudo-relocation list can't be found");
+    }
+    if (std::ranges::any_of(skipped, [&list](const Range& range) { return overlaps(range, *list); }) ||
+        std::ranges::any_of(relocated, [&list](const Range& range) { return overlaps(range, *list); }))
+    {
+        return malformed("its pseudo-relocation list lies where it isn't compared as it is");
+    }
+    fixed.push_back(*list);
+    std::ranges::sort(targets, {}, &Range::begin);
+    for (std::size_t i = 0; i < targets.size(); ++i)
+    {
+        if ((i + 1 < targets.size() && targets[i].end > targets[i + 1].begin) ||
+            std::ranges::any_of(fixed, [&](const Range& field) { return overlaps(targets[i], field); }))
+        {
+            return malformed("a pseudo-relocation patches what says what is compared");
+        }
+    }
+    targets.insert(targets.end(), layout.patches.begin(), layout.patches.end());
+    layout.patches = sortedAndMerged(std::move(targets));
+    return {};
 }
 
 /// The bytes the loader writes into the image, which are never compared: each import's and delay import's thunk slots
@@ -1191,7 +1378,6 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         layout->patches.clear();
         layout->patchedBy = std::format("dynamic relocations: {}", dynamic.error().why);
     }
-
     // The headers, section table included: the loader rewrites only ImageBase, when it relocates the image, and what
     // an ARM64X image's dynamic relocations patch (its machine, entry point and directories, in its EC view).
     fileHeaders.resize(static_cast<std::size_t>(layout->headersSize));
@@ -1237,6 +1423,24 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
             return unreadable(std::move(read.error().why));
         }
         fixups = std::move(*read);
+    }
+    // So, where Cygwin's or MSYS2's runtime applies pseudo-relocations, are those bytes alone (#4988), once what else
+    // is skipped or relocated is known: the list must lie outside all of it. A list this can't find or read leaves a
+    // mismatch anywhere unreadable. Its targets are never in the headers, compared above.
+    if (layout->patchedBy.empty())
+    {
+        std::vector<Range> skipped = *writes;
+        skipped.insert(skipped.end(), layout->patches.begin(), layout->patches.end());
+        std::vector<Range> relocated;
+        relocated.reserve(fixups.size());
+        for (const Fixup& fixup : fixups)
+        {
+            relocated.push_back({.begin = fixup.rva, .end = fixup.rva + fixup.width});
+        }
+        if (std::expected<void, Unreadable> pseudo = pseudoRelocations(*layout, file, skipped, relocated); !pseudo.has_value())
+        {
+            layout->patchedBy = std::format("its Cygwin or MSYS2 runtime's pseudo-relocations: {}", pseudo.error().why);
+        }
     }
 
     // A slot the loader writes is skipped below, but not what it holds: still the file's value (relocated), as an
