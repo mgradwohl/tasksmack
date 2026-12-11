@@ -61,7 +61,17 @@ when the checks it can make pass. Run it on every pull request a lane opened, on
 4. **No review thread is unresolved,** on any page; GitHub has worked out that the pull request merges cleanly;
    and no other pull request holds the `merging` lock ([labels.md](labels.md)). It waits up to 10 minutes for one
    that does.
-5. **Then the merge.** It puts `merging` on the pull request and runs
+5. **A `performance` pull request has passed Heavy Checks** (#4962, the maintainer's benchmark rule D4). The
+   gate needs a successful `Heavy Checks` run on the head.
+   - **Carried over:** a pass on an earlier head still counts when that head is an ancestor of this one and
+     nothing between them changed a file the pull request changes, so only `main`'s commits came in.
+   - **Dispatched:** with neither, the gate runs `heavy-checks.yml` with scope `benchmark` on the branch and
+     waits. It records the head in the state folder (`heavy-<repo>-<PR>`), so the next tick's gate waits for
+     that run instead of starting another.
+   - **Failed:** a run that ends in anything but success stops the gate with exit 1, like a real check failure.
+
+   A pull request without the label skips this step.
+6. **Then the merge.** It puts `merging` on the pull request and runs
    `gh pr merge --auto --squash --match-head-commit <the head it checked>`. That merges once GitHub allows it, or
    adds the pull request to the merge queue once that's on (#3818). A push after the checks passed makes GitHub
    refuse it, and the gate's next run checks the new head. It waits up to 10 minutes for the merge, then takes
@@ -88,7 +98,7 @@ without reading the log:
 | Exit | Meaning | What to do |
 |---|---|---|
 | 0 | ready, and queued to merge (or ready, with `--no-merge`) | nothing |
-| 1 | a real check failure, or a flake still failing after 3 reruns | fix it, push, gate again |
+| 1 | a real check failure, a flake still failing after 3 reruns, or a `performance` pull request's failed Heavy Checks run | fix it, push, gate again |
 | 2 | a usage error, or a pull request the gate refuses | read the message |
 | 3 | a gate is already running for it | leave it to that one |
 | 4 | unresolved review threads | answer them, then gate again |

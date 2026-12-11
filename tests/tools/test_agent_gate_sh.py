@@ -449,6 +449,116 @@ class PrGateTests(FakeGhCase):
                 result = self.run_tool(GATE, [], "--repo", "o/r", *args)
                 self.assertEqual(result.returncode, 2)
 
+    # #4962: the benchmark rule (D4) for a pull request labelled `performance`.
+    def perf_rules(self, runs: list[list[dict]], *, compare: dict | None = None, files: list[str] | None = None,
+                   labels: tuple[str, ...] = ("performance",)) -> list[dict]:
+        rules = self.rules([checks(("pass", "build"))])
+        rules[0:0] = [
+            {"match": ["pr view", "--json labels"], "answers": [js({"labels": [{"name": n} for n in labels]})]},
+            {"match": ["run list", "heavy-checks.yml"], "answers": [js(r) for r in runs]},
+            {"match": ["workflow run", "heavy-checks.yml"], "answers": [ok()]},
+            {"match": ["api", "/compare/"], "answers": [js(compare or {"status": "ahead", "files": []})]},
+            {"match": ["api", "/pulls/4900/files"], "answers": [js([{"filename": f} for f in (files or ["src/UI/Format.h"])])]},
+        ]
+        return rules
+
+    @staticmethod
+    def heavy(sha: str, status: str = "completed", conclusion: str = "success", when: str = "2026-12-08T10:00:00Z") -> dict:
+        return {"headSha": sha, "status": status, "conclusion": conclusion, "createdAt": when, "url": f"https://x/runs/{sha[:4]}"}
+
+    def test_a_pull_request_without_the_label_needs_no_heavy_checks_run(self):
+        result = self.gate(self.perf_rules([[]], labels=("bug",)), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.called("run list"))
+        self.assertTrue(self.called("pr merge"))
+
+    def test_a_pass_on_the_head_merges(self):
+        result = self.gate(self.perf_rules([[self.heavy(HEAD)]]), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Heavy Checks passed on this head", result.stdout)
+        self.assertFalse(self.called("workflow run"))
+        self.assertTrue(self.called("pr merge"))
+
+    def test_a_failure_on_the_head_is_a_real_failure(self):
+        # Only the newest run on the head counts: an older pass doesn't excuse it.
+        runs = [self.heavy(HEAD, when="2026-12-08T09:00:00Z"), self.heavy(HEAD, conclusion="failure", when="2026-12-08T11:00:00Z")]
+        result = self.gate(self.perf_rules([runs]), "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Heavy Checks failure on head", result.stderr)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_a_run_in_progress_is_waited_for(self):
+        runs = [[self.heavy(HEAD, status="in_progress", conclusion="")], [self.heavy(HEAD)]]
+        result = self.gate(self.perf_rules(runs), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("running on this head", result.stdout)
+        self.assertTrue(self.called("pr merge"))
+
+    def test_no_run_dispatches_one_benchmark_run_on_the_branch_and_waits(self):
+        runs = [[], [], [self.heavy(HEAD, status="queued", conclusion="")], [self.heavy(HEAD)]]
+        result = self.gate(self.perf_rules(runs), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dispatches = [c for c in self.calls() if c[:2] == ["workflow", "run"]]
+        self.assertEqual(len(dispatches), 1, dispatches)
+        self.assertTrue(self.called("workflow run", "heavy-checks.yml", "--ref fix/thing", "-f scope=benchmark"))
+        self.assertIn(HEAD, (self.state / "heavy-o_r-4900").read_text(encoding="utf-8"))
+        self.assertTrue(self.called("pr merge"))
+
+    def test_a_head_already_dispatched_for_isnt_dispatched_again(self):
+        # A second gate (the next tick's) finds the first one's record.
+        self.state.mkdir(parents=True)
+        (self.state / "heavy-o_r-4900").write_text(HEAD + "\n", encoding="utf-8")
+        result = self.gate(self.perf_rules([[], [self.heavy(HEAD)]]), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("waiting for the Heavy Checks run dispatched on this head", result.stdout)
+        self.assertFalse(self.called("workflow run"))
+        self.assertTrue(self.called("pr merge"))
+
+    def test_a_pass_on_an_earlier_head_carries_over_when_only_main_came_in(self):
+        compare = {"status": "ahead", "files": [{"filename": "docs/user-guide.md"}, {"filename": "src/Core/Window.cpp"}]}
+        result = self.gate(self.perf_rules([[self.heavy(OTHER)]], compare=compare), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("carries over", result.stdout)
+        self.assertTrue(self.called("api", f"compare/{OTHER}...{HEAD}"))
+        self.assertFalse(self.called("workflow run"))
+        self.assertTrue(self.called("pr merge"))
+
+    def test_an_earlier_pass_doesnt_carry_over_a_change_to_the_pull_requests_own_files(self):
+        compare = {"status": "ahead", "files": [{"filename": "docs/user-guide.md"}, {"filename": "src/UI/Format.h"}]}
+        result = self.gate(self.perf_rules([[self.heavy(OTHER)], [self.heavy(HEAD), self.heavy(OTHER)]], compare=compare), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("carries over", result.stdout)
+        self.assertTrue(self.called("workflow run", "heavy-checks.yml"))
+
+    def test_an_earlier_pass_doesnt_carry_over_to_a_head_that_isnt_its_descendant(self):
+        for compare in ({"status": "diverged", "files": []}, {"status": "ahead", "files": [{"filename": f"f{i}"} for i in range(300)]}):
+            with self.subTest(status=compare["status"], files=len(compare["files"])):
+                shutil.rmtree(self.state, ignore_errors=True)  # each case starts with no dispatch recorded
+                result = self.gate(self.perf_rules([[self.heavy(OTHER)], [self.heavy(HEAD)]], compare=compare), "4900")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("carries over", result.stdout)
+                self.assertTrue(self.called("workflow run", "heavy-checks.yml"))
+
+    def test_a_failed_earlier_run_doesnt_carry_over(self):
+        result = self.gate(self.perf_rules([[self.heavy(OTHER, conclusion="failure")], [self.heavy(HEAD)]]), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.called("api", "/compare/"))
+        self.assertTrue(self.called("workflow run", "heavy-checks.yml"))
+
+    def test_a_label_github_wont_answer_stops_the_gate_rather_than_merging(self):
+        rules = self.perf_rules([[]])
+        rules[0]["answers"] = [{"code": 1, "err": "HTTP 502: Bad Gateway\n"}]
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_no_merge_still_applies_the_rule(self):
+        result = self.gate(self.perf_rules([[], [self.heavy(HEAD)]]), "--no-merge", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertLess(out.index("dispatched one"), out.index("ready (--no-merge"))
+        self.assertFalse(self.called("pr merge"))
+
     def test_the_whole_script_is_read_before_it_runs(self):
         # Editing a running gate must not change what it does: the body is one function, called on the last lines.
         lines = [line for line in GATE.read_text(encoding="utf-8").splitlines() if line.strip()]

@@ -524,6 +524,87 @@ Start-Sleep -Seconds 60
         }
     }
 
+    # ---- pr-gate.ps1: the benchmark rule for a `performance` pull request (#4962, D4) ---------------------------
+    function Get-HeavyRun {
+        param([string]$Sha, [string]$Status = 'completed', [string]$Conclusion = 'success', [string]$When = '2026-12-08T10:00:00Z')
+        @{ headSha = $Sha; status = $Status; conclusion = $Conclusion; createdAt = $When; url = "https://x/runs/$($Sha.Substring(0, 4))" }
+    }
+    function Get-PerfRules {
+        param([object[]]$Runs, [hashtable]$Compare = @{ status = 'ahead'; files = @() }, [string[]]$Files = @('src/UI/Format.h'), [string[]]$Labels = @('performance'))
+        @(
+            @{ match = @('pr view', '--json labels'); answers = @(Get-Json @{ labels = @($Labels | ForEach-Object { @{ name = $_ } }) }) }
+            @{ match = @('run list', 'heavy-checks\.yml'); answers = @($Runs | ForEach-Object { Get-Json @($_) }) }
+            @{ match = @('workflow run', 'heavy-checks\.yml'); answers = @(New-Answer) }
+            @{ match = @('api', '/compare/'); answers = @(Get-Json $Compare) }
+            @{ match = @('api', '/pulls/4900/files'); answers = @(Get-Json @($Files | ForEach-Object { @{ filename = $_ } })) }
+        ) + @(Get-GateRules @(Get-Checks @(, @('pass', 'build'))))
+    }
+    Invoke-Test 'performance: no label needs no Heavy Checks run' {
+        $r = Invoke-Gate (Get-PerfRules -Runs @(, @()) -Labels @('bug')) '4900'
+        Assert-Code $r 0
+        Assert-True (-not (Test-Called 'run list')) 'read Heavy Checks runs'
+        Assert-True (Test-Called 'pr merge') 'no merge'
+    }
+    Invoke-Test 'performance: a pass on the head merges' {
+        $r = Invoke-Gate (Get-PerfRules -Runs @(, @(Get-HeavyRun $HEAD))) '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'Heavy Checks passed on this head'
+        Assert-True (-not (Test-Called 'workflow run')) 'dispatched a run'
+        Assert-True (Test-Called 'pr merge') 'no merge'
+    }
+    Invoke-Test 'performance: a failure on the head is a real failure' {
+        $runs = @((Get-HeavyRun $HEAD -When '2026-12-08T09:00:00Z'), (Get-HeavyRun $HEAD -Conclusion 'failure' -When '2026-12-08T11:00:00Z'))
+        $r = Invoke-Gate (Get-PerfRules -Runs @(, $runs)) '4900'
+        Assert-Code $r 1
+        Assert-Contains $r.Err 'Heavy Checks failure on head'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'performance: no run dispatches one benchmark run on the branch and waits' {
+        $runs = @(@(), @(), @(Get-HeavyRun $HEAD -Status 'queued' -Conclusion ''), @(Get-HeavyRun $HEAD))
+        $r = Invoke-Gate (Get-PerfRules -Runs $runs) '4900'
+        Assert-Code $r 0
+        Assert-True ((Get-CallCount 'workflow run') -eq 1) "dispatched $(Get-CallCount 'workflow run') times"
+        Assert-True (Test-Called 'workflow run', 'heavy-checks.yml', '--ref fix/thing', '-f scope=benchmark') 'no benchmark dispatch on the branch'
+        Assert-Contains (Get-Content -LiteralPath (Join-Path $statePath 'heavy-o_r-4900') -Raw) $HEAD
+        Assert-True (Test-Called 'pr merge') 'no merge'
+    }
+    Invoke-Test 'performance: a head already dispatched for is not dispatched again' {
+        New-Item -ItemType Directory -Path $statePath -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $statePath 'heavy-o_r-4900') -Value $HEAD
+        $r = Invoke-Gate (Get-PerfRules -Runs @(@(), @(Get-HeavyRun $HEAD))) '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'waiting for the Heavy Checks run dispatched on this head'
+        Assert-True (-not (Test-Called 'workflow run')) 'dispatched again'
+    }
+    Invoke-Test 'performance: an earlier pass carries over when only main came in' {
+        $compare = @{ status = 'ahead'; files = @(@{ filename = 'docs/user-guide.md' }, @{ filename = 'src/Core/Window.cpp' }) }
+        $r = Invoke-Gate (Get-PerfRules -Runs @(, @(Get-HeavyRun $OTHER)) -Compare $compare) '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'carries over'
+        Assert-True (Test-Called 'api', "compare/$OTHER...$HEAD") 'no compare'
+        Assert-True (-not (Test-Called 'workflow run')) 'dispatched a run'
+    }
+    Invoke-Test "performance: an earlier pass doesn't carry over a change to the pull request's own files" {
+        $compare = @{ status = 'ahead'; files = @(@{ filename = 'docs/user-guide.md' }, @{ filename = 'src/UI/Format.h' }) }
+        $r = Invoke-Gate (Get-PerfRules -Runs @(@(Get-HeavyRun $OTHER), @((Get-HeavyRun $HEAD), (Get-HeavyRun $OTHER))) -Compare $compare) '4900'
+        Assert-Code $r 0
+        Assert-True (-not $r.Out.Contains('carries over')) 'carried over'
+        Assert-True (Test-Called 'workflow run', 'heavy-checks.yml') 'no dispatch'
+    }
+    Invoke-Test "performance: an earlier pass doesn't carry over to a head that isn't its descendant" {
+        $r = Invoke-Gate (Get-PerfRules -Runs @(@(Get-HeavyRun $OTHER), @(Get-HeavyRun $HEAD)) -Compare @{ status = 'diverged'; files = @() }) '4900'
+        Assert-Code $r 0
+        Assert-True (-not $r.Out.Contains('carries over')) 'carried over'
+        Assert-True (Test-Called 'workflow run', 'heavy-checks.yml') 'no dispatch'
+    }
+    Invoke-Test "performance: a label GitHub won't answer stops the gate rather than merging" {
+        $rules = Get-PerfRules -Runs @(, @())
+        $rules[0].answers = @(New-Answer -Err 'HTTP 502: Bad Gateway' -Code 1)
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 7
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+
     # ---- classify-failure.ps1 -----------------------------------------------------------------------------------
     function Get-Classified {
         param([string]$Line)

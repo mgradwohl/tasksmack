@@ -27,6 +27,11 @@
 #      times per head; any other failure stops the gate. Every check counts, not only the required ones.
 #   3. No review thread is unresolved, GitHub has worked out that the pull request merges cleanly, and no other
 #      open pull request holds the `merging` lock (docs/dev/labels.md; waited for up to 10 minutes).
+#   4. A pull request labelled `performance` has a successful Heavy Checks run (the benchmark gate) on its head
+#      (#4962, the maintainer's rule D4). A pass on an earlier head carries over when that head is an ancestor of
+#      this one and nothing between them changed a file the pull request changes: only main's commits came in.
+#      With neither, the gate dispatches one (heavy-checks.yml, scope benchmark) on the branch, once per head
+#      (recorded in the state folder), and waits for it; a run that doesn't succeed is a real failure.
 # Then it puts `merging` on the pull request, runs `gh pr merge --auto --squash --match-head-commit <the head it
 # checked>`, waits up to 10 minutes for the merge, and takes `merging` off again. A push after the checks passed
 # makes GitHub refuse the merge. It never uses --admin, never pushes, and never updates the branch.
@@ -41,7 +46,8 @@
 # $XDG_STATE_HOME/tasksmack-agent or ~/.local/state/tasksmack-agent), created atomically, refuses a second one
 # while the first runs. The rerun counts are kept there too. GH overrides the gh executable (tests use a stub).
 #
-# Exit codes: 0 ready (and queued to merge, unless --no-merge), 1 a real check failure, 2 usage error or a pull
+# Exit codes: 0 ready (and queued to merge, unless --no-merge), 1 a real check failure (or a failed Heavy Checks
+# run on a performance pull request), 2 usage error or a pull
 # request the gate refuses, 3 a gate is already running for it, 4 unresolved review threads, 5 a merge conflict,
 # 6 timed out waiting, 7 GitHub couldn't be reached.
 #
@@ -55,6 +61,8 @@ set -euo pipefail
 readonly SEP=$'\x1f'
 readonly LOCK_MINUTES=10
 readonly CHECKS_TRIES=4 # polls in a row gh pr checks may fail to answer before the gate stops with exit 7
+readonly HEAVY_WORKFLOW="heavy-checks.yml"
+readonly COMPARE_FILE_LIMIT=300 # GitHub's compare API lists at most this many files: at the limit, nothing carries over
 
 usage() {
     sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed -E 's/^# ?//'
@@ -123,6 +131,67 @@ take_pidfile() {
     die 3 "another gate took ${pidfile} first"
 }
 
+# The benchmark rule for a `performance` pull request (#4962): sets HEAVY to "pass" or "wait", or stops the gate
+# with exit 1 on a failed run. Reads PR, REPO, HEAD_REF, HEAD_SHA and HEAVY_RECORD.
+heavy_checks() {
+    HEAVY="pass"
+    local labelled
+    labelled="$(gh_retry pr view "${PR}" --repo "${REPO}" --json labels --jq '[(.labels // [])[].name] | index("performance") != null')"
+    [[ "${labelled}" == "true" ]] || return 0
+
+    # Heavy Checks runs on the branch, newest first: "sha<SEP>status<SEP>conclusion<SEP>url" per line.
+    local runs
+    runs="$(gh_retry run list --repo "${REPO}" --workflow "${HEAVY_WORKFLOW}" --branch "${HEAD_REF}" --limit 50 \
+        --json headSha,status,conclusion,createdAt,url \
+        --jq 'sort_by(.createdAt) | reverse | .[] | [.headSha, .status, .conclusion, .url] | map(tostring) | join("\u001f")')"
+    local sha status conclusion url
+    while IFS="${SEP}" read -r sha status conclusion url; do
+        [[ "${sha}" == "${HEAD_SHA}" ]] || continue
+        if [[ "${status}" != "completed" ]]; then
+            log "Heavy Checks is running on this head (${url}); waiting"
+            HEAVY="wait"
+        elif [[ "${conclusion}" == "success" ]]; then
+            log "Heavy Checks passed on this head (${url})"
+        else
+            [[ -n "${conclusion}" ]] || conclusion="ended without a conclusion"
+            die 1 "Heavy Checks ${conclusion} on head ${HEAD_SHA:0:8}, a performance pull request's benchmark gate (${url})"
+        fi
+        return 0 # the newest run on this head decides
+    done <<<"${runs}"
+
+    # No run on this head: a pass on an earlier one carries over when only main's commits came in since.
+    local own_files="" tried=" "
+    while IFS="${SEP}" read -r sha status conclusion url; do
+        [[ -n "${sha}" && "${status}" == "completed" && "${conclusion}" == "success" && "${tried}" != *" ${sha} "* ]] || continue
+        tried+="${sha} "
+        local compare relation count
+        # Not gh_retry: an old head GitHub no longer has (a force-push) answers 404, which only means it can't carry
+        # over. Any failure here just dispatches a fresh run.
+        compare="$("${GH}" api "repos/${REPO}/compare/${sha}...${HEAD_SHA}" --jq '[.status, (.files | length)] + [.files[].filename] | .[]' 2>/dev/null)" ||
+            continue
+        relation="$(sed -n 1p <<<"${compare}")"
+        count="$(sed -n 2p <<<"${compare}")"
+        [[ "${relation}" == "ahead" && "${count}" =~ ^[0-9]+$ && "${count}" -lt "${COMPARE_FILE_LIMIT}" ]] || continue
+        if [[ -z "${own_files}" ]]; then
+            own_files="$(gh_retry api "repos/${REPO}/pulls/${PR}/files" --paginate --jq '.[].filename')"
+        fi
+        if ! sed -n '3,$p' <<<"${compare}" | grep -qxF -f <(printf '%s\n' "${own_files}"); then
+            log "Heavy Checks passed on ${sha:0:8}, and only main's changes came in since (${url}); it carries over"
+            return 0
+        fi
+    done <<<"${runs}"
+
+    # Nothing to go on: dispatch one, once per head, and wait for it.
+    HEAVY="wait"
+    if grep -qxF -- "${HEAD_SHA}" "${HEAVY_RECORD}" 2>/dev/null; then
+        log "waiting for the Heavy Checks run dispatched on this head to start"
+        return 0
+    fi
+    gh_retry workflow run "${HEAVY_WORKFLOW}" --repo "${REPO}" --ref "${HEAD_REF}" -f scope=benchmark >/dev/null
+    echo "${HEAD_SHA}" >>"${HEAVY_RECORD}"
+    log "performance: no Heavy Checks run on this head; dispatched one (scope benchmark) on ${HEAD_REF}, waiting"
+}
+
 main() {
     PR=""
     local merge=true any_author=false max_reruns=3 timeout_min=120 repo=""
@@ -187,6 +256,8 @@ main() {
 
     # 2 and 3. Checks on the current head, then threads, conflicts and the lock; any change goes round again.
     local deadline=$((SECONDS + timeout_min * 60))
+    HEAD_REF="${head_ref}"
+    HEAVY_RECORD="${state}/heavy-${key}"
     local reruns_file="${state}/reruns-${key}" green_polls=0 lock_since="" check_failures=0 checks_err="${state}/checks-err-${key}"
     while true; do
         local now_head
@@ -328,22 +399,29 @@ main() {
                     die 5 "#${PR} has a merge conflict with ${base}"
                 elif [[ "${mergeable}" != "MERGEABLE" ]]; then
                     log "GitHub hasn't worked out whether it merges cleanly (${mergeable:-no answer}); waiting"
-                elif ! "${merge}"; then
-                    log "ready (--no-merge: not queued)"
-                    return 0
                 else
-                    local holders
-                    holders="$(gh_retry pr list --repo "${repo}" --state open --label merging --json number --jq '.[].number')"
-                    holders="$(grep -vx "${PR}" <<<"${holders}" | tr '\n' ' ' || true)"
-                    if [[ -z "${holders// /}" ]]; then
-                        break
+                    # Every set -e check applies here, outside any condition, so a read that fails stops the gate.
+                    HEAD_SHA="${head_sha}"
+                    heavy_checks
+                    if [[ "${HEAVY}" != "pass" ]]; then
+                        : # a performance pull request's Heavy Checks run is still to come or still running
+                    elif ! "${merge}"; then
+                        log "ready (--no-merge: not queued)"
+                        return 0
+                    else
+                        local holders
+                        holders="$(gh_retry pr list --repo "${repo}" --state open --label merging --json number --jq '.[].number')"
+                        holders="$(grep -vx "${PR}" <<<"${holders}" | tr '\n' ' ' || true)"
+                        if [[ -z "${holders// /}" ]]; then
+                            break
+                        fi
+                        [[ -n "${lock_since}" ]] || lock_since="${SECONDS}"
+                        if ((SECONDS - lock_since >= LOCK_MINUTES * 60)); then
+                            log "#${holders% } has held the merging lock for ${LOCK_MINUTES} min; going ahead"
+                            break
+                        fi
+                        log "waiting for #${holders% } to finish merging (the merging lock)"
                     fi
-                    [[ -n "${lock_since}" ]] || lock_since="${SECONDS}"
-                    if ((SECONDS - lock_since >= LOCK_MINUTES * 60)); then
-                        log "#${holders% } has held the merging lock for ${LOCK_MINUTES} min; going ahead"
-                        break
-                    fi
-                    log "waiting for #${holders% } to finish merging (the merging lock)"
                 fi
             fi
         fi
