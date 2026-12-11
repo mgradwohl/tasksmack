@@ -8,7 +8,8 @@
 // expand to nothing and the check runs on the Linux builds, which compile every shared Domain, Core and App source.
 //
 // libc++'s std::unique_lock and std::shared_lock aren't annotated, so a read under one isn't seen as locked. Code that
-// needs a unique_lock (a condition_variable wait) takes a Domain::UniqueLock instead, below. Where the analysis can't
+// needs a unique_lock (a condition_variable wait) takes a Domain::UniqueLock instead, and a shared read takes a
+// Domain::SharedLock, both below; an exclusive lock is a std::scoped_lock. Where the analysis can't
 // follow at all, the function is marked TS_NO_ANALYSIS with the reason beside it.
 
 #include <version> // _LIBCPP_VERSION
@@ -41,11 +42,16 @@
 #define TS_SCOPED_CAPABILITY TS_ATTRIBUTE(scoped_lockable)
 /// The function takes the listed mutexes (exclusively) and returns with them held.
 #define TS_ACQUIRE(...) TS_ATTRIBUTE(acquire_capability(__VA_ARGS__))
+/// The function takes the listed mutexes shared and returns with them held.
+#define TS_ACQUIRE_SHARED(...) TS_ATTRIBUTE(acquire_shared_capability(__VA_ARGS__))
 /// The function releases the mutexes it holds.
 #define TS_RELEASE(...) TS_ATTRIBUTE(release_capability(__VA_ARGS__))
+/// The function releases the mutexes it holds, shared or exclusive (a scoped lock's destructor).
+#define TS_RELEASE_GENERIC(...) TS_ATTRIBUTE(release_generic_capability(__VA_ARGS__))
 // NOLINTEND(cppcoreguidelines-macro-usage)
 
 #include <mutex>
+#include <shared_mutex>
 
 namespace Domain
 {
@@ -73,6 +79,24 @@ template<typename Mutex> class TS_SCOPED_CAPABILITY UniqueLock
 
   private:
     std::unique_lock<Mutex> m_Lock;
+};
+
+/// std::shared_lock as the analysis sees it (#4346): libc++ doesn't annotate std::shared_lock, so a member read under
+/// one looks unlocked. Takes @p mutex shared for its scope.
+template<typename Mutex> class TS_SCOPED_CAPABILITY SharedLock
+{
+  public:
+    explicit SharedLock(Mutex& mutex) TS_ACQUIRE_SHARED(mutex) : m_Lock(mutex)
+    {}
+    ~SharedLock() TS_RELEASE_GENERIC() = default;
+
+    SharedLock(const SharedLock&) = delete;
+    SharedLock& operator=(const SharedLock&) = delete;
+    SharedLock(SharedLock&&) = delete;
+    SharedLock& operator=(SharedLock&&) = delete;
+
+  private:
+    std::shared_lock<Mutex> m_Lock;
 };
 
 } // namespace Domain
