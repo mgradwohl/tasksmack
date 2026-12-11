@@ -18,6 +18,7 @@
 //
 // Free of ImGui; tested in tests/App/test_CoalescingWriter.cpp.
 
+#include "Domain/ThreadSafety.h"
 #include "Platform/ThreadName.h"
 
 #include <spdlog/spdlog.h>
@@ -77,7 +78,7 @@ template<typename Snapshot, typename Starter = StartJthread> class CoalescingWri
 
     /// Queues @p snapshot to be written, replacing one queued earlier and not written yet, and starts
     /// the worker if none is running. Never waits for a write.
-    void submit(Snapshot snapshot)
+    void submit(Snapshot snapshot) TS_EXCLUDES(m_WorkerMutex, m_Mutex)
     {
         const std::scoped_lock workerLock(m_WorkerMutex);
         {
@@ -94,7 +95,7 @@ template<typename Snapshot, typename Starter = StartJthread> class CoalescingWri
 
     /// Waits until every submitted snapshot is written: the running worker finishes (it writes the
     /// pending one before it ends), and one left pending because no thread could start is written here.
-    void flush()
+    void flush() TS_EXCLUDES(m_WorkerMutex, m_Mutex)
     {
         const std::scoped_lock workerLock(m_WorkerMutex);
         if (m_Worker.joinable())
@@ -105,7 +106,7 @@ template<typename Snapshot, typename Starter = StartJthread> class CoalescingWri
     }
 
     /// Whether a write is in flight or a snapshot is waiting for one.
-    [[nodiscard]] bool busy() const
+    [[nodiscard]] bool busy() const TS_EXCLUDES(m_Mutex)
     {
         const std::scoped_lock lock(m_Mutex);
         return m_Running || m_Pending.has_value();
@@ -113,7 +114,7 @@ template<typename Snapshot, typename Starter = StartJthread> class CoalescingWri
 
   private:
     /// Called with m_WorkerMutex held and m_Running just set.
-    void startWorker()
+    void startWorker() TS_REQUIRES(m_WorkerMutex) TS_EXCLUDES(m_Mutex)
     {
         try
         {
@@ -136,7 +137,7 @@ template<typename Snapshot, typename Starter = StartJthread> class CoalescingWri
     }
 
     /// Writes snapshots until none is pending, then marks the writer idle.
-    void drain()
+    void drain() TS_EXCLUDES(m_Mutex)
     {
         for (;;)
         {
@@ -186,13 +187,13 @@ template<typename Snapshot, typename Starter = StartJthread> class CoalescingWri
     Sink m_Sink;
     FailureReport m_ReportFailure;
 
-    mutable std::mutex m_Mutex;        // guards m_Pending and m_Running, shared with the worker
-    std::optional<Snapshot> m_Pending; // the next snapshot to write; a newer one replaces it
-    bool m_Running = false;            // a worker was started and has not found m_Pending empty yet
-    bool m_Failing = false;            // the last write failed (only the writing thread touches it; join() orders flush()'s)
+    mutable std::mutex m_Mutex;                               // shared with the worker
+    std::optional<Snapshot> m_Pending TS_GUARDED_BY(m_Mutex); // the next snapshot to write; a newer one replaces it
+    bool m_Running TS_GUARDED_BY(m_Mutex) = false;            // a worker was started and has not found m_Pending empty yet
+    bool m_Failing = false; // the last write failed (only the writing thread touches it; join() orders flush()'s)
 
-    std::mutex m_WorkerMutex; // serialises submit() and flush(), the only places m_Worker changes
-    std::jthread m_Worker;    // last: joined (by flush()) before anything it uses is destroyed
+    std::mutex m_WorkerMutex TS_ACQUIRED_BEFORE(m_Mutex); // serialises submit() and flush(), the only places m_Worker changes
+    std::jthread m_Worker TS_GUARDED_BY(m_WorkerMutex);   // last: joined (by flush()) before anything it uses is destroyed
 };
 
 } // namespace App

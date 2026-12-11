@@ -44,6 +44,7 @@
 #include "Domain/ProcessRowHistory.h"
 #include "Domain/ProcessSnapshot.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/ThreadSafety.h"
 #include "Domain/UsersModel.h"
 #include "Platform/IHttpsClient.h"
 #include "Platform/IProcessActions.h"
@@ -506,10 +507,10 @@ class ProcessesPanel : public Panel
             FindHandlesDialog::Capabilities findCapabilities; ///< Asked on the hook's thread
         };
         std::mutex mutex;
-        std::optional<Contents> contents; ///< guarded by mutex; empty once taken
-        std::atomic<bool> seeded{false};  ///< set last: the probe is in place and the model has its seed
+        std::optional<Contents> contents TS_GUARDED_BY(mutex); ///< empty once taken
+        std::atomic<bool> seeded{false};                       ///< set last: the probe is in place and the model has its seed
         /// Set when the hook failed before the model had a probe (#4412): what the panel shows instead of an empty table.
-        std::string failed;                 ///< guarded by mutex
+        std::string failed TS_GUARDED_BY(mutex);
         std::atomic<bool> hasFailed{false}; ///< set after failed
     };
     std::string m_PlatformFailure; ///< PlatformHandoff::failed, once adopted; UI thread

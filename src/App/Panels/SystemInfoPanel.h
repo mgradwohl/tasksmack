@@ -11,6 +11,7 @@
 #include "Domain/SamplingConfig.h"
 #include "Domain/SensorModel.h"
 #include "Domain/SystemInfoModel.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/ThreadName.h"
 
@@ -106,7 +107,7 @@ class SystemInfoPanel : public Panel
     struct SaveSlot
     {
         std::mutex mutex;
-        std::optional<Core::SaveFileResult> result; // guarded by mutex
+        std::optional<Core::SaveFileResult> result TS_GUARDED_BY(mutex);
     };
 
     std::function<std::unique_ptr<Platform::ISystemInfoProbe>()> m_MakeProbe; ///< Set by the test seam only
