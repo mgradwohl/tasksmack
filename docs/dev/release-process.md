@@ -470,7 +470,7 @@ filed in one day during v0.11.0 (#4704 to #4708, #4711) were in exactly this pat
 
 ## The Linux LLVM pin
 
-The Linux release legs build with clang from apt.llvm.org. `LLVM_LINUX_RELEASE` in `release.yml` (`23.1.6`) is
+The Linux release legs build with clang from apt.llvm.org. `LLVM_LINUX_RELEASE` in `release.yml` (`23.1.8`) is
 the one place that pins it, for both architectures (#3393).
 
 - **What's pinned:** the upstream release. Each leg fails at Setup LLVM unless its `clang-23` package version
