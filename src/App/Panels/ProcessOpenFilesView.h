@@ -26,6 +26,7 @@
 #include "Platform/Utf8CaseFold.h"
 #include "ProcessEnvironmentView.h"
 #include "SectionCaches.h"
+#include "UI/Format.h"
 
 #include <algorithm>
 #include <chrono>
@@ -164,6 +165,8 @@ class ProcessOpenFilesView
         m_HasRead = false;
         m_Status = Platform::OpenFilesReadStatus::Ok;
         m_Detail.clear();
+        m_ScannedText.clear();
+        m_StatusText.clear();
         m_Truncated = false;
         m_NamesIncomplete = false;
         m_ScanProgress = 0;
@@ -179,6 +182,14 @@ class ProcessOpenFilesView
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
         m_Status = result.status;
         m_Detail = std::move(result.detail);
+        // The two lines the section shows from a scan, formatted once per scan, not every frame (#4382).
+        m_ScannedText = "Scanned " + UI::Format::formatEpochDateTimeShort(m_ScannedAtEpochSeconds);
+        m_StatusText = std::string(Detail::openFilesStatusText(m_Status));
+        if (m_Status == Platform::OpenFilesReadStatus::Failed && !m_Detail.empty())
+        {
+            m_StatusText += ": " + m_Detail;
+        }
+        ++m_TextBuilds;
         m_Truncated = result.truncated;
         m_NamesIncomplete = result.namesIncomplete;
         m_HexDescriptors = result.hexDescriptors;
@@ -313,9 +324,20 @@ class ProcessOpenFilesView
 
     void renderTable();
 
+  public:
+    /// How often the scan time and status lines were built (#4382): once per scan taken in, not once per frame.
+    [[nodiscard]] std::size_t textBuildsForTesting() const noexcept
+    {
+        return m_TextBuilds;
+    }
+
+  private:
     bool m_HasRead = false;
     Platform::OpenFilesReadStatus m_Status = Platform::OpenFilesReadStatus::Ok;
     std::string m_Detail;
+    std::string m_ScannedText;                 // "Scanned 12:04:31", built when the scan is taken in (#4382)
+    std::string m_StatusText;                  // the line for a read that did not list files, built with it
+    std::size_t m_TextBuilds = 0;              // how often those two were built, for tests
     bool m_Truncated = false;                  // the read listed only the first MAX_OPEN_FILES
     bool m_NamesIncomplete = false;            // some handles were not named (Windows)
     bool m_HexDescriptors = false;             // Windows handles: the column is HANDLE, not FD

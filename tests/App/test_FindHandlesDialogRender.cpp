@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -202,6 +203,33 @@ TEST_F(FindHandlesDialogRenderTest, StopEndsASearchBeforeItsOtherProcessesAreRea
 }
 
 // #3893: no thread stays parked after a search ends, and the next search starts one again.
+// #4382: the status line is built for a publication, not every frame it is drawn: once the search is done, a hundred
+// frames build nothing.
+TEST_F(FindHandlesDialogRenderTest, TheStatusLineIsBuiltPerPublicationNotEveryFrame)
+{
+    auto files = std::make_unique<HeldOpenFiles>();
+    HeldOpenFiles& mock = *files;
+    mock.release();
+    m_Dialog->setReaders(std::move(files), nullptr, {.openFiles = true, .modules = false, .authorize = false});
+    search("report");
+    for (int i = 0; i < MAX_FRAMES && (m_Dialog->workerRunning() || m_Dialog->searching()); ++i)
+    {
+        static_cast<void>(frame());
+        std::this_thread::sleep_for(10ms);
+    }
+    ASSERT_FALSE(m_Dialog->searching());
+    static_cast<void>(frame()); // the final publication's line
+    const std::size_t builds = m_Dialog->statusBuildsForTesting();
+    EXPECT_GT(builds, 0U);
+    std::string text;
+    for (int i = 0; i < 100; ++i)
+    {
+        text = frame();
+    }
+    EXPECT_TRUE(text.contains("processes searched")) << text;
+    EXPECT_EQ(m_Dialog->statusBuildsForTesting(), builds) << "a hundred frames, the same publication";
+}
+
 TEST_F(FindHandlesDialogRenderTest, TheWorkersThreadEndsWhenASearchIsDoneAndANewSearchStartsOneAgain)
 {
     // A reader that counts its reads under a lock: the worker thread reads while this one counts. Released up front,

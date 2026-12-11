@@ -758,6 +758,32 @@ TEST_F(ProcessesPanelUserGroupsTest, GroupByUserShowsEachSignedInAccountsSession
     feed.stop();
 }
 
+// #4382: a session row's sign-in time is formatted once per groups rebuild, not every frame the row is drawn.
+TEST_F(ProcessesPanelUserGroupsTest, ASessionsSignInTimeIsFormattedOncePerRebuildNotEveryFrame)
+{
+    Platform::UserSession desktop = signIn("2", "alice");
+    desktop.logonUsec = 1'700'000'000ULL * 1'000'000ULL;
+    const auto fake = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{desktop});
+    UserSessionsFeed feed(sessionsFactory(fake));
+    feed.start();
+    feed.setInterval(std::chrono::milliseconds(Domain::Sampling::REFRESH_INTERVAL_MIN_MS));
+    UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
+    const auto panel = userSessionsPanel(feed);
+    renderUntilLoaded(*panel);
+    static_cast<void>(renderUntil(*panel, "Active"));
+    ASSERT_GE(panel->sessionSignInBuildsForTesting(), 1U);
+    const std::size_t builds = panel->sessionSignInBuildsForTesting();
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        static_cast<void>(renderAndCapture(*panel));
+    }
+    // One session drawn a hundred times would be a hundred formats each frame; a sample that lands meanwhile
+    // rebuilds the groups, which is allowed a few times.
+    EXPECT_LE(panel->sessionSignInBuildsForTesting() - builds, 4U) << "a hundred frames, the same session";
+    panel->onDetach();
+    feed.stop();
+}
+
 // #3377 (Linux): a session's menu has Lock and Sign out...; Sign out asks first, naming
 // the session. Refused for want of an administrator, the toolbar's line offers Authenticate and retry. An
 // account with one session offers the same menu on its header: Lock runs at once.

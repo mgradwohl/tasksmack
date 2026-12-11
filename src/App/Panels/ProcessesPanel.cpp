@@ -1514,14 +1514,28 @@ void ProcessesPanel::onUpdate(float deltaTime)
     // What the UDP counter is doing, for Settings (#3366): three reads under the collector's own short lock, no I/O.
     if (m_UdpCollector)
     {
-        UdpCountingStatus status{
-            .delivering = m_UdpCollector->isDelivering(),
-            .unsupported = m_UdpCollector->unsupported(),
-            .problem = m_UdpCollector->problem(),
-        };
-        if (status != m_UdpStatus)
+        // The problem text is read only when the collector says it changed (#4382): unelevated on Windows it is a
+        // 40-character string, which costs an allocation each frame. A collector with no version (0) is read every frame.
+        const std::uint64_t problemVersion = m_UdpCollector->problemVersion();
+        const bool problemStale = problemVersion == 0 || problemVersion != m_UdpProblemVersion;
+        const bool delivering = m_UdpCollector->isDelivering();
+        const bool unsupported = m_UdpCollector->unsupported();
+        std::string problem;
+        if (problemStale)
         {
-            m_UdpStatus = std::move(status);
+            problem = m_UdpCollector->problem();
+            m_UdpProblemVersion = problemVersion;
+            ++m_UdpProblemReads;
+        }
+        if (delivering != m_UdpStatus.delivering || unsupported != m_UdpStatus.unsupported ||
+            (problemStale && problem != m_UdpStatus.problem))
+        {
+            m_UdpStatus.delivering = delivering;
+            m_UdpStatus.unsupported = unsupported;
+            if (problemStale)
+            {
+                m_UdpStatus.problem = std::move(problem);
+            }
             raiseUdpStatus();
         }
     }

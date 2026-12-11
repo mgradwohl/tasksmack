@@ -14,6 +14,7 @@
 #include "Platform/NativeId.h"
 #include "Platform/ThreadName.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -124,6 +125,12 @@ class ServiceActionsView
     /// caller can have the list re-read.
     [[nodiscard]] bool takeFinished();
 
+    /// How often the progress line has been built (#4382): once per run(), not once per frame.
+    [[nodiscard]] std::size_t progressTextBuildsForTesting() const noexcept
+    {
+        return m_ProgressTextBuilds;
+    }
+
     [[nodiscard]] bool busy() const noexcept
     {
         return m_Worker.busy();
@@ -174,6 +181,8 @@ class ServiceActionsView
     /// The running action; a new stop token per action.
     BackgroundTask<Platform::ServiceActionResult> m_Worker{Platform::SERVICE_ACTION_THREAD_NAME, &Platform::ServiceActionResult::failed};
     ServiceActionRequest m_Running;
+    std::string m_ProgressText; // the progress line of m_Running, built when it starts (#4382)
+    std::size_t m_ProgressTextBuilds = 0;
     ServiceActionMessage m_Result;
     float m_ResultSecondsLeft = 0.0F;
 };

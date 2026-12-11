@@ -336,6 +336,26 @@ TEST_F(ProcessOpenFilesViewRenderTest, EmptyStateHasRescanAndTheScanTime)
     EXPECT_TRUE(text.contains("Scanned "));
 }
 
+// #4382: the scan time and the status line are formatted once per scan taken in, not every frame.
+TEST_F(ProcessOpenFilesViewRenderTest, TheScanTimeAndStatusAreBuiltOncePerScanNotEveryFrame)
+{
+    ProcessOpenFilesView view;
+    view.applyResult(statusOnly(OpenFilesReadStatus::Failed, "no luck"));
+    std::string text;
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        text = renderAndCapture(view, true);
+    }
+    EXPECT_TRUE(text.contains("Scanned ")) << text;
+    EXPECT_TRUE(text.contains("Could not be read: no luck")) << text;
+    EXPECT_EQ(view.textBuildsForTesting(), 1U);
+
+    view.applyResult(statusOnly(OpenFilesReadStatus::PermissionDenied));
+    text = renderAndCapture(view, true);
+    EXPECT_TRUE(text.contains("Access denied")) << text;
+    EXPECT_EQ(view.textBuildsForTesting(), 2U);
+}
+
 TEST_F(ProcessOpenFilesViewRenderTest, DeniedAndFailedShowANoteNotATable)
 {
     ProcessOpenFilesView view;

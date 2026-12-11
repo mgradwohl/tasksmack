@@ -24,6 +24,7 @@
 #include "Platform/CpuAffinity.h"
 #include "Platform/IHttpsClient.h"
 #include "Platform/IProcessActions.h"
+#include "Platform/IUdpTrafficCollector.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/SchedPolicy.h"
 #include "Platform/WaitChain.h"
@@ -74,6 +75,86 @@ TEST_F(ProcessesPanelRenderTest, AnAdoptedPlatformWithNoUdpCollectorSaysCounting
     EXPECT_NE(status.problem.find("TaskSmack (Administrator)"), std::string::npos) << status.problem;
 }
 #endif
+
+/// A UDP collector with a versioned problem text, counting how often it is asked for it (#4382).
+class VersionedUdpCollector final : public Platform::IUdpTrafficCollector
+{
+  public:
+    [[nodiscard]] Platform::UdpCollectorStartResult start() override
+    {
+        return Platform::UdpCollectorStartResult::Started;
+    }
+    void stop() override
+    {}
+    [[nodiscard]] bool isDelivering() const override
+    {
+        return false;
+    }
+    [[nodiscard]] std::vector<Platform::UdpProcessTraffic> sample() override
+    {
+        return {};
+    }
+    [[nodiscard]] std::string problem() const override
+    {
+        ++m_ProblemCalls;
+        return m_Problem;
+    }
+    [[nodiscard]] std::uint64_t problemVersion() const noexcept override
+    {
+        return m_Version;
+    }
+    void setProblem(std::string problem)
+    {
+        m_Problem = std::move(problem);
+        ++m_Version;
+    }
+    [[nodiscard]] int problemCalls() const noexcept
+    {
+        return m_ProblemCalls;
+    }
+
+  private:
+    std::string m_Problem = "Needs TaskSmack running as administrator"; // past the small-string buffer
+    std::atomic<std::uint64_t> m_Version{1};
+    mutable std::atomic<int> m_ProblemCalls{0};
+};
+
+// #4382: the collector's problem text is read when its version changes, not every frame the panel updates: a hundred
+// updates read it once, a change reads it once more and Settings hears of it, and the text still reaches Settings.
+TEST_F(ProcessesPanelRenderTest, TheUdpProblemIsReadOnItsVersionChangeNotEveryUpdate)
+{
+    const auto collector = std::make_shared<VersionedUdpCollector>();
+    SelectionSink events;
+    const auto panel = std::make_unique<ProcessesPanel>(
+        [collector]
+        {
+            auto probe = std::make_unique<TestMocks::MockProcessProbe>();
+            probe->withProcess(TestMocks::makeProcessCounters(1, "init", 'S', 10, 5, 100, std::uint64_t{1} << 20U, 0));
+            return ProcessesPanelPlatform{
+                .probe = std::move(probe),
+                .actions = std::make_unique<TestMocks::MockProcessActions>(),
+                .udpCollector = collector,
+                .icons = nullptr,
+            };
+        },
+        events.sink());
+    attachAndSeed(*panel);
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        panel->onUpdate(1.0F / 60.0F);
+    }
+    EXPECT_EQ(panel->udpProblemReadsForTesting(), 1U);
+    EXPECT_EQ(collector->problemCalls(), 1);
+    ASSERT_FALSE(events.udpStatus.empty());
+    EXPECT_EQ(events.udpStatus.back().problem, "Needs TaskSmack running as administrator");
+
+    collector->setProblem("The network event trace couldn't start; TaskSmack's log says why");
+    panel->onUpdate(1.0F / 60.0F);
+    EXPECT_EQ(panel->udpProblemReadsForTesting(), 2U);
+    EXPECT_EQ(collector->problemCalls(), 2);
+    EXPECT_EQ(events.udpStatus.back().problem, "The network event trace couldn't start; TaskSmack's log says why");
+    panel->onDetach();
+}
 
 TEST_F(ProcessesPanelRenderTest, TheTableListsTheProbesProcesses)
 {

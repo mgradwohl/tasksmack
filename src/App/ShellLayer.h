@@ -127,6 +127,12 @@ class ShellLayer : public Core::Layer
         return m_Updates;
     }
 
+    /// How often the update notice has been decided (#4382): when its persisted fields change, not every frame.
+    [[nodiscard]] std::size_t updateNoticeBuildsForTesting() const noexcept
+    {
+        return m_UpdateNoticeBuilds;
+    }
+
     /// What the title bar's update button was last told (#3373), for tests; hidden before the first update.
     [[nodiscard]] const TitleBarButtons::UpdateButton& updateButtonForTesting() const noexcept
     {
@@ -295,6 +301,17 @@ class ShellLayer : public Core::Layer
         bool checking = false;
         std::uint64_t outcomeGeneration = 0;
     };
+    // What the notice was last decided from (#4382): the persisted fields noticeFor() reads.
+    struct UpdateNoticeKey
+    {
+        bool enabled = false;
+        std::string latestVersion;
+        std::string latestUrl;
+        std::string dismissedVersion;
+    };
+    std::optional<UpdateNoticeKey> m_UpdateNoticeKey;
+    std::optional<Domain::UpdateCheck::Notice> m_UpdateNotice;
+    std::size_t m_UpdateNoticeBuilds = 0;
     std::string m_UpdateNoticeLabel;
     std::string m_UpdateNoticeUrl;
     std::string m_UpdateNoticeVersion;

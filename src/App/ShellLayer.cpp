@@ -987,8 +987,23 @@ void ShellLayer::updateUpdateCheck()
         m_UpdateButton = std::move(button);
     }
 
-    // The notice's label, rebuilt only when what it offers changes.
-    if (const std::optional<Domain::UpdateCheck::Notice> notice = m_Updates.notice(state); notice.has_value())
+    // The notice (a URL string and two version parses) is decided again only when the persisted fields it is decided
+    // from move (#4382): Settings and the dismiss X change them outside a check, so they are compared each frame, which
+    // allocates nothing. Its label is rebuilt only when what it offers changes.
+    if (!m_UpdateNoticeKey.has_value() || m_UpdateNoticeKey->enabled != state.enabled ||
+        m_UpdateNoticeKey->latestVersion != state.latestVersion || m_UpdateNoticeKey->latestUrl != state.latestUrl ||
+        m_UpdateNoticeKey->dismissedVersion != state.dismissedVersion)
+    {
+        m_UpdateNoticeKey = UpdateNoticeKey{
+            .enabled = state.enabled,
+            .latestVersion = state.latestVersion,
+            .latestUrl = state.latestUrl,
+            .dismissedVersion = state.dismissedVersion,
+        };
+        m_UpdateNotice = m_Updates.notice(state);
+        ++m_UpdateNoticeBuilds;
+    }
+    if (const std::optional<Domain::UpdateCheck::Notice>& notice = m_UpdateNotice; notice.has_value())
     {
         if (m_UpdateNoticeLabel.empty() || m_UpdateNoticeUrl != notice->url || m_UpdateNoticeVersion != notice->version)
         {
