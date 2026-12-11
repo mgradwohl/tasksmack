@@ -158,6 +158,36 @@ TEST(LazyBackgroundReadTest, DoesNotWaitForAReadStillRunning)
     EXPECT_EQ(read.takeFinished(TARGET, true).value_or(FakeResult{}).value, 7);
 }
 
+// #4416: start() while a read is in flight neither starts the second read nor relabels the first, so the
+// first read's rows are still its own target's, not the second's.
+TEST(LazyBackgroundReadTest, StartWhileAReadIsInFlightLeavesThatReadAsItWas)
+{
+    constexpr Platform::ProcessTarget OTHER{.pid = 11, .startTimeTicks = 21};
+    Read read(REFRESH_MS, "ts-test-read", &failed);
+    std::promise<void> gate;
+    const std::shared_future<void> opened = gate.get_future().share();
+    read.markDrawnOpen();
+    ASSERT_TRUE(read.due(0.0F));
+    ASSERT_FALSE(read.start(TARGET,
+                            [opened](const Platform::ProcessTarget&)
+                            {
+                                opened.wait();
+                                return FakeResult{.value = 7, .error = {}};
+                            })
+                     .has_value());
+    std::atomic<bool> otherRan{false};
+    EXPECT_FALSE(read.start(OTHER,
+                            [&otherRan](const Platform::ProcessTarget&)
+                            {
+                                otherRan = true;
+                                return FakeResult{.value = 8, .error = {}};
+                            })
+                     .has_value());
+    gate.set_value();
+    EXPECT_EQ(read.takeFinished(TARGET, true).value_or(FakeResult{}).value, 7);
+    EXPECT_FALSE(otherRan.load());
+}
+
 TEST(LazyBackgroundReadTest, OnDemandReadsOncePerRequestOnlyWhileOpen)
 {
     Read read(Read::ON_DEMAND, "ts-test-read", &failed);
