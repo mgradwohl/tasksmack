@@ -17,8 +17,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
-#include <psapi.h>   // GetMappedFileNameW (K32GetMappedFileNameW, in kernel32)
-#include <winver.h>  // VerQueryValueW
+#include <aclapi.h>   // GetSecurityInfo (fileOwnedByCurrentUser())
+#include <psapi.h>    // GetMappedFileNameW (K32GetMappedFileNameW, in kernel32)
+#include <winternl.h> // PROCESS_BASIC_INFORMATION (the PEB's address, #4075)
+#include <winver.h>   // VerQueryValueW
 // clang-format on
 
 #include <algorithm>
@@ -28,6 +30,7 @@
 #include <cwchar>
 #include <expected>
 #include <format>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -80,6 +83,21 @@ static_assert(sizeof(void*) != 8 || sizeof(SectionImageInformation) == 64, "ntdl
 constexpr ULONG PROCESS_IMAGE_INFORMATION_CLASS = 37;
 constexpr DWORD IMAGE_NAME_CHARS = 32768; // the longest path Windows allows, with its terminator
 
+/// NtQueryInformationProcess's ProcessBasicInformation (the PEB's address) and ProcessImageFileMapping (#4075): given a
+/// file handle with FILE_EXECUTE, STATUS_SUCCESS when it is the file the process's image section was made from, and
+/// STATUS_UNSUCCESSFUL when it is another file (measured on Windows 11; phnt documents the class as "q: HANDLE (input)").
+constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0;
+constexpr ULONG PROCESS_IMAGE_FILE_MAPPING_CLASS = 44;
+constexpr LONG STATUS_UNSUCCESSFUL_VALUE = static_cast<LONG>(0xC0000001UL);
+constexpr LONG STATUS_NOT_IMPLEMENTED_VALUE = static_cast<LONG>(0xC0000002UL);
+constexpr LONG STATUS_INVALID_INFO_CLASS_VALUE = static_cast<LONG>(0xC0000003UL);
+/// The PEB's ImageBaseAddress, after its four flag bytes and Mutant: at 0x10 in a 64-bit PEB, 0x8 in a 32-bit one. The
+/// native PEB of a 32-bit process under WOW64 has it too (#4075, measured).
+constexpr std::uintptr_t PEB_IMAGE_BASE_OFFSET = 2 * sizeof(void*);
+
+/// The refusal for an image that isn't at its entry point and that Windows didn't confirm by its file (#4057, #4075).
+constexpr std::string_view NOT_AT_ENTRY_POINT = "Its executable's image isn't where Windows says it is, so it couldn't be confirmed";
+
 /// The refusal for a protected process's image (#3861, #4057): never hashed or checked by its path here.
 constexpr std::string_view PROTECTED_REFUSAL = "Its executable can't be read: Windows doesn't show which file a protected process runs";
 
@@ -109,6 +127,15 @@ constexpr std::string_view PROTECTED_REFUSAL = "Its executable can't be read: Wi
                        notDone);
 }
 
+/// The refusal when Windows says the held file isn't the one the process was started from (#4075): a decoy mapped where
+/// the image is, or named by the PEB's hint.
+[[nodiscard]] std::string notItsImage(std::string_view notDone)
+{
+    return std::format("Its executable isn't the file Windows started the process from, so the file there isn't the image it runs{}{}",
+                       notDone.empty() ? "" : "; ",
+                       notDone);
+}
+
 /// The refusal when the image's file can't be confirmed for a reason that isn't a mismatch (#3861): @p why.
 [[nodiscard]] std::string unconfirmed(std::string_view why, std::string_view notDone)
 {
@@ -134,6 +161,8 @@ struct ImageLocation
 {
     void* address = nullptr;
     std::wstring name;
+    /// At the section's entry point; else found by the PEB's hint, and bound only by Windows' answer (#4075).
+    bool atEntryPoint = true;
 };
 
 #if defined(_M_X64) || defined(__x86_64__)
@@ -192,12 +221,68 @@ struct ImageLocation
     return text;
 }
 
-/// Where @p process's image is and its file's name now (#3861): at its entry point (ProcessImageInformation's
-/// TransferAddress), and only there. An image the loader mapped elsewhere (a .NET executable, one relocated from its
-/// preferred base) is refused, never looked for by the name the process started with, which the process can put a
-/// decoy under (#4021, #4057; see WindowsImageFile.h).
+/// Whether every call askWhetherImageFile() and locateImageByHint() make is there (the system's always are).
+[[nodiscard]] bool canAskWindows(const ImageFileFunctions& fns) noexcept
+{
+    return fns.ntQueryInformationProcess != nullptr && fns.openProcess != nullptr && fns.reOpenFile != nullptr &&
+           fns.readProcessMemory != nullptr && fns.virtualQueryEx != nullptr;
+}
+
+/// Where the loader mapped @p process's image when it isn't at its entry point (#4075): the image mapping that starts
+/// at the PEB's ImageBaseAddress, and its file's name now. The PEB is the process's to write, so this is a hint only:
+/// openProcessImageFile() binds the file there only when Windows says it is the process's image file. Refused, with
+/// NOT_AT_ENTRY_POINT, when there's no image mapping there or it can't be read.
 [[nodiscard]] std::expected<ImageLocation, std::string>
-locateImage(const ImageFileFunctions& fns, HANDLE process, void* entryPoint, std::string_view notDone)
+locateImageByHint(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone)
+{
+    const auto refused = [notDone]
+    {
+        return std::unexpected(withNotDone(std::string(NOT_AT_ENTRY_POINT), notDone));
+    };
+    if (!canAskWindows(fns))
+    {
+        return refused();
+    }
+    const UniqueHandle reader(fns.openProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid)));
+    if (!reader || (fns.compareObjectHandles != nullptr && fns.compareObjectHandles(process, reader.get()) == 0))
+    {
+        return refused();
+    }
+    PROCESS_BASIC_INFORMATION basic{};
+    ULONG written = 0;
+    if (fns.ntQueryInformationProcess(reader.get(), PROCESS_BASIC_INFORMATION_CLASS, &basic, sizeof(basic), &written) < 0 ||
+        basic.PebBaseAddress == nullptr)
+    {
+        return refused();
+    }
+    void* base = nullptr;
+    SIZE_T read = 0;
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) - an address in the other process, never dereferenced here
+    const auto* const field = reinterpret_cast<const void*>(reinterpret_cast<std::uintptr_t>(basic.PebBaseAddress) + PEB_IMAGE_BASE_OFFSET);
+    if (fns.readProcessMemory(reader.get(), field, static_cast<void*>(&base), sizeof(base), &read) == 0 || read != sizeof(base) ||
+        base == nullptr)
+    {
+        return refused();
+    }
+    MEMORY_BASIC_INFORMATION region{};
+    if (fns.virtualQueryEx(reader.get(), base, &region, sizeof(region)) == 0 || region.Type != MEM_IMAGE || region.AllocationBase != base)
+    {
+        return refused();
+    }
+    const std::expected<std::wstring, DWORD> name = mappedFileName(fns, process, base);
+    if (!name.has_value())
+    {
+        return refused();
+    }
+    return ImageLocation{.address = base, .name = *name, .atEntryPoint = false};
+}
+
+/// Where @p process's image is and its file's name now (#3861): at its entry point (ProcessImageInformation's
+/// TransferAddress). An image the loader mapped elsewhere (a .NET executable, one relocated from its preferred base)
+/// is found by the PEB's hint (locateImageByHint()), never looked for by the name the process started with, which the
+/// process can put a decoy under (#4021, #4057, #4075; see WindowsImageFile.h).
+[[nodiscard]] std::expected<ImageLocation, std::string>
+locateImage(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, void* entryPoint, std::string_view notDone)
 {
     const std::expected<bool, DWORD> isImage = isImageAt(fns, process, entryPoint);
     if (!isImage.has_value())
@@ -206,7 +291,7 @@ locateImage(const ImageFileFunctions& fns, HANDLE process, void* entryPoint, std
     }
     if (!*isImage)
     {
-        return std::unexpected(withNotDone("Its executable's image isn't where Windows says it is, so it couldn't be confirmed", notDone));
+        return locateImageByHint(fns, process, pid, notDone);
     }
     const std::expected<std::wstring, DWORD> name = mappedFileName(fns, process, entryPoint);
     if (name.has_value())
@@ -220,6 +305,32 @@ locateImage(const ImageFileFunctions& fns, HANDLE process, void* entryPoint, std
 
 } // namespace
 
+bool fileOwnedByCurrentUser(HANDLE file)
+{
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (GetSecurityInfo(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &descriptor) != ERROR_SUCCESS)
+    {
+        return true;
+    }
+    const std::unique_ptr<void, decltype(&LocalFree)> held(descriptor, &LocalFree);
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) == 0)
+    {
+        return true;
+    }
+    const UniqueHandle ownToken(token);
+    DWORD size = 0;
+    static_cast<void>(GetTokenInformation(ownToken.get(), TokenUser, nullptr, 0, &size));
+    std::vector<std::byte> user(size);
+    if (size == 0 || GetTokenInformation(ownToken.get(), TokenUser, user.data(), size, &size) == 0)
+    {
+        return true;
+    }
+    // GetTokenInformation's buffer holds a TOKEN_USER
+    return EqualSid(owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid) != 0;
+}
+
 ImageFileFunctions systemImageFileFunctions() noexcept
 {
     return {
@@ -232,6 +343,8 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .openProcess = &OpenProcess,
         .compareObjectHandles = compareObjectHandlesFunction(),
         .localFile = systemLocalFileFunctions(),
+        .reOpenFile = &ReOpenFile,
+        .fileOwnedByUser = &fileOwnedByCurrentUser,
     };
 }
 
@@ -333,12 +446,14 @@ namespace
 
 /// The held @p file compared with the image @p process (PID @p pid) runs from @p entryPoint (#4022,
 /// Platform/PeImageMatch.h): an empty string when they match, why not when the comparison wasn't allowed
-/// (HeldImageFile::notCompared), or the refusal when they differ or can't be compared. Leaves @p file read from its
-/// start again, as the hash and the signature check read it.
+/// (HeldImageFile::notCompared), or the refusal when they differ or can't be compared. @p atEntryPoint false: the image
+/// was found by the PEB's hint (#4075), and a difference refuses it as unconfirmed, not as changed. Leaves @p file read
+/// from its start again, as the hash and the signature check read it.
 [[nodiscard]] std::expected<std::string, std::string> compareWithImage(const ImageFileFunctions& fns,
                                                                        HANDLE process,
                                                                        std::int32_t pid,
                                                                        const void* entryPoint,
+                                                                       bool atEntryPoint,
                                                                        HANDLE file,
                                                                        LONGLONG fileSize,
                                                                        std::string_view notDone)
@@ -439,6 +554,13 @@ namespace
     case PeImage::Verdict::Matches:
         return std::string{};
     case PeImage::Verdict::Differs:
+        // An image the loader mapped itself, away from its entry point, may be laid out unlike its file: .NET's loader
+        // rewrites the headers of a 32-bit IL-only (Any CPU) executable it runs as 64-bit (#4075, measured). That isn't
+        // evidence of a changed file, so it stays unconfirmed.
+        if (!atEntryPoint)
+        {
+            break;
+        }
         // Not "the file was changed": a debugger's breakpoint or a packer's decrypted code differ too (PeImageMatch.h).
         return std::unexpected(
             std::format("Its image in memory doesn't match its executable ({}), so the file there isn't the code it runs{}{}",
@@ -452,6 +574,83 @@ namespace
 }
 
 } // namespace
+
+KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, HANDLE file)
+{
+    if (fns.ntQueryInformationProcess == nullptr || fns.openProcess == nullptr || fns.reOpenFile == nullptr)
+    {
+        return {.answer = ImageFileAnswer::NotAsked, .why = {}, .windowsRefused = true};
+    }
+    // The caller's handle has limited query access, which ProcessImageFileMapping refuses: a second one, checked to be
+    // the same process object, so a PID reused since isn't asked about.
+    const UniqueHandle asker(fns.openProcess(PROCESS_QUERY_INFORMATION, FALSE, static_cast<DWORD>(pid)));
+    if (!asker)
+    {
+        const DWORD error = GetLastError();
+        if (error == ERROR_ACCESS_DENIED && readRefusedByPrivilege(readRefusalEvidence(process, pid)))
+        {
+            return {
+                .answer = ImageFileAnswer::NotAsked,
+                .why = "it runs as another account or with more privilege, which only an administrator can ask about",
+                .windowsRefused = true,
+            };
+        }
+        if (error == ERROR_ACCESS_DENIED)
+        {
+            return {.answer = ImageFileAnswer::NotAsked, .why = "the process refuses to be asked", .windowsRefused = false};
+        }
+        return {
+            .answer = ImageFileAnswer::NotAsked,
+            .why = std::format("the process can't be opened to ask: {}", describe(error)),
+            .windowsRefused = false,
+        };
+    }
+    if (fns.compareObjectHandles != nullptr && fns.compareObjectHandles(process, asker.get()) == 0)
+    {
+        return {.answer = ImageFileAnswer::NotAsked, .why = "its process ID now names another process", .windowsRefused = false};
+    }
+    // The question needs FILE_EXECUTE on the file: the same file, reopened from the held handle and never by a name.
+    const UniqueHandle executable(
+        fns.reOpenFile(file, SYNCHRONIZE | FILE_EXECUTE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0));
+    if (!executable)
+    {
+        const DWORD error = GetLastError();
+        // A file's permissions are its owner's to set: one the user owns may have been set to keep TaskSmack from asking.
+        if (error == ERROR_ACCESS_DENIED && fns.fileOwnedByUser != nullptr && !fns.fileOwnedByUser(file))
+        {
+            return {
+                .answer = ImageFileAnswer::NotAsked,
+                .why = "its file's permissions, which another account set, don't let TaskSmack ask",
+                .windowsRefused = true,
+            };
+        }
+        return {
+            .answer = ImageFileAnswer::NotAsked,
+            .why = std::format("its file can't be opened to ask: {}", describe(error)),
+            .windowsRefused = false,
+        };
+    }
+    HANDLE question = executable.get();
+    const LONG status = fns.ntQueryInformationProcess(
+        asker.get(), PROCESS_IMAGE_FILE_MAPPING_CLASS, static_cast<void*>(&question), sizeof(question), nullptr);
+    if (status >= 0)
+    {
+        return {.answer = ImageFileAnswer::IsItsImage, .why = {}, .windowsRefused = false};
+    }
+    if (status == STATUS_UNSUCCESSFUL_VALUE)
+    {
+        return {.answer = ImageFileAnswer::IsntItsImage, .why = {}, .windowsRefused = false};
+    }
+    if (status == STATUS_INVALID_INFO_CLASS_VALUE || status == STATUS_NOT_IMPLEMENTED_VALUE)
+    {
+        return {.answer = ImageFileAnswer::NotAsked, .why = "this version of Windows can't be asked", .windowsRefused = true};
+    }
+    return {
+        .answer = ImageFileAnswer::NotAsked,
+        .why = std::format("the answer was NTSTATUS 0x{:08X}", static_cast<ULONG>(status)),
+        .windowsRefused = false,
+    };
+}
 
 std::expected<HeldImageFile, std::string>
 openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone)
@@ -473,7 +672,7 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     {
         return std::unexpected(std::string("Its executable can't be read: Windows reports no image for it"));
     }
-    const std::expected<ImageLocation, std::string> image = locateImage(fns, process, info.TransferAddress, notDone);
+    const std::expected<ImageLocation, std::string> image = locateImage(fns, process, pid, info.TransferAddress, notDone);
     if (!image.has_value())
     {
         // A query that failed because the process has ended says so. A protected process (or PPL) may not show its
@@ -536,13 +735,46 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     {
         return std::unexpected(imageReplaced(notDone));
     }
+    // Before the comparison, which a decoy mapped where the image would be passes (#4075): Windows says whether the held
+    // file is the one the process's image section was made from, which no mapping or name can change.
+    std::string notAsked;
+    const KernelImageAnswer kernel = askWhetherImageFile(fns, process, pid, file.get());
+    switch (kernel.answer)
+    {
+    case ImageFileAnswer::IsItsImage:
+        break;
+    case ImageFileAnswer::IsntItsImage:
+        return std::unexpected(notItsImage(notDone));
+    case ImageFileAnswer::NotAsked:
+        // An image found only by the PEB's hint is bound by Windows' answer alone. One at its entry point keeps the
+        // binding it had when Windows, not the process or its user, kept the question from being asked.
+        if (!image->atEntryPoint)
+        {
+            return std::unexpected(unconfirmed(
+                kernel.why.empty() ? "Windows can't be asked whether it is the file the process started from" : kernel.why, notDone));
+        }
+        if (!kernel.windowsRefused)
+        {
+            return std::unexpected(unconfirmed(kernel.why, notDone));
+        }
+        if (!kernel.why.empty())
+        {
+            notAsked = std::format("its file wasn't confirmed by Windows as the one it started from: {}", kernel.why);
+        }
+        break;
+    }
     std::expected<std::string, std::string> compared =
-        compareWithImage(fns, process, pid, image->address, file.get(), size.QuadPart, notDone);
+        compareWithImage(fns, process, pid, image->address, image->atEntryPoint, file.get(), size.QuadPart, notDone);
     if (!compared.has_value())
     {
         return std::unexpected(std::move(compared.error()));
     }
-    return HeldImageFile{.file = std::move(file), .notCompared = std::move(*compared)};
+    std::string note = std::move(*compared);
+    if (!notAsked.empty())
+    {
+        note = note.empty() ? std::move(notAsked) : std::format("{}; {}", note, notAsked);
+    }
+    return HeldImageFile{.file = std::move(file), .notCompared = std::move(note)};
 }
 
 std::wstring heldFileName(HANDLE file)

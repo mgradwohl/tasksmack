@@ -1149,6 +1149,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_WindowsProcessActionsSeams.cpp
     Platform/test_WindowsFileLocation.cpp  # Open file location: SHOpenFolderAndSelectItems, then explorer.exe /select, through fakes (#3426)
     Platform/test_WindowsImageSha256.cpp  # Look up on VirusTotal: the image's SHA-256 through fakes and on this test process (#3646)
+    Platform/test_WindowsImageBinding.cpp  # an image bound only when Windows says it is the process's image file: decoys refused, relocated images bound (#4075)
     Platform/test_CiRealSystemImageMatch.cpp  # Herpaderping refused, and no real image refused as changed, on a CI runner (#4022)
     Platform/test_WindowsRunProgram.cpp  # Run new task: ShellExecuteExW open/runas and a cancelled UAC prompt, through fakes (#3427)
     Platform/test_WindowsWaitChain.cpp  # Analyze wait chain: the WCT session through fakes, and one real child (#3084)
@@ -1751,6 +1752,18 @@ if(WIN32)
     tasksmack_apply_windows_platform(TaskSmackCiStub)
     add_dependencies(TaskSmackTests TaskSmackCiStub)
     target_compile_definitions(TaskSmackTests PRIVATE TASKSMACK_CI_STUB_PATH="$<TARGET_FILE:TaskSmackCiStub>")
+
+    # TaskSmackCiStubRelocated.exe (#4075): the same idle program, linked without ASLR at a preferred base Windows
+    # always has taken (0x7FFE0000, the shared user data page), so Windows relocates it and its image isn't at its
+    # entry point, as a .NET Framework executable's isn't. test_CiRealSystemImageMatch.cpp binds it by Windows' answer.
+    add_executable(TaskSmackCiStubRelocated WIN32 Support/CiStub.cpp)
+    target_compile_features(TaskSmackCiStubRelocated PRIVATE cxx_std_23)
+    tasksmack_apply_default_warnings(TaskSmackCiStubRelocated)
+    tasksmack_apply_text_encoding(TaskSmackCiStubRelocated)
+    tasksmack_apply_windows_platform(TaskSmackCiStubRelocated)
+    target_link_options(TaskSmackCiStubRelocated PRIVATE "LINKER:/BASE:0x7FFE0000" "LINKER:/DYNAMICBASE:NO" "LINKER:/FIXED:NO")
+    add_dependencies(TaskSmackTests TaskSmackCiStubRelocated)
+    target_compile_definitions(TaskSmackTests PRIVATE TASKSMACK_CI_STUB_RELOCATED_PATH="$<TARGET_FILE:TaskSmackCiStubRelocated>")
 
     # TaskSmackCiStubDll.dll (#3897): no exports, and a DllMain that refuses to load. test_CiRealSystemWindowsApp.cpp
     # puts it beside a scratch TaskSmack.exe as version.dll, which TaskSmack must never load (/DEPENDENTLOADFLAG).

@@ -128,6 +128,11 @@ struct WindowsProcessFunctions
     /// The calls the image's file is opened by its NT name with (#4482; Windows::openLocalNtFile()): no link followed,
     /// no share's file opened. Null: nothing is opened, and the image isn't hashed.
     Windows::LocalFileFunctions localFile{};
+    /// ReOpenFile() and the file-owner check, for Windows' answer to whether the held file is the process's image file
+    /// (#4075; Windows::askWhetherImageFile()). Null: Windows isn't asked, so an image that isn't at its entry point
+    /// isn't hashed.
+    HANDLE(WINAPI* reOpenFile)(HANDLE file, DWORD access, DWORD share, DWORD flags) = nullptr;
+    bool (*fileOwnedByUser)(HANDLE file) = nullptr;
     /// Explorer asked to show that executable selected (#3426). Null queryFullProcessImageName, or no
     /// selectInFolder and no startProcess here: no Open file location (canOpenFileLocation false), as in
     /// TaskSmackHelper.exe, which never serves one (BrokeredProcessActions keeps it the user's own).

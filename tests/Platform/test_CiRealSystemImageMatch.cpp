@@ -6,6 +6,7 @@
 /// overwritten through the handle it was made from) is refused as changed; and no process the runner can open is
 /// refused as changed when nothing was done to it, which would be a false refusal in the Signature column.
 
+#include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsImageFile.h"
 #include "Platform/Windows/WindowsNtQuery.h"
 #include "Support/CiRealSystem.h"
@@ -24,11 +25,15 @@
 // clang-format on
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <iostream>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace
@@ -39,6 +44,8 @@ using Platform::Windows::systemImageFileFunctions;
 using Platform::Windows::UniqueHandle;
 
 constexpr std::string_view CHANGED = "image in memory doesn't match its executable";
+/// Windows' answer that the file isn't the process's image file (#4075): never true of an untouched process.
+constexpr std::string_view NOT_ITS_IMAGE = "isn't the file Windows started the process from";
 
 class CiRealSystemImageMatchTest : public ::TestSupport::CiRealSystemTest
 {};
@@ -124,6 +131,56 @@ TEST_F(CiRealSystemImageMatchTest, AnImageWhoseFileWasOverwrittenAfterwardsIsRef
     EXPECT_NE(opened.error().find(CHANGED), std::string::npos) << opened.error();
 }
 
+#ifndef TASKSMACK_CI_STUB_RELOCATED_PATH
+#error "TASKSMACK_CI_STUB_RELOCATED_PATH must name TaskSmackCiStubRelocated.exe (tests/CMakeLists.txt)"
+#endif
+
+// #4075: an image Windows relocated, so it isn't at its entry point (as a .NET Framework executable's isn't), is bound
+// by Windows' answer that its file is the process's image file, and compared with it where the loader mapped it.
+TEST_F(CiRealSystemImageMatchTest, ARelocatedImageIsBoundByWindowsAnswer)
+{
+    const std::filesystem::path stub = std::filesystem::path(TASKSMACK_CI_STUB_RELOCATED_PATH).make_preferred();
+    Scratch scratch;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION started{};
+    std::wstring command = std::format(L"\"{}\" 60000", stub.wstring());
+    ASSERT_NE(CreateProcessW(stub.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &started), 0)
+        << GetLastError();
+    scratch.process = started.hProcess;
+    CloseHandle(started.hThread);
+
+    // It isn't at its entry point: the section's entry point (at the taken preferred base) is in no image mapping.
+    const UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, started.dwProcessId));
+    ASSERT_TRUE(process);
+    struct
+    {
+        void* transferAddress = nullptr;
+        std::array<std::byte, 56> rest{};
+    } image;
+    ASSERT_GE(Platform::Windows::ntQueryInformationProcess()(process.get(), 37, &image, sizeof(image), nullptr), 0);
+    MEMORY_BASIC_INFORMATION region{};
+    ASSERT_NE(VirtualQueryEx(process.get(), image.transferAddress, &region, sizeof(region)), 0U);
+    ASSERT_NE(region.Type, static_cast<DWORD>(MEM_IMAGE)) << "Windows mapped the stub at its preferred base after all";
+
+    // Bound once the loader has finished with it (its relocations and load configuration written), within seconds.
+    std::expected<Platform::Windows::HeldImageFile, std::string> bound = std::unexpected(std::string("not tried"));
+    for (int attempt = 0; attempt < 50 && !bound.has_value(); ++attempt)
+    {
+        bound = openProcessImageFile(systemImageFileFunctions(), process.get(), static_cast<std::int32_t>(started.dwProcessId), {});
+        if (!bound.has_value())
+        {
+            Sleep(200);
+        }
+    }
+    ASSERT_TRUE(bound.has_value()) << bound.error();
+    EXPECT_TRUE(bound->notCompared.empty()) << bound->notCompared;
+    const UniqueHandle file(
+        CreateFileW(stub.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(file);
+    EXPECT_EQ(Platform::Windows::fileIdentity(bound->file.get()), Platform::Windows::fileIdentity(file.get()));
+}
+
 // No false refusal: every process the runner can open is its file's image, so none may read as changed. The ones that
 // can't be compared at all are listed, so a kind that can't be is seen.
 TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
@@ -158,6 +215,7 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
             continue;
         }
         EXPECT_EQ(opened.error().find(CHANGED), std::string::npos) << "PID " << pid << ": " << opened.error();
+        EXPECT_EQ(opened.error().find(NOT_ITS_IMAGE), std::string::npos) << "PID " << pid << ": " << opened.error();
         if (opened.error().find("couldn't be confirmed") != std::string::npos)
         {
             unconfirmed += std::format("\n  PID {}: {}", pid, opened.error());

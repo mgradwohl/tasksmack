@@ -602,12 +602,16 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .readProcessMemory = nullptr,
         .compareObjectHandles = nullptr,
         .localFile = {},
+        .reOpenFile = nullptr,
+        .fileOwnedByUser = nullptr,
 #else
         .getMappedFileName = &GetMappedFileNameW,
         .virtualQueryEx = &VirtualQueryEx,
         .readProcessMemory = &ReadProcessMemory,
         .compareObjectHandles = Windows::compareObjectHandlesFunction(),
         .localFile = Windows::systemLocalFileFunctions(),
+        .reOpenFile = &ReOpenFile,
+        .fileOwnedByUser = &Windows::fileOwnedByCurrentUser,
 #endif
 #ifdef TASKSMACK_NO_FILE_LOCATION
         .fileLocation = {}, // TaskSmackHelper.exe: no shell calls in the elevated image (#3426)
@@ -1560,6 +1564,8 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
             .openProcess = m_Fns.readProcessMemory != nullptr ? m_Fns.openProcess : nullptr,
             .compareObjectHandles = m_Fns.compareObjectHandles,
             .localFile = m_Fns.localFile,
+            .reOpenFile = m_Fns.reOpenFile,
+            .fileOwnedByUser = m_Fns.fileOwnedByUser,
         },
         process.handle.get(),
         target.pid,
