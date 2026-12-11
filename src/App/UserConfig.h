@@ -42,6 +42,15 @@ struct FileOwner;
 /// rewritten in the new format on the next save.
 inline constexpr std::int64_t CONFIG_FORMAT_VERSION = 2;
 
+/// Start at sign-in, turned on (#3276, #4415): the build that last saw it on (start_at_sign_in_seen_by,
+/// Domain::StartAtLogin::startupAction()); empty from a file older than #3276, which compares with no build.
+struct StartAtSignIn
+{
+    std::string seenBy;
+
+    [[nodiscard]] bool operator==(const StartAtSignIn&) const = default;
+};
+
 /// Where the window's top-left corner was, in screen coordinates ([window] x and y).
 struct WindowPosition
 {
@@ -183,8 +192,7 @@ struct UserSettings
     // saw that value (start_at_sign_in_seen_by, Domain::StartAtLogin::startupAction()), and Replace Task
     // Manager (replace_task_manager; taskmgr.exe's IFEO Debugger is the setting). Each is written only while
     // it is on, so a first run's file and one that never turned them on have no [windows] table.
-    bool startAtSignIn = false;
-    std::string startAtSignInSeenBy;
+    std::optional<StartAtSignIn> startAtSignIn; ///< nullopt: off (#4415: the build is held only while it is on)
     bool replaceTaskManager = false;
 
     // Opt-in escape hatch (default off -- the custom title bar is the default

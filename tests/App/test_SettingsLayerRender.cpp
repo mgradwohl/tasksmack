@@ -810,13 +810,11 @@ class SettingsLayerRememberedStartAtLoginTest : public SettingsLayerRenderTest
 // build, and gone. The startup check writes it back for this copy, and notes this build saw it.
 TEST_F(SettingsLayerRememberedStartAtLoginTest, StartupWritesBackWhatAnInstallRemoved)
 {
-    UserConfig::get().settings().startAtSignIn = true;
-    UserConfig::get().settings().startAtSignInSeenBy = "0.0.1+older";
+    UserConfig::get().settings().startAtSignIn = StartAtSignIn{.seenBy = "0.0.1+older"};
     attach();
     EXPECT_EQ(data().command, std::optional<std::string>(THIS_COPY_COMMAND));
     EXPECT_EQ(layer().dialogState().startAtLoginStatus.state, Domain::StartAtLogin::State::On);
-    EXPECT_TRUE(UserConfig::get().settings().startAtSignIn);
-    EXPECT_EQ(UserConfig::get().settings().startAtSignInSeenBy, buildIdentity());
+    EXPECT_EQ(UserConfig::get().settings().startAtSignIn, std::optional(StartAtSignIn{.seenBy = buildIdentity()}));
     EXPECT_TRUE(savedFile().contains("start_at_sign_in_seen_by = '" + buildIdentity() + "'"));
 }
 
@@ -826,20 +824,18 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, StartupNotesAnEntryThatIsOn)
     m_Entry->with([](TestSupport::FakeStartAtLogin::Data& d) { d.command = THIS_COPY_COMMAND; });
     attach();
     EXPECT_EQ(data().writes, 0);
-    EXPECT_TRUE(UserConfig::get().settings().startAtSignIn);
+    EXPECT_TRUE(UserConfig::get().settings().startAtSignIn.has_value());
     EXPECT_TRUE(savedFile().contains("start_at_sign_in = true"));
 }
 
 // Deleted by hand while this build ran it (the user guide's reg delete): it stays off, and is forgotten.
 TEST_F(SettingsLayerRememberedStartAtLoginTest, StartupLeavesOffWhatWasRemovedByHand)
 {
-    UserConfig::get().settings().startAtSignIn = true;
-    UserConfig::get().settings().startAtSignInSeenBy = buildIdentity();
+    UserConfig::get().settings().startAtSignIn = StartAtSignIn{.seenBy = buildIdentity()};
     attach();
     EXPECT_EQ(data().writes, 0);
     EXPECT_EQ(data().command, std::nullopt);
-    EXPECT_FALSE(UserConfig::get().settings().startAtSignIn);
-    EXPECT_TRUE(UserConfig::get().settings().startAtSignInSeenBy.empty());
+    EXPECT_FALSE(UserConfig::get().settings().startAtSignIn.has_value());
 }
 
 // Never turned on: the startup check only reads, and nothing is written to config.toml.
@@ -848,7 +844,7 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, StartupLeavesAnEntryNeverTurnedO
     attach();
     EXPECT_EQ(data().reads, 1);
     EXPECT_EQ(data().writes, 0);
-    EXPECT_FALSE(UserConfig::get().settings().startAtSignIn);
+    EXPECT_FALSE(UserConfig::get().settings().startAtSignIn.has_value());
     EXPECT_FALSE(savedFile().contains("start_at_sign_in ="));
 }
 
@@ -863,8 +859,7 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, TurningItOnAndOffInSettingsIsRem
     pressSave();
     layer().waitForStartAtLoginForTesting();
     EXPECT_EQ(data().command, std::optional<std::string>(THIS_COPY_COMMAND));
-    EXPECT_TRUE(UserConfig::get().settings().startAtSignIn);
-    EXPECT_EQ(UserConfig::get().settings().startAtSignInSeenBy, buildIdentity());
+    EXPECT_EQ(UserConfig::get().settings().startAtSignIn, std::optional(StartAtSignIn{.seenBy = buildIdentity()}));
 
     ASSERT_TRUE(openDialog());
     layer().waitForStartAtLoginForTesting();
@@ -873,7 +868,7 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, TurningItOnAndOffInSettingsIsRem
     pressSave();
     layer().waitForStartAtLoginForTesting();
     EXPECT_EQ(data().command, std::nullopt);
-    EXPECT_FALSE(UserConfig::get().settings().startAtSignIn);
+    EXPECT_FALSE(UserConfig::get().settings().startAtSignIn.has_value());
     EXPECT_FALSE(savedFile().contains("start_at_sign_in ="));
 }
 
@@ -884,16 +879,14 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, AnotherAccountsTaskSmackLeavesTh
 {
     layer().setStartAtLoginEntry(m_Entry, SessionAccountCheck::known({.otherAccount = true, .account = "admin"}));
     auto& settings = UserConfig::get().settings();
-    settings.startAtSignIn = true;
-    settings.startAtSignInSeenBy = "0.0.1+older"; // would be written back for the user's own copy
+    settings.startAtSignIn = StartAtSignIn{.seenBy = "0.0.1+older"}; // would be written back for the user's own copy
     m_Entry->with([](TestSupport::FakeStartAtLogin::Data& d) { d.uninstallMark = true; });
     attach();
     EXPECT_EQ(data().reads, 0);
     EXPECT_EQ(data().writes, 0);
     EXPECT_EQ(data().markTakes, 0);
     EXPECT_TRUE(data().uninstallMark) << "the mark is the user's own TaskSmack's to take";
-    EXPECT_TRUE(settings.startAtSignIn);
-    EXPECT_EQ(settings.startAtSignInSeenBy, "0.0.1+older");
+    EXPECT_EQ(settings.startAtSignIn, std::optional(StartAtSignIn{.seenBy = "0.0.1+older"}));
 
     ASSERT_TRUE(openDialog());
     layer().waitForStartAtLoginForTesting();
@@ -906,7 +899,7 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, AnotherAccountsTaskSmackLeavesTh
     layer().waitForStartAtLoginForTesting();
     EXPECT_EQ(data().writes, 0);
     EXPECT_EQ(data().removes, 0);
-    EXPECT_TRUE(settings.startAtSignIn);
+    EXPECT_TRUE(settings.startAtSignIn.has_value());
 }
 
 // #3276: uninstalled, then installed again. The uninstaller's mark makes the startup check forget both
@@ -914,16 +907,14 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, AnotherAccountsTaskSmackLeavesTh
 TEST_F(SettingsLayerRememberedStartAtLoginTest, AfterAnUninstallAReinstallTurnsNothingBackOn)
 {
     auto& settings = UserConfig::get().settings();
-    settings.startAtSignIn = true;
-    settings.startAtSignInSeenBy = "0.0.1+older";
+    settings.startAtSignIn = StartAtSignIn{.seenBy = "0.0.1+older"};
     settings.replaceTaskManager = true;
     settings.showProcessIcons = false; // something else the user set, which stays
     m_Entry->with([](TestSupport::FakeStartAtLogin::Data& d) { d.uninstallMark = true; });
     attach();
     EXPECT_EQ(data().writes, 0);
     EXPECT_EQ(data().command, std::nullopt);
-    EXPECT_FALSE(settings.startAtSignIn);
-    EXPECT_TRUE(settings.startAtSignInSeenBy.empty());
+    EXPECT_FALSE(settings.startAtSignIn.has_value());
     EXPECT_FALSE(settings.replaceTaskManager);
     EXPECT_FALSE(settings.showProcessIcons);
     const std::string file = savedFile();
@@ -934,8 +925,7 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, AfterAnUninstallAReinstallTurnsN
 // The same, as an upgrade: no mark, so the Run value an upgrade into another folder removed is written back.
 TEST_F(SettingsLayerRememberedStartAtLoginTest, AnUpgradeStillWritesItBack)
 {
-    UserConfig::get().settings().startAtSignIn = true;
-    UserConfig::get().settings().startAtSignInSeenBy = "0.0.1+older";
+    UserConfig::get().settings().startAtSignIn = StartAtSignIn{.seenBy = "0.0.1+older"};
     UserConfig::get().settings().replaceTaskManager = true;
     attach();
     EXPECT_EQ(data().command, std::optional<std::string>(THIS_COPY_COMMAND));
@@ -951,16 +941,15 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, AHiddenWindowStillTakesTheStartu
     m_Entry->with([future = release.get_future().share()](TestSupport::FakeStartAtLogin::Data& d) { d.hold = future; });
     layer().onAttach();
     static_cast<void>(runFrame()); // the last frame before the window is hidden: still reading
-    EXPECT_FALSE(UserConfig::get().settings().startAtSignIn);
+    EXPECT_FALSE(UserConfig::get().settings().startAtSignIn.has_value());
     release.set_value();
     // Hidden from here on: no frame renders, only onHiddenUpdate() runs, as Application's hidden loop does.
-    for (int wake = 0; wake < 200 && !UserConfig::get().settings().startAtSignIn; ++wake)
+    for (int wake = 0; wake < 200 && !UserConfig::get().settings().startAtSignIn.has_value(); ++wake)
     {
         layer().onHiddenUpdate();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    EXPECT_TRUE(UserConfig::get().settings().startAtSignIn);
-    EXPECT_EQ(UserConfig::get().settings().startAtSignInSeenBy, buildIdentity());
+    EXPECT_EQ(UserConfig::get().settings().startAtSignIn, std::optional(StartAtSignIn{.seenBy = buildIdentity()}));
 }
 
 // The Task Manager controller hears the startup check's word on an uninstall (#3276): its restore notice
@@ -994,7 +983,7 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, TheTaskManagerControllerWaitsFor
 // Where the platform doesn't write it back (Linux), there is no startup check and nothing is remembered.
 TEST_F(SettingsLayerStartAtLoginTest, APlatformThatDoesntRestoreHasNoStartupCheck)
 {
-    UserConfig::get().settings().startAtSignIn = true;
+    UserConfig::get().settings().startAtSignIn = StartAtSignIn{};
     layer().onAttach();
     layer().waitForStartAtLoginForTesting();
     EXPECT_EQ(data().reads, 0);

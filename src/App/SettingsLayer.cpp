@@ -213,11 +213,15 @@ void SettingsLayer::rememberStartAtLoginStatus(const Domain::StartAtLogin::Statu
     }
     // The startup check found it gone, and didn't write it back: TaskSmack was uninstalled since, or it was
     // removed by hand while this build ran it (StartAtLogin::startupAction()'s Forget), so it stays off.
-    const UserSettings& settings = UserConfig::get().settings();
+    const std::optional<StartAtSignIn>& intended = UserConfig::get().settings().startAtSignIn;
     if (startupCheck && status.state == StartAtLogin::State::Off &&
-        StartAtLogin::startupAction(
-            settings.startAtSignIn, status.uninstalled, settings.startAtSignInSeenBy, buildIdentity(), true, status.installed, false) ==
-            StartAtLogin::StartupAction::Forget)
+        StartAtLogin::startupAction(intended.has_value(),
+                                    status.uninstalled,
+                                    intended.value_or(StartAtSignIn{}).seenBy,
+                                    buildIdentity(),
+                                    true,
+                                    status.installed,
+                                    false) == StartAtLogin::StartupAction::Forget)
     {
         spdlog::info("Start at sign-in was turned off outside TaskSmack: leaving it off");
         rememberStartAtLogin(false);
@@ -253,13 +257,12 @@ void SettingsLayer::rememberStartAtLogin(bool on)
     }
     auto& config = UserConfig::get();
     UserSettings& settings = config.settings();
-    std::string seenBy = on ? buildIdentity() : std::string{};
-    if (settings.startAtSignIn == on && settings.startAtSignInSeenBy == seenBy)
+    std::optional<StartAtSignIn> wanted = on ? std::optional(StartAtSignIn{.seenBy = buildIdentity()}) : std::nullopt;
+    if (settings.startAtSignIn == wanted)
     {
         return;
     }
-    settings.startAtSignIn = on;
-    settings.startAtSignInSeenBy = std::move(seenBy);
+    settings.startAtSignIn = std::move(wanted);
     config.saveInBackground(); // on the config worker, never here (#2916)
 }
 
@@ -289,9 +292,9 @@ void SettingsLayer::onAttach()
     // written back. Only where an install can remove it (Windows).
     if (m_StartAtLogin.restoresMissingEntry() && !m_StartAtLogin.busy())
     {
-        const UserSettings& settings = UserConfig::get().settings();
+        const std::optional<StartAtSignIn>& intended = UserConfig::get().settings().startAtSignIn;
         m_StartupCheckPending = true;
-        m_StartAtLogin.startupCheck(settings.startAtSignIn, settings.startAtSignInSeenBy, buildIdentity());
+        m_StartAtLogin.startupCheck(intended.has_value(), intended.value_or(StartAtSignIn{}).seenBy, buildIdentity());
     }
 }
 
