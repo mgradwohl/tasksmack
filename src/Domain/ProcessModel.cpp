@@ -21,6 +21,7 @@
 #include "ServiceModel.h"
 #include "SharedHistory.h"
 #include "SingleLineText.h"
+#include "ThreadSafety.h"
 
 #include <spdlog/spdlog.h>
 
@@ -34,7 +35,6 @@
 #include <mutex>
 #include <new>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -304,7 +304,7 @@ void ProcessModel::setProbe(std::unique_ptr<Platform::IProcessProbe> probe)
     m_TicksPerSecond = m_Probe->ticksPerSecond();
     m_SystemTotalMemory = m_Probe->systemTotalMemory();
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         m_PublishedCapabilities = m_Capabilities;
     }
     spdlog::info("ProcessModel initialized with probe capabilities: hasIoCounters={}, hasThreadCount={}, "
@@ -411,7 +411,7 @@ void ProcessModel::computeSnapshotsLocked(const std::vector<Platform::ProcessCou
     std::size_t reserveSize = 0;
 
     {
-        std::shared_lock const lock(m_Mutex); // Only lock to safely read m_GPUModel, m_ServiceModel and m_Generation
+        const SharedLock lock(m_Mutex); // Only lock to safely read m_GPUModel, m_ServiceModel and m_Generation
         gpuModel = m_GPUModel;
         serviceModel = m_ServiceModel;
         // Only the previous generation's size is needed (to reserve), so no copy of it is taken.
@@ -642,7 +642,9 @@ void ProcessModel::computeSnapshotsLocked(const std::vector<Platform::ProcessCou
     std::erase_if(m_PerProcessState, [gen = m_CurrentGeneration](const auto& entry) { return entry.second.generation != gen; });
     if (!m_HeldOver.empty())
     {
-        std::erase_if(m_HeldOver, [this](const auto& entry) { return !m_PerProcessState.contains(entry.first); });
+        // The lambda runs under this function's lock, which TS_REQUIRES tells the analysis (#4346).
+        std::erase_if(m_HeldOver,
+                      [this](const auto& entry) TS_REQUIRES(m_SamplingMutex) { return !m_PerProcessState.contains(entry.first); });
     }
 
     // The interval baselines are committed with the counters they belong to, after the loop (#4405): a throw
@@ -740,7 +742,7 @@ void ProcessModel::computeSnapshotsLocked(const std::vector<Platform::ProcessCou
     ProcessSample displacedSample;
     bool historyAppendFailed = false;
     {
-        std::unique_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+        const std::scoped_lock lock(m_Mutex);
 
         if (hasElapsedForHistory)
         {
@@ -810,13 +812,13 @@ void ProcessModel::computeSnapshotsLocked(const std::vector<Platform::ProcessCou
 
 std::vector<ProcessSnapshot> ProcessModel::snapshots() const
 {
-    std::shared_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const SharedLock lock(m_Mutex);
     return m_Generation->rows();
 }
 
 std::shared_ptr<const ProcessSnapshot> ProcessModel::findSnapshot(std::int32_t pid) const
 {
-    std::shared_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const SharedLock lock(m_Mutex);
     const ProcessSnapshot* row = m_Generation->find(pid);
     if (row == nullptr)
     {
@@ -862,7 +864,7 @@ void ProcessModel::watchProcess(std::int32_t pid)
     Platform::ProcessCapabilities currentCapabilities;
     GpuSupport currentGpuSupport;
     {
-        std::unique_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+        const std::scoped_lock lock(m_Mutex);
         m_WatchedPid.store(watched, std::memory_order_release);
         m_WatchedSamples.swap(ring);
         m_WatchedSampleStart = 0;
@@ -882,7 +884,7 @@ void ProcessModel::watchProcess(std::int32_t pid)
     // in between has already recorded a newer sample, which supersedes this one.
     // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks) - MSVC STL false positive, see computeSnapshotsLocked()
     auto seed = copyProcess(*current, watched);
-    std::unique_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const std::scoped_lock lock(m_Mutex);
     if (m_WatchedPid.load(std::memory_order_relaxed) == watched && m_WatchedSampleCount == 0)
     {
         static_cast<void>(pushWatchedSampleLocked(ProcessSample{
@@ -910,7 +912,7 @@ bool ProcessModel::watchedSamplesSince(std::uint64_t lastSeenVersion, std::vecto
 
     outSamples.reserve(outSamples.size() + WATCHED_SAMPLE_CAPACITY); // no allocation under the lock
     const std::size_t before = outSamples.size();
-    std::shared_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const SharedLock lock(m_Mutex);
     for (std::size_t i = 0; i < m_WatchedSampleCount; ++i)
     {
         const ProcessSample& sample = m_WatchedSamples[(m_WatchedSampleStart + i) % m_WatchedSamples.size()];
@@ -934,26 +936,27 @@ bool ProcessModel::tryCopySystemHistoriesIfNewer(std::uint64_t lastSeenVersion, 
         return false;
     }
 
-    std::shared_lock lock(m_Mutex);
-    if (m_SystemHistoryVersion == lastSeenVersion)
-    {
-        return false;
-    }
-
     // Shared views, not copies (#2156): five refcount bumps, whatever the history length. Taken into a
     // local and handed over after the lock, so if @p outHistories held the last views of an old block,
-    // freeing it doesn't hold up the writer's unique_lock.
-    ProcessSystemHistories histories{
-        .version = m_SystemHistoryVersion,
-        .timestamps = m_Timestamps.view(),
-        .power = m_SystemPowerHistory.view(),
-        .pageFaults = m_SystemPageFaultsHistory.view(),
-        .threadCount = m_SystemThreadCountHistory.view(),
-        .handleCount = m_SystemHandleCountHistory.view(),
-        .capabilities = m_PublishedCapabilities,
-    };
-    lock.unlock();
-    outHistories = std::move(histories);
+    // freeing it doesn't hold up the writer's exclusive lock.
+    std::optional<ProcessSystemHistories> histories;
+    {
+        const SharedLock lock(m_Mutex);
+        if (m_SystemHistoryVersion == lastSeenVersion)
+        {
+            return false;
+        }
+        histories.emplace(ProcessSystemHistories{
+            .version = m_SystemHistoryVersion,
+            .timestamps = m_Timestamps.view(),
+            .power = m_SystemPowerHistory.view(),
+            .pageFaults = m_SystemPageFaultsHistory.view(),
+            .threadCount = m_SystemThreadCountHistory.view(),
+            .handleCount = m_SystemHandleCountHistory.view(),
+            .capabilities = m_PublishedCapabilities,
+        });
+    }
+    outHistories = std::move(*histories);
     return true;
 }
 
@@ -977,13 +980,13 @@ bool ProcessModel::tryCopySnapshotsIfNewer(std::uint64_t lastSeenVersion,
     // cache), which is often the last owner of the *previous* generation by the time a newer
     // one is fetched. Assigning straight into it here would destroy that previous
     // generation -- freeing however many hundred ProcessSnapshots' worth of strings/vectors
-    // -- while still holding the shared lock, continuing to block the writer's next unique_lock
+    // -- while still holding the shared lock, continuing to block the writer's next exclusive lock
     // for the deep-copy-equivalent cost this shared_ptr scheme exists to avoid.
     std::shared_ptr<const std::vector<ProcessSnapshot>> newSnapshots;
     std::shared_ptr<const ProcessRowHistory::Generation> newRowHistory;
     std::uint64_t newVersion = 0;
     {
-        std::shared_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+        const SharedLock lock(m_Mutex);
         if (m_SnapshotVersion == lastSeenVersion)
         {
             return false;
@@ -1027,7 +1030,7 @@ ProcessRowHistory::MetricSet ProcessModel::rowHistoryMetrics() const noexcept
 
 void ProcessModel::appendSystemHistory(const SystemHistorySource& next)
 {
-    std::unique_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const std::scoped_lock lock(m_Mutex);
     ProcessSystemHistorySample sample;
     bool appended = false;
     while (next(sample))
@@ -1049,7 +1052,7 @@ void ProcessModel::appendSystemHistory(const SystemHistorySource& next)
 
 void ProcessModel::setMaxHistorySeconds(double seconds)
 {
-    std::unique_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const std::scoped_lock lock(m_Mutex);
     // The same guardrail as the other models, so every chart covers the same window (#1145).
     m_MaxHistorySeconds = Sampling::clampHistorySeconds(seconds);
     applyHistoryCapacity();
@@ -1071,25 +1074,25 @@ void ProcessModel::setMaxSaneNetworkRate(double bytesPerSecond) noexcept
 
 std::size_t ProcessModel::processCount() const
 {
-    std::shared_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const SharedLock lock(m_Mutex);
     return m_Generation->rows().size();
 }
 
 Platform::ProcessCapabilities ProcessModel::capabilities() const
 {
-    std::shared_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const SharedLock lock(m_Mutex);
     return m_PublishedCapabilities;
 }
 
 void ProcessModel::setGPUModel(std::shared_ptr<GPUModel> gpuModel)
 {
-    std::unique_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const std::scoped_lock lock(m_Mutex);
     m_GPUModel = std::move(gpuModel);
 }
 
 void ProcessModel::setServiceModel(std::shared_ptr<const ServiceModel> serviceModel)
 {
-    std::unique_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const std::scoped_lock lock(m_Mutex);
     m_ServiceModel = std::move(serviceModel);
 }
 
@@ -1276,7 +1279,7 @@ bool ProcessModel::appendHeldOverLocked(const Platform::ProcessCounters& current
 {
     if (previousGeneration == nullptr)
     {
-        std::shared_lock const lock(m_Mutex);
+        const SharedLock lock(m_Mutex);
         previousGeneration = m_Generation;
     }
     // Through the published generation's own index (#3345), which only ever describes its own rows (#3334).
