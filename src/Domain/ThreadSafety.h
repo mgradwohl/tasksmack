@@ -31,9 +31,11 @@
 #define TS_REQUIRES_SHARED(...) TS_ATTRIBUTE(requires_shared_capability(__VA_ARGS__))
 /// The function is called without the listed mutexes held (it takes them itself).
 #define TS_EXCLUDES(...) TS_ATTRIBUTE(locks_excluded(__VA_ARGS__))
-/// This mutex is always taken before the listed ones, never while one of them is held.
+/// This mutex is always taken before the listed ones, never while one of them is held. Documentation for now: clang
+/// checks the order only under -Wthread-safety-beta, which the build doesn't enable. TS_EXCLUDES on the functions that
+/// take a lock is what the analysis does check, so a helper that holds one can't call them.
 #define TS_ACQUIRED_BEFORE(...) TS_ATTRIBUTE(acquired_before(__VA_ARGS__))
-/// This mutex is always taken after the listed ones.
+/// This mutex is always taken after the listed ones (documentation for now, as TS_ACQUIRED_BEFORE).
 #define TS_ACQUIRED_AFTER(...) TS_ATTRIBUTE(acquired_after(__VA_ARGS__))
 /// The function isn't checked; every use says why beside it.
 #define TS_NO_ANALYSIS TS_ATTRIBUTE(no_thread_safety_analysis)

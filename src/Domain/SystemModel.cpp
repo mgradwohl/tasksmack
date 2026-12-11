@@ -12,6 +12,7 @@
 #include "SamplingConfig.h"
 #include "SharedHistory.h"
 #include "SystemSnapshot.h"
+#include "ThreadSafety.h"
 
 #include <spdlog/spdlog.h>
 
@@ -26,7 +27,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -145,7 +145,7 @@ void SystemModel::installProbes(std::unique_ptr<Platform::ISystemProbe> probe, s
     m_Probe = std::move(probe);
     m_PowerProbe = std::move(powerProbe);
     m_PowerCapabilities = powerCapabilities;
-    const std::unique_lock lock(m_Mutex);
+    const std::scoped_lock lock(m_Mutex);
     m_Capabilities = capabilities;
 }
 
@@ -423,7 +423,7 @@ void SystemModel::commitHistoryAppend(PendingHistory& pending,
 
 double SystemModel::maxHistorySeconds() const
 {
-    const std::shared_lock lock(m_Mutex);
+    const SharedLock lock(m_Mutex);
     return m_MaxHistorySeconds;
 }
 
@@ -431,7 +431,7 @@ void SystemModel::setMaxHistorySeconds(double seconds)
 {
     const std::scoped_lock writerLock(m_WriterMutex);
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         m_MaxHistorySeconds = Domain::Sampling::clampHistorySeconds(seconds);
         applyHistoryCapacity();
 
@@ -504,7 +504,7 @@ void SystemModel::updateFromCounterSeries(const CounterSeriesSource& next)
     double nowSeconds = 0.0;
     bool applied = false;
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         while (next(counters, nowSeconds))
         {
             // Against the previous reading, not the history: after a lone seed reading the history is
@@ -545,7 +545,7 @@ void SystemModel::updateFromCountersLocked(const Platform::SystemCounters& count
 
     const std::scoped_lock writerLock(m_WriterMutex);
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         computeSnapshot(counters, nowSeconds, powerStatus);
         // computeSnapshot() indexed these counters' interfaces; counters and index become the
         // previous pair together, without throwing.
@@ -559,7 +559,7 @@ void SystemModel::updateFromCountersLocked(const Platform::SystemCounters& count
 
 SystemSnapshot SystemModel::snapshot() const
 {
-    std::shared_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const SharedLock lock(m_Mutex);
     return m_Snapshot;
 }
 
@@ -585,7 +585,7 @@ void SystemModel::publish()
     // the caller holds m_WriterMutex.
     auto publication = std::make_shared<SystemPublication>();
     {
-        const std::shared_lock stateLock(m_Mutex);
+        const SharedLock stateLock(m_Mutex);
         publication->version = m_PublicationVersion + 1;
         publication->snapshot = m_Snapshot;
         publication->timestamps = m_Timestamps.view();
@@ -626,7 +626,7 @@ Platform::SystemCapabilities SystemModel::capabilities() const
 {
     // By value, under the shared lock: setProbes() can write it from the sampler thread while the UI
     // reads it (#2731).
-    const std::shared_lock lock(m_Mutex);
+    const SharedLock lock(m_Mutex);
     return m_Capabilities;
 }
 
