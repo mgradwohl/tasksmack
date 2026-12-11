@@ -94,7 +94,7 @@ class RenderMetrics
         return m_DrawCalls;
     }
 
-    /// ImDrawList objects in the last completed frame (ImDrawData::CmdListsCount) -- roughly one
+    /// ImDrawList objects in the last completed frame (ImDrawData::CmdLists.Size) -- roughly one
     /// per ImGui window, and NOT a draw-call count.
     [[nodiscard]] int commandLists() const noexcept
     {

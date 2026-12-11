@@ -42,11 +42,11 @@ constexpr int OPAQUE_ALPHA = 255;
 /// What one frame drew for the line, and what ImGui itself would use for that width.
 struct DrawnLine
 {
-    std::vector<ImVec2> uvs;   ///< The UV of every vertex the line emitted
-    ImVec2 expectedUv0;        ///< _SelectLineTexture()'s UV for one edge of the line
-    ImVec2 expectedUv1;        ///< ... and for the other
-    ImDrawListFlags flags = 0; ///< The plot window's draw-list flags while the line was drawn
-    float uMin = 0.0F;         ///< The baked-lines region of the atlas, in UV space
+    std::vector<ImVec2> uvs; ///< The UV of every vertex the line emitted
+    ImVec2 expectedUv0;      ///< _SelectLineTexture()'s UV for one edge of the line
+    ImVec2 expectedUv1;      ///< ... and for the other
+    ImDrawFlags flags = 0;   ///< The plot window's draw-list flags while the line was drawn
+    float uMin = 0.0F;       ///< The baked-lines region of the atlas, in UV space
     float uMax = 0.0F;
     float vMin = 0.0F;
     float vMax = 0.0F;
@@ -158,7 +158,7 @@ TEST_F(PlotLineTextureTest, AntiAliasingIsOnByDefault)
 {
     // The precondition of the rest: the default style draws lines with the baked line texture.
     const DrawnLine drawn = drawLine(2.0F);
-    EXPECT_NE(drawn.flags & ImDrawListFlags_AntiAliasedLines, 0);
+    EXPECT_NE(drawn.flags & ImDrawFlags_AALines, 0);
     EXPECT_FALSE(drawn.uvs.empty()) << "the line drew no vertices";
 }
 

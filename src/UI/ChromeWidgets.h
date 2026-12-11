@@ -53,7 +53,7 @@ sectionHeader(const char* icon, std::string_view title, std::string_view detail 
     ImFont* bold = theme.boldFont();
     if (bold != nullptr)
     {
-        ImGui::PushFont(bold);
+        ImGui::PushFont(bold, bold->LegacySize);
     }
     ImGui::PushStyleColor(ImGuiCol_Text, theme.scheme().textPrimary);
     ImGui::TextUnformatted(label.data(), label.data() + label.size());

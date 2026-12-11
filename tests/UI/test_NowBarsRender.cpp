@@ -392,15 +392,15 @@ TEST_F(NowBarsRenderTest, AChartWithAntiAliasingOffClearsItsLinesFlagsOnlyWhileI
     ImGui::SetNextWindowSize(ImVec2(DISPLAY_WIDTH, DISPLAY_HEIGHT));
     ImGui::Begin("Charts", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
     const ImDrawList* list = ImGui::GetWindowDrawList();
-    const ImDrawListFlags before = list->Flags;
-    ImDrawListFlags during = 0;
+    const ImDrawFlags before = list->Flags;
+    ImDrawFlags during = 0;
     bool active = false;
     {
         const HistoryChart chart(percentHistoryConfig("##AntiAliasingOff", -60.0, 0.0));
         active = chart.active();
         during = list->Flags;
     }
-    const ImDrawListFlags after = list->Flags;
+    const ImDrawFlags after = list->Flags;
     ImGui::End();
     ImGui::Render();
     setChartAntiAliasingEnabled(true);

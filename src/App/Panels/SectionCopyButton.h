@@ -21,7 +21,9 @@ inline constexpr const char* LABEL = ICON_FA_COPY "  Copy";
 [[nodiscard]] inline bool render(const char* tooltip)
 {
     const float width = ImGui::CalcTextSize(LABEL).x + (ImGui::GetStyle().FramePadding.x * 2.0F);
-    ImGui::SameLine(std::max(ImGui::GetContentRegionMax().x - width, 0.0F));
+    // The content region's right edge in window coordinates, as the obsolete GetContentRegionMax() gave it (#4431).
+    const float rightEdge = ImGui::GetContentRegionAvail().x + ImGui::GetCursorScreenPos().x - ImGui::GetWindowPos().x;
+    ImGui::SameLine(std::max(rightEdge - width, 0.0F));
     const bool pressed = ImGui::SmallButton(LABEL);
     ImGui::SetItemTooltip("%s", tooltip);
     return pressed;

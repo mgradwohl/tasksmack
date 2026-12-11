@@ -390,9 +390,13 @@ target_include_directories(imgui_lib
         ${imgui_SOURCE_DIR}/misc/freetype
 )
 target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static glad_gl_core_33 Freetype::Freetype)
+# IMGUI_DISABLE_OBSOLETE_FUNCTIONS (#4431): a name Dear ImGui has marked obsolete fails to compile here, not in the
+# Renovate PR that bumps the pin past the version that removes it. PUBLIC, so ImGui, ImPlot and TaskSmack all see the
+# same declarations.
 target_compile_definitions(imgui_lib PUBLIC
     IMGUI_IMPL_OPENGL_LOADER_GLAD2
     IMGUI_ENABLE_FREETYPE
+    IMGUI_DISABLE_OBSOLETE_FUNCTIONS
 )
 set_target_properties(imgui_lib PROPERTIES FOLDER "third_party")
 
