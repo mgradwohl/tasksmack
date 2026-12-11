@@ -36,7 +36,7 @@ The maintainer works on the machines the lanes run on, and sometimes both lanes 
 
 ## The merge gate
 
-`tools/agent/pr-gate.sh <PR>` is the gate: it waits for CI on the pull request's head and queues the merge only
+`tools/agent/pr-gate.sh <PR>` (Linux and WSL) or `tools/agent/pr-gate.ps1 <PR>` (Windows, PowerShell 7) is the gate: it waits for CI on the pull request's head and queues the merge only
 when the checks it can make pass. Run it on every pull request a lane opened, once the pull request is complete.
 
 **What it checks:**
@@ -49,7 +49,7 @@ when the checks it can make pass. Run it on every pull request a lane opened, on
    newest run of each check name (#4128), so a cancelled duplicate beside a pass doesn't count as a failure. Every
    check the ruleset requires must be among them, and two polls in a row must see all of them pass, so a workflow
    that registers late is waited for.
-3. **A flake is rerun, a failure isn't:** `tools/agent/classify-failure.sh` reads each failed job's log.
+3. **A flake is rerun, a failure isn't:** `tools/agent/classify-failure.sh` (`.ps1` on Windows) reads each failed job's log.
    - **Infrastructure,** and rerun at most 3 times per head: a runner lost, a download or name lookup that failed,
      a 5xx, a full disk, or a cache restored to the wrong drive.
    - **Real,** and the gate stops: any log with a failed test or a compiler error, and anything it doesn't
@@ -96,15 +96,23 @@ without reading the log:
 | 6 | timed out waiting (default 120 min) | look at what's stuck, then gate again |
 | 7 | GitHub couldn't be reached after 4 tries | gate again later; if it keeps happening, read gh's error in the message |
 
-`tools/agent/cancel-superseded.sh <PR>` cancels the pull request's runs still queued or running for a commit
+`tools/agent/cancel-superseded.sh <PR>` (`.ps1` on Windows) cancels the pull request's runs still queued or running for a commit
 that's no longer its head. Run it after a push, so the old commit's CI doesn't spend runner minutes. It finds runs
 by branch name, so it refuses a pull request from a fork and one whose head is `main` or `release/*`.
 
 **Security pull requests:** a pull request labelled `security` gets an independent review before it's gated: a
 review by a session or agent that didn't write the change, with its findings answered.
 
-The Windows lane's PowerShell versions, `tools/agent/pr-gate.ps1`, `classify-failure.ps1` and
-`cancel-superseded.ps1`, come with #4905, with the same arguments, output and exit codes.
+**The two versions** do the same thing, with the same output and exit codes. Their options differ only in spelling:
+the `.sh` takes `--no-merge`, `--any-author`, `--max-reruns N`, `--timeout MIN`, `--interval SEC` and
+`--repo OWNER/NAME`; the `.ps1` takes `-NoMerge`, `-AnyAuthor`, `-MaxReruns N`, `-Timeout MIN`,
+`-Interval SEC` and `-Repo OWNER/NAME` (and `-DryRun` for `cancel-superseded`). Both read the failure patterns from
+`tools/agent/failure-patterns.txt`, so a new kind of flake is added once. The state folder is
+`$TASKSMACK_AGENT_STATE`, by default `$XDG_STATE_HOME/tasksmack-agent` (or `~/.local/state/tasksmack-agent`) for the
+`.sh` and `%LOCALAPPDATA%\tasksmack-agent` for the `.ps1`; the PID file is `gate-<owner>_<repo>-<PR>.pid` and the
+rerun counts `reruns-<owner>_<repo>-<PR>`. `GH` overrides the gh executable in both. The `.sh` versions are tested
+by `tests/tools/test_agent_gate_sh.py` and the `.ps1` ones by `tools/test-agent-gate.ps1` (#4905), each against a
+fake gh.
 
 ## Talking between lanes
 

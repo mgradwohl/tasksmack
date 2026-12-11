@@ -1,0 +1,622 @@
+# Tests for the agent merge gate's PowerShell versions in tools/agent/ (#4905, #4134, #4512): pr-gate.ps1,
+# classify-failure.ps1 and cancel-superseded.ps1, driven through a fake gh. The twin of
+# tests/tools/test_agent_gate_sh.py, which covers the .sh versions with the same cases.
+#
+# The fake gh is a PowerShell script named in $env:GH: for each call it finds the first scenario rule whose
+# patterns all match its arguments, answers with that rule's next answer (the last one repeats), exits with its
+# code, and logs the call. So a test states what GitHub answers, in order, and then checks what the gate did:
+# whether it merged, reran or stopped, and with which exit code. The tools read gh's JSON themselves (no --jq), so
+# the stub only hands back text. Nothing reaches GitHub, and the real gh is never run. Registered in CTest on
+# Windows with PowerShell 7; can also run directly with pwsh -File.
+#Requires -Version 7
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$agentDir = Join-Path $PSScriptRoot 'agent'
+$gate = Join-Path $agentDir 'pr-gate.ps1'
+$classify = Join-Path $agentDir 'classify-failure.ps1'
+$cancel = Join-Path $agentDir 'cancel-superseded.ps1'
+$pwshExe = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
+
+$root = Join-Path ([IO.Path]::GetTempPath()) "tasksmack-agent-gate-tests-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $root | Out-Null
+$stubPath = Join-Path $root 'gh-stub.ps1'
+$scenarioPath = Join-Path $root 'scenario.json'
+$usedPath = Join-Path $root 'used.json'
+$logPath = Join-Path $root 'calls.log'
+$statePath = Join-Path $root 'agent-state'
+
+# The fake gh. $args are gh's arguments; the answer's `out` goes to stdout, `err` to stderr.
+[IO.File]::WriteAllText($stubPath, @'
+$ghArgs = @($args | ForEach-Object { "$_" })
+$joined = $ghArgs -join ' '
+$rules = @(Get-Content -LiteralPath $env:FAKE_GH_SCENARIO -Raw | ConvertFrom-Json)
+$used = Get-Content -LiteralPath $env:FAKE_GH_STATE -Raw | ConvertFrom-Json -AsHashtable
+Add-Content -LiteralPath $env:FAKE_GH_LOG -Value (ConvertTo-Json -InputObject $ghArgs -Compress)
+for ($index = 0; $index -lt $rules.Count; $index++) {
+    $rule = $rules[$index]
+    $all = $true
+    foreach ($pattern in @($rule.match)) {
+        if ($joined -notmatch $pattern) { $all = $false; break }
+    }
+    if (-not $all) { continue }
+    $n = if ($used.ContainsKey("$index")) { [int]$used["$index"] } else { 0 }
+    $answers = @($rule.answers)
+    $answer = $answers[[Math]::Min($n, $answers.Count - 1)]
+    $used["$index"] = $n + 1
+    Set-Content -LiteralPath $env:FAKE_GH_STATE -Value (ConvertTo-Json -InputObject $used -Compress)
+    if ($answer.PSObject.Properties['err'] -and $answer.err) { Write-Error -Message $answer.err -ErrorAction Continue }
+    if ($answer.PSObject.Properties['out']) { Write-Output ([string]$answer.out) }
+    $code = 0
+    if ($answer.PSObject.Properties['code']) { $code = [int]$answer.code }
+    exit $code
+}
+Write-Error -Message "fake gh: no rule for: $joined" -ErrorAction Continue
+exit 99
+'@)
+
+$failures = [System.Collections.Generic.List[string]]::new()
+$passed = 0
+$script:CurrentTest = ''
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw $Message }
+}
+
+function Assert-Code {
+    param($Result, [int]$Expected)
+    Assert-True ($Result.Code -eq $Expected) "exit code $($Result.Code), expected $Expected`n--- stdout`n$($Result.Out)`n--- stderr`n$($Result.Err)"
+}
+
+function Assert-Contains {
+    param([string]$Text, [string]$Needle)
+    Assert-True ($Text.Contains($Needle)) "expected [$Needle] in:`n$Text"
+}
+
+function Invoke-Test {
+    param([string]$Name, [scriptblock]$Body)
+    $script:CurrentTest = $Name
+    # Each test starts with an empty state folder, as the .sh tests' fresh temp folder does.
+    Remove-Item -LiteralPath $statePath -Recurse -Force -ErrorAction SilentlyContinue
+    try {
+        & $Body
+        $script:passed++
+    }
+    catch {
+        $failures.Add("FAIL $Name`n  $($_.Exception.Message -replace "`n", "`n  ")")
+    }
+}
+
+# ---- Answers ----------------------------------------------------------------------------------------------------
+$HEAD = 'a' * 40
+$OTHER = 'c' * 40
+$ME = 'maintainer'
+
+function New-Answer {
+    param([string]$Out = '', [string]$Err = '', [int]$Code = 0)
+    @{ out = $Out; err = $Err; code = $Code }
+}
+function Get-Json {
+    param($Value, [int]$Code = 0)
+    @{ out = (ConvertTo-Json -InputObject $Value -Depth 10 -Compress); err = ''; code = $Code }
+}
+function Get-PrView {
+    param([hashtable]$Changes = @{})
+    $value = [ordered]@{
+        state = 'OPEN'; isDraft = $false; headRefName = 'fix/thing'; headRefOid = $HEAD; baseRefName = 'main'
+        changedFiles = 3; author = @{ login = $ME }; mergeable = 'MERGEABLE'; isCrossRepository = $false
+    }
+    foreach ($key in $Changes.Keys) { $value[$key] = $Changes[$key] }
+    Get-Json $value
+}
+function Get-Check {
+    param([string]$Bucket, [string]$Name, [int]$Index = 0, [string]$Workflow = 'CI', [string]$Started = '2026-12-08T10:00:00Z', [int]$Run = -1)
+    $runId = if ($Run -ge 0) { $Run } else { 100 + $Index }
+    @{ bucket = $Bucket; name = $Name; workflow = $Workflow; startedAt = $Started; link = "https://github.com/o/r/actions/runs/$runId/job/$(900 + $Index)" }
+}
+# gh pr checks' JSON: (bucket, name) pairs, each an Actions job in its own run; exit 8 while any is pending.
+function Get-Checks {
+    param([string[][]]$Rows)
+    $checks = @(for ($i = 0; $i -lt $Rows.Count; $i++) { Get-Check -Bucket $Rows[$i][0] -Name $Rows[$i][1] -Index $i })
+    $code = if (@($Rows | Where-Object { $_[0] -eq 'pending' }).Count) { 8 } else { 0 }
+    Get-Json $checks -Code $code
+}
+function Get-Threads {
+    param([int[]]$Pages = @(0))
+    $out = foreach ($count in $Pages) {
+        $nodes = @(for ($i = 0; $i -lt $count; $i++) { @{ isResolved = $false } }) + @(@{ isResolved = $true })
+        ConvertTo-Json -InputObject @{ data = @{ repository = @{ pullRequest = @{ reviewThreads = @{ nodes = $nodes; pageInfo = @{ hasNextPage = $false; endCursor = $null } } } } } } -Depth 10 -Compress
+    }
+    New-Answer -Out ($out -join '')
+}
+
+# The scenario of a gate run: what each gh call answers. First matching rule wins, so specific rules come first.
+function Get-GateRules {
+    param([hashtable[]]$CheckAnswers, [hashtable]$View = $null, [string]$Log = '', [int[]]$Holders = @(), [int[]]$ThreadPages = @(0))
+    if (-not $View) { $View = Get-PrView }
+    $required = @(@{ type = 'required_status_checks'; parameters = @{ required_status_checks = @(@{ context = 'build' }) } }, @{ type = 'deletion' })
+    @(
+        @{ match = @('pr view', '--json state$'); answers = @(Get-Json @{ state = 'MERGED' }) }
+        @{ match = @('pr view'); answers = @($View) }
+        @{ match = @('api user'); answers = @(Get-Json @{ login = $ME }) }
+        @{ match = @('rules/branches/main'); answers = @(Get-Json $required) }
+        @{ match = @('pr checks'); answers = $CheckAnswers }
+        @{ match = @('run view'); answers = @(New-Answer -Out $Log) }
+        @{ match = @('run rerun'); answers = @(New-Answer) }
+        @{ match = @('api graphql'); answers = @(Get-Threads $ThreadPages) }
+        @{ match = @('pr list', 'merging'); answers = @(Get-Json @($Holders | ForEach-Object { @{ number = $_ } })) }
+        @{ match = @('pr edit'); answers = @(New-Answer) }
+        @{ match = @('pr merge'); answers = @(New-Answer) }
+    )
+}
+function Set-Rule {
+    param([hashtable[]]$Rules, [string[]]$Match, [hashtable[]]$Answers)
+    foreach ($rule in $Rules) {
+        if (($rule.match -join '|') -eq ($Match -join '|')) { $rule.answers = $Answers; return $Rules }
+    }
+    throw "no rule $($Match -join ' ')"
+}
+
+# ---- Running a tool ---------------------------------------------------------------------------------------------
+function Invoke-Tool {
+    param([string]$Script, [hashtable[]]$Rules = @(), [string[]]$ToolArgs = @(), [string]$StdIn = $null)
+    [IO.File]::WriteAllText($scenarioPath, (ConvertTo-Json -InputObject @($Rules) -Depth 10))
+    [IO.File]::WriteAllText($usedPath, '{}')
+    [IO.File]::WriteAllText($logPath, '')
+    $info = [System.Diagnostics.ProcessStartInfo]::new($pwshExe)
+    foreach ($a in @('-NoProfile', '-NonInteractive', '-File', $Script) + $ToolArgs) { $info.ArgumentList.Add($a) }
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.RedirectStandardInput = $null -ne $StdIn
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $info.UseShellExecute = $false
+    $process = [System.Diagnostics.Process]::Start($info)
+    $outTask = $process.StandardOutput.ReadToEndAsync()
+    $errTask = $process.StandardError.ReadToEndAsync()
+    if ($null -ne $StdIn) {
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($StdIn)
+        $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $process.StandardInput.Close()
+    }
+    if (-not $process.WaitForExit(90000)) {
+        $process.Kill($true)
+        throw "$Script ran for over 90 s"
+    }
+    $process.WaitForExit()
+    [pscustomobject]@{ Code = $process.ExitCode; Out = $outTask.Result; Err = $errTask.Result }
+}
+
+function Invoke-Gate {
+    param([hashtable[]]$Rules, [string[]]$More, [string]$Minutes = '1')
+    Invoke-Tool -Script $gate -Rules $Rules -ToolArgs (@('-Repo', 'o/r', '-Interval', '0', '-Timeout', $Minutes) + $More)
+}
+
+function Get-Calls {
+    @(Get-Content -LiteralPath $logPath | Where-Object { $_ } | ForEach-Object { (@($_ | ConvertFrom-Json) -join ' ') })
+}
+function Test-Called {
+    param([string[]]$Words)
+    foreach ($call in Get-Calls) {
+        if (@($Words | Where-Object { -not $call.Contains($_) }).Count -eq 0) { return $true }
+    }
+    return $false
+}
+function Get-CallCount {
+    param([string]$Word)
+    @(Get-Calls | Where-Object { $_.Contains($Word) }).Count
+}
+
+$saved = @{}
+foreach ($name in 'GH', 'FAKE_GH_SCENARIO', 'FAKE_GH_STATE', 'FAKE_GH_LOG', 'TASKSMACK_AGENT_STATE', 'TASKSMACK_AGENT_RETRY_SLEEP') {
+    $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+try {
+    $env:GH = $stubPath
+    $env:FAKE_GH_SCENARIO = $scenarioPath
+    $env:FAKE_GH_STATE = $usedPath
+    $env:FAKE_GH_LOG = $logPath
+    $env:TASKSMACK_AGENT_STATE = $statePath
+    $env:TASKSMACK_AGENT_RETRY_SLEEP = '0'
+
+    # ---- pr-gate.ps1 --------------------------------------------------------------------------------------------
+    Invoke-Test 'green with no threads queues the merge for the checked head' {
+        $r = Invoke-Gate (Get-GateRules @((Get-Checks @(@('pass', 'build'), @('skipping', 'docs'))))) '4900'
+        Assert-Code $r 0
+        Assert-True (Test-Called 'pr merge', '4900', '--auto', '--squash', "--match-head-commit $HEAD") 'no merge call for the head'
+        Assert-True (-not (Test-Called '--admin')) 'used --admin'
+    }
+    Invoke-Test 'it holds the merging lock until the merge' {
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build')))) '4900'
+        Assert-Code $r 0
+        $calls = Get-Calls
+        $add = [array]::FindIndex($calls, [Predicate[string]] { param($c) $c.Contains('--add-label merging') })
+        $merge = [array]::FindIndex($calls, [Predicate[string]] { param($c) $c.Contains('pr merge') })
+        $remove = [array]::FindIndex($calls, [Predicate[string]] { param($c) $c.Contains('--remove-label merging') })
+        Assert-True ($add -ge 0 -and $add -lt $merge -and $merge -lt $remove) "lock order add=$add merge=$merge remove=$remove"
+        Assert-Contains $r.Out 'merged'
+    }
+    Invoke-Test "it waits for another pull request's merging lock" {
+        $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build')))
+        $rules = Set-Rule $rules @('pr list', 'merging') @((Get-Json @(@{ number = 4901 })), (Get-Json @(@{ number = 4900 }, @{ number = 4901 })), (Get-Json @()))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'waiting for #4901'
+        Assert-True ((Get-CallCount 'pr list') -eq 3) "pr list called $(Get-CallCount 'pr list') times"
+    }
+    Invoke-Test '-NoMerge only reports' {
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build')))) '-NoMerge', '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'ready'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+        Assert-True (-not (Test-Called 'pr edit')) 'edited labels'
+    }
+    Invoke-Test 'it waits for pending checks' {
+        $answers = @((Get-Checks @(, @('pending', 'build'))), (Get-Checks @(, @('pending', 'build'))), (Get-Checks @(, @('pass', 'build'))))
+        $r = Invoke-Gate (Get-GateRules $answers) '4900'
+        Assert-Code $r 0
+        Assert-True (Test-Called 'pr merge') 'did not merge'
+    }
+    Invoke-Test 'green must be seen twice' {
+        # The second poll finds a workflow that registered late, and it's still running.
+        $answers = @((Get-Checks @(, @('pass', 'build'))), (Get-Checks @(@('pass', 'build'), @('pending', 'arm64'))), (Get-Checks @(@('pass', 'build'), @('pass', 'arm64'))))
+        $r = Invoke-Gate (Get-GateRules $answers) '4900'
+        Assert-Code $r 0
+        Assert-True ((Get-CallCount 'pr checks') -eq 4) "pr checks called $(Get-CallCount 'pr checks') times"
+    }
+    Invoke-Test 'a required check not reported yet is waited for' {
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'lint')))) '4900' -Minutes '0'
+        Assert-Code $r 6
+        Assert-Contains $r.Out 'not reported yet: build'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'only the newest run of each check counts' {
+        $older = Get-Check 'fail' 'build' 0 -Started '2026-12-08T09:00:00Z'
+        $newer = Get-Check 'pass' 'build' 1 -Started '2026-12-08T10:00:00Z'
+        $cancelled = Get-Check 'cancel' 'lint' 2 -Started '2026-12-08T09:30:00Z'
+        $relint = Get-Check 'pass' 'lint' 3 -Started '2026-12-08T09:45:00Z'
+        $r = Invoke-Gate (Get-GateRules @(Get-Json @($newer, $cancelled, $older, $relint))) '4900'
+        Assert-Code $r 0
+        Assert-True (-not (Test-Called 'run view')) 'read a log'
+    }
+    Invoke-Test 'an empty workflow field keeps the link' {
+        $row = Get-Check 'fail' 'osv-scanner' 0 -Workflow ''
+        $row.link = 'https://github.com/o/r/security/code-scanning'
+        $r = Invoke-Gate (Get-GateRules @(Get-Json @($row, (Get-Check 'pass' 'build' 1)))) '4900'
+        Assert-Code $r 1
+        Assert-Contains $r.Err 'osv-scanner: not an Actions job (https://github.com/o/r/security/code-scanning)'
+    }
+    Invoke-Test 'no checks yet is pending, not green' {
+        $r = Invoke-Gate (Get-GateRules @((New-Answer -Code 1))) '4900' -Minutes '0'
+        Assert-Code $r 6
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'a real failure stops without a rerun' {
+        $log = "build`tTest`t2026-12-08T10:00:00Z [  FAILED  ] SensorHomesTest.Places`n"
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(@('pass', 'lint'), @('fail', 'build'))) -Log $log) '4900'
+        Assert-Code $r 1
+        Assert-Contains $r.Err 'SensorHomesTest'
+        Assert-True (-not (Test-Called 'run rerun')) 'reran'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test "a log that can't be read is a failure, not a rerun" {
+        $rules = Get-GateRules @(Get-Checks @(, @('fail', 'build')))
+        $rules = Set-Rule $rules @('run view') @((New-Answer -Err "failed to get run log: log not found`n" -Code 1))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 1
+        Assert-Contains $r.Err "couldn't be read"
+        Assert-True (-not (Test-Called 'run rerun')) 'reran'
+    }
+    Invoke-Test 'an infrastructure failure is rerun, then merged' {
+        $log = "arm64`tSetup`t2026-12-08T10:00:00Z ##[error]The runner has received a shutdown signal.`n"
+        $answers = @((Get-Checks @(, @('fail', 'build'))), (Get-Checks @(, @('pending', 'build'))), (Get-Checks @(, @('pass', 'build'))))
+        $r = Invoke-Gate (Get-GateRules $answers -Log $log) '4900'
+        Assert-Code $r 0
+        Assert-True (Test-Called 'run rerun', '100', '--failed') 'no rerun of run 100'
+        Assert-True (Test-Called 'pr merge') 'did not merge'
+    }
+    Invoke-Test 'an empty failed log reads the whole job' {
+        # A job cancelled at its timeout: --log-failed is empty, and the whole log says why.
+        $rules = Get-GateRules @((Get-Checks @(, @('fail', 'build'))), (Get-Checks @(, @('pass', 'build'))))
+        $rules = @(
+            @{ match = @('run view', '--log-failed'); answers = @(New-Answer) }
+            @{ match = @('run view', '--log'); answers = @(New-Answer -Out "docs`tInstall`tt ##[error]The operation was canceled.`n") }
+        ) + $rules
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-True (Test-Called 'run rerun', '100', '--failed') 'no rerun of run 100'
+    }
+    Invoke-Test 'the aggregate job follows the flake in its run' {
+        $flake = Get-Check 'fail' 'build' 0 -Run 100
+        $aggregate = Get-Check 'fail' 'CI Success' 1 -Run 100
+        $rules = Get-GateRules @((Get-Json @($flake, $aggregate)), (Get-Checks @(, @('pass', 'build'))))
+        $rules = @(
+            @{ match = @('run view', '--job 900'); answers = @(New-Answer -Out "b`tSetup`tt ##[error]The runner has received a shutdown signal.`n") }
+            @{ match = @('run view', '--job 901'); answers = @(New-Answer -Out "s`tCheck`tt X Linux debug build did not succeed: failure`n") }
+        ) + $rules
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-True (Test-Called 'run rerun', '100', '--failed') 'no rerun of run 100'
+        Assert-Contains $r.Out 'follows from another failed job'
+    }
+    Invoke-Test 'an aggregate failing alone is real' {
+        $log = "s`tCheck`tt X Documentation hygiene did not succeed: failure`n"
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(@('pass', 'build'), @('fail', 'CI Success'))) -Log $log) '4900'
+        Assert-Code $r 1
+        Assert-Contains $r.Err 'no other job in its run failed'
+        Assert-True (-not (Test-Called 'run rerun')) 'reran'
+    }
+    Invoke-Test 'reruns stop at the limit' {
+        $log = "x`ty`t2026-12-08T10:00:00Z Could not resolve host: github.com`n"
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('fail', 'build'))) -Log $log) '-MaxReruns', '2', '4900'
+        Assert-Code $r 1
+        Assert-Contains $r.Err 'after 2 reruns'
+        Assert-True ((Get-CallCount 'run rerun') -eq 2) "reran $(Get-CallCount 'run rerun') times"
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'one real failure among flakes reruns nothing' {
+        $rules = Get-GateRules @(Get-Checks @(@('fail', 'arm64'), @('fail', 'build')))
+        $rules = Set-Rule $rules @('run view') @((New-Answer -Out "x`tSetup`tt No space left on device`n"), (New-Answer -Out "x`tBuild`tt src/a.cpp:1:2: error: boom`n"))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 1
+        Assert-True (-not (Test-Called 'run rerun')) 'reran'
+    }
+    Invoke-Test 'unresolved threads block the merge, on any page' {
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build'))) -ThreadPages 0, 2) '4900'
+        Assert-Code $r 4
+        Assert-Contains $r.Err '2 unresolved'
+        Assert-True (Test-Called 'api graphql', '--paginate', 'endCursor') 'did not paginate'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'a conflict blocks the merge' {
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build'))) -View (Get-PrView @{ mergeable = 'CONFLICTING' })) '4900'
+        Assert-Code $r 5
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'an unknown mergeable state is waited for' {
+        $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build')))
+        # pr view answers, in order: the refusal checks, two polls' head reads, then the merge-time read.
+        $rules = Set-Rule $rules @('pr view') @((Get-PrView), (Get-PrView), (Get-PrView), (Get-PrView @{ mergeable = 'UNKNOWN' }), (Get-PrView), (Get-PrView))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out "hasn't worked out"
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build'))) -View (Get-PrView @{ mergeable = 'UNKNOWN' })) '4900' -Minutes '0'
+        Assert-Code $r 6
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'a push after the checks passed is gated again' {
+        $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build')))
+        $rules = Set-Rule $rules @('pr view') @((Get-PrView), (Get-PrView), (Get-PrView), (Get-PrView @{ headRefOid = $OTHER }))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'head moved to cccccccc'
+        Assert-True (Test-Called 'pr merge', "--match-head-commit $OTHER") 'did not merge the new head'
+        Assert-True (-not (Test-Called 'pr merge', "--match-head-commit $HEAD")) 'merged the old head'
+    }
+    Invoke-Test 'it refuses what it must not gate' {
+        $cases = [ordered]@{
+            'not open'                = Get-PrView @{ state = 'CLOSED' }
+            'draft'                   = Get-PrView @{ isDraft = $true }
+            'never gate main'         = Get-PrView @{ headRefName = 'main'; baseRefName = 'release/0.11' }
+            'never gate main '        = Get-PrView @{ headRefName = 'release/0.11' }
+            'empty branch'            = Get-PrView @{ changedFiles = 0 }
+            'opened by renovate[bot]' = Get-PrView @{ author = @{ login = 'renovate[bot]' } }
+        }
+        foreach ($message in $cases.Keys) {
+            $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build'))) -View $cases[$message]) '4900'
+            Assert-True ($r.Code -eq 2) "$message : exit $($r.Code)"
+            Assert-Contains $r.Err $message.Trim()
+            Assert-True (-not (Test-Called 'pr checks')) "$message : read checks"
+            Assert-True (-not (Test-Called 'pr merge')) "$message : merged"
+        }
+    }
+    Invoke-Test "-AnyAuthor gates someone else's pull request" {
+        $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build'))) -View (Get-PrView @{ author = @{ login = 'renovate[bot]' } })
+        $r = Invoke-Gate $rules '-AnyAuthor', '4900'
+        Assert-Code $r 0
+        Assert-True (-not (Test-Called 'api user')) 'asked who is signed in'
+        Assert-True (Test-Called 'pr merge') 'did not merge'
+    }
+    $pidFile = Join-Path $statePath 'gate-o_r-4900.pid'
+    Invoke-Test 'one gate per pull request' {
+        New-Item -ItemType Directory -Path $statePath -Force | Out-Null
+        # A live process that is a gate: pwsh running a script named pr-gate.
+        $holder = Join-Path $root 'pr-gate-holder.ps1'
+        [IO.File]::WriteAllText($holder, "Start-Sleep -Seconds 60`n")
+        $sleeper = Start-Process -FilePath $pwshExe -ArgumentList '-NoProfile', '-File', $holder -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Milliseconds 500
+            [IO.File]::WriteAllText($pidFile, "$($sleeper.Id)`n")
+            $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build')))) '4900'
+            Assert-Code $r 3
+            Assert-Contains $r.Err 'already running'
+            Assert-True (-not (Test-Called 'pr merge')) 'merged'
+            Assert-True (([IO.File]::ReadAllText($pidFile)).Trim() -eq "$($sleeper.Id)") "the holder's PID file was touched"
+        }
+        finally {
+            $sleeper.Kill()
+            $sleeper.WaitForExit()
+            Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Invoke-Test 'a PID file held by something else is taken over' {
+        New-Item -ItemType Directory -Path $statePath -Force | Out-Null
+        $dead = Start-Process -FilePath $pwshExe -ArgumentList '-NoProfile', '-Command', 'exit 0' -PassThru -WindowStyle Hidden
+        $dead.WaitForExit()
+        $sleeper = Start-Process -FilePath $pwshExe -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden
+        try {
+            foreach ($id in $dead.Id, $sleeper.Id) {
+                [IO.File]::WriteAllText($pidFile, "$id`n")
+                $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build')))) '4900'
+                Assert-True ($r.Code -eq 0) "PID $id : exit $($r.Code)`n$($r.Err)"
+                Assert-True (-not (Test-Path -LiteralPath $pidFile)) "PID $id : the PID file is still there"
+            }
+        }
+        finally {
+            $sleeper.Kill()
+            $sleeper.WaitForExit()
+        }
+    }
+    Invoke-Test 'an API failure is retried and never merges' {
+        $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build')))
+        $rules = Set-Rule $rules @('pr view') @((New-Answer -Err "HTTP 502`n" -Code 1), (New-Answer -Code 1), (Get-PrView))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build')))
+        $rules = Set-Rule $rules @('api graphql') @((New-Answer -Err "connection reset`n" -Code 1))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 7
+        Assert-Contains $r.Err 'connection reset'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test "an answer that can't change stops at once" {
+        $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build')))
+        $rules = Set-Rule $rules @('pr view') @((New-Answer -Err "GraphQL: Could not resolve to a PullRequest with the number of 4900.`n" -Code 1))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 2
+        Assert-Contains $r.Err 'Could not resolve'
+        Assert-True ((Get-CallCount 'pr view') -eq 1) "pr view called $(Get-CallCount 'pr view') times"
+    }
+    Invoke-Test 'it times out while checks are pending' {
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pending', 'build')))) '4900' -Minutes '0'
+        Assert-Code $r 6
+        Assert-Contains $r.Err 'timed out'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'usage errors' {
+        foreach ($toolArgs in @(@(), @('abc'), @('1', '2'), @('-Bogus', '1'), @('-MaxReruns', 'x', '1'))) {
+            $r = Invoke-Tool -Script $gate -ToolArgs (@('-Repo', 'o/r') + $toolArgs)
+            Assert-True ($r.Code -eq 2) "[$($toolArgs -join ' ')] : exit $($r.Code)`n$($r.Err)"
+        }
+    }
+
+    # ---- classify-failure.ps1 -----------------------------------------------------------------------------------
+    function Get-Classified {
+        param([string]$Line)
+        Invoke-Tool -Script $classify -StdIn "job`tstep`t2026-12-08T10:00:00.0Z $Line`n"
+    }
+    Invoke-Test 'classifier: infrastructure' {
+        foreach ($line in @(
+                '##[error]The runner has received a shutdown signal.'
+                'The hosted runner lost communication with the server.'
+                '##[error]The operation was canceled.'
+                'curl: (6) Could not resolve host: github.com'
+                'E: Failed to fetch http://archive.ubuntu.com/... 503 Service Unavailable'
+                'Error: cache hit, but C:\llvm-cache\LLVM does not exist'
+                'write /home/runner/x: No space left on device'
+                'gh: API rate limit exceeded for installation')) {
+            $r = Get-Classified $line
+            Assert-True ($r.Code -eq 0 -and $r.Out.StartsWith('infrastructure: ')) "[$line] : exit $($r.Code), $($r.Out)"
+        }
+    }
+    Invoke-Test 'classifier: real' {
+        foreach ($line in @(
+                '[  FAILED  ] LinuxSensorsTest.LinksChipsToTheirComponents'
+                "src/Domain/SensorHomes.cpp:12:3: error: no member named 'x'"
+                'FAILED: src/CMakeFiles/TaskSmackApp.dir/a.cpp.o'
+                '95% tests passed, 3 tests failed out of 60'
+                '0% tests passed, 10 tests failed out of 10'
+                'FAIL: test_it_waits (test_agent_gate_sh.PrGateTests.test_it_waits)'
+                'something nobody has seen before')) {
+            $r = Get-Classified $line
+            Assert-True ($r.Code -eq 1 -and $r.Out.StartsWith('real: ')) "[$line] : exit $($r.Code), $($r.Out)"
+        }
+    }
+    Invoke-Test "classifier: a clean ctest summary doesn't hide a flake" {
+        $r = Invoke-Tool -Script $classify -StdIn "a`tb`tt 100% tests passed, 0 tests failed out of 900`na`tb`tt No space left on device`n"
+        Assert-Code $r 0
+    }
+    Invoke-Test "classifier: an aggregate job's log is derived" {
+        $r = Invoke-Tool -Script $classify -StdIn "s`tCheck`tt $([char]0x274C) Linux debug build did not succeed: failure`n"
+        Assert-True ($r.Code -eq 3 -and $r.Out.StartsWith('derived: ')) "exit $($r.Code), $($r.Out)"
+    }
+    Invoke-Test 'classifier: a real failure wins over a flake' {
+        $r = Invoke-Tool -Script $classify -StdIn "a`tb`tt Could not resolve host: x`na`tb`tt [  FAILED  ] Foo.Bar`n"
+        Assert-Code $r 1
+        Assert-Contains $r.Out 'Foo.Bar'
+    }
+    Invoke-Test 'classifier: a log file argument' {
+        $log = Join-Path $root 'job.log'
+        [IO.File]::WriteAllText($log, "The operation was canceled.`n")
+        Assert-Code (Invoke-Tool -Script $classify -ToolArgs @($log)) 0
+        Assert-Code (Invoke-Tool -Script $classify -ToolArgs @((Join-Path $root 'missing.log'))) 2
+    }
+
+    # ---- cancel-superseded.ps1 ----------------------------------------------------------------------------------
+    $oldSha = 'b' * 40
+    function Get-CancelRules {
+        param([hashtable]$View = $null)
+        if (-not $View) { $View = Get-PrView }
+        $runs = @(
+            @{ databaseId = 11; headSha = $HEAD; status = 'in_progress'; workflowName = 'CI' }
+            @{ databaseId = 12; headSha = $oldSha; status = 'queued'; workflowName = 'CI' }
+            @{ databaseId = 13; headSha = $oldSha; status = 'in_progress'; workflowName = '' }
+            @{ databaseId = 14; headSha = $oldSha; status = 'completed'; workflowName = 'CI' }
+        )
+        @(
+            @{ match = @('pr view'); answers = @($View) }
+            @{ match = @('run list', '--branch fix/thing'); answers = @(Get-Json $runs) }
+            @{ match = @('run cancel'); answers = @(New-Answer) }
+            @{ match = @('run view'); answers = @(Get-Json @{ status = 'in_progress' }) }
+        )
+    }
+    Invoke-Test "cancel: only the old commit's runs are cancelled" {
+        $r = Invoke-Tool -Script $cancel -Rules (Get-CancelRules) -ToolArgs '-Repo', 'o/r', '4900'
+        Assert-Code $r 0
+        Assert-True (Test-Called 'run cancel', '12') 'run 12 not cancelled'
+        Assert-True (Test-Called 'run cancel', '13') 'run 13 not cancelled'
+        Assert-True (-not (Test-Called 'run cancel', '11')) 'cancelled the head run'
+        Assert-True (-not (Test-Called 'run cancel', '14')) 'cancelled a finished run'
+        Assert-Contains $r.Out '2 superseded run(s)'
+    }
+    Invoke-Test 'cancel: -DryRun cancels nothing' {
+        $r = Invoke-Tool -Script $cancel -Rules (Get-CancelRules) -ToolArgs '-DryRun', '-Repo', 'o/r', '4900'
+        Assert-Code $r 0
+        Assert-True (-not (Test-Called 'run cancel')) 'cancelled'
+        Assert-Contains $r.Out 'would cancel CI run 12'
+    }
+    Invoke-Test 'cancel: a push during the listing keeps its runs' {
+        $rules = Get-CancelRules
+        # The head moved to the "old" commit of the list between the two reads: its runs are the new head's.
+        $rules[0] = @{ match = @('pr view'); answers = @((Get-PrView), (Get-PrView @{ headRefOid = $oldSha })) }
+        $r = Invoke-Tool -Script $cancel -Rules $rules -ToolArgs '-Repo', 'o/r', '4900'
+        Assert-Code $r 0
+        Assert-True (-not (Test-Called 'run cancel', '12')) 'cancelled run 12'
+        Assert-True (-not (Test-Called 'run cancel', '13')) 'cancelled run 13'
+    }
+    Invoke-Test 'cancel: a cancel that fails is reported' {
+        $rules = Get-CancelRules
+        $rules[2] = @{ match = @('run cancel'); answers = @(New-Answer -Code 1) }
+        $r = Invoke-Tool -Script $cancel -Rules $rules -ToolArgs '-Repo', 'o/r', '4900'
+        Assert-Code $r 7
+        Assert-Contains $r.Err "couldn't cancel"
+        $rules[3] = @{ match = @('run view'); answers = @(Get-Json @{ status = 'completed' }) }
+        $r = Invoke-Tool -Script $cancel -Rules $rules -ToolArgs '-Repo', 'o/r', '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'finished before it could be cancelled'
+    }
+    Invoke-Test 'cancel: it refuses a fork or a protected head' {
+        $cases = @(
+            @{ View = Get-PrView @{ isCrossRepository = $true; headRefName = 'main' }; Message = 'fork' }
+            @{ View = Get-PrView @{ headRefName = 'main' }; Message = 'never cancel' }
+            @{ View = Get-PrView @{ headRefName = 'release/0.11' }; Message = 'never cancel' }
+        )
+        foreach ($case in $cases) {
+            $r = Invoke-Tool -Script $cancel -Rules (Get-CancelRules $case.View) -ToolArgs '-Repo', 'o/r', '4900'
+            Assert-True ($r.Code -eq 2) "$($case.Message) : exit $($r.Code)"
+            Assert-Contains $r.Err $case.Message
+            Assert-True (-not (Test-Called 'run list')) "$($case.Message) : listed runs"
+        }
+    }
+}
+finally {
+    foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($failures.Count -gt 0) {
+    $failures | ForEach-Object { Write-Host $_ }
+    throw "$($failures.Count) agent gate test(s) failed ($passed passed)"
+}
+Write-Host "agent gate tests passed ($passed)"

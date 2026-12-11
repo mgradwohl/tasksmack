@@ -15,7 +15,8 @@
 # network or a cache does on its own: a runner lost or shut down, a download or name lookup that failed, a 5xx
 # or rate-limit reply, a full disk, an apt mirror mid-sync, and a cached tree restored to the wrong drive (#4895).
 # A job the runner cancelled at its timeout counts too: the gate's rerun limit stops a real hang.
-# Anything else is real, so a new kind of flake is reported, not rerun forever; add its pattern here.
+# Anything else is real, so a new kind of flake is reported, not rerun forever; add its pattern to
+# failure-patterns.txt, which classify-failure.ps1 reads too.
 
 set -euo pipefail
 
@@ -31,44 +32,30 @@ main() {
         *) echo "classify-failure: give one log file, or the log on stdin" >&2; exit 2 ;;
     esac
 
-    # Real failures, first. Each is a test runner's or a build's own failure line.
-    local real_patterns=(
-        '\[  FAILED  \]'                              # Google Test
-        '(^|[[:space:]])(FAIL|ERROR): test'           # Python unittest (gh's log lines start with a timestamp)
-        '[0-9]+% tests passed, [1-9][0-9]* tests failed' # CTest, with at least one failed (not a clean pass)
-        ': (fatal )?error: '                          # a compiler, a linker, clang-tidy
-        '(^|[[:space:]])FAILED: '                     # ninja
-    )
-    local pattern line
-    for pattern in "${real_patterns[@]}"; do
-        if line="$(grep -m1 -E -- "${pattern}" <<<"${text}")"; then
-            echo "real: ${line:0:200}"
-            exit 1
-        fi
-    done
-
-    local infra_patterns=(
-        'The runner has received a shutdown signal'
-        'lost communication with the server'
-        'The hosted runner (encountered an error|lost communication)'
-        'The operation was canceled\.'
-        'No space left on device'
-        'Could not resolve host|Temporary failure in name resolution|Name or service not known'
-        'Connection (reset by peer|timed out|refused)|TLS handshake timeout|Operation timed out'
-        '(HTTP|status|returned|error:?) ?(500|502|503|504)\b|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out'
-        'API rate limit exceeded|secondary rate limit'
-        'Failed to download action|Unable to download artifact|Unable to resolve action|Failed to resolve action download info'
-        'E: Failed to fetch|Hash Sum mismatch|Mirror sync in progress'
-        'cache hit, but .* does not exist'
-        'fatal: unable to access .*(The requested URL returned error: 5|Could not resolve|timed out)'
-    )
-    for pattern in "${infra_patterns[@]}"; do
-        if line="$(grep -m1 -i -E -- "${pattern}" <<<"${text}")"; then
-            echo "infrastructure: ${line:0:200}"
-            exit 0
-        fi
-    done
-    # An aggregate job's "<job> did not succeed: failure" lines, and nothing else it recognised.
+    # The patterns live in failure-patterns.txt, which classify-failure.ps1 reads too. Real failures first: each
+    # is a test runner's or a build's own failure line; then infrastructure; the first line a pattern matches is
+    # printed.
+    local patterns_file entry kind pattern line
+    patterns_file="$(dirname "${BASH_SOURCE[0]}")/failure-patterns.txt"
+    [[ -f "${patterns_file}" ]] || { echo "classify-failure: no pattern file: ${patterns_file}" >&2; exit 2; }
+    for kind in real infra; do
+        while IFS= read -r entry || [[ -n "${entry}" ]]; do
+            entry="${entry%$'\r'}"
+            if [[ -z "${entry}" || "${entry}" == \#* || "${entry%% *}" != "${kind}" ]]; then
+                continue
+            fi
+            pattern="${entry#* }"
+            if [[ "${kind}" == real ]]; then
+                if line="$(grep -m1 -E -- "${pattern}" <<<"${text}")"; then
+                    echo "real: ${line:0:200}"
+                    exit 1
+                fi
+            elif line="$(grep -m1 -i -E -- "${pattern}" <<<"${text}")"; then
+                echo "infrastructure: ${line:0:200}"
+                exit 0
+            fi
+        done <"${patterns_file}"
+    done    # An aggregate job's "<job> did not succeed: failure" lines, and nothing else it recognised.
     if line="$(grep -m1 -E -- 'did not succeed: (failure|cancelled)' <<<"${text}")"; then
         echo "derived: ${line:0:200}"
         exit 3

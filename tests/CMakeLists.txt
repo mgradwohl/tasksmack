@@ -158,6 +158,11 @@ if(WIN32)
         # never called; nothing is downloaded, pushed or dispatched.
         add_test(NAME ReleaseScript
             COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-release.ps1)
+        # The agent merge gate's PowerShell versions, tools/agent/pr-gate.ps1, classify-failure.ps1 and
+        # cancel-superseded.ps1 (#4905), against a fake gh: the cases tests/tools/test_agent_gate_sh.py runs on the
+        # .sh versions. gh is never called; nothing reaches GitHub. About 35 s (a pwsh start per case).
+        add_test(NAME AgentGatePs1Script
+            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-agent-gate.ps1)
         # tools/sandbox-install-check.ps1 (#4854): its argument checks, the .wsb and the in-Sandbox script it
         # writes. No Sandbox starts and nothing is downloaded.
         add_test(NAME SandboxInstallCheckScript
@@ -191,7 +196,7 @@ if(WIN32)
             BenchAcrossLaunchesPs1Script CheckPrereqsScript SetupDevScript NewcomerCheckScript VerifyWindowsSignaturesScript
             BuildWindowsInstallerScript ResizePerfSummaryScript MeasureIdleScript WingetManifestScript
             ClangTidyHeadersScript FormatSourcesScript ReleaseSmokeCheckScript WindowsUpgradeCheckScript
-            CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript PROPERTIES
+            CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript AgentGatePs1Script PROPERTIES
             RESOURCE_LOCK pwsh-script-tests
             LABELS pwsh-script)
         set_tests_properties(ResizeCaptureScript EtwAnalysisScript CMakeCacheScript CheckPrereqsScript SetupDevScript
@@ -199,6 +204,7 @@ if(WIN32)
             WingetManifestScript ClangTidyHeadersScript FormatSourcesScript ReleaseSmokeCheckScript WindowsUpgradeCheckScript
             CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript
             PROPERTIES TIMEOUT 120)
+        set_tests_properties(AgentGatePs1Script PROPERTIES TIMEOUT 240)
         set_tests_properties(EtwCaptureScript BenchScript BenchAcrossLaunchesPs1Script PROPERTIES TIMEOUT 180)
     else()
         # Say so rather than leave the ETW script tests silently missing from ctest (#1187).
