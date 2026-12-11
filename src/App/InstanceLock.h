@@ -90,17 +90,23 @@ class InstanceLock
         return m_Status;
     }
 
-    /// Why the lock is Unavailable; or, Acquired, why something it created couldn't be given to the
-    /// config's user (#2437): this run holds the lock, but the user's next one won't be able to. Empty
-    /// otherwise.
+    /// Why the lock isn't held (Unavailable, or a refused file); empty when it is Acquired (#4415).
     [[nodiscard]] const std::string& error() const noexcept
     {
         return m_Error;
     }
 
+    /// Acquired as root for a user, why something it created couldn't be given to them (#2437): this run holds the
+    /// lock, but the user's next one won't be able to. Separate from error() (#4415), so neither is read by status.
+    [[nodiscard]] const std::optional<std::string>& handOverWarning() const noexcept
+    {
+        return m_HandOverWarning;
+    }
+
   private:
     Status m_Status = Status::Unavailable;
     std::string m_Error;
+    std::optional<std::string> m_HandOverWarning;
 #ifdef _WIN32
     void* m_Handle = nullptr; // HANDLE; nullptr when not held
 #else
