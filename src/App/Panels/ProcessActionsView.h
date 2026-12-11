@@ -385,6 +385,15 @@ struct RealtimePriorityItem
 class ProcessActionsView
 {
   public:
+    ProcessActionsView() = default;
+    ~ProcessActionsView() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ProcessActionsView(const ProcessActionsView&) = delete;
+    ProcessActionsView& operator=(const ProcessActionsView&) = delete;
+    ProcessActionsView(ProcessActionsView&&) = delete;
+    ProcessActionsView& operator=(ProcessActionsView&&) = delete;
+
     /// Look up on VirusTotal's client and key (#3094), from Process Details each frame: the button shows only when
     /// VirusTotalLookup::offered() says so.
     void setVirusTotal(const VirusTotalLookup::Context& context)
@@ -1010,8 +1019,8 @@ class ProcessActionsView
     // panel declares this view after its actions, so the view (and its destructor's wait) goes first.
     ProcessDumpView m_DumpView;
     // Analyze wait chain... (#3084). Its workers use the panel's IProcessActions until they finish, as the dump's does.
-    // Held by pointer: the dialog's End process finish refers to the dialog itself, so it never moves, while
-    // this view stays movable as the panel that holds it is.
+    // Held by pointer: the dialog's End process finish refers to the dialog itself, so it never moves. This view
+    // doesn't move either (#4383): its own finish captures it.
     std::unique_ptr<ProcessWaitChainDialog> m_WaitChainDialog = std::make_unique<ProcessWaitChainDialog>();
     // The confirmed action, trace launch or affinity change in flight (#2305). Its worker calls the
     // panel's IProcessActions until it finishes: last, so it is destroyed (and waited for) first, and the

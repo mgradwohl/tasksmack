@@ -366,10 +366,9 @@ class ProcessDumpView
 
     ProcessDumpView(const ProcessDumpView&) = delete;
     ProcessDumpView& operator=(const ProcessDumpView&) = delete;
-    /// Movable, so the panels that own one stay movable: a dump in flight moves with it (its worker
-    /// shares only the future and the stop token's state). Assigning over one shuts it down first.
-    ProcessDumpView(ProcessDumpView&&) noexcept = default;
-    ProcessDumpView& operator=(ProcessDumpView&& other) noexcept;
+    /// Immovable, as the other action views are (#4383): nothing moves one, and its panel holds it in place.
+    ProcessDumpView(ProcessDumpView&&) = delete;
+    ProcessDumpView& operator=(ProcessDumpView&&) = delete;
 
     /// "Create dump file..." was chosen for @p target, named @p processName: asks to confirm writing it
     /// into @p directory, warning when its drive may be too full -- read through @p actions'

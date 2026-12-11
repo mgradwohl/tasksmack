@@ -101,6 +101,15 @@ struct DiscretePick
 class ProcessPriorityView
 {
   public:
+    ProcessPriorityView() = default;
+    ~ProcessPriorityView() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ProcessPriorityView(const ProcessPriorityView&) = delete;
+    ProcessPriorityView& operator=(const ProcessPriorityView&) = delete;
+    ProcessPriorityView(ProcessPriorityView&&) = delete;
+    ProcessPriorityView& operator=(ProcessPriorityView&&) = delete;
+
     /// Draws the priority control when @p capabilities allow setting priority, and nothing otherwise; the
     /// I/O priority control is renderIoPriority()'s, in a card of its own (#3741). Either way it takes in an
     /// apply finished since the last frame, its own and the I/O priority control's (update()).

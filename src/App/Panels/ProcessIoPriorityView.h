@@ -354,6 +354,15 @@ static_assert(IO_HINT_ORDER[0] == Platform::IoPriorityHint::High && IO_HINT_ORDE
 class ProcessIoPriorityView
 {
   public:
+    ProcessIoPriorityView() = default;
+    ~ProcessIoPriorityView() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ProcessIoPriorityView(const ProcessIoPriorityView&) = delete;
+    ProcessIoPriorityView& operator=(const ProcessIoPriorityView&) = delete;
+    ProcessIoPriorityView(ProcessIoPriorityView&&) = delete;
+    ProcessIoPriorityView& operator=(ProcessIoPriorityView&&) = delete;
+
     /// Draws the control for @p target from the last value updateRead() took in, under the I/O priority card's header,
     /// which is its label (currentText() is the header's tooltip, #3741): one slider through every class and level
     /// (Detail::IO_PRIORITY_SLIDER, or without Realtime unless @p realtimeSettable, #1540), "Reset to default" and Apply, which sets the

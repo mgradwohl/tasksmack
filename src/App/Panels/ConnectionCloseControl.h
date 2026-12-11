@@ -43,6 +43,15 @@ namespace App
 class ConnectionCloseControl
 {
   public:
+    ConnectionCloseControl() = default;
+    ~ConnectionCloseControl() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ConnectionCloseControl(const ConnectionCloseControl&) = delete;
+    ConnectionCloseControl& operator=(const ConnectionCloseControl&) = delete;
+    ConnectionCloseControl(ConnectionCloseControl&&) = delete;
+    ConnectionCloseControl& operator=(ConnectionCloseControl&&) = delete;
+
     /// The row menu's "Close connection..." on @p row: the confirm opens, naming it. Ignored while a close
     /// runs, or for a socket that can't be closed (closeConnectionRefusal(), with @p key, #3358).
     void request(const ConnectionRow& row, Platform::ConnectionCloseKey key = Platform::ConnectionCloseKey::SocketInode)

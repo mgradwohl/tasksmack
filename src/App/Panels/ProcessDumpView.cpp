@@ -408,48 +408,6 @@ ProcessDumpView::~ProcessDumpView()
     shutdown();
 }
 
-ProcessDumpView& ProcessDumpView::operator=(ProcessDumpView&& other) noexcept
-{
-    if (this != &other)
-    {
-        shutdown();
-        m_OnFolderChosen = std::move(other.m_OnFolderChosen);
-        m_ShowConfirm = other.m_ShowConfirm;
-        m_DismissConfirm = other.m_DismissConfirm;
-        m_ConfirmPending = other.m_ConfirmPending;
-        m_Target = other.m_Target;
-        m_ProcessName = std::move(other.m_ProcessName);
-        m_Directory = std::move(other.m_Directory);
-        m_DumpsFromSnapshot = other.m_DumpsFromSnapshot;
-        m_ConfirmTitle = std::move(other.m_ConfirmTitle);
-        m_ConfirmQuestion = std::move(other.m_ConfirmQuestion);
-        m_SpaceWarning = std::move(other.m_SpaceWarning);
-        m_FolderFailure = std::move(other.m_FolderFailure);
-        m_ConfirmCheck = std::move(other.m_ConfirmCheck);
-        m_CheckWanted = std::exchange(other.m_CheckWanted, false);
-        m_CheckResolve = other.m_CheckResolve;
-        m_CheckRemembered = std::move(other.m_CheckRemembered);
-        m_CheckActions = other.m_CheckActions;
-        m_CheckGeneration = other.m_CheckGeneration;
-        m_RunningCheckGeneration = other.m_RunningCheckGeneration;
-        m_FolderPick = std::move(other.m_FolderPick);
-        m_FolderDialog = std::move(other.m_FolderDialog);
-        m_DefaultFolder = std::move(other.m_DefaultFolder);
-        m_Worker = std::move(other.m_Worker);
-        m_StartedAt = other.m_StartedAt;
-        m_CancelRequested = other.m_CancelRequested;
-        m_Result = std::move(other.m_Result);
-        m_OpenFolder = std::move(other.m_OpenFolder);
-        m_DismissAfterOpen = other.m_DismissAfterOpen;
-        m_NoDefaultFolder = other.m_NoDefaultFolder;
-        m_FolderRefused = other.m_FolderRefused;
-        m_FolderAdminOnly = other.m_FolderAdminOnly;
-        m_NoDefaultFolderText = other.m_NoDefaultFolderText;
-        m_HandoffBlocked = other.m_HandoffBlocked;
-    }
-    return *this;
-}
-
 void ProcessDumpView::request(const Platform::ProcessTarget& target,
                               std::string processName,
                               std::filesystem::path directory,

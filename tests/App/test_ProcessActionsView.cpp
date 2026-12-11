@@ -4,9 +4,15 @@
 /// timeout and reset, without an ImGui context. render() and the real modal lifecycle are covered
 /// headless in test_ProcessActionConfirmPopup.cpp.
 
+#include "App/Panels/ConnectionCloseControl.h"
 #include "App/Panels/ProcessActionsView.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
+#include "App/Panels/ProcessDumpView.h"
+#include "App/Panels/ProcessIoPriorityView.h"
+#include "App/Panels/ProcessPriorityView.h"
+#include "App/Panels/ProcessThreadsView.h"
 #include "App/Panels/RestartAsAdministratorButton.h"
+#include "App/Panels/ThreadActionControl.h"
 #include "Core/Event.h"
 #include "Mocks/MockProbes.h"
 #include "Platform/IProcessActions.h"
@@ -18,6 +24,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace App
@@ -50,6 +57,24 @@ Platform::ProcessActionCapabilities onlyCapability(ProcessAction action)
 }
 
 // --- Capability gating ---------------------------------------------------------------------------
+
+/// The action views can't be copied or moved (#4383): each one's work in flight holds a callback that captures
+/// it, so a moved view would have its finish written through a dangling pointer.
+template<typename View>
+constexpr bool IMMOVABLE = !std::is_copy_constructible_v<View> && !std::is_copy_assignable_v<View> && !std::is_move_constructible_v<View> &&
+                           !std::is_move_assignable_v<View>;
+
+TEST(ProcessActionsViewTest, TheActionViewsAreImmovable)
+{
+    static_assert(IMMOVABLE<App::ProcessActionsView>);
+    static_assert(IMMOVABLE<App::ProcessPriorityView>);
+    static_assert(IMMOVABLE<App::ProcessIoPriorityView>);
+    static_assert(IMMOVABLE<App::ThreadActionControl>);
+    static_assert(IMMOVABLE<App::ConnectionCloseControl>);
+    static_assert(IMMOVABLE<App::ProcessThreadsView>);
+    static_assert(IMMOVABLE<App::ProcessDumpView>);
+    SUCCEED();
+}
 
 TEST(ProcessActionsViewTest, EachActionIsGatedByItsOwnCapability)
 {

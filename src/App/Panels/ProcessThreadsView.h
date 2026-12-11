@@ -141,6 +141,14 @@ threadCpuPercent(std::uint64_t deltaTicks, std::int64_t ticksPerSecond, double e
 class ProcessThreadsView
 {
   public:
+    ~ProcessThreadsView() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ProcessThreadsView(const ProcessThreadsView&) = delete;
+    ProcessThreadsView& operator=(const ProcessThreadsView&) = delete;
+    ProcessThreadsView(ProcessThreadsView&&) = delete;
+    ProcessThreadsView& operator=(ProcessThreadsView&&) = delete;
+
     /// One thread as the table shows it: the raw row (for sorting) and its text, formatted once per read.
     struct Row
     {

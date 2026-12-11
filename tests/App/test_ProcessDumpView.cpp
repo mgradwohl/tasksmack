@@ -1170,28 +1170,6 @@ TEST(ProcessDumpViewTest, AFolderFailureFollowsTheSpaceWarning)
     EXPECT_LT(space, failure);
 }
 
-TEST(ProcessDumpViewTest, AMovedViewKeepsItsConfirm)
-{
-    TestMocks::MockProcessActions mock;
-    mock.setDumpSpace({.freeBytes = 512 * MIB, .processBytes = 3 * GIB});
-    ProcessDumpView from([](const std::filesystem::path&) {});
-    from.request(TARGET, "big.exe", someFolder(), &mock);
-    ASSERT_TRUE(from.takeConfirmCheck(&mock, true)); // the folder is checked on the worker (#3155)
-    const std::string question = from.confirmQuestion();
-
-    ProcessDumpView to([](const std::filesystem::path&) {});
-    to = std::move(from);
-    EXPECT_TRUE(to.confirmPending());
-    EXPECT_EQ(to.directory(), someFolder());
-    EXPECT_EQ(to.confirmQuestion(), question);
-
-    // The moved-to view runs the dump.
-    mock.setDumpResult(std::unexpected(std::string("Not enough disk space")));
-    to.confirm(&mock);
-    ASSERT_TRUE(to.takeFinished(true));
-    EXPECT_EQ(mock.createDumpCount(), 1);
-}
-
 /// A folder of this test's own in the temp folder, removed afterwards. Its name has a random suffix and
 /// is taken only when create_directory() makes it, so the suite running at the same time from another
 /// build tree or worktree never shares it, or deletes it under this one (#2167).
