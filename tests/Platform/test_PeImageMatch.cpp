@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <optional>
@@ -248,6 +250,226 @@ std::vector<std::byte> withArm64xFixups()
                                   });
 }
 
+// Builders for the refusal tests (#4958): raw bytes for dynamic relocation tables, base relocations and the tables the
+// loader's writes are worked out from.
+
+using Bytes = std::vector<std::byte>;
+using ReadFilter = bool (*)(std::uint64_t offset, std::size_t size);
+
+constexpr std::uint32_t DELAY_RVA = RDATA_RVA + 0xB0; // two delay-load descriptors
+constexpr std::uint32_t DELAY_IAT_RVA = RDATA_RVA + 0x90;
+constexpr std::uint32_t DELAY_HANDLE_RVA = RDATA_RVA + 0xA0;
+constexpr std::uint32_t TLS_RVA = RDATA_RVA + 0xC0;
+constexpr std::uint32_t TLS_INDEX_RVA = RDATA_RVA + 0xF0;
+constexpr std::uint64_t SYMBOL_RF_PROLOGUE = 1;
+constexpr std::uint64_t SYMBOL_INDIR_CONTROL = 4;
+constexpr std::uint64_t SYMBOL_SWITCHTABLE = 5;
+constexpr std::uint64_t SYMBOL_FUNCTION_OVERRIDE = 7;
+constexpr std::uint64_t SYMBOL_ARM64_IMPORT_CALL = 8;
+constexpr std::uint64_t RELOCATED_BASE = 0x7FF600000000ULL;
+constexpr std::uint16_t MACHINE_ARM64 = 0xAA64;
+
+void append(Bytes& out, std::uint64_t value, unsigned width)
+{
+    for (unsigned i = 0; i < width; ++i)
+    {
+        out.push_back(static_cast<std::byte>((value >> (8U * i)) & 0xFFU));
+    }
+}
+
+Bytes words(std::initializer_list<std::uint16_t> values)
+{
+    Bytes out;
+    for (const std::uint16_t value : values)
+    {
+        append(out, value, 2);
+    }
+    return out;
+}
+
+Bytes dwords(std::initializer_list<std::uint32_t> values)
+{
+    Bytes out;
+    for (const std::uint32_t value : values)
+    {
+        append(out, value, 4);
+    }
+    return out;
+}
+
+Bytes concat(std::initializer_list<Bytes> parts)
+{
+    Bytes out;
+    for (const Bytes& part : parts)
+    {
+        out.insert(out.end(), part.begin(), part.end());
+    }
+    return out;
+}
+
+constexpr std::uint16_t relocEntry(unsigned type, unsigned offset)
+{
+    return static_cast<std::uint16_t>((type << 12U) | offset);
+}
+
+/// An IMAGE_BASE_RELOCATION block: the page, the size, then @p payload.
+Bytes relocBlock(std::uint32_t page, const Bytes& payload)
+{
+    Bytes out;
+    append(out, page, 4);
+    append(out, 8 + payload.size(), 4);
+    out.insert(out.end(), payload.begin(), payload.end());
+    return out;
+}
+
+/// A version 1 entry (IMAGE_DYNAMIC_RELOCATION64): the Symbol, the fixups' size, then the fixups.
+Bytes entryV1(std::uint64_t symbol, const Bytes& fixups)
+{
+    Bytes out;
+    append(out, symbol, 8);
+    append(out, fixups.size(), 4);
+    out.insert(out.end(), fixups.begin(), fixups.end());
+    return out;
+}
+
+/// A version 2 entry (IMAGE_DYNAMIC_RELOCATION64_V2): HeaderSize, FixupInfoSize, the Symbol, 8 more header bytes.
+Bytes entryV2(std::uint64_t symbol, const Bytes& fixups, std::uint32_t headerSize = 24)
+{
+    Bytes out;
+    append(out, headerSize, 4);
+    append(out, fixups.size(), 4);
+    append(out, symbol, 8);
+    append(out, 0, 8);
+    out.insert(out.end(), fixups.begin(), fixups.end());
+    return out;
+}
+
+/// IMAGE_DYNAMIC_RELOCATION_TABLE: the Version, the entries' size, then the entries.
+Bytes tableOf(std::uint32_t version, const Bytes& entries)
+{
+    Bytes out;
+    append(out, version, 4);
+    append(out, entries.size(), 4);
+    out.insert(out.end(), entries.begin(), entries.end());
+    return out;
+}
+
+/// One IMAGE_FUNCTION_OVERRIDE_DYNAMIC_RELOCATION: OriginalRva, BDDOffset, RvaSize, BaseRelocSize, the RVAs, the blocks.
+Bytes overrideEntry(const Bytes& rvas, const Bytes& blocks)
+{
+    Bytes out;
+    append(out, 0x1000, 4);
+    append(out, 0, 4);
+    append(out, rvas.size(), 4);
+    append(out, blocks.size(), 4);
+    out.insert(out.end(), rvas.begin(), rvas.end());
+    out.insert(out.end(), blocks.begin(), blocks.end());
+    return out;
+}
+
+/// IMAGE_FUNCTION_OVERRIDE_HEADER (FuncOverrideSize), then @p entries.
+Bytes overridePayload(const Bytes& entries)
+{
+    Bytes out;
+    append(out, entries.size(), 4);
+    out.insert(out.end(), entries.begin(), entries.end());
+    return out;
+}
+
+/// @p file with a load configuration that places @p table, in .reloc, as its dynamic value relocation table.
+Bytes withTable(Bytes file, const Bytes& table)
+{
+    const std::size_t config = rawOf(DVRT_CONFIG_RVA);
+    std::fill_n(file.begin() + static_cast<std::ptrdiff_t>(config), DVRT_CONFIG_SIZE, std::byte{0});
+    put32(file, config, DVRT_CONFIG_SIZE);
+    put32(file, config + 0xE0, DVRT_RVA - RELOC_RVA);
+    put16(file, config + 0xE4, 4);
+    directory(file, 10, DVRT_CONFIG_RVA, DVRT_CONFIG_SIZE);
+    std::ranges::copy(table, file.begin() + static_cast<std::ptrdiff_t>(rawOf(DVRT_RVA)));
+    return file;
+}
+
+/// @p file with a zeroed load configuration of @p size bytes (in read-only data) and no dynamic relocations.
+Bytes withLoadConfig(Bytes file, std::uint32_t size)
+{
+    const std::size_t at = rawOf(DVRT_CONFIG_RVA);
+    std::fill_n(file.begin() + static_cast<std::ptrdiff_t>(at), 0x100, std::byte{0});
+    put32(file, at, size);
+    directory(file, 10, DVRT_CONFIG_RVA, size);
+    return file;
+}
+
+/// @p file with a delay import whose two slots and module handle are in read-only data (its name table is the import's).
+Bytes withDelayImport(Bytes file)
+{
+    directory(file, 13, DELAY_RVA, 64);
+    const std::size_t at = rawOf(DELAY_RVA);
+    put32(file, at + 4, RDATA_RVA + 0x100);
+    put32(file, at + 8, DELAY_HANDLE_RVA);
+    put32(file, at + 12, DELAY_IAT_RVA);
+    put32(file, at + 16, NAMES_RVA);
+    for (std::uint32_t slot = 0; slot < IAT_SLOTS; ++slot)
+    {
+        put64(file,
+              rawOf(DELAY_IAT_RVA) + (static_cast<std::size_t>(slot) * 8),
+              PREFERRED_BASE + TEXT_RVA + 0x100 + (static_cast<std::uint64_t>(slot) * 0x10));
+    }
+    return file;
+}
+
+/// @p file with a TLS directory at @p tlsRva whose AddressOfIndex is the VA @p indexVa.
+Bytes withTls(Bytes file, std::uint32_t tlsRva, std::uint64_t indexVa)
+{
+    directory(file, 9, tlsRva, 40);
+    put64(file, rawOf(tlsRva) + 16, indexVa);
+    return file;
+}
+
+struct RelocBlock
+{
+    RelocBlock(std::uint32_t onPage, std::vector<std::uint16_t> records) : page(onPage), entries(std::move(records))
+    {}
+    std::uint32_t page;
+    std::vector<std::uint16_t> entries;
+};
+
+/// Replaces @p file's base relocations with @p blocks.
+void setRelocations(Bytes& file, const std::vector<RelocBlock>& blocks)
+{
+    std::size_t at = RELOC_RAW;
+    for (const RelocBlock& block : blocks)
+    {
+        put32(file, at, block.page);
+        put32(file, at + 4, static_cast<std::uint32_t>(8 + (block.entries.size() * 2)));
+        for (std::size_t i = 0; i < block.entries.size(); ++i)
+        {
+            put16(file, at + 8 + (i * 2), block.entries[i]);
+        }
+        at += 8 + (block.entries.size() * 2);
+    }
+    directory(file, 5, RELOC_RVA, static_cast<std::uint32_t>(at - RELOC_RAW));
+}
+
+/// @p bytes read as @p reader does, except where @p fails says a read (not the one at offset 0) can't be.
+ReadAt failingReader(const Bytes& bytes, ReadFilter fails)
+{
+    return [&bytes, fails](std::uint64_t offset, std::span<std::byte> out)
+    {
+        if (offset != 0 && fails(offset, out.size()))
+        {
+            return false;
+        }
+        return reader(bytes)(offset, out);
+    };
+}
+
+std::string dynamicError(const Bytes& file)
+{
+    const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+    EXPECT_FALSE(summary.has_value());
+    return summary.has_value() ? std::string() : summary.error();
+}
+
 } // namespace
 
 TEST(PeImageMatchTest, AnImageAtItsPreferredBaseMatchesItsFile)
@@ -448,7 +670,9 @@ TEST(PeImageMatchTest, ASectionPastTheImageIsUnreadable)
 {
     auto file = makeFile();
     put32(file, SECTION_TABLE + 12, 0xFFFFF000U); // .text's VirtualAddress
-    EXPECT_EQ(compare(file, mapImage(makeFile(), PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Unreadable);
+    const auto result = compare(file, mapImage(makeFile(), PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a section runs past the end of its image or its file");
 }
 
 TEST(PeImageMatchTest, ALowAlignmentImageIsUnreadable)
@@ -722,6 +946,737 @@ TEST(PeImageMatchTest, ADynamicRelocationTableInWritableDataIsUnreadable)
     auto image = mapImage(file, PREFERRED_BASE);
     put32(image, TEXT_RVA + 0x40, 0xDEADBEEFU);
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Unreadable);
+}
+
+// #4958: the refusals, one test per family, each asserting the verdict and the reason.
+
+TEST(PeImageMatchTest, DamagedHeadersAreRefusedWithTheirReason)
+{
+    struct Case
+    {
+        Case(const char* testName, std::function<void(Bytes&)> damageFile, std::string reason)
+            : name(testName), damage(std::move(damageFile)), why(std::move(reason))
+        {}
+        const char* name;
+        std::function<void(Bytes&)> damage;
+        std::string why;
+    };
+    const std::string peDamaged = "its file's PE header is damaged";
+    const std::vector<Case> cases = {
+        {"not MZ", [](Bytes& f) { f[0] = std::byte{'X'}; }, "its file isn't a Windows executable"},
+        {"no PE signature", [](Bytes& f) { put32(f, NT, 0); }, peDamaged},
+        {"e_lfanew past the headers", [](Bytes& f) { put32(f, 0x3C, 0xFFFFFF00U); }, peDamaged},
+        {"unknown optional header", [](Bytes& f) { put16(f, OPTIONAL, 0x1234); }, "its file's optional header is of an unknown kind"},
+        {"optional header too small for its directories", [](Bytes& f) { put16(f, NT + 20, 100); }, peDamaged},
+        {"section table past the headers", [](Bytes& f) { put16(f, NT + 6, 90); }, peDamaged},
+        {
+            "SizeOfHeaders past the limit",
+            [](Bytes& f) { put32(f, OPTIONAL + 60, 0x100000); },
+            "its file's headers have an implausible size",
+        },
+        {"no image size", [](Bytes& f) { put32(f, OPTIONAL + 56, 0); }, "its file's image size or base is implausible"},
+        {"image past the limit", [](Bytes& f) { put32(f, OPTIONAL + 56, 0x80000001U); }, "its file's image size or base is implausible"},
+        {
+            "base off the allocation granularity",
+            [](Bytes& f) { put64(f, OPTIONAL + 24, PREFERRED_BASE + 0x1000); },
+            "its file's image size or base is implausible",
+        },
+        {
+            "section alignment below a page",
+            [](Bytes& f) { put32(f, OPTIONAL + 32, 0x200); },
+            "its image is mapped executable throughout (section alignment below a page), so it can't be compared",
+        },
+        {
+            "32-bit without DEP",
+            [](Bytes& f)
+            {
+                put16(f, OPTIONAL, 0x10B);
+                put32(f, OPTIONAL + 28, 0x400000);
+            },
+            "it is a 32-bit program without DEP, whose data could run, so it can't be compared",
+        },
+        {
+            "section past the image",
+            [](Bytes& f) { put32(f, SECTION_TABLE + 12, 0xFFFFF000U); },
+            "a section runs past the end of its image or its file",
+        },
+        {
+            "section past the file",
+            [](Bytes& f) { put32(f, SECTION_TABLE + 20, 0xFFFFFF00U); },
+            "a section runs past the end of its image or its file",
+        },
+        {"sections overlap", [](Bytes& f) { put32(f, SECTION_TABLE + 40 + 12, TEXT_RVA + 0x100); }, "its file's sections overlap"},
+        {"section over the headers", [](Bytes& f) { put32(f, SECTION_TABLE + 12, 0x100); }, "a section overlaps its file's headers"},
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.name);
+        auto file = makeFile();
+        const auto image = mapImage(file, PREFERRED_BASE);
+        test.damage(file);
+        const auto result = compare(file, image, PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable);
+        EXPECT_EQ(result.why, test.why);
+    }
+}
+
+TEST(PeImageMatchTest, HeadersTheImageCantShowAreUnreadable)
+{
+    const auto file = makeFile();
+    const auto image = mapImage(file, PREFERRED_BASE);
+    const ReadAt nothing = [](std::uint64_t, std::span<std::byte>)
+    {
+        return false;
+    };
+    const auto inMemory = compareMappedImage(reader(file), file.size(), nothing, PREFERRED_BASE);
+    EXPECT_EQ(inMemory.verdict, Verdict::Unreadable);
+    EXPECT_EQ(inMemory.why, "its image's headers can't be read in memory");
+    const auto inFile = compareMappedImage(nothing, file.size(), reader(image), PREFERRED_BASE);
+    EXPECT_EQ(inFile.verdict, Verdict::Unreadable);
+    EXPECT_EQ(inFile.why, "its file's headers can't be read");
+    EXPECT_EQ(Platform::PeImage::readDynamicRelocations(nothing, file.size()).error(), "its file's headers can't be read");
+}
+
+TEST(PeImageMatchTest, AReadThatFailsMidwayIsUnreadableWithItsReason)
+{
+    struct Case
+    {
+        Case(const char* testName, ReadFilter inFile, ReadFilter inMemory, std::string reason)
+            : name(testName), failsInFile(inFile), failsInMemory(inMemory), why(std::move(reason))
+        {}
+        const char* name;
+        ReadFilter failsInFile;
+        ReadFilter failsInMemory;
+        std::string why;
+    };
+    const std::vector<Case> cases = {
+        {
+            "import descriptor",
+            [](std::uint64_t, std::size_t size) { return size == 20; },
+            {},
+            "its import table can't be read from its file",
+        },
+        {
+            "import name table",
+            [](std::uint64_t offset, std::size_t) { return offset == rawOf(NAMES_RVA); },
+            {},
+            "an import's name table can't be read",
+        },
+        {"code in the file", [](std::uint64_t offset, std::size_t) { return offset == TEXT_RAW; }, {}, "its file can't be read"},
+        {"code in memory", {}, [](std::uint64_t offset, std::size_t) { return offset == TEXT_RVA; }, "its image can't be read in memory"},
+        {
+            "import table in memory too",
+            [](std::uint64_t, std::size_t size) { return size == 20; },
+            [](std::uint64_t offset, std::size_t) { return offset == IMPORTS_RVA; },
+            "its import table can't be read from its file",
+        },
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.name);
+        const auto file = makeFile();
+        const auto image = mapImage(file, PREFERRED_BASE);
+        const ReadAt inFile = test.failsInFile ? failingReader(file, test.failsInFile) : reader(file);
+        const ReadAt inMemory = test.failsInMemory ? failingReader(image, test.failsInMemory) : reader(image);
+        const auto result = compareMappedImage(inFile, file.size(), inMemory, PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable);
+        EXPECT_EQ(result.why, test.why);
+    }
+}
+
+TEST(PeImageMatchTest, AnImportTableOutsideTheFileCantBeComparedEither)
+{
+    // The descriptor runs past its section: loaderWrites() refuses, and so does the comparison of the table itself.
+    auto file = makeFile();
+    directory(file, 1, RDATA_RVA + 0x1F0, 40);
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its import table isn't in its file");
+}
+
+TEST(PeImageMatchTest, ADelayImportsSlotsAndModuleHandleArentCompared)
+{
+    const auto file = withDelayImport(makeFile());
+    auto image = mapImage(file, PREFERRED_BASE);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches) << "unresolved: the file's own values";
+    put64(image, DELAY_IAT_RVA, 0x7FFB00001000ULL);
+    put64(image, DELAY_IAT_RVA + 8, 0x7FFB00002000ULL);
+    put64(image, DELAY_HANDLE_RVA, 0x7FFB00000000ULL);
+    const auto resolved = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(resolved.verdict, Verdict::Matches) << resolved.why;
+
+    put32(image, DELAY_RVA + 4, 0x2222); // the descriptor's DLL name, which is compared
+    const auto renamed = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(renamed.verdict, Verdict::Differs);
+    EXPECT_NE(renamed.why.find("read-only data"), std::string::npos) << renamed.why;
+}
+
+TEST(PeImageMatchTest, ADelayImportTheFileCantFollowIsUnreadableOrChanged)
+{
+    auto outside = makeFile();
+    directory(outside, 13, RDATA_RVA + 0x1F0, 32);
+    const auto tableOutside = compare(outside, mapImage(outside, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(tableOutside.verdict, Verdict::Unreadable);
+    EXPECT_EQ(tableOutside.why, "its delay-load table isn't in its file");
+
+    const auto original = withDelayImport(makeFile());
+    auto file = original;
+    put32(file, rawOf(DELAY_RVA) + 16, 0xCCCCCC); // ImportNameTableRVA, out of every section
+    const auto unfollowable = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(unfollowable.verdict, Verdict::Unreadable);
+    EXPECT_EQ(unfollowable.why, "an import's name table isn't in its file");
+    const auto rewritten = compare(file, mapImage(original, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(rewritten.verdict, Verdict::Differs) << "the delay table in memory isn't the file's";
+    EXPECT_EQ(rewritten.why, "its import tables in memory aren't its file's");
+}
+
+TEST(PeImageMatchTest, TheTlsIndexTheLoaderWritesIsntCompared)
+{
+    const auto file = withTls(makeFile(), TLS_RVA, PREFERRED_BASE + TLS_INDEX_RVA);
+    auto image = mapImage(file, PREFERRED_BASE);
+    put32(image, TLS_INDEX_RVA, 5);
+    const auto skipped = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(skipped.verdict, Verdict::Matches) << skipped.why;
+    image[TLS_INDEX_RVA + 4] ^= std::byte{0xFF}; // past the 4-byte index
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, ATlsDirectoryTheFileCantBackIsUnreadable)
+{
+    const auto outsideImage = withTls(makeFile(), TLS_RVA, PREFERRED_BASE + 0x100000);
+    auto result = compare(outsideImage, mapImage(outsideImage, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its TLS index is outside its image");
+
+    auto missing = makeFile();
+    directory(missing, 9, 0x9000, 40);
+    result = compare(missing, mapImage(missing, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its TLS directory isn't in its file");
+
+    // A table in writable data that says to skip bytes in compared data can't be trusted: the process could rewrite it.
+    const auto writable = withTls(makeFile(), DATA_RVA + 0x100, PREFERRED_BASE + TLS_INDEX_RVA);
+    result = compare(writable, mapImage(writable, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its import or configuration table isn't where it can be compared");
+}
+
+TEST(PeImageMatchTest, ALoadConfigurationTheFileCantBackIsUnreadable)
+{
+    struct Case
+    {
+        Case(const char* testName, std::function<Bytes()> makeFile, std::string reason)
+            : name(testName), make(std::move(makeFile)), why(std::move(reason))
+        {}
+        const char* name;
+        std::function<Bytes()> make;
+        std::string why;
+    };
+    const std::vector<Case> cases = {
+        {
+            "outside every section",
+            []
+            {
+                auto file = makeFile();
+                directory(file, 10, 0x9000, 0xF8);
+                return file;
+            },
+            "its load configuration isn't in its file",
+        },
+        {
+            "a Size past its section",
+            []
+            {
+                auto file = withLoadConfig(makeFile(), 0xF8);
+                put32(file, rawOf(DVRT_CONFIG_RVA), 0x1000);
+                return file;
+            },
+            "its load configuration isn't in its file",
+        },
+        {
+            "a pointer past the image",
+            []
+            {
+                auto file = withLoadConfig(makeFile(), 0xF8);
+                put64(file, rawOf(DVRT_CONFIG_RVA) + 0x70, PREFERRED_BASE + 0x10000);
+                return file;
+            },
+            "its load configuration points outside its image",
+        },
+        {
+            "a pointer below the base",
+            []
+            {
+                auto file = withLoadConfig(makeFile(), 0xF8);
+                put64(file, rawOf(DVRT_CONFIG_RVA) + 0x78, PREFERRED_BASE - 0x10000);
+                return file;
+            },
+            "its load configuration points outside its image",
+        },
+        {
+            "two slots that partly overlap",
+            []
+            {
+                auto file = withLoadConfig(makeFile(), 0x80);
+                put64(file, rawOf(DVRT_CONFIG_RVA) + 0x70, PREFERRED_BASE + RDATA_RVA + 0x1C0);
+                put64(file, rawOf(DVRT_CONFIG_RVA) + 0x78, PREFERRED_BASE + RDATA_RVA + 0x1C4);
+                return file;
+            },
+            "the slots its loader writes overlap",
+        },
+        {
+            "a slot inside the table it came from",
+            []
+            {
+                auto file = withLoadConfig(makeFile(), 0x80);
+                put64(file, rawOf(DVRT_CONFIG_RVA) + 0x70, PREFERRED_BASE + DVRT_CONFIG_RVA + 0x20);
+                return file;
+            },
+            "the slots its loader writes overlap the tables they come from",
+        },
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.name);
+        const auto file = test.make();
+        const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable);
+        EXPECT_EQ(result.why, test.why);
+    }
+
+    const auto file = withLoadConfig(makeFile(), 0xF8);
+    const auto image = mapImage(file, PREFERRED_BASE);
+    const ReadAt failing = failingReader(file, [](std::uint64_t offset, std::size_t) { return offset == rawOf(DVRT_CONFIG_RVA); });
+    const auto result = compareMappedImage(failing, file.size(), reader(image), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its load configuration can't be read from its file");
+}
+
+TEST(PeImageMatchTest, AnImageWithArm64xMetadataReadsAMismatchAsUnreadable)
+{
+    auto file = withLoadConfig(makeFile(), 0xF8);
+    put64(file, rawOf(DVRT_CONFIG_RVA) + 0xC8, 1); // the ARM64X metadata pointer
+    const auto image = mapImage(file, PREFERRED_BASE);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches);
+    file[TEXT_RAW + 0x80] ^= std::byte{0xFF};
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("ARM64X metadata"), std::string::npos) << result.why;
+}
+
+TEST(PeImageMatchTest, ADynamicRelocationTableIsFoundByItsVirtualAddressOrItsSection)
+{
+    const auto expected = std::pair<std::uint64_t, std::size_t>{SYMBOL_ARM64X, 3};
+    {
+        auto file = withArm64xFixups();
+        put32(file, rawOf(DVRT_CONFIG_RVA) + 0xE0, 0);
+        put16(file, rawOf(DVRT_CONFIG_RVA) + 0xE4, 0);
+        put64(file, rawOf(DVRT_CONFIG_RVA) + 0xC0, PREFERRED_BASE + DVRT_RVA); // DynamicValueRelocTable, a VA, alone
+        const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+        ASSERT_TRUE(summary.has_value()) << summary.error();
+        EXPECT_TRUE(summary->declared);
+        ASSERT_EQ(summary->fixupsBySymbol.size(), 1U);
+        EXPECT_EQ(summary->fixupsBySymbol[0], expected);
+    }
+    {
+        auto file = withArm64xFixups();
+        put64(file, rawOf(DVRT_CONFIG_RVA) + 0xC0, PREFERRED_BASE + DVRT_RVA); // and the section and offset agree
+        EXPECT_TRUE(Platform::PeImage::readDynamicRelocations(reader(file), file.size()).has_value());
+    }
+    const std::string twoPlaces = "its load configuration places its dynamic relocation table in two places";
+    const std::string noSection = "its dynamic relocation table is in no section";
+    auto disagree = withArm64xFixups();
+    put64(disagree, rawOf(DVRT_CONFIG_RVA) + 0xC0, PREFERRED_BASE + DVRT_RVA + 0x10);
+    EXPECT_EQ(dynamicError(disagree), twoPlaces);
+    auto belowBase = withArm64xFixups();
+    put64(belowBase, rawOf(DVRT_CONFIG_RVA) + 0xC0, 0x100);
+    EXPECT_EQ(dynamicError(belowBase), twoPlaces);
+    auto pastImage = withArm64xFixups();
+    put64(pastImage, rawOf(DVRT_CONFIG_RVA) + 0xC0, PREFERRED_BASE + IMAGE_SIZE);
+    EXPECT_EQ(dynamicError(pastImage), twoPlaces);
+    auto noSuchSection = withArm64xFixups();
+    put16(noSuchSection, rawOf(DVRT_CONFIG_RVA) + 0xE4, 9);
+    EXPECT_EQ(dynamicError(noSuchSection), noSection);
+    auto offsetOnly = withArm64xFixups();
+    put16(offsetOnly, rawOf(DVRT_CONFIG_RVA) + 0xE4, 0);
+    EXPECT_EQ(dynamicError(offsetOnly), noSection);
+}
+
+TEST(PeImageMatchTest, ADynamicRelocationTableTheFileCantBackIsRefused)
+{
+    auto writableConfig = withArm64xFixups();
+    put32(writableConfig, SECTION_TABLE + 40 + 36, 0xC0000040U); // .rdata, which holds the load configuration, made writable
+    EXPECT_EQ(dynamicError(writableConfig), "its load configuration isn't where it can be compared");
+
+    auto headerOutside = withArm64xFixups();
+    put32(headerOutside, rawOf(DVRT_CONFIG_RVA) + 0xE0, 0x1FC); // 8 bytes from here run past .reloc
+    EXPECT_EQ(dynamicError(headerOutside), "its dynamic relocation table isn't in its file");
+
+    const auto badVersion = withTable(makeFile(), tableOf(7, {}));
+    EXPECT_EQ(dynamicError(badVersion), "its dynamic relocation table is of an unknown version (7)");
+
+    const auto whole = withArm64xFixups();
+    const auto failing = failingReader(whole, [](std::uint64_t offset, std::size_t size) { return offset == rawOf(DVRT_RVA) && size > 8; });
+    const auto summary = Platform::PeImage::readDynamicRelocations(failing, whole.size());
+    ASSERT_FALSE(summary.has_value());
+    EXPECT_EQ(summary.error(), "its dynamic relocation table can't be read from its file");
+}
+
+TEST(PeImageMatchTest, ATruncatedDynamicRelocationEntryIsRefused)
+{
+    const std::string truncated = "its dynamic relocation table is truncated";
+    EXPECT_EQ(dynamicError(withTable(makeFile(), tableOf(1, Bytes(4)))), truncated) << "version 1 entry shorter than its header";
+    EXPECT_EQ(dynamicError(withTable(makeFile(), tableOf(2, Bytes(16)))), truncated) << "version 2 entry shorter than its header";
+    EXPECT_EQ(dynamicError(withTable(makeFile(), tableOf(2, entryV2(SYMBOL_ARM64X, {}, 8)))), truncated)
+        << "HeaderSize below the fixed part";
+    Bytes tooMuch = entryV1(SYMBOL_ARM64X, {});
+    tooMuch[8] = std::byte{0xFF}; // BaseRelocSize
+    EXPECT_EQ(dynamicError(withTable(makeFile(), tableOf(1, tooMuch))), truncated) << "fixups past the table's end";
+}
+
+TEST(PeImageMatchTest, DynamicRelocationsThisCantSizeAreRefusedWithTheirSymbol)
+{
+    struct Case
+    {
+        Case(const char* testName, std::uint64_t kind, std::uint16_t onMachine) : name(testName), symbol(kind), machine(onMachine)
+        {}
+        const char* name;
+        std::uint64_t symbol;
+        std::uint16_t machine;
+    };
+    const Bytes anyFixup = relocBlock(TEXT_RVA, dwords({0x100}));
+    const std::vector<Case> cases = {
+        {"import control on ARM64", SYMBOL_IMPORT_CONTROL, MACHINE_ARM64},
+        {"indirect control on ARM64", SYMBOL_INDIR_CONTROL, MACHINE_ARM64},
+        {"switch-table branches on ARM64", SYMBOL_SWITCHTABLE, MACHINE_ARM64},
+        {"Return Flow Guard prologue", SYMBOL_RF_PROLOGUE, 0x8664},
+        {"Return Flow Guard epilogue", 2, 0x8664},
+        {"a Symbol nothing defines", 0x99, 0x8664},
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.name);
+        auto file = withTable(makeFile(), tableOf(1, entryV1(test.symbol, anyFixup)));
+        put16(file, NT + 4, test.machine);
+        EXPECT_EQ(dynamicError(file), "it has a dynamic relocation of a kind this can't size (" + std::to_string(test.symbol) + ")");
+    }
+}
+
+TEST(PeImageMatchTest, DamagedDynamicRelocationFixupsAreRefused)
+{
+    struct Case
+    {
+        Case(const char* testName, std::uint64_t kind, Bytes payload, std::string reason)
+            : name(testName), symbol(kind), fixups(std::move(payload)), why(std::move(reason))
+        {}
+        const char* name;
+        std::uint64_t symbol;
+        Bytes fixups;
+        std::string why;
+    };
+    const std::string damaged = "its dynamic relocations are damaged";
+    const std::string outside = "a dynamic relocation is outside its image";
+    const Bytes record = relocBlock(TEXT_RVA, dwords({0x100}));
+    const Bytes aligned = relocBlock(TEXT_RVA, words({relocEntry(0, 0x40), 0}));
+    const std::vector<Case> cases = {
+        {"stray bytes after a block", SYMBOL_IMPORT_CONTROL, concat({record, Bytes(4)}), "its dynamic relocations are truncated"},
+        {"a block smaller than its header", SYMBOL_IMPORT_CONTROL, dwords({TEXT_RVA, 4}), damaged},
+        {"a block past the fixups", SYMBOL_IMPORT_CONTROL, dwords({TEXT_RVA, 0x100}), damaged},
+        {"a block on no page", SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA + 0x10, dwords({0x100})), damaged},
+        {"records of the wrong size", SYMBOL_ARM64_IMPORT_CALL, relocBlock(TEXT_RVA, Bytes(6)), damaged},
+        {"a call before the image's start", SYMBOL_ARM64_IMPORT_CALL, relocBlock(0, dwords({0x1})), damaged},
+        {"a patch past the image", SYMBOL_IMPORT_CONTROL, relocBlock(RELOC_RVA, dwords({0xFF8})), outside},
+        {
+            "ARM64X fixup of type 3",
+            SYMBOL_ARM64X,
+            relocBlock(TEXT_RVA, words({relocEntry(3, 0x40), 0})),
+            "it has an ARM64X fixup of a kind this can't size (3)",
+        },
+        {
+            "ARM64X value of one byte",
+            SYMBOL_ARM64X,
+            relocBlock(TEXT_RVA, words({relocEntry(1, 0x40), 0})),
+            "it has an ARM64X fixup of a kind this can't size (1)",
+        },
+        {"ARM64X value past the block", SYMBOL_ARM64X, relocBlock(TEXT_RVA, words({0x9040})), damaged},
+        {"ARM64X record cut in half", SYMBOL_ARM64X, relocBlock(TEXT_RVA, Bytes(3)), damaged},
+        {"ARM64X zero fill past the image", SYMBOL_ARM64X, relocBlock(RELOC_RVA, words({0xCFFC, 0})), outside},
+        {"function overrides cut off", SYMBOL_FUNCTION_OVERRIDE, Bytes(2), damaged},
+        {"function overrides past the fixups", SYMBOL_FUNCTION_OVERRIDE, dwords({100}), damaged},
+        {"a function override shorter than its header", SYMBOL_FUNCTION_OVERRIDE, concat({dwords({8}), Bytes(8)}), damaged},
+        {"a function override with a ragged RVA list", SYMBOL_FUNCTION_OVERRIDE, overridePayload(overrideEntry(Bytes(2), {})), damaged},
+        {
+            "a function override with blocks past its end",
+            SYMBOL_FUNCTION_OVERRIDE,
+            overridePayload(concat({dwords({0x1000, 0, 0, 0x100})})),
+            damaged,
+        },
+        {
+            "a function override block of an odd size",
+            SYMBOL_FUNCTION_OVERRIDE,
+            overridePayload(overrideEntry({}, relocBlock(TEXT_RVA, Bytes(3)))),
+            damaged,
+        },
+        {
+            "a function override of an unknown kind",
+            SYMBOL_FUNCTION_OVERRIDE,
+            overridePayload(overrideEntry({}, relocBlock(TEXT_RVA, words({relocEntry(3, 0x50), 0})))),
+            "it has a function override of a kind this can't size (3)",
+        },
+        {
+            "a function override past the image",
+            SYMBOL_FUNCTION_OVERRIDE,
+            overridePayload(overrideEntry({}, relocBlock(IMAGE_SIZE, words({relocEntry(1, 0), 0})))),
+            outside,
+        },
+        {
+            "a function override block truncated",
+            SYMBOL_FUNCTION_OVERRIDE,
+            overridePayload(overrideEntry({}, concat({aligned, Bytes(4)}))),
+            "its dynamic relocations are truncated",
+        },
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.name);
+        const auto file = withTable(makeFile(), tableOf(1, entryV1(test.symbol, test.fixups)));
+        EXPECT_EQ(dynamicError(file), test.why);
+    }
+}
+
+TEST(PeImageMatchTest, DynamicRelocationKindsAreSizedByWhatTheyPatch)
+{
+    struct Case
+    {
+        Case(const char* testName,
+             std::uint32_t tableVersion,
+             Bytes tableEntries,
+             std::vector<std::pair<std::uint64_t, std::size_t>> expectedKinds,
+             std::uint64_t skippedBytes)
+            : name(testName),
+              version(tableVersion),
+              entries(std::move(tableEntries)),
+              kinds(std::move(expectedKinds)),
+              skipped(skippedBytes)
+        {}
+        const char* name;
+        std::uint32_t version;
+        Bytes entries;
+        std::vector<std::pair<std::uint64_t, std::size_t>> kinds;
+        std::uint64_t skipped;
+    };
+    const Bytes overrides = overridePayload(concat({
+        overrideEntry(dwords({0x1111}), relocBlock(TEXT_RVA, words({relocEntry(1, 0x50), relocEntry(2, 0x60), 0, 0}))),
+        overrideEntry({}, relocBlock(TEXT_RVA, words({relocEntry(1, 0x90), 0}))),
+    }));
+    const std::vector<Case> cases = {
+        {
+            "import control records that overlap",
+            1,
+            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100, 0x104}))),
+            {{3, 2}},
+            16,
+        },
+        {"indirect control, with its padding", 1, entryV1(SYMBOL_INDIR_CONTROL, relocBlock(TEXT_RVA, words({0x100, 0}))), {{4, 1}}, 8},
+        {"switch-table branches", 1, entryV1(SYMBOL_SWITCHTABLE, relocBlock(TEXT_RVA, words({0x100, 0x200}))), {{5, 2}}, 16},
+        {"an ARM64 import call", 1, entryV1(SYMBOL_ARM64_IMPORT_CALL, relocBlock(TEXT_RVA, dwords({0x20}))), {{8, 1}}, 12},
+        {"an ARM64X zero fill with its padding", 1, entryV1(SYMBOL_ARM64X, relocBlock(TEXT_RVA, words({0x0040, 0}))), {{6, 1}}, 1},
+        {"a version 2 entry", 2, entryV2(SYMBOL_ARM64X, relocBlock(TEXT_RVA, words({0x0040, 0}))), {{6, 1}}, 1},
+        {"function overrides", 1, entryV1(SYMBOL_FUNCTION_OVERRIDE, overrides), {{7, 3}}, 12},
+        {
+            "two entries",
+            1,
+            concat({
+                entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                entryV1(SYMBOL_INDIR_CONTROL, relocBlock(TEXT_RVA, words({0x200, 0}))),
+            }),
+            {{3, 1}, {4, 1}},
+            20,
+        },
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.name);
+        const auto file = withTable(makeFile(), tableOf(test.version, test.entries));
+        const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+        ASSERT_TRUE(summary.has_value()) << summary.error();
+        EXPECT_TRUE(summary->declared);
+        EXPECT_EQ(summary->fixupsBySymbol, test.kinds);
+        EXPECT_EQ(summary->skippedBytes, test.skipped);
+    }
+}
+
+TEST(PeImageMatchTest, TheBytesAFunctionOverrideAndASwitchTablePatchAreSkipped)
+{
+    const Bytes overrides =
+        overridePayload(overrideEntry(dwords({0x1111}), relocBlock(TEXT_RVA, words({relocEntry(1, 0x50), relocEntry(2, 0x60)}))));
+    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_FUNCTION_OVERRIDE, overrides)));
+    auto image = mapImage(file, PREFERRED_BASE);
+    image[TEXT_RVA + 0x50] ^= std::byte{0xFF};
+    image[TEXT_RVA + 0x63] ^= std::byte{0xFF};
+    const auto skipped = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(skipped.verdict, Verdict::Matches) << skipped.why;
+    image[TEXT_RVA + 0x54] ^= std::byte{0xFF}; // just past the first
+    const auto past = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(past.verdict, Verdict::Differs);
+    EXPECT_NE(past.why.find("0x1054"), std::string::npos) << past.why;
+
+    const auto branches = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_SWITCHTABLE, relocBlock(TEXT_RVA, words({0x100, 0})))));
+    auto branchImage = mapImage(branches, PREFERRED_BASE);
+    branchImage[TEXT_RVA + 0x107] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(branches, branchImage, PREFERRED_BASE).verdict, Verdict::Matches);
+    branchImage[TEXT_RVA + 0x108] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(branches, branchImage, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheImportTablesAreNotTrusted)
+{
+    // Import control at the start of .rdata, over the import descriptors: nothing is skipped, and a mismatch is
+    // unreadable, not a change.
+    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0})))));
+    auto image = mapImage(file, PREFERRED_BASE);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches);
+    image[TEXT_RVA + 0x80] ^= std::byte{0xFF};
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("dynamic relocations: they patch its import tables"), std::string::npos) << result.why;
+}
+
+TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheRelocationTableAreRefused)
+{
+    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RELOC_RVA, dwords({0})))));
+    const auto result = compare(file, mapImage(file, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its dynamic relocations patch its relocation table");
+}
+
+TEST(PeImageMatchTest, TheRelocationTableMustBeReadableAndWholeToApplyIt)
+{
+    {
+        const auto file = makeFile();
+        const auto image = mapImage(file, RELOCATED_BASE);
+        const ReadAt failing = failingReader(file, [](std::uint64_t offset, std::size_t) { return offset == RELOC_RAW; });
+        const auto result = compareMappedImage(failing, file.size(), reader(image), RELOCATED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable);
+        EXPECT_EQ(result.why, "its relocation table can't be read from its file");
+    }
+    for (const std::uint32_t blockSize : {4U, 0x100U})
+    {
+        auto file = makeFile();
+        const auto image = mapImage(file, RELOCATED_BASE);
+        put32(file, RELOC_RAW + 4, blockSize);
+        const auto result = compare(file, image, RELOCATED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << blockSize;
+        EXPECT_EQ(result.why, "its relocations are damaged") << blockSize;
+    }
+    // No relocation directory at all: the image was moved but nothing says how its code was fixed up.
+    auto none = makeFile();
+    directory(none, 5, 0, 0);
+    const auto image = mapImage(none, RELOCATED_BASE);
+    const auto result = compare(none, image, RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Differs);
+    EXPECT_NE(result.why.find("0x1013"), std::string::npos) << "the first byte of the fixup that differs: " << result.why;
+}
+
+TEST(PeImageMatchTest, RelocationsOutsideTheComparedSectionsAreLeftAlone)
+{
+    auto file = makeFile();
+    setRelocations(file,
+                   {
+                       {TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x300), 0, 0}}, // the second is past .text's raw data
+                       {DATA_RVA, {relocEntry(10, 0x10), 0}},                           // in writable data
+                   });
+    const auto result = compare(file, mapImage(file, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+TEST(PeImageMatchTest, ARelocationThatCrossesASectionOrHitsItsOwnTableIsRefused)
+{
+    auto crossing = makeFile();
+    setRelocations(crossing, {{TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x1FC)}}});
+    auto result = compare(crossing, mapImage(crossing, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a relocation crosses the end of a section");
+
+    auto inTable = makeFile();
+    setRelocations(inTable, {{TEXT_RVA, {relocEntry(10, 0x10), 0}}, {RELOC_RVA, {relocEntry(10, 2), 0}}});
+    result = compare(inTable, mapImage(inTable, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a relocation falls in the relocation table");
+}
+
+TEST(PeImageMatchTest, ASlotTheLoaderFillsIsComparedRelocatedWhenARelocationCoversIt)
+{
+    // An unresolved slot holds the file's value, which the loader relocated like any other pointer.
+    auto file = makeFile();
+    put64(file, rawOf(IAT_RVA), PREFERRED_BASE + TEXT_RVA + 0x40);
+    setRelocations(file, {{TEXT_RVA, {relocEntry(10, 0x10), 0}}, {RDATA_RVA, {relocEntry(10, 0x80), 0}}});
+    auto image = mapImage(file, RELOCATED_BASE);
+    put64(image, IAT_RVA, PREFERRED_BASE + TEXT_RVA + 0x40 + (RELOCATED_BASE - PREFERRED_BASE));
+    const auto result = compare(file, image, RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+TEST(PeImageMatchTest, ASectionOverAMegabyteIsComparedInChunksThatNeverSplitARelocation)
+{
+    constexpr std::uint32_t BIG_TEXT = 0x110000;
+    constexpr std::uint32_t BIG_RELOC_RVA = TEXT_RVA + BIG_TEXT;
+    constexpr std::uint32_t BIG_RELOC_RAW = TEXT_RAW + BIG_TEXT;
+    constexpr std::uint32_t BIG_IMAGE = BIG_RELOC_RVA + 0x1000;
+    constexpr std::uint32_t STRADDLE = TEXT_RVA + 0x100000 - 4; // a DIR64 across the first megabyte
+    Bytes file(BIG_RELOC_RAW + SECTION_SIZE, std::byte{0});
+    std::copy_n(makeFile().begin(), HEADERS, file.begin());
+    put16(file, NT + 6, 2);
+    put32(file, OPTIONAL + 56, BIG_IMAGE);
+    directory(file, 1, 0, 0);
+    directory(file, 12, 0, 0);
+    directory(file, 5, BIG_RELOC_RVA, 12);
+    std::fill_n(file.begin() + SECTION_TABLE, 4 * 40, std::byte{0});
+    section(file, 0, TEXT_RVA, TEXT_RAW, TEXT_FLAGS);
+    put32(file, SECTION_TABLE + 8, BIG_TEXT);
+    put32(file, SECTION_TABLE + 16, BIG_TEXT);
+    section(file, 1, BIG_RELOC_RVA, BIG_RELOC_RAW, 0x42000040U);
+    for (std::uint32_t i = 0; i < BIG_TEXT; i += 0x40)
+    {
+        file[TEXT_RAW + i] = static_cast<std::byte>((i >> 6U) & 0xFFU);
+    }
+    put64(file, TEXT_RAW + (STRADDLE - TEXT_RVA), PREFERRED_BASE + 0x1234);
+    put32(file, BIG_RELOC_RAW, STRADDLE & ~0xFFFU);
+    put32(file, BIG_RELOC_RAW + 4, 12);
+    put16(file, BIG_RELOC_RAW + 8, relocEntry(10, STRADDLE & 0xFFFU));
+
+    Bytes image(BIG_IMAGE, std::byte{0});
+    std::copy_n(file.begin(), HEADERS, image.begin());
+    std::copy_n(file.begin() + TEXT_RAW, BIG_TEXT, image.begin() + TEXT_RVA);
+    std::copy_n(file.begin() + BIG_RELOC_RAW, SECTION_SIZE, image.begin() + BIG_RELOC_RVA);
+    put64(image, OPTIONAL + 24, RELOCATED_BASE);
+    put64(image, STRADDLE, PREFERRED_BASE + 0x1234 + (RELOCATED_BASE - PREFERRED_BASE));
+    const auto result = compare(file, image, RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+
+    image[STRADDLE + 5] ^= std::byte{0xFF}; // in the part of the fixup past the megabyte
+    const auto changed = compare(file, image, RELOCATED_BASE);
+    EXPECT_EQ(changed.verdict, Verdict::Differs);
+    EXPECT_NE(changed.why.find("0x101001"), std::string::npos) << changed.why;
+}
+
+TEST(PeImageMatchTest, ADynamicRelocationReadFromAnUnreadableFileSaysWhy)
+{
+    const auto file = makeFile();
+    auto notExecutable = file;
+    notExecutable[0] = std::byte{'X'};
+    EXPECT_EQ(dynamicError(notExecutable), "its file isn't a Windows executable");
+    EXPECT_EQ(Platform::PeImage::readDynamicRelocations(reader(file), 0).error(), "its file's headers can't be read");
+
+    // No table, or a load configuration that places none: declared nothing, skipping nothing.
+    for (const auto& whole : {file, withLoadConfig(file, 0xF8)})
+    {
+        const auto summary = Platform::PeImage::readDynamicRelocations(reader(whole), whole.size());
+        ASSERT_TRUE(summary.has_value()) << summary.error();
+        EXPECT_FALSE(summary->declared);
+        EXPECT_TRUE(summary->fixupsBySymbol.empty());
+        EXPECT_EQ(summary->skippedBytes, 0U);
+    }
 }
 
 // Not a check of this machine: what the dynamic relocations of the system's own DLLs read as, printed, where there are
