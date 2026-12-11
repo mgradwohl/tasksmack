@@ -175,7 +175,11 @@ elseif(UNIX)
         "%define _buildhost tasksmack"
         # No /usr/lib/.build-id links: they're for a -debuginfo package, which TaskSmack doesn't publish, and the
         # .rpm keeps to /usr/bin and /usr/share as the .deb does.
-        "%define _build_id_links none")
+        "%define _build_id_links none"
+        # Ubuntu's libcurl versions its symbols CURL_OPENSSL_4 and Fedora's doesn't version them, so rpmbuild's
+        # libcurl.so.4(CURL_OPENSSL_4)(64bit) requirement can't be met there. The loader takes an unversioned library
+        # for versioned references, so the .rpm requires libcurl.so.4()(64bit) alone, which rpmbuild also writes.
+        "%global __requires_exclude ^libcurl[.]so[.]4[(]CURL_OPENSSL_[0-9]+[)]")
     foreach(_ts_dep IN LISTS _ts_rpm_recommends)
         list(APPEND CPACK_RPM_SPEC_MORE_DEFINE "Recommends: ${_ts_dep}")
     endforeach()
