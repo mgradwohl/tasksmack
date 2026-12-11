@@ -256,11 +256,13 @@ struct DumpSpace
 /// IProcessActions::dumpFolderAccess() finds it.
 enum class DumpFolderAccess : std::uint8_t
 {
-    NotChecked,         ///< Not read: an unelevated session's folder, or a platform that doesn't check
-    AdministratorsOnly, ///< None of the less-privileged accounts the check looks for can list, read or change the folder
-    ReadableByUser,     ///< Programs running as the signed-in user can list or read the folder, or can change who may
-    Unknown,            ///< Its permissions couldn't be read
-    Refused,            ///< The dump would refuse the folder: a junction or link, or not where its path says (problem)
+    NotChecked, ///< Not read: an unelevated session's folder, or a platform that doesn't check
+    /// None of the less-privileged accounts the check looks for can list, read or change the folder (Windows, elevated);
+    /// on Linux as root run for a user, that user can't open it (#4765)
+    AdministratorsOnly,
+    ReadableByUser, ///< Programs running as the signed-in user can list or read the folder, or can change who may
+    Unknown,        ///< Its permissions couldn't be read
+    Refused,        ///< The dump would refuse the folder: a junction or link, or not where its path says (problem)
     /// Linux, not root (#4761): the folder's filesystem may ignore Linux permissions (a Windows drive under WSL, a share,
     /// a FAT, exFAT or NTFS disk), so others who can read that drive could read a dump there. A hint: the dump is kept.
     MayIgnorePermissions,
@@ -593,8 +595,9 @@ class IProcessActions
 
     /// Whether less-privileged programs can open @p directory itself, for the dump's confirm to hint
     /// (#4164); or why createDump() would refuse the folder. Read where createDump() holds and checks the folder
-    /// (Windows, elevated), and on Linux, not root, whether its filesystem may ignore permissions (#4761); NotChecked
-    /// elsewhere. Reads the file system: on the confirm's worker, never the UI thread.
+    /// (Windows, elevated); on Linux as root run for a user, whether that user can open it (#4765); and on Linux, not
+    /// root, whether its filesystem may ignore permissions (#4761). NotChecked elsewhere. Reads the file system: on
+    /// the confirm's worker, never the UI thread.
     /// The default checks nothing.
     [[nodiscard]] virtual DumpFolderCheck dumpFolderAccess(const std::filesystem::path& directory)
     {
