@@ -146,8 +146,9 @@ Update this page in the same PR as the bump.
   annotate `std::unique_lock`, so wait on a condition variable through `Domain::UniqueLock`: pass `lock()` to the
   wait and give the predicate lambda `TS_REQUIRES`. It doesn't annotate `std::shared_lock` either, so take a shared
   lock through `Domain::SharedLock`, and an exclusive one through `std::scoped_lock`. The annotations are empty on
-  Windows, whose STL mutex isn't a capability. `Worker`, `BackgroundSampler`, `PublicationSlot`, `GPUModel` and
-  `SystemModel` are annotated so far.
+  Windows, whose STL mutex isn't a capability. `Worker`, `BackgroundSampler`, `PublicationSlot`, `GPUModel`,
+  `SystemModel` and `ProcessModel` are annotated so far. A lambda that runs under its caller's lock, such as an
+  `erase_if` predicate, gets `TS_REQUIRES` too (`ProcessModel::computeSnapshotsLocked()`).
 - **A member read under either of two locks** (written holding both, read holding either) is guarded by one of them,
   since the analysis knows one guard per member. Reads under the other go through a small accessor marked
   `TS_REQUIRES(other) TS_NO_ANALYSIS`, with the rule beside it: the accessor is the only unchecked code, and every
