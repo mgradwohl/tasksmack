@@ -775,8 +775,11 @@ TEST_F(ProcessesPanelUserGroupsTest, ASessionsSignInTimeIsFormattedOncePerRebuil
     // The feed publishes on its own thread, and a publication rebuilds the groups whether or not it changed. So the
     // count is tied to the publications seen, not to a fixed allowance: at most one rebuild for each, however slow the
     // runner, and none while nothing is published.
-    const std::size_t builds = panel->sessionSignInBuildsForTesting();
+    // The version is read before one more frame, so a publication that landed before it is drawn before the count
+    // starts, and one after it is counted.
     const std::uint64_t versionBefore = feed.publishedVersion();
+    static_cast<void>(renderAndCapture(*panel));
+    const std::size_t builds = panel->sessionSignInBuildsForTesting();
     for (int frame = 0; frame < 100; ++frame)
     {
         static_cast<void>(renderAndCapture(*panel));
@@ -790,6 +793,7 @@ TEST_F(ProcessesPanelUserGroupsTest, ASessionsSignInTimeIsFormattedOncePerRebuil
 
     // A publication that lands rebuilds the text, once however many frames follow it.
     const std::uint64_t seen = feed.publishedVersion();
+    const std::size_t buildsBeforeUpdate = panel->sessionSignInBuildsForTesting();
     static_cast<void>(renderUntil(*panel, "Active"));
     for (int attempt = 0; attempt < 200 && feed.publishedVersion() == seen; ++attempt)
     {
@@ -798,7 +802,7 @@ TEST_F(ProcessesPanelUserGroupsTest, ASessionsSignInTimeIsFormattedOncePerRebuil
     }
     ASSERT_GT(feed.publishedVersion(), seen) << "the feed publishes again";
     static_cast<void>(renderAndCapture(*panel));
-    EXPECT_GT(panel->sessionSignInBuildsForTesting(), builds);
+    EXPECT_GT(panel->sessionSignInBuildsForTesting(), buildsBeforeUpdate) << "the new publication's text was built";
     panel->onDetach();
     feed.stop();
 }
