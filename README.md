@@ -81,7 +81,7 @@ Some metrics require optional drivers, vendor libraries, kernel support, or elev
 
 The Linux packages need glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39, RHEL 10, or later); on Ubuntu 22.04, Debian 12, RHEL 9 or another older distribution, [build from source](CONTRIBUTING.md#quick-start).
 
-Each package comes for x64 and ARM64. The x64 files are `TaskSmack-<version>-Linux.deb`, `-Linux.tar.gz`, `-win64.exe` and `-win64.zip`; the ARM64 ones are `TaskSmack-<version>-linux-aarch64.deb`, `-linux-aarch64.tar.gz`, `-windows-arm64.exe` and `-windows-arm64.zip` (Windows on Arm, such as Snapdragon X PCs).
+Each package comes for x64 and ARM64. The x64 files are `TaskSmack-<version>-Linux.deb`, `-Linux.rpm` (from v0.12.0), `-Linux.tar.gz`, `-win64.exe` and `-win64.zip`; the ARM64 ones are `TaskSmack-<version>-linux-aarch64.deb`, `-linux-aarch64.rpm`, `-linux-aarch64.tar.gz`, `-windows-arm64.exe` and `-windows-arm64.zip` (Windows on Arm, such as Snapdragon X PCs).
 
 On Linux, the `.deb` also adds **TaskSmack (Administrator)** to the applications menu: it starts TaskSmack as root through `pkexec`, after one administrator's password, to see and act on every process. From the `.tar.gz`, run `sudo ./bin/TaskSmack`. A session started normally never asks for a password. See the [FAQ](docs/guide/faq.md#process-io-fds-or-network-show-na-on-linux). On Windows, the Authenticode-signed installers and `.zip`s (x64 and ARM64, from v0.9.1) carry `TaskSmackHelper.exe` for the same purpose (**Retry as administrator**). It works only from a folder that only an administrator can change, which is where the installer puts TaskSmack; see [Acting as an administrator on Windows](docs/guide/faq.md#acting-as-an-administrator-on-windows).
 

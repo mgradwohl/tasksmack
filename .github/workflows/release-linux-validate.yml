@@ -298,6 +298,157 @@ jobs:
           desktop-file-validate "${entries[@]}"
           echo "${entries[*]}: valid."
 
+  validate-linux-rpm:
+    name: Validate the Linux .rpm on Fedora (${{ matrix.arch }})
+    # The .rpm (#4449) in a clean Fedora, as validate-linux-package checks the .deb in a clean Ubuntu: its metadata
+    # and dependencies (cmake/Packaging.cmake), its files, an install that pulls in only its Requires (no weak
+    # dependencies), the same two smoke launches, and an uninstall. The arm64 runner pulls the arm64 image.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            rpm-arch: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            rpm-arch: aarch64
+    container:
+      # By digest, as validate-linux-package's image (#3908). Fedora 43's glibc is above the 2.38 floor.
+      image: fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      actions: read  # Required to download the linux-packages-<arch> artifact from this run
+    env:
+      V080_CONFIG: repo/tests/App/fixtures/config-v0.8.0.toml
+    steps:
+      # The image has no git, so the action downloads the tree through the REST API, as in validate-linux-package.
+      - name: Check out the smoke check and the v0.8.0 config fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          sparse-checkout: |
+            tools/release-smoke-check.sh
+            tests/App/fixtures/config-v0.8.0.toml
+            tests/App/fixtures/config-v0.8.0.expected.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download Linux packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: dist/
+
+      - name: Check the .rpm's metadata and dependencies
+        # What dnf and the software centers show, and what dnf installs: an MIT license (CPack wrote "unknown"
+        # before #4449), a summary that isn't the name again (#4442), this leg's architecture, the libraries SDL3
+        # dlopen()s required, and the optional tools recommended or suggested as the .deb does (#4463).
+        env:
+          EXPECTED_RPM_ARCH: ${{ matrix.rpm-arch }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rpms=(dist/*.rpm)
+          if [[ ${#rpms[@]} -ne 1 ]]; then
+            echo "Expected exactly one .rpm in dist/, found ${#rpms[@]}." >&2
+            exit 1
+          fi
+          rpm=${rpms[0]}
+          rpm -qip "$rpm"
+          fail=0
+          field() { rpm -qp --qf "%{$1}" "$rpm"; }
+          [[ "$(field NAME)" == "tasksmack" ]] || { echo "::error::Name is '$(field NAME)', expected tasksmack"; fail=1; }
+          [[ "$(field ARCH)" == "$EXPECTED_RPM_ARCH" ]] || { echo "::error::Arch is '$(field ARCH)', expected $EXPECTED_RPM_ARCH"; fail=1; }
+          [[ "$(field LICENSE)" == "MIT" ]] || { echo "::error::License is '$(field LICENSE)', expected MIT"; fail=1; }
+          summary=$(field SUMMARY)
+          if [[ -z "$summary" || "${summary,,}" == tasksmack* ]]; then
+            echo "::error::Summary '$summary' is empty or starts with the package name"
+            fail=1
+          fi
+          requires=$(rpm -qp --requires "$rpm")
+          recommends=$(rpm -qp --recommends "$rpm")
+          suggests=$(rpm -qp --suggests "$rpm")
+          printf 'Requires:\n%s\nRecommends:\n%s\nSuggests:\n%s\n' "$requires" "$recommends" "$suggests"
+          for lib in 'libX11.so.6()(64bit)' 'libXext.so.6()(64bit)' 'libGL.so.1()(64bit)' 'libEGL.so.1()(64bit)' \
+                     'libsystemd.so.0()(64bit)' 'libcurl.so.4()(64bit)'; do
+            grep -qxF "$lib" <<<"$requires" || { echo "::error::the .rpm doesn't require $lib"; fail=1; }
+          done
+          for tool in /usr/bin/xdg-open /usr/bin/pkexec; do
+            grep -qxF "$tool" <<<"$recommends" || { echo "::error::the .rpm doesn't recommend $tool"; fail=1; }
+          done
+          for tool in strace gdb; do
+            grep -qxF "$tool" <<<"$suggests" || { echo "::error::the .rpm doesn't suggest $tool"; fail=1; }
+          done
+          exit "$fail"
+
+      - name: Verify the .rpm contains only the app's files
+        # The same locations validate-linux-package allows in the .deb, and no directory the system's own packages
+        # own (/usr/share/applications and the like): listing one makes dnf report a conflict.
+        run: |
+          set -euo pipefail
+          rpm -qpl dist/*.rpm
+          allowed='^/usr/(bin/[^/]*|share/(tasksmack|applications|icons|doc|metainfo|pixmaps|man|polkit-1)(/.*)?)$'
+          unexpected=$(rpm -qpl dist/*.rpm | grep -Ev "$allowed" || true)
+          if [[ -n "$unexpected" ]]; then
+            echo "The .rpm ships files outside /usr/bin and /usr/share/{tasksmack,applications,icons,doc,metainfo,pixmaps,man,polkit-1}:" >&2
+            echo "$unexpected" >&2
+            exit 1
+          fi
+          shared=$(rpm -qpl dist/*.rpm | grep -Ex '/usr/share/(applications|icons|icons/hicolor(/[^/]+(/apps)?)?|metainfo|polkit-1|polkit-1/actions)' || true)
+          if [[ -n "$shared" ]]; then
+            echo "The .rpm owns directories other packages own:" >&2
+            echo "$shared" >&2
+            exit 1
+          fi
+          for file in /usr/bin/TaskSmack /usr/share/applications/app.tasksmack.TaskSmack.desktop \
+                      /usr/share/applications/app.tasksmack.TaskSmack.Administrator.desktop \
+                      /usr/share/polkit-1/actions/app.tasksmack.TaskSmack.Administrator.policy; do
+            rpm -qpl dist/*.rpm | grep -qxF "$file" || { echo "The .rpm doesn't ship $file" >&2; exit 1; }
+          done
+          echo "The .rpm contains only the expected locations, with the launchers and the polkit action."
+
+      - name: Install the .rpm in a clean environment
+        # Its Requires only: with weak dependencies off, a library the binary needs but the .rpm only recommends
+        # fails the launch below, as --no-install-recommends does for the .deb (#4450).
+        run: dnf install -y --setopt=install_weak_deps=False ./dist/*.rpm
+
+      - name: Install Mesa software rendering
+        # The offscreen launch's GL context: Mesa's DRI drivers and its EGL vendor library, as validate-linux-package
+        # adds libgl1-mesa-dri and libegl-mesa0. Nothing else.
+        run: dnf install -y --setopt=install_weak_deps=False mesa-dri-drivers mesa-libEGL
+
+      - name: Smoke-check the installed .rpm binary
+        # tools/release-smoke-check.sh, as for the .deb: two launches that quit by themselves with config.toml saved.
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          BIN=$(rpm -ql tasksmack | grep -E '/bin/TaskSmack$')
+          if [[ -z "$BIN" || ! -x "$BIN" ]]; then
+            echo "TaskSmack binary missing or not executable after the .rpm install" >&2
+            exit 1
+          fi
+          bash repo/tools/release-smoke-check.sh "rpm" "$BIN" /tmp/rpm-run "$V080_CONFIG" "$VERSION"
+
+      - name: Uninstall the .rpm
+        # dnf removes every file it installed: a file left behind is one the package didn't own.
+        run: |
+          set -euo pipefail
+          files=$(rpm -ql tasksmack | grep -v '/$' || true)
+          dnf remove -y tasksmack
+          left=$(while IFS= read -r f; do [[ -e "$f" && ! -d "$f" ]] && echo "$f"; done <<<"$files")
+          if [[ -n "$left" ]]; then
+            echo "Files left after dnf remove:" >&2
+            echo "$left" >&2
+            exit 1
+          fi
+          echo "dnf removed TaskSmack and every file it installed."
+
   validate-linux-tarball:
     name: Validate the Linux .tar.gz on a Minimal Install (${{ matrix.arch }})
     # The .tar.gz brings no dependencies of its own: the user guide tells a user on a minimal install (a server, a

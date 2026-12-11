@@ -34,14 +34,14 @@ TaskSmack runs on Linux and Windows only; macOS and other operating systems are 
 | Windows (WinGet, from v0.11.0) | the same installer | `winget install TaskSmack.TaskSmack`, then `winget upgrade TaskSmack.TaskSmack` for later releases (x64 and ARM64) |
 | Windows (portable) | `.zip` | Extract and run `TaskSmack.exe` (no Visual C++ Redistributable needed) |
 
-The Linux packages are built on Ubuntu 24.04 and need glibc 2.38 or newer: Ubuntu 24.04, Debian 13, Fedora 39, RHEL, AlmaLinux and Rocky 10, or later, and current Arch and openSUSE Tumbleweed. An older distribution, such as Ubuntu 22.04, Debian 12 or RHEL 9, can't run them (the `.deb` won't install, and the `.tar.gz`'s program won't start), but TaskSmack builds from source there: see [System Requirements](#operating-system).
+The Linux packages are built on Ubuntu 24.04 and need glibc 2.38 or newer: Ubuntu 24.04, Debian 13, Fedora 39, RHEL, AlmaLinux and Rocky 10, or later, and current Arch and openSUSE Tumbleweed. An older distribution, such as Ubuntu 22.04, Debian 12 or RHEL 9, can't run them (the `.deb` and `.rpm` won't install, and the `.tar.gz`'s program won't start), but TaskSmack builds from source there: see [System Requirements](#operating-system).
 
 Each package comes in two architectures. Pick the one that matches your computer:
 
 | Architecture | Linux | Windows |
 |--------------|-------|---------|
-| x64 (Intel, AMD) | `TaskSmack-<version>-Linux.deb`, `TaskSmack-<version>-Linux.tar.gz` | `TaskSmack-<version>-win64.exe`, `TaskSmack-<version>-win64.zip` |
-| ARM64 | `TaskSmack-<version>-linux-aarch64.deb`, `TaskSmack-<version>-linux-aarch64.tar.gz` | `TaskSmack-<version>-windows-arm64.exe`, `TaskSmack-<version>-windows-arm64.zip` |
+| x64 (Intel, AMD) | `TaskSmack-<version>-Linux.deb`, `TaskSmack-<version>-Linux.rpm`, `TaskSmack-<version>-Linux.tar.gz` | `TaskSmack-<version>-win64.exe`, `TaskSmack-<version>-win64.zip` |
+| ARM64 | `TaskSmack-<version>-linux-aarch64.deb`, `TaskSmack-<version>-linux-aarch64.rpm`, `TaskSmack-<version>-linux-aarch64.tar.gz` | `TaskSmack-<version>-windows-arm64.exe`, `TaskSmack-<version>-windows-arm64.zip` |
 
 On Windows, the installer (`.exe`) asks for administrator rights, installs TaskSmack for every user in `C:\Program Files\TaskSmack` and adds a TaskSmack folder to the Start menu. To remove it, use **Settings → Apps → Installed apps**, or **Uninstall** in that Start menu folder; your settings, which live in your own profile, stay. `TaskSmack-<version>-win64.exe /S` installs it without any questions. Close TaskSmack before you upgrade or uninstall it: from v0.11.0, while TaskSmack is running, in any account signed in to the PC, the installer and the uninstaller change nothing and ask you to close it, with **Retry** and **Cancel**; a silent (`/S`) install exits with code 32 instead. Neither ever closes TaskSmack for you. The `.zip` holds the same files and runs from wherever you extract it.
 
@@ -53,7 +53,9 @@ On Linux, `uname -m` prints `x86_64` or `aarch64`. On Windows, **Settings → Sy
 
 On Linux a TaskSmack session is Administrator for its whole life or Standard for its whole life (#3580): it never asks for a password after it starts, and nothing offers to elevate it. A Standard session reads and acts on your own processes, and refuses what needs root with "Requires administrator: start TaskSmack (Administrator)". The `.tar.gz` brings no dependencies of its own: it needs the shared libraries the `.deb` depends on, which a desktop install already has but a minimal one (a server, a container) may not. On Ubuntu or Debian: `sudo apt install libx11-6 libxext6 libgl1 libegl1 libglx0 libopengl0 libsystemd0 libcurl4 libbpf1`. On Fedora, RHEL, AlmaLinux or Rocky: `sudo dnf install libX11 libXext libglvnd-glx libglvnd-egl libglvnd-opengl systemd-libs libcurl libbpf`. On Arch: `sudo pacman -S libx11 libxext libglvnd systemd-libs curl libbpf`. On openSUSE Tumbleweed: `sudo zypper install libX11-6 libXext6 libglvnd libsystemd0 libcurl4 libbpf1`. libbpf is needed even if you never turn on **Count UDP traffic per process**: TaskSmack links it for that counter, so the program doesn't start without it. Without them the program stops at once, naming the missing library (for example `libOpenGL.so.0`). Run as root for you, through `sudo` or `pkexec`, TaskSmack keeps your own settings in your `~/.config/tasksmack`, and what it creates there is yours, not root's. See [Acting on another user's process](faq.md#process-io-fds-or-network-show-na-on-linux).
 
-The `.deb` also adds a second launcher, **TaskSmack (Administrator)** (`/usr/share/applications/app.tasksmack.TaskSmack.Administrator.desktop`), which starts TaskSmack as root through `pkexec` after one administrator's password, using its own polkit action (`/usr/share/polkit-1/actions/app.tasksmack.TaskSmack.Administrator.policy`) (#3580). That session can see and act on every process. The launcher is listed only where `pkexec` is installed. `pkexec` passes on the X11 display, so on a Wayland desktop it opens through XWayland. From the extracted `.tar.gz`, run `sudo ./bin/TaskSmack` in its folder instead.
+The `.deb` is for Ubuntu and Debian (`sudo apt install ./TaskSmack-<version>-Linux.deb`). From v0.12.0, the `.rpm` is for Fedora, RHEL, AlmaLinux, Rocky and openSUSE (`sudo dnf install ./TaskSmack-<version>-Linux.rpm`, or `sudo zypper install` on openSUSE): the same files, installed to the same places, and the package manager brings the libraries it needs (#4449). Either one uninstalls with the package manager (`sudo apt remove tasksmack`, `sudo dnf remove tasksmack`) and leaves your settings in `~/.config/tasksmack`.
+
+The `.deb` and the `.rpm` also add a second launcher, **TaskSmack (Administrator)** (`/usr/share/applications/app.tasksmack.TaskSmack.Administrator.desktop`), which starts TaskSmack as root through `pkexec` after one administrator's password, using its own polkit action (`/usr/share/polkit-1/actions/app.tasksmack.TaskSmack.Administrator.policy`) (#3580). That session can see and act on every process. The launcher is listed only where `pkexec` is installed. `pkexec` passes on the X11 display, so on a Wayland desktop it opens through XWayland. From the extracted `.tar.gz`, run `sudo ./bin/TaskSmack` in its folder instead.
 
 An Administrator session keeps only the root capabilities TaskSmack uses (#3621): `CAP_SYS_PTRACE`, `CAP_DAC_READ_SEARCH`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`, `CAP_CHOWN`, `CAP_KILL`, `CAP_SYS_NICE`, `CAP_SYS_RESOURCE`, `CAP_SETUID`, `CAP_SETGID`, `CAP_SYSLOG`, `CAP_BPF` and `CAP_PERFMON`. The rest, `CAP_SYS_ADMIN` among them, are dropped at startup, so a bug in TaskSmack can't use them; the debug log lists what was kept. A program it starts with **Run new task** > **Run as administrator** is still full root. TaskSmack's own Security section shows the narrowed sets for its process.
 
@@ -65,7 +67,7 @@ On Windows, acting on or reading another account's or an elevated process as an 
 
 ### Verifying a Release
 
-Every file on a release (each architecture's `.deb`, `.tar.gz`, `.zip` and Windows installer, the Windows build-inputs
+Every file on a release (each architecture's `.deb`, `.rpm`, `.tar.gz`, `.zip` and Windows installer, the Windows build-inputs
 manifests and the source SBOM) is built and published by TaskSmack's `release` GitHub Actions
 workflow, and you can check that a download came from it in two ways. Either one is enough.
 

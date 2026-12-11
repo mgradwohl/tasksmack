@@ -178,9 +178,13 @@ jobs:
           rm -f root-test.log
 
       - name: Package
+        # rpmbuild for the .rpm (#4449), from Ubuntu's rpm package: only here, after the build and tests, so nothing
+        # else in the release environment changes. The .rpm's metadata is cmake/Packaging.cmake's, set whether or not
+        # rpmbuild was there at configure time.
         run: |
+          sudo apt-get install -y --no-install-recommends rpm
           cd build/release
-          cpack -G "TGZ;DEB"
+          cpack -G "TGZ;DEB;RPM"
 
       - name: Upload artifacts
         # Only the packages: dist/ is also CPACK_PACKAGE_DIRECTORY, so it holds CPack's
@@ -191,13 +195,15 @@ jobs:
           name: linux-packages-${{ matrix.arch }}
           path: |
             dist/*.deb
+            dist/*.rpm
             dist/*.tar.gz
           if-no-files-found: error
           retention-days: 90
 
       - name: Check the glibc floor
-        # The packages need no newer glibc than the docs promise (#4443): each binary's highest GLIBC_x.y symbol and
-        # the .deb's libc6 dependency must be at most tools/check-glibc-floor.sh's GLIBC_FLOOR. This image's glibc
-        # is newer than the floor, so a code, dependency or image change can raise it silently. After the upload, so
-        # a package that fails here can be downloaded and inspected; the failed job still stops the release.
-        run: bash tools/check-glibc-floor.sh dist/*.deb dist/*.tar.gz
+        # The packages need no newer glibc than the docs promise (#4443): each binary's highest GLIBC_x.y symbol, the
+        # .deb's libc6 dependency and the .rpm's libc.so.6(GLIBC_x.y) ones (#4449) must be at most
+        # tools/check-glibc-floor.sh's GLIBC_FLOOR. This image's glibc is newer than the floor, so a code, dependency
+        # or image change can raise it silently. After the upload, so a package that fails here can be downloaded and
+        # inspected; the failed job still stops the release.
+        run: bash tools/check-glibc-floor.sh dist/*.deb dist/*.rpm dist/*.tar.gz

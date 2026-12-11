@@ -123,11 +123,50 @@ elseif(UNIX)
         # TaskSmack, since few people use them and both are unavailable, saying why, without (#4463).
         set(CPACK_DEBIAN_PACKAGE_SUGGESTS "strace, gdb")
     endif()
-    # Check for rpmbuild (Red Hat/Fedora)
+    # The .rpm (#4449), for Fedora, RHEL and openSUSE: the same files, dependencies and metadata as the .deb. In the
+    # default generators when rpmbuild is installed; set either way, so `cpack -G RPM` after installing it gets them.
     find_program(RPMBUILD_PROGRAM rpmbuild)
     if(RPMBUILD_PROGRAM)
         list(APPEND CPACK_GENERATOR "RPM")
     endif()
+    set(CPACK_RPM_PACKAGE_LICENSE "MIT")
+    set(CPACK_RPM_PACKAGE_URL "${CPACK_PACKAGE_HOMEPAGE_URL}")
+    set(CPACK_RPM_PACKAGE_RELEASE "1")
+    # Group is deprecated on Fedora, and CPack would write "unknown" without one.
+    set(CPACK_RPM_PACKAGE_GROUP "Applications/System")
+    # The libraries the binary links come from rpmbuild's automatic Requires (soname()(64bit) names, the same on
+    # every rpm distribution); libc++ is static, as in the .deb. What SDL3 dlopen()s it can't see, so those are
+    # named here the same way, rather than by Fedora's or openSUSE's package names: X11 and libXext, and GLX or
+    # EGL for the GL context, are required; the rest SDL3 uses when present.
+    set(CPACK_RPM_PACKAGE_AUTOREQ ON)
+    set(CPACK_RPM_PACKAGE_REQUIRES
+        "libX11.so.6()(64bit), libXext.so.6()(64bit), libGL.so.1()(64bit), libEGL.so.1()(64bit)")
+    # pkexec (the polkit package everywhere) for the Administrator launcher, xdg-open for Open folder (#4463).
+    set(CPACK_RPM_PACKAGE_RECOMMENDS
+        "libXcursor.so.1()(64bit), libXi.so.6()(64bit), libXrandr.so.2()(64bit), libXfixes.so.3()(64bit), libxkbcommon.so.0()(64bit), libwayland-client.so.0()(64bit), libwayland-cursor.so.0()(64bit), libwayland-egl.so.1()(64bit), libdecor-0.so.0()(64bit), /usr/bin/pkexec, /usr/bin/xdg-open")
+    set(CPACK_RPM_PACKAGE_SUGGESTS "strace, gdb")
+    # Directories the system's filesystem and hicolor-icon-theme packages own: listing them too would make the
+    # install conflict with those packages.
+    set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+        /usr/share/applications
+        /usr/share/icons
+        /usr/share/icons/hicolor
+        /usr/share/metainfo
+        /usr/share/polkit-1
+        /usr/share/polkit-1/actions)
+    foreach(_ts_icon_size 16 24 32 48 128 256)
+        list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+            /usr/share/icons/hicolor/${_ts_icon_size}x${_ts_icon_size}
+            /usr/share/icons/hicolor/${_ts_icon_size}x${_ts_icon_size}/apps)
+    endforeach()
+    list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+        /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps)
+    # Reproducible (#2636): with SOURCE_DATE_EPOCH set, as release builds do, rpmbuild uses it as the build time
+    # and clamps every file's time to it, and the build host is a fixed name.
+    set(CPACK_RPM_SPEC_MORE_DEFINE
+        "%define use_source_date_epoch_as_buildtime 1"
+        "%define clamp_mtime_to_source_date_epoch 1"
+        "%define _buildhost tasksmack")
 endif()
 
 include(CPack)
