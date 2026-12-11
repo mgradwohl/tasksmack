@@ -1431,9 +1431,10 @@ void ProcessesPanel::logUdpSwitch(const std::optional<UdpTraceSwitch::Outcome>& 
 {
     // A start the OS refused is logged by the collector, with why; only a switch that threw or had no
     // thread to run on is logged here.
-    if (outcome.has_value() && !outcome->error.empty())
+    if (outcome.has_value() && !outcome->result.has_value())
     {
-        spdlog::warn("ProcessesPanel: couldn't {} the UDP event trace: {}", outcome->enabled ? "start" : "stop", outcome->error);
+        spdlog::warn(
+            "ProcessesPanel: couldn't {} the UDP event trace: {}", outcome->enabled ? "start" : "stop", outcome->result.error_or(""));
     }
 }
 
