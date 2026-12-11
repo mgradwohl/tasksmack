@@ -10,6 +10,7 @@
 #error "TaskSmack needs the Linux kernel headers linux/inet_diag.h and linux/sock_diag.h (linux-libc-dev / kernel-headers)"
 #endif
 
+#include "Domain/ThreadSafety.h"
 #include "InetSocketTable.h"
 
 #include <chrono>
@@ -139,7 +140,8 @@ class NetlinkSocketStats
     /// and is not cached, so a caller can tell it from a complete reading with no sockets.
     /// @param sampledAt If non-null, receives when the returned data was read from the kernel
     ///                  (the original query time for a cache hit).
-    [[nodiscard]] std::vector<SocketStats> queryAllSockets(std::chrono::steady_clock::time_point* sampledAt = nullptr);
+    [[nodiscard]] std::vector<SocketStats> queryAllSockets(std::chrono::steady_clock::time_point* sampledAt = nullptr)
+        TS_EXCLUDES(m_SocketMutex);
 
     /// Check if Netlink INET_DIAG is available and functional
     [[nodiscard]] bool isAvailable() const noexcept
@@ -148,39 +150,40 @@ class NetlinkSocketStats
     }
 
     /// The cache TTL, and a new one (from Settings' socket_stats_cache_ttl_ms, #4392): the next query uses it.
-    [[nodiscard]] std::chrono::milliseconds cacheTtl() const;
-    void setCacheTtl(std::chrono::milliseconds cacheTtl);
+    [[nodiscard]] std::chrono::milliseconds cacheTtl() const TS_EXCLUDES(m_SocketMutex);
+    void setCacheTtl(std::chrono::milliseconds cacheTtl) TS_EXCLUDES(m_SocketMutex);
 
     /// Tests only: drop the cached reading, so the next query hits the kernel (or the scripted transport).
-    void invalidateCacheForTesting() noexcept;
+    void invalidateCacheForTesting() noexcept TS_EXCLUDES(m_SocketMutex);
 
     /// What reads the time, so a test steps a fake clock past the TTL instead of sleeping (#4394).
     using SteadyClock = std::function<std::chrono::steady_clock::time_point()>;
-    /// Test seam: read the time from `clock` (empty: steady_clock). Not thread-safe; call before querying.
-    void setClockForTesting(SteadyClock clock)
+    /// Test seam: read the time from `clock` (empty: steady_clock), from the next query on.
+    void setClockForTesting(SteadyClock clock) TS_EXCLUDES(m_SocketMutex)
     {
+        const std::scoped_lock lock(m_SocketMutex);
         m_Clock = std::move(clock);
     }
 
   private:
-    std::unique_ptr<INetlinkTransport> m_Transport; // Netlink socket (null when unavailable)
-    bool m_Available = false;                       // Whether INET_DIAG is functional
-    mutable std::mutex m_SocketMutex;               // Protects socket operations and cache state for thread safety
-    std::uint32_t m_NextSequence = 1;               // nlmsg_seq of the next dump request (guarded by m_SocketMutex)
+    std::unique_ptr<INetlinkTransport> m_Transport TS_PT_GUARDED_BY(m_SocketMutex); // set once by the constructor (null when unavailable)
+    bool m_Available = false;                                                       // Whether INET_DIAG is functional
+    mutable std::mutex m_SocketMutex;                                               // socket operations and the cache
+    std::uint32_t m_NextSequence TS_GUARDED_BY(m_SocketMutex) = 1;                  // nlmsg_seq of the next dump request
 
     // Cache state
-    std::chrono::milliseconds m_CacheTtl;                   // Cache time-to-live (guarded by m_SocketMutex)
-    std::chrono::steady_clock::time_point m_LastQueryTime;  // When cache was last populated
-    std::vector<SocketStats> m_CachedResults;               // Cached socket stats
-    std::chrono::steady_clock::time_point m_LastSampleTime; // When the last kernel query ran (even with TTL 0)
-    SteadyClock m_Clock;                                    // See setClockForTesting(); empty: steady_clock
+    std::chrono::milliseconds m_CacheTtl TS_GUARDED_BY(m_SocketMutex);                   // Cache time-to-live
+    std::chrono::steady_clock::time_point m_LastQueryTime TS_GUARDED_BY(m_SocketMutex);  // When cache was last populated
+    std::vector<SocketStats> m_CachedResults TS_GUARDED_BY(m_SocketMutex);               // Cached socket stats
+    std::chrono::steady_clock::time_point m_LastSampleTime TS_GUARDED_BY(m_SocketMutex); // When the last kernel query ran (even with TTL 0)
+    SteadyClock m_Clock TS_GUARDED_BY(m_SocketMutex);                                    // See setClockForTesting(); empty: steady_clock
 
     /// Dump every TCP socket (IPv4 and IPv6) into `results`. False if a dump timed out or failed
     /// mid-way (`results` then holds a partial reading the caller must not use).
-    [[nodiscard]] bool queryTcpSockets(std::vector<SocketStats>& results);
+    [[nodiscard]] bool queryTcpSockets(std::vector<SocketStats>& results) TS_REQUIRES(m_SocketMutex);
 
     /// One INET_DIAG dump for `protocol` and address `family`; see queryTcpSockets().
-    [[nodiscard]] bool queryDump(int protocol, int family, std::vector<SocketStats>& results);
+    [[nodiscard]] bool queryDump(int protocol, int family, std::vector<SocketStats>& results) TS_REQUIRES(m_SocketMutex);
 };
 
 /// The process holding a socket when the inode-to-PID map was built.
