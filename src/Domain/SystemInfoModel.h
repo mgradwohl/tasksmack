@@ -3,6 +3,7 @@
 #include "Domain/CrashHistory.h"
 #include "Domain/PublicationSlot.h"
 #include "Platform/ISystemInfoProbe.h"
+#include "ThreadSafety.h"
 
 #include <atomic>
 #include <cstdint>
@@ -56,14 +57,14 @@ class SystemInfoModel
 
     /// Reads every section and publishes the result. Thread-safe; reads are serialised. Called off the
     /// UI thread.
-    void read();
+    void read() TS_EXCLUDES(m_ReadMutex);
 
     /// read(), for a worker thread: a read that throws is caught here, on the thread that threw it, and
     /// only its message is returned (a copy), so no exception object reaches another thread through a
     /// future (#1685, #1706). @return Nothing when the read succeeded; else the exception's what(), or
     /// "unknown error" for a throw that isn't a std::exception (#4432: an error, not an optional that means
     /// failure). Only building that message (bad_alloc) can still escape.
-    [[nodiscard]] std::expected<void, std::string> tryRead();
+    [[nodiscard]] std::expected<void, std::string> tryRead() TS_EXCLUDES(m_ReadMutex);
 
     /// The newest read (an empty version-0 one before the first).
     [[nodiscard]] std::shared_ptr<const SystemInfoSnapshot> snapshot() const noexcept
@@ -111,13 +112,13 @@ class SystemInfoModel
     }
 
   private:
-    std::unique_ptr<Platform::ISystemInfoProbe> m_Probe; // used under m_ReadMutex only
-    Platform::SystemInfoCapabilities m_Capabilities;     // fixed at construction
-    std::shared_ptr<CrashHistory> m_CrashHistory;        // may be null
-    std::atomic<bool> m_IncludeWifiDetails{false};       // set from the UI thread, read by read() (#1782)
-    std::atomic<bool> m_IncludePublicIp{false};          // set from the UI thread, read by read() (#1518)
+    std::unique_ptr<Platform::ISystemInfoProbe> m_Probe TS_PT_GUARDED_BY(m_ReadMutex);
+    Platform::SystemInfoCapabilities m_Capabilities; // fixed at construction
+    std::shared_ptr<CrashHistory> m_CrashHistory;    // may be null
+    std::atomic<bool> m_IncludeWifiDetails{false};   // set from the UI thread, read by read() (#1782)
+    std::atomic<bool> m_IncludePublicIp{false};      // set from the UI thread, read by read() (#1518)
     std::mutex m_ReadMutex;
-    std::uint64_t m_LastVersion = 0; // guarded by m_ReadMutex
+    std::uint64_t m_LastVersion TS_GUARDED_BY(m_ReadMutex) = 0;
     PublicationSlot<SystemInfoSnapshot> m_Slot;
 };
 
