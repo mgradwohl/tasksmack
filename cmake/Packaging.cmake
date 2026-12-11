@@ -141,10 +141,15 @@ elseif(UNIX)
     set(CPACK_RPM_PACKAGE_AUTOREQ ON)
     set(CPACK_RPM_PACKAGE_REQUIRES
         "libX11.so.6()(64bit), libXext.so.6()(64bit), libGL.so.1()(64bit), libEGL.so.1()(64bit)")
-    # pkexec (the polkit package everywhere) for the Administrator launcher, xdg-open for Open folder (#4463).
-    set(CPACK_RPM_PACKAGE_RECOMMENDS
-        "libXcursor.so.1()(64bit), libXi.so.6()(64bit), libXrandr.so.2()(64bit), libXfixes.so.3()(64bit), libxkbcommon.so.0()(64bit), libwayland-client.so.0()(64bit), libwayland-cursor.so.0()(64bit), libwayland-egl.so.1()(64bit), libdecor-0.so.0()(64bit), /usr/bin/pkexec, /usr/bin/xdg-open")
-    set(CPACK_RPM_PACKAGE_SUGGESTS "strace, gdb")
+    # The weak dependencies, as the .deb's Recommends and Suggests: the libraries SDL3 uses when present, pkexec (the
+    # polkit package everywhere) for the Administrator launcher and xdg-open for Open folder (#4463); strace and gdb
+    # suggested. Written as spec lines below, not CPACK_RPM_PACKAGE_RECOMMENDS/SUGGESTS: CPack drops those whenever
+    # `rpm --suggests`, run with no package, fails, which it does on Ubuntu 24.04's rpm, though rpmbuild supports them.
+    set(_ts_rpm_recommends
+        "libXcursor.so.1()(64bit)" "libXi.so.6()(64bit)" "libXrandr.so.2()(64bit)" "libXfixes.so.3()(64bit)"
+        "libxkbcommon.so.0()(64bit)" "libwayland-client.so.0()(64bit)" "libwayland-cursor.so.0()(64bit)"
+        "libwayland-egl.so.1()(64bit)" "libdecor-0.so.0()(64bit)" "/usr/bin/pkexec" "/usr/bin/xdg-open")
+    set(_ts_rpm_suggests strace gdb)
     # Directories the system's filesystem and hicolor-icon-theme packages own: listing them too would make the
     # install conflict with those packages.
     set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
@@ -162,11 +167,18 @@ elseif(UNIX)
     list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
         /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps)
     # Reproducible (#2636): with SOURCE_DATE_EPOCH set, as release builds do, rpmbuild uses it as the build time
-    # and clamps every file's time to it, and the build host is a fixed name.
+    # and clamps every file's time to it, and the build host is a fixed name. These lines land in the spec's
+    # preamble, before %description, so the weak dependency tags work here too.
     set(CPACK_RPM_SPEC_MORE_DEFINE
         "%define use_source_date_epoch_as_buildtime 1"
         "%define clamp_mtime_to_source_date_epoch 1"
         "%define _buildhost tasksmack")
+    foreach(_ts_dep IN LISTS _ts_rpm_recommends)
+        list(APPEND CPACK_RPM_SPEC_MORE_DEFINE "Recommends: ${_ts_dep}")
+    endforeach()
+    foreach(_ts_dep IN LISTS _ts_rpm_suggests)
+        list(APPEND CPACK_RPM_SPEC_MORE_DEFINE "Suggests: ${_ts_dep}")
+    endforeach()
 endif()
 
 include(CPack)
