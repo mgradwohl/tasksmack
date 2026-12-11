@@ -182,8 +182,8 @@ TEST_F(CiRealSystemImageMatchTest, ARelocatedImageIsBoundByWindowsAnswer)
         CreateFileW(stub.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
     ASSERT_TRUE(file);
     EXPECT_EQ(Platform::Windows::fileIdentity(bound->file.get()), Platform::Windows::fileIdentity(file.get()));
-#endif
 }
+#endif
 
 // No false refusal: every process the runner can open is its file's image, so none may read as changed. The ones that
 // can't be compared at all are listed, so a kind that can't be is seen.
