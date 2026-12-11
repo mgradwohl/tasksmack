@@ -282,10 +282,8 @@ TEST(ResizeTrackerTest, TheRightEdgeCommitsTheNewWidthOnceTheIntervalHasPassed)
     EXPECT_EQ(resize.edge(), ResizeEdge::Right);
 
     const ResizeTracker::Step step = resize.step(950, 400, MIN_W, MIN_H, 10.0 + LATER);
-    EXPECT_FALSE(step.move); // the right edge leaves the origin where it is
-    EXPECT_TRUE(step.commitSize);
-    EXPECT_EQ(step.width, 850);
-    EXPECT_EQ(step.height, 600);
+    EXPECT_FALSE(step.moveTo.has_value()); // the right edge leaves the origin where it is
+    EXPECT_EQ(step.size, std::optional(std::pair(850, 600)));
     EXPECT_FALSE(resize.pendingSize().has_value());
 }
 
@@ -296,43 +294,40 @@ TEST(ResizeTrackerTest, TheLeftEdgeMovesEverySampleButHoldsTheSizeBackWithinTheI
 
     // Too soon after the press for a size commit: the origin moves now, the size waits.
     const ResizeTracker::Step first = resize.step(80, 400, MIN_W, MIN_H, 10.01);
-    EXPECT_TRUE(first.move);
-    EXPECT_EQ(first.x, 80);
-    EXPECT_EQ(first.y, 100);
-    EXPECT_FALSE(first.commitSize);
+    EXPECT_EQ(first.moveTo, std::optional(std::pair(80, 100)));
+    EXPECT_FALSE(first.size.has_value());
     ASSERT_TRUE(resize.pendingSize().has_value());
     EXPECT_EQ(resize.pendingSize(), std::optional(std::pair(820, 600)));
 
     // The latest size replaces the held one.
     const ResizeTracker::Step second = resize.step(70, 400, MIN_W, MIN_H, 10.02);
-    EXPECT_TRUE(second.move);
-    EXPECT_FALSE(second.commitSize);
+    EXPECT_TRUE(second.moveTo.has_value());
+    EXPECT_FALSE(second.size.has_value());
     EXPECT_EQ(resize.pendingSize(), std::optional(std::pair(830, 600)));
 
     // Once the interval has passed it is committed, and nothing is held any more.
     const ResizeTracker::Step third = resize.step(70, 400, MIN_W, MIN_H, 10.0 + LATER);
-    EXPECT_FALSE(third.move); // same origin as the last sample
-    EXPECT_TRUE(third.commitSize);
-    EXPECT_EQ(third.width, 830);
+    EXPECT_FALSE(third.moveTo.has_value()); // same origin as the last sample
+    EXPECT_EQ(third.size, std::optional(std::pair(830, 600)));
     EXPECT_FALSE(resize.pendingSize().has_value());
 
     // And the next commit waits a whole interval from that one.
-    EXPECT_FALSE(resize.step(60, 400, MIN_W, MIN_H, 10.0 + LATER + 0.01).commitSize);
-    EXPECT_TRUE(resize.step(60, 400, MIN_W, MIN_H, 10.0 + (2.5 * LATER)).commitSize);
+    EXPECT_FALSE(resize.step(60, 400, MIN_W, MIN_H, 10.0 + LATER + 0.01).size.has_value());
+    EXPECT_TRUE(resize.step(60, 400, MIN_W, MIN_H, 10.0 + (2.5 * LATER)).size.has_value());
 }
 
 TEST(ResizeTrackerTest, AHeldSizeIsDroppedWhenThePointerReturnsToTheCommittedSize)
 {
     ResizeTracker resize;
     resize.begin(ResizeEdge::Bottom, 400, 700, START, 10.0);
-    EXPECT_FALSE(resize.step(400, 750, MIN_W, MIN_H, 10.01).commitSize);
+    EXPECT_FALSE(resize.step(400, 750, MIN_W, MIN_H, 10.01).size.has_value());
     ASSERT_TRUE(resize.pendingSize().has_value());
 
     // Dragged back to where it started: committing the held size would jump the window to a size the
     // pointer has left.
     const ResizeTracker::Step back = resize.step(400, 700, MIN_W, MIN_H, 10.02);
-    EXPECT_FALSE(back.move);
-    EXPECT_FALSE(back.commitSize);
+    EXPECT_FALSE(back.moveTo.has_value());
+    EXPECT_FALSE(back.size.has_value());
     EXPECT_FALSE(resize.pendingSize().has_value());
 }
 
@@ -342,12 +337,8 @@ TEST(ResizeTrackerTest, TheSizeStopsAtTheMinimum)
     resize.begin(ResizeEdge::TopLeft, 100, 100, START, 10.0);
     // Far past the opposite corner: the window stops at its minimum, its far corner fixed.
     const ResizeTracker::Step step = resize.step(2000, 2000, MIN_W, MIN_H, 10.0 + LATER);
-    EXPECT_TRUE(step.commitSize);
-    EXPECT_EQ(step.width, MIN_W);
-    EXPECT_EQ(step.height, MIN_H);
-    EXPECT_TRUE(step.move);
-    EXPECT_EQ(step.x, START.x + START.width - MIN_W);
-    EXPECT_EQ(step.y, START.y + START.height - MIN_H);
+    EXPECT_EQ(step.size, std::optional(std::pair(MIN_W, MIN_H)));
+    EXPECT_EQ(step.moveTo, std::optional(std::pair(START.x + START.width - MIN_W, START.y + START.height - MIN_H)));
 }
 
 TEST(ResizeTrackerTest, AResizeEventOnlyForANewPixelSizeAndNotTooOften)
@@ -390,8 +381,7 @@ TEST(ResizeTrackerTest, AMoveThenAReleaseWithinAHeldFrameEndsAtTheReleasePointer
     ResizeTracker resize;
     resize.begin(ResizeEdge::Right, 900, 400, START, 10.0);
     const ResizeTracker::Step committed = resize.step(950, 400, MIN_W, MIN_H, 10.0 + LATER);
-    ASSERT_TRUE(committed.commitSize);
-    ASSERT_EQ(committed.width, 850);
+    ASSERT_EQ(committed.size, std::optional(std::pair(850, 600)));
     // The hold: the pointer moves on to x = 1010 and is released there; no step() sees it.
     const std::optional<WindowRect> released = resize.finish(1010, 400, MIN_W, MIN_H);
     ASSERT_TRUE(released.has_value());
@@ -423,7 +413,7 @@ TEST(ResizeTrackerTest, AReleaseWhereTheLastStepLeftTheWindowChangesNothing)
 {
     ResizeTracker resize;
     resize.begin(ResizeEdge::Bottom, 400, 700, START, 10.0);
-    ASSERT_TRUE(resize.step(400, 760, MIN_W, MIN_H, 10.0 + LATER).commitSize);
+    ASSERT_TRUE(resize.step(400, 760, MIN_W, MIN_H, 10.0 + LATER).size.has_value());
     EXPECT_FALSE(resize.finish(400, 760, MIN_W, MIN_H).has_value());
     // The minimum still holds at the release.
     const std::optional<WindowRect> released = resize.finish(400, 100, MIN_W, MIN_H);
