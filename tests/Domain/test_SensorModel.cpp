@@ -281,6 +281,8 @@ TEST(SensorModelTest, ASamplerOfItsOwnReadsTheSensorsAtItsIntervalWithNothingEls
         100ms);
     BackgroundSampler sampler(SamplerConfig{.interval = 100ms, .firstSampleAfterInterval = false, .threadName = "ts-test-sensors"});
     sampler.addSamplable(model, "sensors");
+    // Started before the sampler, so every read counted below falls inside the time measured (#4360 review).
+    const auto started = std::chrono::steady_clock::now();
     sampler.start();
     // Counted in reads and in the sampler's passes, not in a fixed second (#4360): a starved sampler waits longer but
     // can't pass the test by running no pass.
@@ -294,7 +296,6 @@ TEST(SensorModelTest, ASamplerOfItsOwnReadsTheSensorsAtItsIntervalWithNothingEls
         return done();
     };
     // Three reads at 100 ms take about 200 ms; at a 1 s cadence they'd take 2 s.
-    const auto started = std::chrono::steady_clock::now();
     ASSERT_TRUE(waitFor([&reads] { return reads.load() >= 3; })) << "reads: " << reads.load();
     const auto threeReads = std::chrono::steady_clock::now() - started;
 
