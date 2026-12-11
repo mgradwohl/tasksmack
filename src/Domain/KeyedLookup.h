@@ -26,6 +26,7 @@
 
 #include "Domain/DrainTrigger.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/ThreadSafety.h"
 #include "Domain/Worker.h"
 
 #include <chrono>
@@ -82,7 +83,7 @@ template<typename Value> class KeyedLookup
     /// The answer for @p key once looked up; nullopt while it waits, with @p key queued for the worker if it
     /// isn't already (or not, when maxQueued keys wait: a later find() asks again), and while a lookup that
     /// threw waits for its retry. An empty or failed answer due a retry is queued again. Never runs the lookup.
-    [[nodiscard]] std::optional<Value> find(const std::string& key)
+    [[nodiscard]] std::optional<Value> find(const std::string& key) TS_EXCLUDES(m_Mutex)
     {
         const std::scoped_lock lock(m_Mutex);
         if (const auto found = m_Entries.find(key); found != m_Entries.end())
@@ -138,14 +139,15 @@ template<typename Value> class KeyedLookup
 
     /// Waits up to @p timeout for the queue to empty and the lookup in progress to finish (tests). True when
     /// it has.
-    [[nodiscard]] bool waitUntilIdle(std::chrono::milliseconds timeout)
+    [[nodiscard]] bool waitUntilIdle(std::chrono::milliseconds timeout) TS_EXCLUDES(m_Mutex)
     {
-        std::unique_lock lock(m_Mutex);
-        return m_Idle.wait_for(lock, timeout, [this] { return (m_Queue.empty() && !m_LookingUp) || m_Failed; });
+        UniqueLock lock(m_Mutex);
+        return m_Idle.wait_for(
+            lock.lock(), timeout, [this] TS_REQUIRES(m_Mutex) { return (m_Queue.empty() && !m_LookingUp) || m_Failed; });
     }
 
     /// The keys held, answered or waiting (tests).
-    [[nodiscard]] std::size_t size() const
+    [[nodiscard]] std::size_t size() const TS_EXCLUDES(m_Mutex)
     {
         const std::scoped_lock lock(m_Mutex);
         return m_Entries.size();
@@ -187,7 +189,7 @@ template<typename Value> class KeyedLookup
     }
 
     /// find() for a key due a retry (under m_Mutex): queued again in place, so it keeps its count of retries.
-    std::optional<Value> retryLocked(const std::string& key, Entry& entry)
+    std::optional<Value> retryLocked(const std::string& key, Entry& entry) TS_REQUIRES(m_Mutex)
     {
         m_Queue.push_back(key);
         const int retries = entry.retries + 1;
@@ -209,7 +211,7 @@ template<typename Value> class KeyedLookup
     }
 
     /// Ends every wait (under m_Mutex): each key still waiting answers none, as does every key asked after.
-    void failAllLocked()
+    void failAllLocked() TS_REQUIRES(m_Mutex)
     {
         m_Failed = true;
         for (auto& entry : m_Entries)
@@ -227,7 +229,7 @@ template<typename Value> class KeyedLookup
 
     /// The Worker's job, on its thread: looks up the queued keys in order until the queue is empty (the next
     /// key queued submits the next drain) or @p stop (the destructor: what is still queued is dropped).
-    void drain(const std::stop_token& stop)
+    void drain(const std::stop_token& stop) TS_EXCLUDES(m_Mutex)
     {
         if (m_Options.beginDrain != nullptr)
         {
@@ -258,7 +260,7 @@ template<typename Value> class KeyedLookup
     }
 
     /// drain()'s loop: one key at a time, the lookup made with no lock held.
-    void drainQueue(const std::stop_token& stop)
+    void drainQueue(const std::stop_token& stop) TS_EXCLUDES(m_Mutex)
     {
         while (!stop.stop_requested())
         {
@@ -312,11 +314,10 @@ template<typename Value> class KeyedLookup
     Lookup m_Lookup;
     mutable std::mutex m_Mutex;
     std::condition_variable m_Idle;
-    // Guarded by m_Mutex
-    std::deque<std::string> m_Queue; // Keys to look up, in order, each once
-    std::unordered_map<std::string, Entry> m_Entries;
-    bool m_LookingUp = false;
-    bool m_Failed = false;
+    std::deque<std::string> m_Queue TS_GUARDED_BY(m_Mutex); // Keys to look up, in order, each once
+    std::unordered_map<std::string, Entry> m_Entries TS_GUARDED_BY(m_Mutex);
+    bool m_LookingUp TS_GUARDED_BY(m_Mutex) = false;
+    bool m_Failed TS_GUARDED_BY(m_Mutex) = false;
     DrainTrigger m_Drain; // Last: stopped and joined first, while the rest is alive (#3790)
 };
 
