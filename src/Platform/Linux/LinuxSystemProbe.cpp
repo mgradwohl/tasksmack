@@ -497,17 +497,24 @@ ResourcePressure LinuxSystemProbe::readResourcePressure(const std::filesystem::p
 
 void LinuxSystemProbe::readZram(SystemCounters& counters)
 {
-    // The lock only guards the cached list and its time: the listing and the reads happen outside it.
+    // The lock only guards the cached list and its state, never the I/O. Until a first listing is published, every
+    // caller lists the devices itself rather than take an unfinished (empty) list (#4996). Once one is, an expired
+    // list is rescanned by one caller while the others keep using the old one. As readNuma().
     std::vector<std::filesystem::path> statPaths;
     bool rescan = false;
+    bool ownsRescan = false; // this call set m_ZramRescanning, so it clears it
+    const auto now = std::chrono::steady_clock::now();
     {
         const std::scoped_lock lock(m_ZramMutex);
-        const auto now = std::chrono::steady_clock::now();
-        rescan = !m_ZramScanned || now - m_ZramScannedAt >= std::chrono::seconds(Domain::Sampling::ZRAM_RESCAN_INTERVAL_SECONDS);
-        if (rescan)
+        if (!m_ZramScanned)
         {
-            m_ZramScanned = true;
-            m_ZramScannedAt = now;
+            rescan = true;
+        }
+        else if (now - m_ZramScannedAt >= std::chrono::seconds(Domain::Sampling::ZRAM_RESCAN_INTERVAL_SECONDS) && !m_ZramRescanning)
+        {
+            rescan = true;
+            ownsRescan = true;
+            m_ZramRescanning = true;
         }
         else
         {
@@ -516,18 +523,68 @@ void LinuxSystemProbe::readZram(SystemCounters& counters)
     }
     if (rescan)
     {
-        std::error_code ec;
-        std::filesystem::directory_iterator blocks(m_SysBlockRoot, ec);
-        // Incremented with an error code: a range-for would throw if the listing failed part-way.
-        for (; !ec && blocks != std::filesystem::directory_iterator{}; blocks.increment(ec))
+        // Everything that can throw (the listing, and the copy to publish, which allocates) happens in the try, so a
+        // failure always clears the rescan flag; publishing below is only a swap.
+        std::vector<std::filesystem::path> published;
+        bool complete = false; // the listing reached its end, or there is no block root at all
+        try
         {
-            if (blocks->path().filename().string().starts_with("zram"))
+            std::error_code ec;
+            std::filesystem::directory_iterator blocks(m_SysBlockRoot, ec);
+            // Incremented with an error code: a range-for would throw if the listing failed part-way.
+            for (; !ec && blocks != std::filesystem::directory_iterator{}; blocks.increment(ec))
             {
-                statPaths.push_back(blocks->path() / "mm_stat");
+                if (blocks->path().filename().string().starts_with("zram"))
+                {
+                    statPaths.push_back(blocks->path() / "mm_stat");
+                }
+            }
+            complete = !ec || ec == std::errc::no_such_file_or_directory;
+            if (complete)
+            {
+                published = statPaths;
             }
         }
-        const std::scoped_lock lock(m_ZramMutex);
-        m_ZramStatPaths = statPaths;
+        catch (...)
+        {
+            if (ownsRescan)
+            {
+                const std::scoped_lock lock(m_ZramMutex);
+                m_ZramRescanning = false; // let a later call retry
+            }
+            throw;
+        }
+        if (!complete)
+        {
+            // /sys/block couldn't be opened or failed part-way: publish nothing, so the next read lists again rather
+            // than keep a short (or empty) list for a whole rescan interval. This read uses the last complete list,
+            // or before there is one, what it listed.
+            const std::scoped_lock lock(m_ZramMutex);
+            if (ownsRescan)
+            {
+                m_ZramRescanning = false;
+            }
+            if (m_ZramScanned)
+            {
+                statPaths = m_ZramStatPaths;
+            }
+        }
+        else
+        {
+            // The list, its time and the ready flag are published together, without allocating. A listing that
+            // started before the published one (overlapping first calls) doesn't replace it.
+            const std::scoped_lock lock(m_ZramMutex);
+            if (!m_ZramScanned || now >= m_ZramScannedAt)
+            {
+                m_ZramStatPaths.swap(published);
+                m_ZramScannedAt = now;
+                m_ZramScanned = true;
+            }
+            if (ownsRescan)
+            {
+                m_ZramRescanning = false;
+            }
+        }
     }
     for (const std::filesystem::path& path : statPaths)
     {

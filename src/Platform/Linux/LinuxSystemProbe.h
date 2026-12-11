@@ -142,7 +142,10 @@ class LinuxSystemProbe : public ISystemProbe
     std::mutex m_ZramMutex;
     std::vector<std::filesystem::path> m_ZramStatPaths TS_GUARDED_BY(m_ZramMutex);
     std::chrono::steady_clock::time_point m_ZramScannedAt TS_GUARDED_BY(m_ZramMutex);
+    // A completed list has been published (set with it and m_ZramScannedAt, #4996).
     bool m_ZramScanned TS_GUARDED_BY(m_ZramMutex) = false;
+    // One call is re-listing an expired list; the others keep using the old one.
+    bool m_ZramRescanning TS_GUARDED_BY(m_ZramMutex) = false;
 
     // The NUMA nodes' layout (#3088): each node's id and CPUs, memory left at 0, as last listed, and when.
     // m_HasNuma (the node root exists; a kernel without CONFIG_NUMA has none) is decided at construction
