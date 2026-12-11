@@ -1776,14 +1776,18 @@ if(WIN32)
     # TaskSmackCiStubRelocated.exe (#4075): the same idle program, linked without ASLR at a preferred base Windows
     # always has taken (0x7FFE0000, the shared user data page), so Windows relocates it and its image isn't at its
     # entry point, as a .NET Framework executable's isn't. test_CiRealSystemImageMatch.cpp binds it by Windows' answer.
-    add_executable(TaskSmackCiStubRelocated WIN32 Support/CiStub.cpp)
-    target_compile_features(TaskSmackCiStubRelocated PRIVATE cxx_std_23)
-    tasksmack_apply_default_warnings(TaskSmackCiStubRelocated)
-    tasksmack_apply_text_encoding(TaskSmackCiStubRelocated)
-    tasksmack_apply_windows_platform(TaskSmackCiStubRelocated)
-    target_link_options(TaskSmackCiStubRelocated PRIVATE "LINKER:/BASE:0x7FFE0000" "LINKER:/DYNAMICBASE:NO" "LINKER:/FIXED:NO")
-    add_dependencies(TaskSmackTests TaskSmackCiStubRelocated)
-    target_compile_definitions(TaskSmackTests PRIVATE TASKSMACK_CI_STUB_RELOCATED_PATH="$<TARGET_FILE:TaskSmackCiStubRelocated>")
+    # x64 only: ARM64 requires ASLR, so the linker refuses /DYNAMICBASE:NO there, and an ASLR image's section is made at
+    # its random base, where its entry point is mapped; the test skips on ARM64.
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+        add_executable(TaskSmackCiStubRelocated WIN32 Support/CiStub.cpp)
+        target_compile_features(TaskSmackCiStubRelocated PRIVATE cxx_std_23)
+        tasksmack_apply_default_warnings(TaskSmackCiStubRelocated)
+        tasksmack_apply_text_encoding(TaskSmackCiStubRelocated)
+        tasksmack_apply_windows_platform(TaskSmackCiStubRelocated)
+        target_link_options(TaskSmackCiStubRelocated PRIVATE "LINKER:/BASE:0x7FFE0000" "LINKER:/DYNAMICBASE:NO" "LINKER:/FIXED:NO")
+        add_dependencies(TaskSmackTests TaskSmackCiStubRelocated)
+        target_compile_definitions(TaskSmackTests PRIVATE TASKSMACK_CI_STUB_RELOCATED_PATH="$<TARGET_FILE:TaskSmackCiStubRelocated>")
+    endif()
 
     # TaskSmackCiStubDll.dll (#3897): no exports, and a DllMain that refuses to load. test_CiRealSystemWindowsApp.cpp
     # puts it beside a scratch TaskSmack.exe as version.dll, which TaskSmack must never load (/DEPENDENTLOADFLAG).

@@ -131,7 +131,7 @@ TEST_F(CiRealSystemImageMatchTest, AnImageWhoseFileWasOverwrittenAfterwardsIsRef
     EXPECT_NE(opened.error().find(CHANGED), std::string::npos) << opened.error();
 }
 
-#ifndef TASKSMACK_CI_STUB_RELOCATED_PATH
+#if !defined(TASKSMACK_CI_STUB_RELOCATED_PATH) && !defined(_M_ARM64)
 #error "TASKSMACK_CI_STUB_RELOCATED_PATH must name TaskSmackCiStubRelocated.exe (tests/CMakeLists.txt)"
 #endif
 
@@ -139,6 +139,9 @@ TEST_F(CiRealSystemImageMatchTest, AnImageWhoseFileWasOverwrittenAfterwardsIsRef
 // by Windows' answer that its file is the process's image file, and compared with it where the loader mapped it.
 TEST_F(CiRealSystemImageMatchTest, ARelocatedImageIsBoundByWindowsAnswer)
 {
+#ifndef TASKSMACK_CI_STUB_RELOCATED_PATH
+    GTEST_SKIP() << "ARM64 requires ASLR, so no image can be linked at a base Windows must move it from (tests/CMakeLists.txt)";
+#else
     const std::filesystem::path stub = std::filesystem::path(TASKSMACK_CI_STUB_RELOCATED_PATH).make_preferred();
     Scratch scratch;
     STARTUPINFOW startup{};
@@ -179,6 +182,7 @@ TEST_F(CiRealSystemImageMatchTest, ARelocatedImageIsBoundByWindowsAnswer)
         CreateFileW(stub.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
     ASSERT_TRUE(file);
     EXPECT_EQ(Platform::Windows::fileIdentity(bound->file.get()), Platform::Windows::fileIdentity(file.get()));
+#endif
 }
 
 // No false refusal: every process the runner can open is its file's image, so none may read as changed. The ones that
