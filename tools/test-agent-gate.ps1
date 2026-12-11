@@ -93,6 +93,12 @@ $HEAD = 'a' * 40
 $OTHER = 'c' * 40
 $ME = 'maintainer'
 
+# A file another process holds open for writing: read sharing read and write, as ReadAllText won't.
+function Read-HeldFile {
+    param([string]$Path)
+    $reader = [IO.StreamReader]::new([IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite'))
+    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
 function New-Answer {
     param([string]$Out = '', [string]$Err = '', [int]$Code = 0)
     @{ out = $Out; err = $Err; code = $Code }
@@ -288,8 +294,28 @@ try {
         Assert-Contains $r.Err 'osv-scanner: not an Actions job (https://github.com/o/r/security/code-scanning)'
     }
     Invoke-Test 'no checks yet is pending, not green' {
-        $r = Invoke-Gate (Get-GateRules @((New-Answer -Code 1))) '4900' -Minutes '0'
+        $r = Invoke-Gate (Get-GateRules @((New-Answer -Err "no checks reported on the 'fix/thing' branch" -Code 1))) '4900' -Minutes '0'
         Assert-Code $r 6
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'a checks read GitHub keeps failing is GitHub unreachable, not pending' {
+        $r = Invoke-Gate (Get-GateRules @((New-Answer -Err 'HTTP 502: Bad Gateway (https://api.github.com/graphql)' -Code 1))) '4900'
+        Assert-Code $r 7
+        Assert-Contains $r.Err 'HTTP 502'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'one failed checks read among answers is retried' {
+        $answers = @((New-Answer -Err 'HTTP 502: Bad Gateway' -Code 1), (Get-Checks @(, @('pass', 'build'))))
+        $r = Invoke-Gate (Get-GateRules $answers) '4900'
+        Assert-Code $r 0
+        Assert-True (Test-Called 'pr merge') 'did not merge'
+    }
+    Invoke-Test 'checks whose names differ only in case are told apart' {
+        # A failing optional lint and a newer passing Lint: grouped case-insensitively, the pass would hide the failure.
+        $rows = @((Get-Check 'pass' 'build' 0), (Get-Check 'fail' 'lint' 1 -Started '2026-12-08T09:00:00Z'), (Get-Check 'pass' 'Lint' 2 -Started '2026-12-08T11:00:00Z'))
+        $log = "lint`tRun`t2026-12-08T10:00:00Z [  FAILED  ] LintTest.Style`n"
+        $r = Invoke-Gate (Get-GateRules @(Get-Json $rows) -Log $log) '4900'
+        Assert-Code $r 1
         Assert-True (-not (Test-Called 'pr merge')) 'merged'
     }
     Invoke-Test 'a real failure stops without a rerun' {
@@ -421,18 +447,25 @@ try {
     $pidFile = Join-Path $statePath 'gate-o_r-4900.pid'
     Invoke-Test 'one gate per pull request' {
         New-Item -ItemType Directory -Path $statePath -Force | Out-Null
-        # A live process that is a gate: pwsh running a script named pr-gate.
+        # A live gate holds its PID file open, unshared for writing: the holder does the same.
         $holder = Join-Path $root 'pr-gate-holder.ps1'
-        [IO.File]::WriteAllText($holder, "Start-Sleep -Seconds 60`n")
-        $sleeper = Start-Process -FilePath $pwshExe -ArgumentList '-NoProfile', '-File', $holder -PassThru -WindowStyle Hidden
+        [IO.File]::WriteAllText($holder, @"
+`$s = [IO.File]::Open('$($pidFile -replace "'", "''")', 'OpenOrCreate', 'ReadWrite', 'Read')
+`$b = [Text.Encoding]::ASCII.GetBytes("`$PID``n"); `$s.SetLength(0); `$s.Write(`$b, 0, `$b.Length); `$s.Flush()
+Start-Sleep -Seconds 60
+"@)
+        # The path is quoted: a temp folder under a profile with a space in its name must still work.
+        $sleeper = Start-Process -FilePath $pwshExe -ArgumentList "-NoProfile -File `"$holder`"" -PassThru -WindowStyle Hidden
         try {
-            Start-Sleep -Milliseconds 500
-            [IO.File]::WriteAllText($pidFile, "$($sleeper.Id)`n")
+            $held = [Diagnostics.Stopwatch]::StartNew()
+            while ($held.Elapsed.TotalSeconds -lt 20 -and -not ((Test-Path -LiteralPath $pidFile) -and (Read-HeldFile $pidFile).Trim() -eq "$($sleeper.Id)")) {
+                Start-Sleep -Milliseconds 100
+            }
             $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build')))) '4900'
             Assert-Code $r 3
             Assert-Contains $r.Err 'already running'
             Assert-True (-not (Test-Called 'pr merge')) 'merged'
-            Assert-True (([IO.File]::ReadAllText($pidFile)).Trim() -eq "$($sleeper.Id)") "the holder's PID file was touched"
+            Assert-True ((Read-HeldFile $pidFile).Trim() -eq "$($sleeper.Id)") "the holder's PID file was touched"
         }
         finally {
             $sleeper.Kill()
@@ -440,7 +473,7 @@ try {
             Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
         }
     }
-    Invoke-Test 'a PID file held by something else is taken over' {
+    Invoke-Test 'a PID file nothing holds is taken over, whatever PID it names' {
         New-Item -ItemType Directory -Path $statePath -Force | Out-Null
         $dead = Start-Process -FilePath $pwshExe -ArgumentList '-NoProfile', '-Command', 'exit 0' -PassThru -WindowStyle Hidden
         $dead.WaitForExit()

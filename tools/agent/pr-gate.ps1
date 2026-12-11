@@ -98,6 +98,9 @@ function Get-ShortSha {
 }
 
 # gh once: its exit code, stdout as one string and the last non-blank line of stderr.
+# How many polls in a row gh pr checks may fail to answer before the gate stops with exit 7.
+$CHECKS_TRIES = 4
+
 function Invoke-Gh {
     param([string[]]$GhArgs)
     $previous = $ErrorActionPreference
@@ -190,49 +193,30 @@ function Split-JsonDocuments {
 function Get-RunId { param([string]$Url) if ($Url -match '/actions/runs/(\d+)') { $Matches[1] } else { '' } }
 function Get-JobId { param([string]$Url) if ($Url -match '/job/(\d+)') { $Matches[1] } else { '' } }
 
-# Takes the PID file, atomically. Exit 3 if a live gate holds it; a stale one (its process gone, or not a gate) is
-# taken over.
+# One gate per pull request: the PID file is held open, unshared for writing, for the gate's whole life, so the
+# operating system is the lock. A second gate can't open it and stops with exit 3; a file left by a gate that died
+# isn't held, so the next gate simply takes it. No PID is trusted and no command line is read (#4954 review).
 function Lock-PidFile {
     param([string]$PidFile)
-    for ($attempt = 1; $attempt -le 2; $attempt++) {
-        try {
-            $stream = [System.IO.File]::Open($PidFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
-            try {
-                $bytes = [System.Text.Encoding]::ASCII.GetBytes("$PID`n")
-                $stream.Write($bytes, 0, $bytes.Length)
-            }
-            finally {
-                $stream.Dispose()
-            }
-            $script:PidFile = $PidFile
-            return
-        }
-        catch [System.IO.IOException] {
-            Write-Verbose 'the PID file is already there: whose is it?'
-        }
+    try {
+        $stream = [System.IO.File]::Open($PidFile, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::Read)
+    }
+    catch [System.IO.IOException] {
         $other = ''
-        try { $other = ([System.IO.File]::ReadAllText($PidFile)).Trim() } catch { $other = '' }
-        if ($other -match '^\d+$' -and (Test-GateProcess ([int]$other))) {
-            Stop-Gate 3 "a gate is already running for #${script:Pr} (PID $other, $PidFile)"
+        try {
+            # Opened sharing read and write, since the holder has it open for writing.
+            $reader = [System.IO.StreamReader]::new([System.IO.File]::Open($PidFile, 'Open', 'Read', 'ReadWrite'))
+            try { $other = $reader.ReadToEnd().Trim() } finally { $reader.Dispose() }
         }
-        if ($attempt -eq 1) { Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue }
+        catch { $other = '' }
+        Stop-Gate 3 "a gate is already running for #${script:Pr} ($(if ($other) { "PID $other, " })$PidFile)"
     }
-    Stop-Gate 3 "another gate took $PidFile first"
-}
-
-# Whether a PID is a live gate: the process exists and its command line names pr-gate.
-function Test-GateProcess {
-    param([int]$ProcessId)
-    $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-    if (-not $process) { return $false }
-    $commandLine = $null
-    if ($IsWindows) {
-        $commandLine = (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue).CommandLine
-    }
-    elseif (Test-Path -LiteralPath "/proc/$ProcessId/cmdline") {
-        $commandLine = (Get-Content -LiteralPath "/proc/$ProcessId/cmdline" -Raw -ErrorAction SilentlyContinue) -replace "`0", ' '
-    }
-    return ($commandLine -like '*pr-gate*')
+    $stream.SetLength(0)
+    $bytes = [System.Text.Encoding]::ASCII.GetBytes("$PID`n")
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+    $script:PidStream = $stream
+    $script:PidFile = $PidFile
 }
 
 # On any exit: take `merging` off if this gate put it on, and remove the PID file while it's still this gate's.
@@ -240,17 +224,19 @@ function Invoke-Cleanup {
     if ($script:Locked) {
         try { [void](Invoke-Gh @('pr', 'edit', $script:Pr, '--repo', $script:RepoName, '--remove-label', 'merging')) } catch { Write-Verbose "label removal failed: $_" }
     }
-    if ($script:PidFile) {
-        try {
-            if (([System.IO.File]::ReadAllText($script:PidFile)).Trim() -eq "$PID") { Remove-Item -LiteralPath $script:PidFile -Force }
-        }
-        catch { Write-Verbose "pid file cleanup failed: $_" }
+    if ($script:PidStream) {
+        # The lock is let go, then the file removed. A gate that took it in between holds it unshared, so the
+        # removal fails and its file stays: harmless either way.
+        $script:PidStream.Dispose()
+        $script:PidStream = $null
+        try { Remove-Item -LiteralPath $script:PidFile -Force -ErrorAction Stop } catch { Write-Verbose "pid file left: $_" }
     }
 }
 
 function Invoke-PrGate {
     $script:Pr = ''
     $script:PidFile = ''
+    $script:PidStream = $null
     $script:Locked = $false
     $script:LastError = ''
     $script:RepoName = ''
@@ -321,6 +307,7 @@ function Invoke-PrGate {
         $rerunsFile = Join-Path $state "reruns-$key"
         $greenPolls = 0
         $lockSince = $null
+        $checkFailures = 0
         while ($true) {
             $nowHead = [string](ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'view', $pr, '--repo', $repo, '--json', 'headRefOid'))).headRefOid
             if ($nowHead -ne $headSha) {
@@ -328,14 +315,29 @@ function Invoke-PrGate {
                 $headSha = $nowHead
                 $greenPolls = 0
             }
-            # gh pr checks exits non-zero while checks are pending or failing, so its status isn't the answer: an
-            # empty reply is (no checks yet), and is read again on the next poll.
+            # gh pr checks exits non-zero while checks are pending or failing, so its status isn't the answer: its
+            # JSON is. "No checks reported" is pending (read again next poll). Anything else with no JSON is GitHub
+            # not answering: CHECKS_TRIES of those in a row stop the gate with exit 7, its last error kept.
             $reply = Invoke-Gh @('pr', 'checks', $pr, '--repo', $repo, '--json', 'name,workflow,bucket,startedAt,link')
             $rows = @()
-            try { $rows = @(ConvertFrom-GhJson $reply.Out) } catch { $rows = @() }
+            $answered = $true
+            try { $rows = @(ConvertFrom-GhJson $reply.Out) } catch { $answered = $false }
+            if ($reply.Code -ne 0 -and -not $reply.Out.Trim()) {
+                $answered = $reply.ErrorText -match '(?i)no checks reported'
+            }
+            if ($answered) {
+                $checkFailures = 0
+            }
+            else {
+                $checkFailures++
+                $rows = @()
+                if ($checkFailures -ge $CHECKS_TRIES) {
+                    Stop-Gate 7 "GitHub didn't answer: gh pr checks $pr -- $(if ($reply.LastError) { $reply.LastError } else { 'no message' })"
+                }
+            }
             $rows = @($rows | Where-Object { $_ })
-            # Only the newest run of each check name (#4128).
-            $newest = foreach ($group in ($rows | Group-Object { "$($_.workflow)/$($_.name)" })) {
+            # Only the newest run of each check (#4128); check names are compared case-sensitively, as GitHub does.
+            $newest = foreach ($group in ($rows | Group-Object -CaseSensitive { "$($_.workflow)/$($_.name)" })) {
                 $best = $null
                 foreach ($row in $group.Group) {
                     if ($null -eq $best -or [datetime]$row.startedAt -ge [datetime]$best.startedAt) { $best = $row }
