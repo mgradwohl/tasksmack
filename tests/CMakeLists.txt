@@ -109,6 +109,16 @@ if(WIN32)
         # errors from a non-ASCII byte (#4319): #Requires lines, ASCII-only newcomer scripts, the 5.1 parser.
         add_test(NAME Ps1CompatScript
             COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-ps1-compat.ps1)
+        # tools/time-trace.ps1 (#4907): the argument checks, which JSON files are traces, and the merge, on fixture
+        # trace files; -NoOpen, so nothing is opened.
+        add_test(NAME TimeTracePs1Script
+            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-time-trace.ps1)
+        # tools/ui-compare.ps1 (#4907): the argument checks, the dependency seeding and a whole run in a throwaway
+        # git repository with a stub cmake and ctest, which write fake frames for the real report script. The real
+        # scenario suite (it drives the mouse) never runs.
+        add_test(NAME UiComparePs1Script
+            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-ui-compare.ps1)
+        set_tests_properties(UiComparePs1Script PROPERTIES ENVIRONMENT "TASKSMACK_TEST_PYTHON=${Python3_EXECUTABLE}")
         # tools/iwyu.ps1 reads wslpath's UTF-8 output as UTF-8, so a non-ASCII user name survives (#4321).
         # Stub wsl; WSL itself never runs.
         add_test(NAME IwyuScript
@@ -196,14 +206,16 @@ if(WIN32)
             BenchAcrossLaunchesPs1Script CheckPrereqsScript SetupDevScript NewcomerCheckScript VerifyWindowsSignaturesScript
             BuildWindowsInstallerScript ResizePerfSummaryScript MeasureIdleScript WingetManifestScript
             ClangTidyHeadersScript FormatSourcesScript ReleaseSmokeCheckScript WindowsUpgradeCheckScript
-            CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript AgentGatePs1Script PROPERTIES
+            CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript AgentGatePs1Script
+            TimeTracePs1Script UiComparePs1Script PROPERTIES
             RESOURCE_LOCK pwsh-script-tests
             LABELS pwsh-script)
         set_tests_properties(ResizeCaptureScript EtwAnalysisScript CMakeCacheScript CheckPrereqsScript SetupDevScript
             NewcomerCheckScript VerifyWindowsSignaturesScript BuildWindowsInstallerScript ResizePerfSummaryScript MeasureIdleScript
             WingetManifestScript ClangTidyHeadersScript FormatSourcesScript ReleaseSmokeCheckScript WindowsUpgradeCheckScript
-            CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript
+            CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript TimeTracePs1Script
             PROPERTIES TIMEOUT 120)
+        set_tests_properties(UiComparePs1Script PROPERTIES TIMEOUT 240)
         set_tests_properties(AgentGatePs1Script PROPERTIES TIMEOUT 240)
         set_tests_properties(EtwCaptureScript BenchScript BenchAcrossLaunchesPs1Script PROPERTIES TIMEOUT 180)
     else()
@@ -213,8 +225,8 @@ if(WIN32)
                         "CheckPrereqsScript, SetupDevScript, VerifyWindowsSignaturesScript, "
                         "BuildWindowsInstallerScript, ResizePerfSummaryScript, MeasureIdleScript, "
                         "WingetManifestScript, ClangTidyHeadersScript, FormatSourcesScript, "
-                        "ReleaseSmokeCheckScript, WindowsUpgradeCheckScript, CheckWingetManifestsScript, ReleaseScript and "
-                        "SandboxInstallCheckScript tests "
+                        "ReleaseSmokeCheckScript, WindowsUpgradeCheckScript, CheckWingetManifestsScript, ReleaseScript, "
+                        "TimeTracePs1Script, UiComparePs1Script and SandboxInstallCheckScript tests "
                         "are not registered. Install PowerShell 7 to run them.")
     endif()
     # The Authenticode gate on packaging TaskSmackHelper.exe (#2550): the build's own, unsigned

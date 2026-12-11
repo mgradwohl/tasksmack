@@ -174,6 +174,11 @@ them, and take the same arguments, print the same output and exit with the same 
 `--changed-only` in bash is `-ChangedOnly` in PowerShell, `--build-dir DIR` is `-BuildDir DIR`, and a positional
 argument stays positional.
 
+`time-trace.sh` and `ui-compare.sh` have `.ps1` twins (#4907): `time-trace.ps1 [-List] [-NoOpen] [preset]` (preset
+default `win-debug`; `-NoOpen` skips opening the merged trace), and `ui-compare.ps1 [-Out DIR] [-Seed DIR] [-Work DIR]
+[-Keep] [-Jobs N] <ref-a> <ref-b>`, which builds the `win-debug` preset and runs the UI scenarios on the desktop (no
+Xvfb, so no `--use-display` twin). The scenarios drive the mouse: run it only when nobody is using the machine.
+
 These are bash only:
 
 | Tool | Why |
@@ -183,4 +188,3 @@ These are bash only:
 | `wayland-matrix.sh` | Wayland compositors (sway, labwc), Linux only. |
 | `install-local.sh` | Installs the optimized build and registers its desktop entry and icon under `~/.local/share`, the Linux desktop's layout. Windows has the installer. |
 | `merge-profraw.sh` | `coverage.sh`'s merge step. `coverage.ps1` does the same merge inline: it skips an unreadable profile and names it (#4080). |
-| `time-trace.sh`, `ui-compare.sh` | Bash only for now: both would work on Windows, and #4907 adds their `.ps1` twins. |

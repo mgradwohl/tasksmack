@@ -170,7 +170,7 @@ DEV_TOOLS = {
     "tools/idle-sample.py": f"{_LOCAL} (test_idle_sample.py), measure-idle.sh's sampler.",
     "tools/resize-perf-summary.awk": f"{_LOCAL} (test_resize_perf_summary_awk.py), measure-idle.sh's reader.",
     "tools/ui-compare.sh": f"{_LOCAL}; it builds two refs in scratch worktrees, never in CI.",
-    "tools/ui-compare-report.py": f"{_LOCAL} (test_ui_compare_report.py), ui-compare.sh's report.",
+    "tools/ui-compare-report.py": f"{_LOCAL} (test_ui_compare_report.py), the report ui-compare.sh and ui-compare.ps1 write.",
     # Windows
     "tools/bench.ps1": f"{_LOCAL} (test-bench.ps1, test-bench-across-launches.ps1); CI benchmarks run bench.sh.",
     "tools/bench-ps1-launch.py": f"{_LOCAL}: bench.ps1 -Baseline's further launch (#4198), test-bench-across-launches.ps1's.",
@@ -182,6 +182,8 @@ DEV_TOOLS = {
     "tools/TaskSmackCPU.wprp": "the ETW CPU recording profile, read only by profile-etw.ps1.",
     "tools/TaskSmackResize.wprp": "the ETW resize recording profile, read only by profile-etw-resize.ps1.",
     "tools/pgo.ps1": f"{_LOCAL} (test-pgo.ps1); CMakeLists.txt names it only in a comment.",
+    "tools/time-trace.ps1": f"{_LOCAL} (test-time-trace.ps1), time-trace.sh's Windows twin (#4907).",
+    "tools/ui-compare.ps1": f"{_LOCAL} (test-ui-compare.ps1); it builds two refs in scratch worktrees, never in CI.",
     "tools/measure-idle.ps1": f"{_LOCAL} (test-measure-idle.ps1).",
     "tools/idle-sample.ps1": f"{_LOCAL} (test-measure-idle.ps1), measure-idle.ps1's sampler.",
     "tools/resize-perf-summary.ps1": f"{_LOCAL} (test-resize-perf-summary.ps1), measure-idle.ps1's reader.",
@@ -211,6 +213,8 @@ DEV_TOOLS = {
     "tools/test-measure-idle.ps1": "measure-idle.ps1's and idle-sample.ps1's tool test, run by ctest and by dev-tools-checks.",
     "tools/test-resize-perf-summary.ps1": "resize-perf-summary.ps1's tool test, run by ctest and by dev-tools-checks.",
     "tools/test-pgo.ps1": "pgo.ps1's tool test, run by ctest and by dev-tools-checks.",
+    "tools/test-time-trace.ps1": "time-trace.ps1's tool test, run by ctest and by dev-tools-checks.",
+    "tools/test-ui-compare.ps1": "ui-compare.ps1's tool test, run by ctest and by dev-tools-checks.",
     "tools/test-ps1-compat.ps1": "the tools/*.ps1 PowerShell 5.1 test (#4319), run by ctest and by dev-tools-checks.",
 }
 
@@ -247,6 +251,8 @@ DEV_TOOL_TESTS = {
         "tools/test-resize-perf-summary.ps1",
         "tools/test-cmake-cache.ps1",
         "tools/test-pgo.ps1",
+        "tools/test-time-trace.ps1",
+        "tools/test-ui-compare.ps1",
         "tools/test-ps1-compat.ps1",
     ),
 }
