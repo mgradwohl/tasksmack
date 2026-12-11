@@ -85,10 +85,21 @@ void ConnectionsPanel::onAttach()
 void ConnectionsPanel::onDetach()
 {
     m_Sampler.reset(); // joins the sampler thread: the one place it is waited for
-    m_CloseControl.cancel();
+    // A close still running, or a refused one's retry, holds a pointer to m_Actions, which a later onAttach() replaces
+    // (#4417): the control stops and waits for the close, and drops the retry, before the actions go. Waiting here is
+    // as the Processes table's row actions wait at its detach: detach is the exit, after the window is hidden, and no
+    // frame draws after it. The close is one helper round trip, and a UAC prompt's wait is stopped, not waited out.
+    m_CloseControl.shutdown();
+    m_Actions.reset();
+    m_CanClose = false;
+    m_CloseKey = Platform::ConnectionCloseKey::SocketInode;
     m_Gate.reset();
     m_Publication.reset();
     m_Model.reset();
+    // The table's rows were built against the old model's versions, and a new model counts from 1 again: its first
+    // generation would match them by number and the old rows would stay (#4417). The view starts over, as at the first
+    // attach.
+    m_ViewState = {};
 }
 
 void ConnectionsPanel::onEvent(Core::Event& event)

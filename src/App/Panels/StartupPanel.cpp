@@ -69,6 +69,8 @@ void StartupPanel::onDetach()
     m_Gate.reset();
     m_Publication.reset();
     m_Model.reset();
+    // The rows are keyed on the old model's versions, and a new model counts from 1 again (#4417): start over.
+    m_ViewState = {};
 }
 
 void StartupPanel::onEvent(Core::Event& event)

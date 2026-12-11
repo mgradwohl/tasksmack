@@ -46,6 +46,7 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <latch>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -1249,6 +1250,67 @@ TEST_F(ProcessesPanelRenderTest, ABatchPriorityChangeWithEveryProcessHeldElsewhe
     pressModalFilledButton(*panel, "Apply to 3 processes");
     ASSERT_TRUE(updateUntilBatchResult(*panel, "Priority not set; 3 processes skipped"));
     EXPECT_EQ(actions->setPriorityCount(), 0);
+    panel->onDetach();
+}
+
+// #4417: a panel attached again starts over. The new model counts its versions from 0 again, so nothing adopted from
+// the old one may stand in for it: no generation reads as adopted before the new seed, the old capabilities go, and
+// the new seed is adopted even though it has the same number as the last generation the old model published. The
+// process keeps its PID and start time across the two, so a cell text cached for the old generation would be shown
+// for the new one.
+TEST_F(ProcessesPanelRenderTest, AReattachedPanelAdoptsTheNewModelFromItsSeed)
+{
+    const auto attaches = std::make_shared<std::atomic<int>>(0);
+    const auto secondSeed = std::make_shared<std::latch>(1); // holds the second attach's platform until checked
+    const auto panel = std::make_unique<ProcessesPanel>(
+        [attaches, secondSeed]
+        {
+            const int attach = ++*attaches;
+            if (attach == 2)
+            {
+                secondSeed->wait();
+            }
+            auto probe = std::make_unique<TestMocks::MockProcessProbe>();
+            probe->withProcess(TestMocks::makeProcessCounters(1, attach == 1 ? "first-model" : "second-model", 'S', 10, 5, 100));
+            Platform::ProcessCapabilities caps;
+            caps.hasThreadCount = attach == 2; // the second model's own capabilities
+            probe->setCapabilities(caps);
+            return ProcessesPanelPlatform{
+                .probe = std::move(probe),
+                .actions = std::make_unique<TestMocks::MockProcessActions>(),
+                .icons = nullptr,
+            };
+        },
+        ignoreEvents());
+    // One generation per model, the seed: the sampler's first sample waits a whole interval after it.
+    panel->setSamplingInterval(std::chrono::hours(1), false);
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
+    panel->onEvent(shown);
+
+    attachAndSeed(*panel);
+    static_cast<void>(renderAndCapture(*panel));
+    const std::string first = renderAndCapture(*panel);
+    EXPECT_TRUE(first.contains("first-model")) << first;
+    EXPECT_FALSE(panel->processCapabilities().hasThreadCount);
+    panel->onDetach();
+
+    panel->onAttach();
+    EXPECT_FALSE(panel->firstSnapshotAdopted()) << "the old model's generation stood in for the new one's";
+    EXPECT_EQ(panel->adoptedProcessCount(), 0U);
+    EXPECT_FALSE(panel->processCapabilities().hasThreadCount);
+    EXPECT_FALSE(panel->waitForFirstSample(std::chrono::milliseconds(20))) << "a seed arrived while the platform was held";
+    EXPECT_FALSE(panel->firstSnapshotAdopted());
+
+    secondSeed->count_down();
+    ASSERT_TRUE(panel->waitForFirstSample());
+    EXPECT_TRUE(panel->firstSnapshotAdopted());
+    EXPECT_EQ(attaches->load(), 2);
+    EXPECT_EQ(panel->adoptedProcessCount(), 1U) << "the new seed, numbered as the old one was, wasn't adopted";
+    EXPECT_TRUE(panel->processCapabilities().hasThreadCount) << "the new model's capabilities came with its seed";
+    static_cast<void>(renderAndCapture(*panel));
+    const std::string second = renderAndCapture(*panel);
+    EXPECT_TRUE(second.contains("second-model")) << second;
+    EXPECT_FALSE(second.contains("first-model")) << "the old generation's cell text was shown: " << second;
     panel->onDetach();
 }
 

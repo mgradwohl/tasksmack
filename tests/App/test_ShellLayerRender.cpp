@@ -457,6 +457,52 @@ TEST_F(ShellLayerDetachTest, AppExitingHidesTheWindowOnceBeforeTheDetach)
     EXPECT_EQ(UserConfig::get().settings().windowWidth, 1234) << "the geometry read at the event is the one saved";
 }
 
+// #4417: the labels the tab bar's minimum width is measured with every frame point into the tabs' labels and the
+// Process Details tab's no-selection label, which each attach builds afresh. A second attach rebuilds them too, even
+// with the hostname unchanged, so none points at the buffer the first attach's label had. (The label step alone: a
+// whole onAttach() attaches every panel on the real platform.)
+TEST_F(ShellLayerDetachTest, AReattachRebuildsTheTabBarsMinimumLabels)
+{
+    makeShell(false);
+    const std::vector<std::pair<MainTab, std::string>> tabs = m_Shell->tabPanelsForTesting();
+    const auto labelTexts = [this]
+    {
+        std::vector<std::string> texts;
+        for (const char* label : m_Shell->tabBarMinimumLabelsForTesting())
+        {
+            texts.emplace_back(label);
+        }
+        return texts;
+    };
+    const auto expectLive = [this, &tabs]
+    {
+        const std::vector<const char*>& labels = m_Shell->tabBarMinimumLabelsForTesting();
+        ASSERT_EQ(labels.size(), tabs.size());
+        for (std::size_t i = 0; i < tabs.size(); ++i)
+        {
+            if (tabs[i].first == MainTab::ProcessDetails)
+            {
+                EXPECT_EQ(labels[i], m_Shell->detailsTabNoSelectionLabelForTesting().c_str())
+                    << "the Process Details tab's minimum label doesn't point at its live no-selection label";
+            }
+        }
+    };
+
+    m_Shell->buildTabLabelsForTesting(); // the first attach's
+    frame();
+    expectLive();
+    const std::vector<std::string> first = labelTexts();
+    EXPECT_FALSE(m_Shell->detailsTabNoSelectionLabelForTesting().empty());
+
+    m_Shell->onDetach();
+    EXPECT_TRUE(m_Shell->tabBarMinimumLabelsForTesting().empty()) << "a detached shell keeps pointers into its labels";
+
+    m_Shell->buildTabLabelsForTesting(); // the second attach's: the same hostname
+    frame();
+    expectLive();
+    EXPECT_EQ(labelTexts(), first);
+}
+
 TEST_F(ShellLayerDetachTest, AnUnknownNormalRectangleKeepsTheSavedSize)
 {
     UserConfig::get().settings().windowWidth = 900;

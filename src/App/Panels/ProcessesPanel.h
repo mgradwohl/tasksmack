@@ -974,6 +974,10 @@ class ProcessesPanel : public Panel
     /// nothing while the pane is frozen by a held Ctrl (#928), except to load the first generation.
     void adoptNewerSnapshots();
 
+    /// At detach (#4417): drops every generation adopted from the model, and what was worked out from them and keyed on
+    /// its versions, so a later attach's new model, counting from 0 again, is adopted from its seed on.
+    void forgetAdoptedGenerations();
+
     /// Offers the adopted generation to @p pending (the startup or the requested selection); selects its
     /// process when it appears and, with @p showDetails, opens Process Details. With @p sendsTab (the startup
     /// selection's TASKSMACK_DETAILS_TAB), the Process Details tab its target names goes in the same event (#4603); a

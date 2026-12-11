@@ -66,6 +66,9 @@ void ServicesPanel::onDetach()
     m_BackgroundDemand = false;
     m_Publication.reset();
     m_Model.reset();
+    // The table's rows index the old model's services and are keyed on its versions; a new model counts from 1 again,
+    // so its first list would match them by number and be read through the old indices (#4417). Start over.
+    m_ViewState = {};
 }
 
 void ServicesPanel::onEvent(Core::Event& event)

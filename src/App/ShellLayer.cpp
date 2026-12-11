@@ -240,12 +240,7 @@ void ShellLayer::onAttach()
 
     spdlog::info("Panels initialized");
 
-    // Build stable tab labels. The system tab's carries the hostname, which the System panel learns
-    // from its first sample, on its sampler thread (#2731): "System" now, the hostname once it is
-    // adopted (updateSystemTabLabel() in onUpdate()), and unchanged for the rest of the process.
-    m_DetailsTabLabel.get(m_ProcessDetailsPanel.tabLabel(), makeDetailsTabLabel);
-    m_DetailsTabNoSelectionLabel = makeDetailsTabLabel(ProcessDetailsPanel::NO_SELECTION_TAB_TEXT);
-    updateSystemTabLabel();
+    buildTabLabels();
 
     // Trigger the startup notice if wanted. The status bar's lock icon reads the live value instead
     // (#1254); the notice itself is a one-off at startup. Whether the probe has reduced privileges is
@@ -260,6 +255,19 @@ void ShellLayer::onAttach()
 bool ShellLayer::isAdministratorSession(const Platform::ProcessCapabilities& capabilities)
 {
     return !capabilities.hasReducedPrivileges && Synthetic::activeScenario() == nullptr;
+}
+
+void ShellLayer::buildTabLabels()
+{
+    // Build stable tab labels. The system tab's carries the hostname, which the System panel learns
+    // from its first sample, on its sampler thread (#2731): "System" now, the hostname once it is
+    // adopted (updateSystemTabLabel() in onUpdate()), and unchanged for the rest of the process.
+    m_DetailsTabLabel.get(m_ProcessDetailsPanel.tabLabel(), makeDetailsTabLabel);
+    m_DetailsTabNoSelectionLabel = makeDetailsTabLabel(ProcessDetailsPanel::NO_SELECTION_TAB_TEXT);
+    // The minimum labels point into the string just assigned, whose old buffer is gone (#4417): rebuilt with the
+    // system tab's label even when the hostname is the one it was built from, as on a second attach.
+    m_SystemTabLabelBuilt = false;
+    updateSystemTabLabel();
 }
 
 void ShellLayer::updateSystemTabLabel()
@@ -438,6 +446,11 @@ void ShellLayer::onDetach()
     // How long the panels took to stop, the part of the exit the user used to wait on (#4590).
     spdlog::info("Exit: the panels stopped in {} ms",
                  std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - panelsStopping).count());
+    // Nothing points into the tab labels once detached (#4417): a later onAttach() builds them, and the minimum labels
+    // into them, again. And that attach's detach prepares the exit again: it reads the window and the table then.
+    m_TabBarMinimumLabels.clear();
+    m_SystemTabLabelBuilt = false;
+    m_ExitPrepared = false;
 
     // Synchronous, as nothing draws after it. save() first waits for a background save still in
     // flight or queued (a click just before exit), then writes these settings over it: nothing is

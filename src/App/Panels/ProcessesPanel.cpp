@@ -1419,6 +1419,41 @@ void ProcessesPanel::onDetach()
     }
     m_UdpCollector.reset();
     m_ProcessModel.reset();
+    forgetAdoptedGenerations();
+}
+
+void ProcessesPanel::forgetAdoptedGenerations()
+{
+    // A later onAttach() makes a new model, whose versions count from 0 again (#4417). Anything kept here keyed on the old
+    // model's versions would match the new one's by number: the first generation of the new model would read as adopted
+    // already (firstSnapshotAdopted() true at once, with the old capabilities), the generation numbered as the last one
+    // adopted would be skipped, and the cell texts, meters and app memberships stamped with it would be shown as current.
+    // So the panel goes back to how it was before its first attach, and the next attach adopts from the seed on.
+    m_CachedRenderSnapshots = std::make_shared<const std::vector<Domain::ProcessSnapshot>>();
+    m_CachedSnapshotVersion = std::numeric_limits<std::uint64_t>::max();
+    m_CachedCapabilities = {};
+    m_CachedGpuSupport = {};
+    m_CachedRowHistory.reset();
+    m_PlatformFailure.clear(); // the last start hook's failure isn't the next one's
+    m_AppGeneration.reset();
+    m_AppGenerationVersion = std::numeric_limits<std::uint64_t>::max();
+    m_AppMembership = {};
+    m_AppMembershipVersion = std::numeric_limits<std::uint64_t>::max();
+    m_AppMembershipPid = -1;
+    m_AppMembershipStartTicks = 0;
+    // The exited and stuck rows were worked out between the old model's generations.
+    m_PreviousGeneration.reset();
+    m_PreviousGenerationAdoptedAt = 0.0;
+    static_cast<void>(m_ExitingRows.clear());
+    m_StuckProcesses = {};
+    m_DisplaySnapshots = m_CachedRenderSnapshots;
+    m_LiveRowCount = 0;
+    m_DisplayBuiltForVersion = std::numeric_limits<std::uint64_t>::max(); // m_DisplayVersion keeps counting: never reused
+    m_MeterMaximaVersion = std::numeric_limits<std::uint64_t>::max();
+    m_RowFormatCache.clear();
+    m_RowFormatCachePrunedVersion = std::numeric_limits<std::uint64_t>::max();
+    m_SharedUserNames.clear();
+    m_DisplayFreeze.reset();
 }
 
 void ProcessesPanel::applyUdpEventTrace(bool enabled)
