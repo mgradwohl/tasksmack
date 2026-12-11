@@ -602,6 +602,33 @@ TEST_F(ShellLayerDetachTest, AWithheldOpenFromTheTitleBarsUpdateButtonNamesTheLi
     EXPECT_FALSE(updateAndCapture(*m_Shell).contains("Open it yourself")) << "Close takes it down";
 }
 
+// #4382: the notice (a URL string and two version parses) is decided when the persisted fields it reads change, not
+// every frame: a hundred frames with the same fields decide it no more often, and dismissing it decides it once more.
+TEST_F(ShellLayerDetachTest, TheUpdateNoticeIsDecidedWhenItsFieldsChangeNotEveryFrame)
+{
+    UserConfig::get().settings().updates.enabled = true;
+    const auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1'761'652'800));
+    m_Shell = std::make_unique<ShellLayer>(
+        std::make_unique<FakeShellHost>(m_Log, false), std::make_shared<NewerReleaseClient>(), [now] { return now; });
+    static_cast<void>(updateAndCapture(*m_Shell));
+    m_Shell->updateCheckerForTesting().waitForCheck();
+    static_cast<void>(updateAndCapture(*m_Shell));
+    ASSERT_TRUE(updateAndCapture(*m_Shell).contains("TaskSmack v99.0.0 is available"));
+    const std::size_t builds = m_Shell->updateNoticeBuildsForTesting();
+    EXPECT_GT(builds, 0U);
+    std::string text;
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        text = updateAndCapture(*m_Shell);
+    }
+    EXPECT_TRUE(text.contains("TaskSmack v99.0.0 is available")) << text;
+    EXPECT_EQ(m_Shell->updateNoticeBuildsForTesting(), builds) << "a hundred frames, the same fields";
+
+    UserConfig::get().settings().updates.dismissedVersion = "99.0.0"; // as the notice's X does
+    EXPECT_FALSE(updateAndCapture(*m_Shell).contains("is available"));
+    EXPECT_EQ(m_Shell->updateNoticeBuildsForTesting(), builds + 1);
+}
+
 // #3093: without a client nothing is offered: no notice, whatever config.toml says it saw.
 TEST_F(ShellLayerDetachTest, WithoutAClientNoUpdateNoticeShows)
 {

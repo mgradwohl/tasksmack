@@ -356,6 +356,18 @@ class ProcessesPanel : public Panel
         return m_GroupHeaderTextBuilds;
     }
 
+    /// How often the UDP collector's problem text has been read (#4382): once per change of its version, not once per frame.
+    [[nodiscard]] std::size_t udpProblemReadsForTesting() const noexcept
+    {
+        return m_UdpProblemReads;
+    }
+
+    /// How many session sign-in times have been formatted (#4382): once per session per groups rebuild.
+    [[nodiscard]] std::size_t sessionSignInBuildsForTesting() const noexcept
+    {
+        return m_SessionSignInBuilds;
+    }
+
     /// The filter box's text, for the UI scenarios driving it through the whole shell (#2711).
     [[nodiscard]] const std::string& searchTextForTesting() const noexcept
     {
@@ -609,7 +621,9 @@ class ProcessesPanel : public Panel
     std::shared_ptr<Platform::IUdpTrafficCollector> m_UdpCollector;
     // Starts and stops it on a worker when the toggle changes (#3155), never on the UI thread.
     UdpTraceSwitch m_UdpSwitch;
-    UdpCountingStatus m_UdpStatus; // what was last raised for Settings (#3366)
+    UdpCountingStatus m_UdpStatus;         // what was last raised for Settings (#3366)
+    std::uint64_t m_UdpProblemVersion = 0; // the collector's problemVersion() when m_UdpStatus.problem was read (#4382)
+    std::size_t m_UdpProblemReads = 0;     // how often the problem text was read from the collector (#4382)
     /// Raises m_UdpStatus as a Core::UdpCountingStatusChangedEvent (#4603): called only when it changes.
     void raiseUdpStatus();
     void applyUdpEventTrace(bool enabled);
@@ -806,9 +820,11 @@ class ProcessesPanel : public Panel
         std::string headerStatus;
         std::vector<std::string> sessionStatus;
         std::vector<std::string> sessionName;
+        std::vector<std::string> sessionSignIn; ///< Each session's sign-in time, empty for none (#4382)
     };
     std::vector<GroupRowTexts> m_GroupRowTexts;
     std::size_t m_GroupHeaderTextBuilds = 0; ///< How many header names were formatted (tests: once per rebuild)
+    std::size_t m_SessionSignInBuilds = 0;   ///< How many session sign-in times were formatted (#4382)
     /// m_GroupRowTexts[@p groupIndex], its statuses rebuilt when the minute has changed.
     GroupRowTexts& groupRowTexts(std::size_t groupIndex);
     ProcessColumn m_SortColumn = ProcessColumn::CpuPercent; // the table's sort, for ordering the groups

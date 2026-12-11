@@ -389,11 +389,11 @@ void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& p
     while (!rest.empty())
     {
         const std::size_t comma = rest.find(", ");
-        const std::string name(rest.substr(0, comma));
+        const std::string_view name = rest.substr(0, comma); // a view of proc.services: no string per service per frame (#4382)
         rest = (comma == std::string_view::npos) ? std::string_view{} : rest.substr(comma + 2);
-        ImGui::PushID(name.c_str());
+        ImGui::PushID(name.data(), name.data() + name.size());
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(name.c_str());
+        ImGui::TextUnformatted(name.data(), name.data() + name.size());
         if (const Platform::ServiceInfo* service = (list != nullptr) ? Domain::findService(*list, name) : nullptr; service != nullptr)
         {
             if (!service->displayName.empty())
@@ -410,7 +410,7 @@ void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& p
         ImGui::SameLine();
         if (ImGui::SmallButton(ICON_FA_ARROW_RIGHT "  Show in Services"))
         {
-            Core::ShowServiceEvent show(name);
+            Core::ShowServiceEvent show{std::string(name)};
             if (m_RaiseEvent)
             {
                 m_RaiseEvent(show);
@@ -420,7 +420,7 @@ void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& p
                 Core::Application::get().raiseEvent(show);
             }
         }
-        ImGui::SetItemTooltip("Select %s in the Services tab", name.c_str());
+        ImGui::SetItemTooltip("Select %.*s in the Services tab", static_cast<int>(name.size()), name.data());
         ImGui::PopID();
     }
 }

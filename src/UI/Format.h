@@ -439,6 +439,26 @@ template<typename... Args> [[nodiscard]] std::string formatShort(std::format_str
                        localTm.tm_sec);
 }
 
+/// Seconds from @p now to the next local midnight, 1 or more; 0 when the local time can't be read. A cache of text that
+/// formatEpochDateTimeShort() made (it says "Yesterday" and dates by the day it is called) is good until then (#4382).
+/// A day with a clock change is an hour longer or shorter than this says; callers that keep it re-ask well before.
+[[nodiscard]] inline auto secondsUntilLocalMidnight(std::time_t now) -> std::int64_t
+{
+    std::tm localTm{};
+#ifdef _WIN32
+    if (localtime_s(&localTm, &now) != 0)
+    {
+        return 0;
+    }
+#else
+    if (localtime_r(&now, &localTm) == nullptr)
+    {
+        return 0;
+    }
+#endif
+    return ((23 - localTm.tm_hour) * 3600) + ((59 - localTm.tm_min) * 60) + (60 - localTm.tm_sec);
+}
+
 /// Format Unix epoch timestamp to a shorter format for table display.
 /// Shows "HH:MM:SS" if today, "Yesterday HH:MM" if yesterday, else "MMM DD HH:MM".
 /// Returns "-" if epochSeconds is 0 or conversion fails.

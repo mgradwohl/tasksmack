@@ -16,6 +16,7 @@
 #include <imgui_internal.h> // SetFocusID(), ActivateItemByID(), ImHashStr(): the slider and Reset by ID
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -188,6 +189,27 @@ TEST_F(ProcessIoPriorityViewRenderTest, TheFrameAfterTheControlShowsReadsAndShow
     EXPECT_EQ(mock.getIoPriorityCount(), 1);
     EXPECT_EQ(view.ioPriorityView().shownIoPriority(), IO_RENDER_IDLE);
     EXPECT_FALSE(view.ioPriorityView().hasPendingEdit());
+}
+
+// #4382: the card's "Current I/O priority" note is built when the value, nice or policy changes, not every frame.
+TEST_F(ProcessIoPriorityViewRenderTest, TheCurrentValueNoteIsBuiltOnChangeNotEveryFrame)
+{
+    TestMocks::MockProcessActions mock;
+    mock.setIoPriorityReadResult(IO_RENDER_IDLE);
+    ProcessPriorityView view;
+    runFrame([&] { draw(view, mock, NICE_AND_IO, NICE, IO_RENDER_TARGET_A); });
+    runFrame([&] { draw(view, mock, NICE_AND_IO, NICE, IO_RENDER_TARGET_A); });
+    ASSERT_EQ(view.ioPriorityView().shownIoPriority(), IO_RENDER_IDLE);
+    const std::size_t builds = view.ioPriorityView().currentTextBuildsForTesting();
+    EXPECT_GT(builds, 0U);
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        runFrame([&] { draw(view, mock, NICE_AND_IO, NICE, IO_RENDER_TARGET_A); });
+    }
+    EXPECT_EQ(view.ioPriorityView().currentTextBuildsForTesting(), builds) << "a hundred frames, the same inputs";
+
+    runFrame([&] { draw(view, mock, NICE_AND_IO, std::optional<std::int32_t>{5}, IO_RENDER_TARGET_A); });
+    EXPECT_EQ(view.ioPriorityView().currentTextBuildsForTesting(), builds + 1) << "a new nice value rebuilds it once";
 }
 
 TEST_F(ProcessIoPriorityViewRenderTest, ApplyIsDisabledUntilAnEdit)

@@ -136,6 +136,12 @@ class FindHandlesDialog
         return m_ShowRequested || m_Open;
     }
 
+    /// How often the status line has been built (#4382): once per publication, not once per frame.
+    [[nodiscard]] std::size_t statusBuildsForTesting() const noexcept
+    {
+        return m_StatusBuilds;
+    }
+
     /// Draws the dialog while it is open. Returns what a click in the results asks for.
     [[nodiscard]] std::optional<FindHandlesAction> render(const ProcessList& processes);
 
@@ -209,6 +215,11 @@ class FindHandlesDialog
     std::vector<std::size_t> m_Order;
     std::optional<Platform::ProcessTarget> m_Selected;
     bool m_ShowRequested = false;
+    std::shared_ptr<const Domain::HandleSearch::SearchPublication> m_StatusFor; // what m_StatusText was built for (#4382)
+    std::string m_StatusText;
+    bool m_StatusWorkerReturned = false;
+    bool m_StatusBuilt = false;
+    std::size_t m_StatusBuilds = 0;
     bool m_Open = false;
     bool m_FocusQuery = false;
     ImVec2 m_LastWorkSize; // For UI::Widgets::centerNextDialog()

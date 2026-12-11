@@ -758,6 +758,55 @@ TEST_F(ProcessesPanelUserGroupsTest, GroupByUserShowsEachSignedInAccountsSession
     feed.stop();
 }
 
+// #4382: a session row's sign-in time is formatted once per groups rebuild, not every frame the row is drawn.
+TEST_F(ProcessesPanelUserGroupsTest, ASessionsSignInTimeIsFormattedOncePerRebuildNotEveryFrame)
+{
+    Platform::UserSession desktop = signIn("2", "alice");
+    desktop.logonUsec = 1'700'000'000ULL * 1'000'000ULL;
+    const auto fake = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{desktop});
+    UserSessionsFeed feed(sessionsFactory(fake));
+    feed.start();
+    feed.setInterval(std::chrono::milliseconds(Domain::Sampling::REFRESH_INTERVAL_MIN_MS));
+    UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
+    const auto panel = userSessionsPanel(feed);
+    renderUntilLoaded(*panel);
+    static_cast<void>(renderUntil(*panel, "Active"));
+    ASSERT_GE(panel->sessionSignInBuildsForTesting(), 1U);
+    // The feed publishes on its own thread, and a publication rebuilds the groups whether or not it changed. So the
+    // count is tied to the publications seen, not to a fixed allowance: at most one rebuild for each, however slow the
+    // runner, and none while nothing is published.
+    // The version is read before one more frame, so a publication that landed before it is drawn before the count
+    // starts, and one after it is counted.
+    const std::uint64_t versionBefore = feed.publishedVersion();
+    static_cast<void>(renderAndCapture(*panel));
+    const std::size_t builds = panel->sessionSignInBuildsForTesting();
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        static_cast<void>(renderAndCapture(*panel));
+    }
+    const std::uint64_t publications = feed.publishedVersion() - versionBefore;
+    EXPECT_LE(panel->sessionSignInBuildsForTesting() - builds, publications + 1U) << "a hundred frames, the same session";
+    if (publications == 0)
+    {
+        EXPECT_EQ(panel->sessionSignInBuildsForTesting(), builds) << "no publication, so no rebuild";
+    }
+
+    // A publication that lands rebuilds the text, once however many frames follow it.
+    const std::uint64_t seen = feed.publishedVersion();
+    const std::size_t buildsBeforeUpdate = panel->sessionSignInBuildsForTesting();
+    static_cast<void>(renderUntil(*panel, "Active"));
+    for (int attempt = 0; attempt < 200 && feed.publishedVersion() == seen; ++attempt)
+    {
+        static_cast<void>(renderAndCapture(*panel));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    ASSERT_GT(feed.publishedVersion(), seen) << "the feed publishes again";
+    static_cast<void>(renderAndCapture(*panel));
+    EXPECT_GT(panel->sessionSignInBuildsForTesting(), buildsBeforeUpdate) << "the new publication's text was built";
+    panel->onDetach();
+    feed.stop();
+}
+
 // #3377 (Linux): a session's menu has Lock and Sign out...; Sign out asks first, naming
 // the session. Refused for want of an administrator, the toolbar's line offers Authenticate and retry. An
 // account with one session offers the same menu on its header: Lock runs at once.

@@ -3287,6 +3287,27 @@ TEST_F(SystemInfoViewRenderTest, SectionsRenderFilterAndToggleIdentifiers)
     EXPECT_TRUE(state.visible.empty());
 }
 
+// #4382: the label column is measured once per set of visible rows, not every frame: a hundred frames of the same page
+// measure it once, and a filter that changes the rows measures it again.
+TEST_F(SystemInfoViewRenderTest, TheLabelColumnIsMeasuredWhenTheVisibleRowsChangeNotEveryFrame)
+{
+    const Platform::SystemInfoCapabilities supported{.hasOs = true, .unavailableReason = {}};
+    const auto snap = snapshot();
+    SystemInfoViewState state;
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        static_cast<void>(runFrame([&] { return renderSystemInfoView(&snap, supported, false, state); }));
+    }
+    EXPECT_EQ(state.widestLabelMeasures, 1U);
+
+    state.filter = "directory";
+    for (int frame = 0; frame < 10; ++frame)
+    {
+        static_cast<void>(runFrame([&] { return renderSystemInfoView(&snap, supported, false, state); }));
+    }
+    EXPECT_EQ(state.widestLabelMeasures, 2U);
+}
+
 // #1922: as the window narrows the read time shortens, then wraps, rather than running off the edge.
 TEST_F(SystemInfoViewRenderTest, ToolbarReadTimeShortensThenWrapsAsTheWindowNarrows)
 {
