@@ -642,11 +642,13 @@ if(TASKSMACK_BASH)
     # dozens of times: together with the rest they outran the 120 s timeout on the slow bash spawns of the
     # windows-11-arm runner. They grew back to 114-120 s there (#4770), so release.yml's cases (the ones that
     # start pwsh) and the release dashboard's have entries of their own too. By 2026-12-10 the rest took
-    # 107-111 s there and timed out twice (#4946), so main-health.yml's cases have one as well.
+    # 107-111 s there and timed out twice (#4946), so main-health.yml's cases have one as well, and so do Heavy
+    # Checks' push-scope cases and release.yml's draft-digest cases, which started about 60% of its processes.
     # WorkflowRunStepsScript runs everything else.
     add_test(NAME WorkflowRunStepsScript
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_workflow_run_steps.py --skip-setup-llvm
-                --skip-benchmark-gate --skip-release --skip-release-dashboard --skip-main-health)
+                --skip-benchmark-gate --skip-release --skip-release-dashboard --skip-main-health --skip-push-scope
+                --skip-release-draft)
     set_tests_properties(WorkflowRunStepsScript PROPERTIES
         ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}"
         TIMEOUT 120)
@@ -677,6 +679,16 @@ if(TASKSMACK_BASH)
     add_test(NAME BenchmarkGateStepsScript
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_workflow_run_steps.py --only-benchmark-gate)
     set_tests_properties(BenchmarkGateStepsScript PROPERTIES
+        ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}"
+        TIMEOUT 120)
+    add_test(NAME HeavyChecksPushScopeStepsScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_workflow_run_steps.py --only-push-scope)
+    set_tests_properties(HeavyChecksPushScopeStepsScript PROPERTIES
+        ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}"
+        TIMEOUT 120)
+    add_test(NAME ReleaseDraftDigestStepsScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_workflow_run_steps.py --only-release-draft)
+    set_tests_properties(ReleaseDraftDigestStepsScript PROPERTIES
         ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}"
         TIMEOUT 120)
 endif()
