@@ -9,6 +9,7 @@
 #include "PublicationSlot.h"
 #include "SamplingConfig.h"
 #include "SharedHistory.h"
+#include "ThreadSafety.h"
 
 #include <spdlog/spdlog.h>
 
@@ -26,7 +27,6 @@
 #include <optional>
 // NOLINTNEXTLINE(misc-include-cleaner) - std::ranges::find_if and std::ranges::find are in <ranges>
 #include <ranges>
-#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -392,7 +392,7 @@ void GPUModel::setProbe(std::unique_ptr<Platform::IGPUProbe> probe)
         // no per-process GPU data, so the GPU columns explain that they aren't supported
         // instead of waiting for capabilities that never come.
         spdlog::warn("GPUModel: No GPU probe provided; no per-process GPU data");
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         m_Capabilities = {};
         m_CapabilitiesKnown = true;
         m_PerProcessKnownUnsupported.store(true, std::memory_order_release);
@@ -426,7 +426,7 @@ void GPUModel::setProbe(std::unique_ptr<Platform::IGPUProbe> probe)
         spdlog::error("GPUModel: Failed to enumerate GPUs: {}", e.what());
     }
 
-    const std::unique_lock lock(m_Mutex);
+    const std::scoped_lock lock(m_Mutex);
     if (capabilities.has_value())
     {
         m_Capabilities = *capabilities;
@@ -452,11 +452,6 @@ void GPUModel::refresh()
 
 void GPUModel::refreshAt(std::chrono::steady_clock::time_point now)
 {
-    if (!m_Probe)
-    {
-        return;
-    }
-
     try
     {
         // Read current counters: the system's, then the per-process ones, in one locked section.
@@ -469,9 +464,14 @@ void GPUModel::refreshAt(std::chrono::steady_clock::time_point now)
         std::exception_ptr systemReadFailure;
         {
             const std::scoped_lock probeLock(m_ProbeMutex);
+            // Checked under the lock setProbe() replaces it under (#4346): no refresh, and nothing published.
+            if (!m_Probe)
+            {
+                return;
+            }
             // Before the read, so a rebuilt device list and the GPU info describing it arrive together.
             rescanGPUs(now);
-            currentGPUInfo = m_GPUInfo;
+            currentGPUInfo = probeHeldGpuInfo();
             try
             {
                 currentCounters = m_Probe->readGPUCounters();
@@ -527,7 +527,7 @@ void GPUModel::refreshAt(std::chrono::steady_clock::time_point now)
         // staged first, so a std::bad_alloc leaves every series as it was, and still aligned; the
         // commit, the snapshots' move and the trim cannot throw.
         {
-            const std::unique_lock lock(m_Mutex);
+            const std::scoped_lock lock(m_Mutex);
             PendingHistory pending;
             stageHistoryAppend(pending, newSnapshots);
             commitHistoryAppend(pending, newSnapshots, nowSec);
@@ -579,7 +579,7 @@ void GPUModel::rescanGPUs(std::chrono::steady_clock::time_point now)
     // A startup enumeration or capabilities query that failed is retried, at the full-rescan rate.
     // After construction m_GPUInfoKnown and m_CapabilitiesKnown are only written under m_ProbeMutex,
     // which is held here, so need no other lock to read.
-    if (full && (!m_GPUInfoKnown || !m_CapabilitiesKnown))
+    if (full && (!probeHeldGpuInfoKnown() || !probeHeldCapabilitiesKnown()))
     {
         reenumerate = true;
     }
@@ -608,7 +608,7 @@ void GPUModel::rescanGPUs(std::chrono::steady_clock::time_point now)
         spdlog::warn("GPUModel: Failed to re-enumerate GPUs: {}", e.what());
     }
 
-    const std::unique_lock lock(m_Mutex);
+    const std::scoped_lock lock(m_Mutex);
     if (capabilities.has_value())
     {
         m_Capabilities = *capabilities;
@@ -679,7 +679,7 @@ void GPUModel::setMaxHistorySeconds(double seconds)
 {
     const std::scoped_lock writerLock(m_WriterMutex);
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         m_MaxHistorySeconds = Sampling::clampHistorySeconds(seconds);
         applyHistoryCapacity();
         if (m_LatestRefreshSeconds.has_value())
@@ -697,7 +697,7 @@ void GPUModel::setMaxHistorySeconds(double seconds)
 
 double GPUModel::maxHistorySeconds() const
 {
-    const std::shared_lock lock(m_Mutex);
+    const SharedLock lock(m_Mutex);
     return m_MaxHistorySeconds;
 }
 
@@ -756,7 +756,7 @@ void GPUModel::publish()
     // replace the GPU info, but only under the exclusive m_Mutex, so this copy sees all of one list.
     auto publication = std::make_shared<GPUPublication>();
     {
-        const std::shared_lock stateLock(m_Mutex);
+        const SharedLock stateLock(m_Mutex);
         publication->version = m_PublicationVersion + 1;
         // The GPUs and the NPUs / compute accelerators listed apart, so no GPU view or total takes
         // an accelerator (#1799)
@@ -781,19 +781,19 @@ void GPUModel::publish()
 
 std::vector<GPUSnapshot> GPUModel::snapshots() const
 {
-    const std::shared_lock lock(m_Mutex);
+    const SharedLock lock(m_Mutex);
     return snapshotsOfKind(orderSnapshotsByEnumeration(m_GPUInfo, m_Snapshots), /*gpus=*/true);
 }
 
 std::vector<Platform::GPUInfo> GPUModel::gpuInfo() const
 {
-    const std::shared_lock lock(m_Mutex);
+    const SharedLock lock(m_Mutex);
     return adaptersOfKind(m_GPUInfo, /*gpus=*/true);
 }
 
 Platform::GPUCapabilities GPUModel::capabilities() const
 {
-    const std::shared_lock lock(m_Mutex);
+    const SharedLock lock(m_Mutex);
     return m_Capabilities;
 }
 
@@ -876,8 +876,9 @@ void GPUModel::publishProcessGPUData(std::chrono::steady_clock::time_point now)
         publication->counters = std::move(reading.counters);
         // After construction m_GPUInfo is written only by rescanGPUs(), under m_ProbeMutex, which is
         // held here: it needs no m_Mutex.
-        publication->adapters.reserve(m_GPUInfo.size());
-        for (const auto& info : m_GPUInfo)
+        const std::vector<Platform::GPUInfo>& gpuInfo = probeHeldGpuInfo();
+        publication->adapters.reserve(gpuInfo.size());
+        for (const auto& info : gpuInfo)
         {
             publication->adapters.push_back(GPUAdapterIdentity{
                 .id = info.id,

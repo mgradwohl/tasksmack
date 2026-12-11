@@ -144,8 +144,14 @@ Update this page in the same PR as the bump.
   on the member and `TS_REQUIRES(m_Mutex)` on a `...Locked()` helper (`src/Domain/ThreadSafety.h`, #4346). Linux
   builds compile with `-Wthread-safety`, so touching the member without the lock fails the build. libc++ doesn't
   annotate `std::unique_lock`, so wait on a condition variable through `Domain::UniqueLock`: pass `lock()` to the
-  wait and give the predicate lambda `TS_REQUIRES`. The annotations are empty on Windows, whose STL mutex isn't a
-  capability. `Worker`, `BackgroundSampler` and `PublicationSlot` are annotated so far.
+  wait and give the predicate lambda `TS_REQUIRES`. It doesn't annotate `std::shared_lock` either, so take a shared
+  lock through `Domain::SharedLock`, and an exclusive one through `std::scoped_lock`. The annotations are empty on
+  Windows, whose STL mutex isn't a capability. `Worker`, `BackgroundSampler`, `PublicationSlot` and `GPUModel` are
+  annotated so far.
+- **A member read under either of two locks** (written holding both, read holding either) is guarded by one of them,
+  since the analysis knows one guard per member. Reads under the other go through a small accessor marked
+  `TS_REQUIRES(other) TS_NO_ANALYSIS`, with the rule beside it: the accessor is the only unchecked code, and every
+  caller is still checked for the lock it holds (`GPUModel::probeHeldGpuInfo()`).
 - **A `NOLINT(concurrency-mt-unsafe)` gives the true reason** the call is safe ("glibc keeps `dlerror`'s state per
   thread"), not the thread it happens to run on today.
 
