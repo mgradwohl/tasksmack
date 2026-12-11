@@ -1008,21 +1008,17 @@ TEST_F(UserConfigSaveLoadFixture, ARecentCommandListIsTakenInFiltered)
 TEST_F(UserConfigSaveLoadFixture, TheRememberedSettingsRoundTrip)
 {
     auto& config = UserConfig::get();
-    config.settings().startAtSignIn = true;
-    config.settings().startAtSignInSeenBy = "0.10.0+abc1234";
+    config.settings().startAtSignIn = StartAtSignIn{.seenBy = "0.10.0+abc1234"};
     config.settings().replaceTaskManager = true;
     config.save();
-    config.settings().startAtSignIn = false;
-    config.settings().startAtSignInSeenBy.clear();
+    config.settings().startAtSignIn = std::nullopt;
     config.settings().replaceTaskManager = false;
     config.load();
-    EXPECT_TRUE(config.settings().startAtSignIn);
-    EXPECT_EQ(config.settings().startAtSignInSeenBy, "0.10.0+abc1234");
+    EXPECT_EQ(config.settings().startAtSignIn, std::optional(StartAtSignIn{.seenBy = "0.10.0+abc1234"}));
     EXPECT_TRUE(config.settings().replaceTaskManager);
 
     // Turned off, their keys are removed, and a run that loads the file starts with them off.
-    config.settings().startAtSignIn = false;
-    config.settings().startAtSignInSeenBy.clear();
+    config.settings().startAtSignIn = std::nullopt;
     config.settings().replaceTaskManager = false;
     config.save();
     {
@@ -1034,8 +1030,7 @@ TEST_F(UserConfigSaveLoadFixture, TheRememberedSettingsRoundTrip)
     }
     config.settings() = UserSettings{};
     config.load();
-    EXPECT_FALSE(config.settings().startAtSignIn);
-    EXPECT_TRUE(config.settings().startAtSignInSeenBy.empty());
+    EXPECT_FALSE(config.settings().startAtSignIn.has_value());
     EXPECT_FALSE(config.settings().replaceTaskManager);
 }
 
@@ -1048,6 +1043,34 @@ TEST_F(UserConfigSaveLoadFixture, NeitherIsWrittenUntilTurnedOn)
     EXPECT_FALSE(text.contains("\n[windows]")) << "a first run's file, and Linux's, has no [windows] table";
 }
 
+// #4415: the build that saw Start at sign-in on is held only with it. On with no build (a file from before #3276) is on
+// with an empty one, which matches no build; off drops a stale build left in the file.
+TEST_F(UserConfigSaveLoadFixture, StartAtSignInsBuildIsReadOnlyWithIt)
+{
+    const std::vector<std::pair<std::string, std::optional<StartAtSignIn>>> cases{
+        {"start_at_sign_in = true\n", StartAtSignIn{}},
+        {"start_at_sign_in = true\nstart_at_sign_in_seen_by = \"0.9.0+abc\"\n", StartAtSignIn{.seenBy = "0.9.0+abc"}},
+        {"start_at_sign_in = false\nstart_at_sign_in_seen_by = \"0.9.0+abc\"\n", std::nullopt},
+        // The build is at most 256 bytes: one that long is kept, and a longer one is dropped, leaving the setting on.
+        {"start_at_sign_in = true\nstart_at_sign_in_seen_by = \"" + std::string(256, 'x') + "\"\n",
+         StartAtSignIn{.seenBy = std::string(256, 'x')}},
+        {"start_at_sign_in = true\nstart_at_sign_in_seen_by = \"" + std::string(257, 'x') + "\"\n", StartAtSignIn{}},
+    };
+    auto& config = UserConfig::get();
+    for (const auto& [table, expected] : cases)
+    {
+        {
+            std::ofstream file(m_TempDir / "config.toml");
+            ASSERT_TRUE(file.is_open());
+            file << "config_version = 2\n[windows]\n" << table;
+        }
+        config.resetConfigPathForTesting(m_TempDir / "config.toml");
+        config.settings().startAtSignIn = StartAtSignIn{.seenBy = "left over"};
+        config.load();
+        EXPECT_EQ(config.settings().startAtSignIn, expected) << table;
+    }
+}
+
 TEST_F(UserConfigSaveLoadFixture, RememberedValuesOfTheWrongTypeOrTooLongAreIgnored)
 {
     {
@@ -1058,9 +1081,8 @@ TEST_F(UserConfigSaveLoadFixture, RememberedValuesOfTheWrongTypeOrTooLongAreIgno
     }
     auto& config = UserConfig::get();
     config.load();
-    EXPECT_FALSE(config.settings().startAtSignIn);
+    EXPECT_FALSE(config.settings().startAtSignIn.has_value());
     EXPECT_FALSE(config.settings().replaceTaskManager);
-    EXPECT_TRUE(config.settings().startAtSignInSeenBy.empty());
 }
 
 // ========== The opt-in update check (#3093) ==========
@@ -1279,7 +1301,6 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
                  virusTotalApiKey,
                  updates,
                  startAtSignIn,
-                 startAtSignInSeenBy,
                  replaceTaskManager,
                  forceNativeWindowDecorationsOnWayland] = config.settings();
 
@@ -1328,8 +1349,7 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
     EXPECT_TRUE(updates.latestUrl.empty());
     EXPECT_TRUE(updates.dismissedVersion.empty());
     // #3276: nothing turned on is remembered until it is turned on.
-    EXPECT_FALSE(startAtSignIn);
-    EXPECT_TRUE(startAtSignInSeenBy.empty());
+    EXPECT_FALSE(startAtSignIn.has_value());
     EXPECT_FALSE(replaceTaskManager);
     EXPECT_FALSE(forceNativeWindowDecorationsOnWayland);
 }

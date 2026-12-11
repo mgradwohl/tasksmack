@@ -419,12 +419,17 @@ void readSettings(const toml::table& config, UserSettings& settings)
     // it, and Replace Task Manager. The build is capped here; it is only compared.
     if (auto val = config["windows"]["start_at_sign_in"].value<bool>())
     {
-        settings.startAtSignIn = *val;
-    }
-    if (auto build = config["windows"]["start_at_sign_in_seen_by"].value<std::string>();
-        build.has_value() && build->size() <= MAX_BUILD_TEXT_BYTES)
-    {
-        settings.startAtSignInSeenBy = std::move(*build);
+        settings.startAtSignIn = std::nullopt;
+        if (*val)
+        {
+            std::string seenBy;
+            if (auto build = config["windows"]["start_at_sign_in_seen_by"].value<std::string>();
+                build.has_value() && build->size() <= MAX_BUILD_TEXT_BYTES)
+            {
+                seenBy = std::move(*build);
+            }
+            settings.startAtSignIn = StartAtSignIn{.seenBy = std::move(seenBy)};
+        }
     }
     if (auto val = config["windows"]["replace_task_manager"].value<bool>())
     {
@@ -630,12 +635,12 @@ void readSettings(const toml::table& config, UserSettings& settings)
     };
     // Only while on (#3276), so a first run's file, and every file on Linux, has no [windows] table.
     auto windowsTable = toml::table{};
-    if (settings.startAtSignIn)
+    if (settings.startAtSignIn.has_value())
     {
         windowsTable.insert("start_at_sign_in", true);
-        if (!settings.startAtSignInSeenBy.empty())
+        if (const std::string& seenBy = settings.startAtSignIn->seenBy; !seenBy.empty())
         {
-            windowsTable.insert("start_at_sign_in_seen_by", settings.startAtSignInSeenBy);
+            windowsTable.insert("start_at_sign_in_seen_by", seenBy);
         }
     }
     if (settings.replaceTaskManager)
