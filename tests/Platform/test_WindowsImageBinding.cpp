@@ -182,12 +182,15 @@ struct FakeProcess
     static inline bool couldHavePlaced = false;         // whether the placement check says the user could change the file
     static inline std::vector<std::wstring> changeable; // NT names of folders the placement check says the user could change
     static inline std::vector<Windows::PlacedObject> placementChecks;
-    static inline std::wstring swapAtFolder;      // the folder name whose relative open triggers swap
-    static inline void (*swap)() = nullptr;       // run just after that open: the folder swapped at its name
-    static inline std::wstring denyFolder;        // a folder name every open of which is refused, as WindowsApps
-    static inline ACCESS_MASK grantProbe = 0;     // except one for exactly this access
-    static inline bool packaged = false;          // whether GetPackageFullName finds a package
-    static inline ReadRefusalEvidence evidence{}; // what the refusal evidence says
+    static inline std::wstring swapAtFolder;             // the folder name whose relative open triggers swap
+    static inline void (*swap)() = nullptr;              // run just after that open: the folder swapped at its name
+    static inline std::vector<std::wstring> denyFolders; // folder names every open of which is refused, as WindowsApps'
+    static inline std::optional<ULONG> deviceType;       // what FileFsDeviceInformation says, when set
+    static inline std::optional<ULONG> deviceCharacteristics;
+    static inline std::optional<ULONG> fileSystemAttributes; // what FileFsAttributeInformation says, when set
+    static inline ACCESS_MASK grantProbe = 0;                // except one for exactly this access
+    static inline bool packaged = false;                     // whether GetPackageFullName finds a package
+    static inline ReadRefusalEvidence evidence{};            // what the refusal evidence says
     static inline int kernelQuestions = 0;
     static inline int mappedQueries = 0;
     static inline int handleComparisons = 0;
@@ -210,7 +213,10 @@ struct FakeProcess
         placementChecks.clear();
         swapAtFolder.clear();
         swap = nullptr;
-        denyFolder.clear();
+        denyFolders.clear();
+        deviceType.reset();
+        deviceCharacteristics.reset();
+        fileSystemAttributes.reset();
         grantProbe = 0;
         packaged = false;
         evidence = ReadRefusalEvidence{.tokenShowsPrivilege = false, .theirSession = 1, .ourSession = 1};
@@ -361,6 +367,23 @@ struct FakeProcess
                                    [&name](const std::wstring& folder)
                                    { return CompareStringOrdinal(name.c_str(), -1, folder.c_str(), -1, TRUE) == CSTR_EQUAL; });
     }
+    /// NtQueryVolumeInformationFile, its device type and characteristics (class 4) or file system attributes (class 5)
+    /// replaced when set.
+    static NTSTATUS NTAPI ntQueryVolumeInformationFile(HANDLE file, PIO_STATUS_BLOCK status, PVOID info, ULONG length, ULONG infoClass)
+    {
+        const NTSTATUS result = Windows::systemLocalFileFunctions().ntQueryVolumeInformationFile(file, status, info, length, infoClass);
+        if (result >= 0 && infoClass == 4 && length >= 2 * sizeof(ULONG))
+        {
+            auto* const fields = static_cast<ULONG*>(info);
+            fields[0] = deviceType.value_or(fields[0]);
+            fields[1] = deviceCharacteristics.value_or(fields[1]);
+        }
+        if (result >= 0 && infoClass == 5 && length >= sizeof(ULONG) && fileSystemAttributes.has_value())
+        {
+            *static_cast<ULONG*>(info) = *fileSystemAttributes;
+        }
+        return result;
+    }
     /// NtCreateFile, then swap() after the relative open of the folder named swapAtFolder.
     static NTSTATUS NTAPI ntCreateFile(PHANDLE handle,
                                        ACCESS_MASK access,
@@ -374,11 +397,12 @@ struct FakeProcess
                                        PVOID ea,
                                        ULONG eaLength)
     {
-        if (!denyFolder.empty() && (options & FILE_DIRECTORY_FILE) != 0 && attributes->ObjectName != nullptr)
+        if (!denyFolders.empty() && (options & FILE_DIRECTORY_FILE) != 0 && attributes->ObjectName != nullptr)
         {
             const std::wstring_view name(attributes->ObjectName->Buffer, attributes->ObjectName->Length / sizeof(wchar_t));
             const std::size_t slash = name.rfind(L'\\');
-            if (name.substr(slash == std::wstring_view::npos ? 0 : slash + 1) == denyFolder && (grantProbe == 0 || access != grantProbe))
+            if (std::ranges::contains(denyFolders, name.substr(slash == std::wstring_view::npos ? 0 : slash + 1)) &&
+                (grantProbe == 0 || access != grantProbe))
             {
                 return static_cast<NTSTATUS>(0xC0000022L); // STATUS_ACCESS_DENIED
             }
@@ -418,7 +442,7 @@ struct FakeProcess
             .localFile =
                 {
                     .ntCreateFile = &ntCreateFile,
-                    .ntQueryVolumeInformationFile = Windows::systemLocalFileFunctions().ntQueryVolumeInformationFile,
+                    .ntQueryVolumeInformationFile = &ntQueryVolumeInformationFile,
                     .getFileInformationByHandleEx = Windows::systemLocalFileFunctions().getFileInformationByHandleEx,
                 },
             .reOpenFile = &reOpenFile,
@@ -764,7 +788,7 @@ TEST_F(WindowsImageBindingTest, AFolderTheUserCantOpenPassesOnlyWhenEveryChangeI
     ASSERT_GE(names.size(), 5U);
     FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
     FakeProcess::packaged = true;
-    FakeProcess::denyFolder = names[names.size() - 2]; // the file's own folder
+    FakeProcess::denyFolders = {names[names.size() - 2]}; // the file's own folder
     const auto kept = bind(false);
     ASSERT_TRUE(kept.has_value()) << kept.error();
     EXPECT_EQ(kept->notCompared, std::string(NOTE) + std::string(PACKAGED));
@@ -781,10 +805,46 @@ TEST_F(WindowsImageBindingTest, AFolderTheUserCantOpenPassesOnlyWhenEveryChangeI
     }
 
     FakeProcess::grantProbe = 0;
-    FakeProcess::denyFolder = names[2]; // right under the volume's root
+    FakeProcess::denyFolders = {names[2]}; // right under the volume's root
     const auto underRoot = bind(false);
     ASSERT_FALSE(underRoot.has_value());
     EXPECT_TRUE(underRoot.error().contains("the folder it was started from can't be opened")) << underRoot.error();
+}
+// Two unopenable folders, one right under the other: the lower one's parent had its permissions tried but not read, so
+// it isn't a checked folder, and the lower one is refused even with every change refused.
+TEST_F(WindowsImageBindingTest, AnUnopenableFolderUnderAnotherIsRefused)
+{
+    const std::vector<std::wstring> names = namesIn(FakeProcess::creationName);
+    ASSERT_GE(names.size(), 6U);
+    FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+    FakeProcess::packaged = true;
+    FakeProcess::denyFolders = {names[names.size() - 3], names[names.size() - 2]};
+    const auto refused = bind(false);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error().contains("the folder it was started from can't be opened")) << refused.error();
+}
+
+// A kept binding rests on owners and permissions, so only on a fixed local disk whose file system keeps them: a volume
+// without persistent ACLs (FAT), a CD-ROM (a mounted ISO, whose UDF descriptors the user wrote), and removable or
+// read-only media are refused before anything on them is read.
+TEST_F(WindowsImageBindingTest, AVolumeThatIsntAFixedDiskKeepingPermissionsIsRefused)
+{
+    constexpr std::string_view VOLUME = ", and its volume isn't a fixed disk that keeps file permissions";
+    const auto refusedWith = [&](auto&& configure)
+    {
+        FakeProcess::reset(m_Image);
+        FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+        FakeProcess::packaged = true;
+        configure();
+        const auto refused = bind(false);
+        return refused.has_value() ? std::string("bound") : refused.error();
+    };
+    const std::string expected = unconfirmed(std::string(PACKAGED) + std::string(VOLUME));
+    EXPECT_EQ(refusedWith([] { FakeProcess::fileSystemAttributes = 0x3; }), expected) << "no FILE_PERSISTENT_ACLS";
+    EXPECT_EQ(refusedWith([] { FakeProcess::deviceType = 0x2; }), expected) << "FILE_DEVICE_CD_ROM";
+    EXPECT_EQ(refusedWith([] { FakeProcess::deviceCharacteristics = 0x1; }), expected) << "FILE_REMOVABLE_MEDIA";
+    EXPECT_EQ(refusedWith([] { FakeProcess::deviceCharacteristics = 0x2; }), expected) << "FILE_READ_ONLY_DEVICE";
+    EXPECT_TRUE(FakeProcess::placementChecks.empty()) << "nothing on the volume is judged";
 }
 /// The folders the swap test moves: the folder the process was started from, where it goes, and the new one put there.
 struct SwapPaths
@@ -1230,6 +1290,30 @@ TEST_F(WindowsImageBindingRealTest, OnlyTheSystemAndTrustedInstallerAreOwnersABi
     EXPECT_FALSE(Windows::ownerKeepsBinding(reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid)) << "the user";
 }
 
+// The rights each kind is refused for: a volume's root may let every user add a folder (Windows grants that on a system
+// drive's root, and it adds a name without replacing one), but not a file; any other folder may let them add neither.
+TEST(WindowsImageBindingRightsTest, TheRootRefusesAddingAFileButNotAFolder)
+{
+    using Windows::PlacedObject;
+    const auto has = [](PlacedObject kind, DWORD right)
+    {
+        return std::ranges::contains(Windows::changeRights(kind), right);
+    };
+    EXPECT_TRUE(has(PlacedObject::VolumeRoot, FILE_ADD_FILE));
+    EXPECT_FALSE(has(PlacedObject::VolumeRoot, FILE_ADD_SUBDIRECTORY));
+    EXPECT_TRUE(has(PlacedObject::VolumeRoot, FILE_DELETE_CHILD));
+    EXPECT_TRUE(has(PlacedObject::VolumeRoot, WRITE_DAC));
+    for (const DWORD right : std::array<DWORD, 3>{FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD})
+    {
+        EXPECT_TRUE(has(PlacedObject::Folder, right)) << right;
+    }
+    for (const DWORD right : std::array<DWORD, 3>{WRITE_DAC, WRITE_OWNER, DELETE})
+    {
+        EXPECT_TRUE(has(PlacedObject::Folder, right)) << right;
+        EXPECT_TRUE(has(PlacedObject::File, right)) << right;
+    }
+    EXPECT_TRUE(has(PlacedObject::File, FILE_WRITE_DATA));
+}
 // What the user could have changed, on real files and folders: System32, its cmd.exe and the volume's root it is on
 // aren't; the test's own build output and folder, the temp folder, a file of the user's whose OWNER RIGHTS entry takes
 // the owner's implicit WRITE_DAC away, and a folder of the user's locked the same way are (the owner is the user), and so

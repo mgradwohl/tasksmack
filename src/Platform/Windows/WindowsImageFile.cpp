@@ -463,16 +463,21 @@ bool userCouldHaveChanged(HANDLE object, PlacedObject kind)
     {
         return true;
     }
+    return grantsAny(*security, token.get(), changeRights(kind));
+}
+
+std::span<const DWORD> changeRights(PlacedObject kind) noexcept
+{
     switch (kind)
     {
     case PlacedObject::File:
-        return grantsAny(*security, token.get(), FILE_CHANGES);
+        return FILE_CHANGES;
     case PlacedObject::Folder:
-        return grantsAny(*security, token.get(), FOLDER_CHANGES);
+        return FOLDER_CHANGES;
     case PlacedObject::VolumeRoot:
-        return grantsAny(*security, token.get(), ROOT_CHANGES);
+        return ROOT_CHANGES;
     }
-    return true;
+    return FOLDER_CHANGES;
 }
 bool isPackagedProcess(const ImageFileFunctions& fns, HANDLE process)
 {
@@ -785,6 +790,50 @@ struct SplitNtName
     return split;
 }
 
+/// NtQueryVolumeInformationFile's FileFsDeviceInformation (4) and FileFsAttributeInformation (5), and the bits read.
+constexpr ULONG FS_DEVICE_INFORMATION_CLASS = 4;
+constexpr ULONG FS_ATTRIBUTE_INFORMATION_CLASS = 5;
+constexpr ULONG PERSISTENT_ACLS = 0x00000008;   // FILE_PERSISTENT_ACLS
+constexpr ULONG REMOVABLE_MEDIA = 0x00000001;   // FILE_REMOVABLE_MEDIA
+constexpr ULONG READ_ONLY_DEVICE = 0x00000002;  // FILE_READ_ONLY_DEVICE
+constexpr ULONG REMOTE_DEVICE_BIT = 0x00000010; // FILE_REMOTE_DEVICE
+constexpr ULONG DEVICE_TYPE_DISK = 0x00000007;  // FILE_DEVICE_DISK
+struct FsDeviceInformation
+{
+    ULONG deviceType = 0;
+    ULONG characteristics = 0;
+};
+struct FsAttributeInformation
+{
+    ULONG fileSystemAttributes = 0;
+    LONG maximumComponentNameLength = 0;
+    ULONG fileSystemNameLength = 0;
+    std::array<wchar_t, 64> fileSystemName{};
+};
+
+/// Whether the volume @p root (a handle on its root folder) is a fixed, writable, local disk whose file system keeps
+/// permissions (#4075): a kept binding rests on owners and DACLs, which a volume the user mounts (an ISO whose UDF
+/// descriptors it wrote, a removable drive) or one without persistent ACLs (FAT) can say anything about. A query that
+/// fails answers no.
+[[nodiscard]] bool isFixedDiskWithPermissions(const ImageFileFunctions& fns, HANDLE root)
+{
+    if (fns.localFile.ntQueryVolumeInformationFile == nullptr)
+    {
+        return false;
+    }
+    IO_STATUS_BLOCK status{};
+    FsDeviceInformation device{};
+    if (fns.localFile.ntQueryVolumeInformationFile(root, &status, &device, sizeof(device), FS_DEVICE_INFORMATION_CLASS) < 0 ||
+        device.deviceType != DEVICE_TYPE_DISK || (device.characteristics & (REMOVABLE_MEDIA | READ_ONLY_DEVICE | REMOTE_DEVICE_BIT)) != 0)
+    {
+        return false;
+    }
+    FsAttributeInformation attributes{};
+    return fns.localFile.ntQueryVolumeInformationFile(root, &status, &attributes, sizeof(attributes), FS_ATTRIBUTE_INFORMATION_CLASS) >=
+               0 &&
+           (attributes.fileSystemAttributes & PERSISTENT_ACLS) != 0;
+}
+
 /// The refusal for a file TaskSmack's user could have put where the process was started from.
 constexpr std::string_view COULD_HAVE_PLACED = "TaskSmack's account could have put the file at the name it was started from";
 
@@ -829,6 +878,10 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
     {
         return std::format("the folder it was started from can't be opened: {}", root.error());
     }
+    if (!isFixedDiskWithPermissions(fns, root->get()))
+    {
+        return std::string("its volume isn't a fixed disk that keeps file permissions");
+    }
     if (couldChange(root->get(), PlacedObject::VolumeRoot))
     {
         return std::string(COULD_HAVE_PLACED);
@@ -869,6 +922,7 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
                 }
             }
             folder = UniqueHandle(nullptr);
+            parentChecked = false; // its own permissions weren't read: an unopenable folder under it is refused
         }
         else
         {
@@ -877,10 +931,10 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
                 return std::string(COULD_HAVE_PLACED);
             }
             folder = std::move(*next);
+            parentChecked = true;
         }
         path += name;
         path += L'\\';
-        parentChecked = true;
     }
     const std::expected<UniqueHandle, LocalFileError> there = open(split->names.back(), FILE_ACCESS);
     if (!there.has_value())

@@ -127,8 +127,8 @@ struct ImageFileFunctions
     /// Whether TaskSmack's account could have changed a file or folder on the way to the name a process was started
     /// from, so put another file there (#4075, userCouldHaveChanged()): an image whose binding is kept without Windows'
     /// answer must be at a name it couldn't have. Null: taken as one it could have.
-    bool (*userCouldHaveChanged)(HANDLE object, PlacedObject kind) =
-        nullptr; /// GetPackageFullName(): whether the process is a packaged app (#4075), which only words why Windows couldn't be
+    bool (*userCouldHaveChanged)(HANDLE object, PlacedObject kind) = nullptr;
+    /// GetPackageFullName(): whether the process is a packaged app (#4075), which only words why Windows couldn't be
     /// asked. Null: taken as not packaged.
     LONG(WINAPI* getPackageFullName)(HANDLE process, UINT32* length, PWSTR name) = nullptr;
     /// What TaskSmack can learn about a process that refused it access (Platform/ImageReadRefusal.h): its token and
@@ -149,6 +149,9 @@ struct ImageFileFunctions
 /// drive, and adds a name without replacing one). Anything that can't be read answers true. ImageFileFunctions'
 /// userCouldHaveChanged for the system's calls.
 [[nodiscard]] bool userCouldHaveChanged(HANDLE object, PlacedObject kind);
+
+/// The rights userCouldHaveChanged() refuses @p kind for, any one of them granted to TaskSmack's token.
+[[nodiscard]] std::span<const DWORD> changeRights(PlacedObject kind) noexcept;
 /// Whether @p process (PROCESS_QUERY_LIMITED_INFORMATION) runs with a package identity, by fns.getPackageFullName.
 /// No call, or no package, answers false.
 [[nodiscard]] bool isPackagedProcess(const ImageFileFunctions& fns, HANDLE process);
