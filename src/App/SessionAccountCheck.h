@@ -7,8 +7,8 @@
 //
 // The UI thread asks result(), which never waits. A worker about to write asks wait(), which does, so a
 // change asked for before the answer came still follows it. The read is Platform::readSessionAccount()
-// (a test's function instead); one that fails, or doesn't answer within WAIT_LIMIT, is the same account, as
-// the read itself answers when it can't tell.
+// (a test's function instead); one that fails, or doesn't answer within the wait limit (WAIT_LIMIT unless a test gives\n// another), is the
+// same account, as the read itself answers when it can't tell.
 //
 // Free of ImGui; tested in tests/App/test_SessionAccountCheck.cpp.
 
@@ -32,11 +32,12 @@ class SessionAccountCheck
   public:
     using ReadFn = std::function<Platform::SessionAccount()>;
 
-    /// How long wait() waits for the read before it counts the copy as the same account.
+    /// How long wait() waits for the read before it counts the copy as the same account, unless the constructor is\n    /// given another
+    /// limit (tests).
     static constexpr std::chrono::seconds WAIT_LIMIT{30};
 
-    /// Starts @p read on the check's worker (Platform::SESSION_ACCOUNT_THREAD_NAME).
-    explicit SessionAccountCheck(ReadFn read);
+    /// Starts @p read on the check's worker (Platform::SESSION_ACCOUNT_THREAD_NAME); wait() waits @p waitLimit for it.
+    explicit SessionAccountCheck(ReadFn read, std::chrono::milliseconds waitLimit = WAIT_LIMIT);
     /// known()'s: @p account is the answer.
     SessionAccountCheck(KnownTag tag, Platform::SessionAccount account);
 
@@ -52,7 +53,7 @@ class SessionAccountCheck
     /// The answer, once the read has ended; nullopt while it runs. Never waits: the UI thread's.
     [[nodiscard]] std::optional<Platform::SessionAccount> result() const;
 
-    /// The answer, waiting for the read up to WAIT_LIMIT: a worker's, before it changes anything per-user.
+    /// The answer, waiting for the read up to the wait limit: a worker's, before it changes anything per-user.
     /// Never on the UI thread.
     [[nodiscard]] Platform::SessionAccount wait();
 
@@ -66,8 +67,9 @@ class SessionAccountCheck
     {};
     using ReadWorker = Domain::Worker<Read, std::optional<Platform::SessionAccount>>;
 
-    std::optional<Platform::SessionAccount> m_Known; ///< known(): the answer, with no worker
-    std::unique_ptr<ReadWorker> m_Worker;            ///< Null for known()
+    std::chrono::milliseconds m_WaitLimit{WAIT_LIMIT}; ///< How long wait() waits for the read
+    std::optional<Platform::SessionAccount> m_Known;   ///< known(): the answer, with no worker
+    std::unique_ptr<ReadWorker> m_Worker;              ///< Null for known()
 };
 
 } // namespace App

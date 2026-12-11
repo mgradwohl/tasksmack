@@ -6,6 +6,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <chrono>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -15,8 +16,9 @@
 namespace App
 {
 
-SessionAccountCheck::SessionAccountCheck(ReadFn read)
-    : m_Worker(std::make_unique<ReadWorker>(
+SessionAccountCheck::SessionAccountCheck(ReadFn read, std::chrono::milliseconds waitLimit)
+    : m_WaitLimit(waitLimit),
+      m_Worker(std::make_unique<ReadWorker>(
           ReadWorker::Options{.threadName = Platform::SESSION_ACCOUNT_THREAD_NAME, .capacity = 1, .admission = Domain::Admission::Refuse},
           [read = std::move(read)](Read& /*job*/, const std::stop_token& /*stop*/, ReadWorker::JobContext& context)
           {
@@ -82,7 +84,7 @@ std::optional<Platform::SessionAccount> SessionAccountCheck::result() const
 
 Platform::SessionAccount SessionAccountCheck::wait()
 {
-    if (m_Worker != nullptr && !m_Worker->waitUntilIdle(WAIT_LIMIT))
+    if (m_Worker != nullptr && !m_Worker->waitUntilIdle(m_WaitLimit))
     {
         spdlog::warn("Session account: no answer yet; treating this TaskSmack as the signed-in user");
     }
