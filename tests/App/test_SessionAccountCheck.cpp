@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <future>
 #include <memory>
 #include <optional>
@@ -103,6 +104,7 @@ TEST(SessionAccountCheckTest, ConcurrentCallersAllGetTheAnswerWhileOneClosesTheW
         std::atomic<int> wrong{0};
         std::atomic<bool> go{false};
         std::vector<std::thread> callers;
+        callers.reserve(4);
         for (int i = 0; i < 4; ++i)
         {
             callers.emplace_back(
@@ -133,6 +135,35 @@ TEST(SessionAccountCheckTest, ConcurrentCallersAllGetTheAnswerWhileOneClosesTheW
     }
 }
 
+// #4418: a read that gives no answer within the limit is the documented fail-open "same account", and wait()
+// returns rather than blocks. The limit is short here; the bound on the time is only that wait() returned.
+TEST(SessionAccountCheckTest, AReadThatGivesNoAnswerWithinTheLimitIsTheSameAccount)
+{
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    {
+        SessionAccountCheck check(
+            [&]
+            {
+                released.wait();
+                return admin();
+            },
+            std::chrono::milliseconds{50});
+        EXPECT_EQ(check.wait(), Platform::SessionAccount{}) << "no answer in time: the same account";
+        EXPECT_EQ(check.result(), std::nullopt) << "the read is still running, so result() has no answer yet";
+
+        // The read ends: its real answer is there afterwards, though wait() already gave the fallback.
+        release.set_value();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+        std::optional<Platform::SessionAccount> answer = check.result();
+        while (!answer.has_value() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+            answer = check.result();
+        }
+        EXPECT_EQ(answer, std::optional<Platform::SessionAccount>(admin()));
+    }
+}
 TEST(SessionAccountCheckTest, AReadThatThrowsCountsAsTheSameAccount)
 {
     SessionAccountCheck check([] -> Platform::SessionAccount { throw std::runtime_error("no token"); });
