@@ -22,6 +22,7 @@
 #include "Platform/IUdpTrafficCollector.h"
 #include "Platform/ThreadName.h"
 
+#include <expected>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,9 +39,9 @@ class UdpTraceSwitch
     struct Outcome
     {
         bool enabled = false; ///< A start (true) or a stop (false)
-        /// What start() said; nullopt for a stop, or one that failed (error).
-        std::optional<Platform::UdpCollectorStartResult> started;
-        std::string error; ///< Why it failed: it threw, or no thread could be started; empty otherwise
+        /// What start() said (nullopt for a stop); or why the switch failed: it threw, or no thread could be started
+        /// (#4415: one or the other, never both).
+        std::expected<std::optional<Platform::UdpCollectorStartResult>, std::string> result;
     };
 
     /// @param threadName The worker's name (Platform/ThreadName.h); must outlive this.
@@ -94,7 +95,7 @@ class UdpTraceSwitch
     /// A switch that threw, or that no thread could be started for.
     [[nodiscard]] static Outcome failedSwitch(std::string detail)
     {
-        return Outcome{.enabled = false, .started = std::nullopt, .error = std::move(detail)};
+        return Outcome{.enabled = false, .result = std::unexpected(std::move(detail))};
     }
 
     /// Whether a switch is asked for that isn't the last one started.
@@ -121,10 +122,10 @@ class UdpTraceSwitch
                 if (!enabled)
                 {
                     collector->stop();
-                    return Outcome{.enabled = false, .started = std::nullopt, .error = {}};
+                    return Outcome{.enabled = false, .result = std::optional<Platform::UdpCollectorStartResult>{}};
                 }
                 // Not elevated, or refused: the collector logs why, and the counters stay TCP only.
-                return Outcome{.enabled = true, .started = collector->start(), .error = {}};
+                return Outcome{.enabled = true, .result = std::optional(collector->start())};
             });
         if (failed.has_value())
         {

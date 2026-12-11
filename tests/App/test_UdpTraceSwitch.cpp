@@ -170,9 +170,9 @@ TEST(UdpTraceSwitchTest, AStartRunsOnTheWorkerAndItsOutcomeIsTakenInOnce)
     collector->release();
     const std::optional<UdpTraceSwitch::Outcome> outcome = traceSwitch.update(/*wait=*/true);
     ASSERT_TRUE(outcome.has_value());
-    EXPECT_TRUE(outcome->enabled);
-    EXPECT_EQ(outcome->started, Platform::UdpCollectorStartResult::Started);
-    EXPECT_TRUE(outcome->error.empty());
+    const UdpTraceSwitch::Outcome started = outcome.value_or(UdpTraceSwitch::Outcome{});
+    EXPECT_TRUE(started.enabled);
+    EXPECT_EQ(started.result.value_or(std::nullopt), Platform::UdpCollectorStartResult::Started);
     EXPECT_FALSE(traceSwitch.pending());
     EXPECT_FALSE(traceSwitch.update(true).has_value()) << "taken in once";
     EXPECT_EQ(collector->calls(), Calls{"start"});
@@ -189,9 +189,10 @@ TEST(UdpTraceSwitchTest, AStopRunsOnTheWorkerToo)
     collector->release();
     const std::optional<UdpTraceSwitch::Outcome> outcome = traceSwitch.update(true);
     ASSERT_TRUE(outcome.has_value());
-    EXPECT_FALSE(outcome->enabled);
-    EXPECT_FALSE(outcome->started.has_value());
-    EXPECT_TRUE(outcome->error.empty());
+    const UdpTraceSwitch::Outcome stopped = outcome.value_or(UdpTraceSwitch::Outcome{.enabled = true, .result = {}});
+    EXPECT_FALSE(stopped.enabled);
+    ASSERT_TRUE(stopped.result.has_value()) << stopped.result.error_or("");
+    EXPECT_FALSE(stopped.result.value_or(std::nullopt).has_value()) << "a stop says nothing about a start";
     EXPECT_EQ(collector->calls(), Calls{"stop"});
     EXPECT_FALSE(collector->ranOnCallingThread());
 }
@@ -204,8 +205,9 @@ TEST(UdpTraceSwitchTest, ARefusedStartSaysWhatTheCollectorSaid)
     EXPECT_FALSE(traceSwitch.request(collector, true).has_value());
     const std::optional<UdpTraceSwitch::Outcome> outcome = traceSwitch.update(true);
     ASSERT_TRUE(outcome.has_value());
-    EXPECT_EQ(outcome->started, Platform::UdpCollectorStartResult::NotElevated);
-    EXPECT_TRUE(outcome->error.empty()) << "the collector logs why; the switch itself ran";
+    const UdpTraceSwitch::Outcome refused = outcome.value_or(UdpTraceSwitch::Outcome{});
+    EXPECT_TRUE(refused.result.has_value()) << "the collector logs why; the switch itself ran";
+    EXPECT_EQ(refused.result.value_or(std::nullopt), Platform::UdpCollectorStartResult::NotElevated);
 }
 
 TEST(UdpTraceSwitchTest, ACollectorThatThrowsIsAnOutcomeThatSaysWhy)
@@ -217,8 +219,9 @@ TEST(UdpTraceSwitchTest, ACollectorThatThrowsIsAnOutcomeThatSaysWhy)
     std::optional<UdpTraceSwitch::Outcome> outcome;
     EXPECT_NO_THROW(outcome = traceSwitch.update(true));
     ASSERT_TRUE(outcome.has_value());
-    EXPECT_EQ(outcome->error, "StartTraceW broke");
-    EXPECT_FALSE(outcome->started.has_value());
+    const UdpTraceSwitch::Outcome threw = outcome.value_or(UdpTraceSwitch::Outcome{});
+    EXPECT_FALSE(threw.result.has_value());
+    EXPECT_EQ(threw.result.error_or(""), "StartTraceW broke");
     EXPECT_FALSE(traceSwitch.pending());
 }
 
