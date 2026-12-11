@@ -30,7 +30,14 @@ constexpr std::uint32_t DIRECTORY_BASE_RELOCATION = 5;
 constexpr std::uint32_t DIRECTORY_TLS = 9;
 constexpr std::uint32_t DIRECTORY_LOAD_CONFIG = 10;
 constexpr std::uint32_t DIRECTORY_DELAY_IMPORT = 13;
+constexpr std::uint32_t DIRECTORY_CLR = 14; // IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR: the CLI header
 constexpr std::uint32_t DIRECTORY_COUNT = 16;
+constexpr std::uint64_t PE32_OPTIONAL_SIZE = 0xE0;
+constexpr std::uint64_t PE32_PLUS_OPTIONAL_SIZE = 0xF0;
+// The CLI header's Flags (ECMA-335 II.25.3.3, IMAGE_COR20_HEADER: cb, the runtime version, MetaData, then Flags).
+constexpr std::uint64_t CLR_FLAGS_AT = 16;
+constexpr std::uint32_t CLR_IL_ONLY = 0x1;        // COMIMAGE_FLAGS_ILONLY
+constexpr std::uint32_t CLR_32BIT_REQUIRED = 0x2; // COMIMAGE_FLAGS_32BITREQUIRED: runs as 32-bit (WOW64), unconverted
 constexpr std::uint32_t SCN_MEM_EXECUTE = 0x20000000U;
 constexpr std::uint32_t SCN_MEM_WRITE = 0x80000000U;
 constexpr std::uint32_t SCN_MEM_READ = 0x40000000U;
@@ -162,7 +169,9 @@ struct Layout
     bool pe32Plus = false;
     unsigned pointerSize = 4;
     std::uint64_t headersSize = 0;
-    std::uint64_t imageBaseAt = 0; ///< The optional header's ImageBase field, in the headers
+    std::uint64_t optionalAt = 0;   ///< The optional header, in the headers
+    std::uint64_t optionalSize = 0; ///< SizeOfOptionalHeader
+    std::uint64_t imageBaseAt = 0;  ///< The optional header's ImageBase field, in the headers
     std::uint64_t preferredBase = 0;
     std::uint64_t sizeOfImage = 0;
     std::vector<Directory> directories = std::vector<Directory>(DIRECTORY_COUNT);
@@ -202,6 +211,8 @@ struct Layout
         return damaged("its file's optional header is of an unknown kind");
     }
     layout.pe32Plus = magic == PE32_PLUS_MAGIC;
+    layout.optionalAt = optional;
+    layout.optionalSize = optionalSize;
     layout.pointerSize = layout.pe32Plus ? 8 : 4;
     layout.imageBaseAt = optional + (layout.pe32Plus ? 24 : 28);
     const std::uint64_t directoryCountAt = optional + (layout.pe32Plus ? 108 : 92);
@@ -1338,13 +1349,93 @@ struct Fixup
     return fixups;
 }
 
-void addDelta(std::span<std::byte> data, std::uint64_t at, unsigned width, std::uint64_t delta) noexcept
+void writeLe(std::span<std::byte> data, std::uint64_t at, unsigned width, std::uint64_t value) noexcept
 {
-    std::uint64_t value = readLe(data, at, width) + delta;
     for (unsigned i = 0; i < width; ++i)
     {
         data[static_cast<std::size_t>(at + i)] = static_cast<std::byte>((value >> (8U * i)) & 0xFFU);
     }
+}
+
+void addDelta(std::span<std::byte> data, std::uint64_t at, unsigned width, std::uint64_t delta) noexcept
+{
+    writeLe(data, at, width, readLe(data, at, width) + delta);
+}
+
+/// Whether a 64-bit process runs @p layout's image as PE32+ (#5020): an "Any CPU" .NET image, PE32 and IL-only
+/// (its CLI header's COMIMAGE_FLAGS_ILONLY set, COMIMAGE_FLAGS_32BITREQUIRED clear; one that requires 32 bits runs
+/// under WOW64, unconverted). The CLI header must lie in a compared section, so the file can't claim the flags
+/// unseen. Nothing else may be there that the loader writes into (a TLS directory, a load configuration, delay
+/// imports): the comparison of a converted image skips nothing, as nothing in it runs natively.
+[[nodiscard]] bool runsAsPe32Plus(const Layout& layout, const ReadAt& file)
+{
+    const Directory& clr = layout.directories[DIRECTORY_CLR];
+    if (layout.pe32Plus || clr.rva == 0 || clr.size < CLR_FLAGS_AT + 4)
+    {
+        return false;
+    }
+    for (const std::uint32_t index : {DIRECTORY_TLS, DIRECTORY_LOAD_CONFIG, DIRECTORY_DELAY_IMPORT})
+    {
+        if (layout.directories[index].rva != 0 || layout.directories[index].size != 0)
+        {
+            return false;
+        }
+    }
+    const Range header{.begin = clr.rva, .end = clr.rva + CLR_FLAGS_AT + 4};
+    if (mustBeCompared(layout, header, "CLI header").has_value())
+    {
+        return false;
+    }
+    const std::expected<std::vector<std::byte>, Unreadable> bytes =
+        readRva(layout, file, header.begin, header.end - header.begin, "CLI header");
+    if (!bytes.has_value())
+    {
+        return false;
+    }
+    const std::uint32_t flags = u32(*bytes, CLR_FLAGS_AT);
+    return (flags & CLR_IL_ONLY) != 0 && (flags & CLR_32BIT_REQUIRED) == 0;
+}
+
+/// A PE32 file's @p headers as a 64-bit Windows loader rewrites an IL-only image's in memory (#5020); nullopt when
+/// they can't be (an optional header of other than PE32's size, or no room for the section table moved).
+///
+/// Microsoft's _CorValidateImage documentation says that on 64-bit Windows the image in memory is transformed "from
+/// PE32 to PE32+ format". What that changes was read from the images themselves on Windows 11 x64 (build 26300):
+/// SMSvcHost.exe and an Any CPU csc build, run as a 64-bit process and mapped as an image, compared with their files.
+/// - SizeOfOptionalHeader 0xE0 becomes 0xF0, and the magic 0x10B becomes 0x20B;
+/// - the optional header is laid out as IMAGE_OPTIONAL_HEADER64: BaseOfData dropped, ImageBase and the four stack and
+///   heap sizes widened to 64 bits (zero-extended), every other field (AddressOfEntryPoint included) and all 16 data
+///   directories the file's, 16 bytes further on;
+/// - the section table follows it, 16 bytes further on, unchanged; the bytes past it are the file's, where they were.
+/// Not changed: the file header's Machine (still 0x14C) and Characteristics, and ImageBase (still the file's, though
+/// the image was mapped elsewhere). Nor was the image relocated, nor its imports bound: its sections were the file's
+/// byte for byte. (Wine's convert_to_pe64() does more: it also sets Machine and clears the entry point and most data
+/// directories. Windows, as read, does neither, so this follows Windows.)
+[[nodiscard]] std::optional<std::vector<std::byte>> convertedToPe32Plus(const Layout& layout, std::span<const std::byte> headers)
+{
+    const std::uint64_t optional = layout.optionalAt;
+    const std::uint64_t sectionsSize = static_cast<std::uint64_t>(layout.sections.size()) * SECTION_HEADER_SIZE;
+    if (layout.optionalSize != PE32_OPTIONAL_SIZE || optional + PE32_PLUS_OPTIONAL_SIZE + sectionsSize > layout.headersSize)
+    {
+        return std::nullopt;
+    }
+    std::vector<std::byte> out(headers.begin(), headers.begin() + static_cast<std::ptrdiff_t>(layout.headersSize));
+    writeLe(out, optional - 4, 2, PE32_PLUS_OPTIONAL_SIZE); // the file header's SizeOfOptionalHeader
+    writeLe(out, optional, 2, PE32_PLUS_MAGIC);
+    // Up to BaseOfCode (24 bytes) and from SectionAlignment to DllCharacteristics (40 bytes at 32) sit alike in both.
+    writeLe(out, optional + 24, 8, u32(headers, optional + 28)); // ImageBase, over BaseOfData
+    for (std::uint64_t field = 0; field < 4; ++field)            // SizeOfStackReserve .. SizeOfHeapCommit
+    {
+        writeLe(out, optional + 72 + (field * 8), 8, u32(headers, optional + 72 + (field * 4)));
+    }
+    writeLe(out, optional + 104, 4, u32(headers, optional + 88)); // LoaderFlags
+    writeLe(out, optional + 108, 4, u32(headers, optional + 92)); // NumberOfRvaAndSizes
+    // The data directories, then the section table, each 16 bytes on.
+    const auto from = headers.begin() + static_cast<std::ptrdiff_t>(optional + 96);
+    std::copy(from,
+              from + static_cast<std::ptrdiff_t>((DIRECTORY_COUNT * 8ULL) + sectionsSize),
+              out.begin() + static_cast<std::ptrdiff_t>(optional + 112));
+    return out;
 }
 
 } // namespace
@@ -1386,9 +1477,21 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     {
         return unreadable("its image's headers can't be read in memory");
     }
-    const auto imageBase = static_cast<std::ptrdiff_t>(layout->imageBaseAt);
-    std::fill_n(fileHeaders.begin() + imageBase, layout->pointerSize, std::byte{0});
-    std::fill_n(mappedHeaders.begin() + imageBase, layout->pointerSize, std::byte{0});
+    // An Any CPU .NET image a 64-bit process runs: its PE32 headers are converted to PE32+ in memory (#5020), so they
+    // are compared with the file's converted the same way. Anything else of it differs as before.
+    bool asPe32Plus = false;
+    if (!layout->pe32Plus && u16(mappedHeaders, layout->optionalAt) == PE32_PLUS_MAGIC && runsAsPe32Plus(*layout, file))
+    {
+        if (std::optional<std::vector<std::byte>> converted = convertedToPe32Plus(*layout, fileHeaders); converted.has_value())
+        {
+            fileHeaders = std::move(*converted);
+            asPe32Plus = true;
+        }
+    }
+    const auto imageBase = static_cast<std::ptrdiff_t>(asPe32Plus ? layout->optionalAt + 24 : layout->imageBaseAt);
+    const unsigned imageBaseWidth = asPe32Plus ? 8U : layout->pointerSize;
+    std::fill_n(fileHeaders.begin() + imageBase, imageBaseWidth, std::byte{0});
+    std::fill_n(mappedHeaders.begin() + imageBase, imageBaseWidth, std::byte{0});
     for (const Range& patch : layout->patches)
     {
         for (std::uint64_t byte = patch.begin; byte < std::min(patch.end, layout->headersSize); ++byte)
@@ -1401,7 +1504,10 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         return differs("its headers in memory aren't its file's");
     }
 
-    std::expected<std::vector<Range>, Unreadable> writes = loaderWrites(*layout, file);
+    // A converted image's loader writes nothing into it and doesn't relocate it (convertedToPe32Plus()): it is compared
+    // whole, as its file. Its import slots lie in its code, which loaderWrites() would refuse.
+    std::expected<std::vector<Range>, Unreadable> writes =
+        asPe32Plus ? std::expected<std::vector<Range>, Unreadable>{} : loaderWrites(*layout, file);
     if (!writes.has_value())
     {
         // The file's import tables couldn't be followed. They hold only RVAs, which the loader never relocates or
@@ -1415,7 +1521,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     }
     const std::uint64_t delta = mappedBase - layout->preferredBase; // modulo 2^64, as the loader adds it
     std::vector<Fixup> fixups;
-    if (delta != 0)
+    if (delta != 0 && !asPe32Plus)
     {
         std::expected<std::vector<Fixup>, Unreadable> read = relocations(*layout, file);
         if (!read.has_value())
@@ -1427,7 +1533,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     // So, where Cygwin's or MSYS2's runtime applies pseudo-relocations, are those bytes alone (#4988), once what else
     // is skipped or relocated is known: the list must lie outside all of it. A list this can't find or read leaves a
     // mismatch anywhere unreadable. Its targets are never in the headers, compared above.
-    if (layout->patchedBy.empty())
+    if (layout->patchedBy.empty() && !asPe32Plus)
     {
         std::vector<Range> skipped = *writes;
         skipped.insert(skipped.end(), layout->patches.begin(), layout->patches.end());
