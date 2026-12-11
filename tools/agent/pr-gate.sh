@@ -54,6 +54,7 @@ set -euo pipefail
 # empty field between two tabs would vanish and shift the rest.
 readonly SEP=$'\x1f'
 readonly LOCK_MINUTES=10
+readonly CHECKS_TRIES=4 # polls in a row gh pr checks may fail to answer before the gate stops with exit 7
 
 usage() {
     sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed -E 's/^# ?//'
@@ -186,7 +187,7 @@ main() {
 
     # 2 and 3. Checks on the current head, then threads, conflicts and the lock; any change goes round again.
     local deadline=$((SECONDS + timeout_min * 60))
-    local reruns_file="${state}/reruns-${key}" green_polls=0 lock_since=""
+    local reruns_file="${state}/reruns-${key}" green_polls=0 lock_since="" check_failures=0 checks_err="${state}/checks-err-${key}"
     while true; do
         local now_head
         now_head="$(gh_retry pr view "${PR}" --repo "${repo}" --json headRefOid --jq .headRefOid)"
@@ -195,12 +196,25 @@ main() {
             head_sha="${now_head}"
             green_polls=0
         fi
-        local checks
-        # gh pr checks exits non-zero while checks are pending or failing, so its status isn't the answer: an empty
-        # reply is (no checks yet), and is read again on the next poll.
+        local checks checks_status=0
+        # gh pr checks exits non-zero while checks are pending or failing, so its status isn't the answer: its JSON
+        # is. "No checks reported" is pending (read again next poll). Anything else with no output is GitHub not
+        # answering: CHECKS_TRIES of those in a row stop the gate with exit 7, its last error kept (#4954 review).
         checks="$("${GH}" pr checks "${PR}" --repo "${repo}" --json name,workflow,bucket,startedAt,link \
             --jq 'group_by(.workflow + "/" + .name) | map(max_by(.startedAt)) | .[] | [.bucket, .workflow, .name, .link] | map(tostring) | join("\u001f")' \
-            2>/dev/null || true)"
+            2>"${checks_err}")" || checks_status=$?
+        if [[ "${checks_status}" -ne 0 && -z "${checks}" ]] && ! grep -qi 'no checks reported' "${checks_err}" 2>/dev/null; then
+            check_failures=$((check_failures + 1))
+            if ((check_failures >= CHECKS_TRIES)); then
+                local said
+                said="$(tail -n1 "${checks_err}" 2>/dev/null || true)"
+                rm -f "${checks_err}"
+                die 7 "GitHub didn't answer: gh pr checks ${PR} -- ${said:-no message}"
+            fi
+        else
+            check_failures=0
+        fi
+        rm -f "${checks_err}"
         local pending=0 failed=() names=() bucket workflow name link
         while IFS="${SEP}" read -r bucket workflow name link; do
             [[ -n "${bucket}" ]] || continue

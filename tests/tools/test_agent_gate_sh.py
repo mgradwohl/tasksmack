@@ -235,9 +235,24 @@ class PrGateTests(FakeGhCase):
         self.assertIn("osv-scanner: not an Actions job (https://github.com/o/r/security/code-scanning)", result.stderr)
 
     def test_no_checks_yet_is_pending_not_green(self):
-        result = self.gate(self.rules([{"out": "", "code": 1}]), "4900", timeout="0")
+        answer = {"out": "", "err": "no checks reported on the 'fix/thing' branch\n", "code": 1}
+        result = self.gate(self.rules([answer]), "4900", timeout="0")
         self.assertEqual(result.returncode, 6, result.stderr)
         self.assertFalse(self.called("pr merge"))
+
+    def test_a_checks_read_github_keeps_failing_is_unreachable_not_pending(self):
+        # #4954 review: an HTTP error with no output isn't "no checks yet"; four in a row stop the gate with 7.
+        answer = {"out": "", "err": "HTTP 502: Bad Gateway (https://api.github.com/graphql)\n", "code": 1}
+        result = self.gate(self.rules([answer]), "4900")
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertIn("HTTP 502", result.stderr)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_one_failed_checks_read_is_retried(self):
+        failed = {"out": "", "err": "HTTP 502: Bad Gateway\n", "code": 1}
+        result = self.gate(self.rules([failed, checks(("pass", "build"))]), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("pr merge"))
 
     def test_a_real_failure_stops_without_a_rerun(self):
         log = "build\tTest\t2026-12-08T10:00:00Z [  FAILED  ] SensorHomesTest.Places\n"

@@ -1,0 +1,36 @@
+# tools/agent/failure-patterns.txt -- What tools/agent/classify-failure.sh and classify-failure.ps1 look for in a
+# failed CI job's log (#4134, #4512, #4905). One file, read by both, so the two can't drift apart.
+#
+# One pattern per line: the kind (`real` or `infra`), one space, then an extended regular expression that grep -E
+# and .NET both read. Blank lines and lines starting with # are skipped. Write a space in a pattern as [ ], since
+# trailing whitespace is stripped from this file, and "any whitespace" as [[:space:]] (the PowerShell reader turns
+# it into \s). Order matters: real patterns are tried first, in this order, then infra ones, and a real match wins.
+# Real patterns are case-sensitive; infra ones aren't. Anything no line matches is real (a new kind of flake is
+# reported, not rerun forever): add its pattern here.
+
+# Real failures: a test runner's or a build's own failure line.
+# Google Test
+real \[  FAILED  \]
+# Python unittest (gh's log lines start with a timestamp)
+real (^|[[:space:]])(FAIL|ERROR): test
+# CTest, with at least one failed (not a clean pass)
+real [0-9]+% tests passed, [1-9][0-9]* tests failed
+# a compiler, a linker, clang-tidy
+real : (fatal )?error:[ ]
+# ninja
+real (^|[[:space:]])FAILED:[ ]
+
+# Infrastructure: what the runner, the network or a cache does on its own.
+infra The runner has received a shutdown signal
+infra lost communication with the server
+infra The hosted runner (encountered an error|lost communication)
+infra The operation was canceled\.
+infra No space left on device
+infra Could not resolve host|Temporary failure in name resolution|Name or service not known
+infra Connection (reset by peer|timed out|refused)|TLS handshake timeout|Operation timed out
+infra (HTTP|status|returned|error:?)[ ]?(500|502|503|504)\b|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out
+infra API rate limit exceeded|secondary rate limit
+infra Failed to download action|Unable to download artifact|Unable to resolve action|Failed to resolve action download info
+infra E: Failed to fetch|Hash Sum mismatch|Mirror sync in progress
+infra cache hit, but .* does not exist
+infra fatal: unable to access .*(The requested URL returned error: 5|Could not resolve|timed out)
