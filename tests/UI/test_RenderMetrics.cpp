@@ -169,7 +169,7 @@ TEST_F(RenderMetricsTest, DrawCallCountsDefaultToZero)
 
 TEST_F(RenderMetricsTest, RecordFrameDrawDataPublishesBothCounts)
 {
-    // Draw calls and command lists are deliberately separate numbers: CmdListsCount counts
+    // Draw calls and command lists are deliberately separate numbers: CmdLists.Size counts
     // ImDrawList objects (roughly one per window), while the draw-call total sums each list's
     // CmdBuffer, so the two are unequal in any real frame.
     auto& metrics = RenderMetrics::get();

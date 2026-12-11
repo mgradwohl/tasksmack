@@ -333,7 +333,7 @@ void Theme::applyImGuiStyle() const
     style.Colors[ImGuiCol_TreeLines] = s.treeLines;
     style.Colors[ImGuiCol_TextSelectedBg] = s.textSelectedBg;
     style.Colors[ImGuiCol_DragDropTarget] = s.dragDropTarget;
-    style.Colors[ImGuiCol_NavHighlight] = s.navHighlight;
+    style.Colors[ImGuiCol_NavCursor] = s.navHighlight;
     style.Colors[ImGuiCol_NavWindowingHighlight] = s.navWindowingHighlight;
     style.Colors[ImGuiCol_NavWindowingDimBg] = s.navWindowingDimBg;
     style.Colors[ImGuiCol_ModalWindowDimBg] = s.modalWindowDimBg;

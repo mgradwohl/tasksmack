@@ -253,7 +253,7 @@ void loadAllFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsD
     // wordmark is sized to look right as a wordmark, and the bar is sized to be a title bar.
     //
     // TITLE_FONT_PT is rounded to a whole pixel because the Sixtyfour face is rasterized as a
-    // bitmap (ImGuiFreeTypeBuilderFlags_Bitmap below); a fractional size would render it soft.
+    // bitmap (ImGuiFreeTypeLoaderFlags_Bitmap below); a fractional size would render it soft.
     constexpr float TITLE_FONT_PT = 18.0F;
     const float titleFontPx = std::round(pointsToPixels(TITLE_FONT_PT));
 
@@ -267,7 +267,7 @@ void loadAllFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsD
     {
         ImFontConfig titleConfig;
         titleConfig.Flags |= ImFontFlags_NoLoadError;
-        titleConfig.FontLoaderFlags |= ImGuiFreeTypeBuilderFlags_Bitmap;
+        titleConfig.FontLoaderFlags |= ImGuiFreeTypeLoaderFlags_Bitmap;
         ImFont* titleFont = addFontFromFile(fontFiles, titleFontPath, titleFontPx, &titleConfig);
         if (titleFont != nullptr)
         {

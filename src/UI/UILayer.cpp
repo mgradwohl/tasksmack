@@ -474,7 +474,7 @@ void UILayer::endFrame()
         {
             drawCalls += cmdList->CmdBuffer.Size;
         }
-        RenderMetrics::get().recordFrameDrawData(drawCalls, drawData->CmdListsCount);
+        RenderMetrics::get().recordFrameDrawData(drawCalls, drawData->CmdLists.Size);
     }
 }
 

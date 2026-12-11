@@ -218,21 +218,21 @@ inline void setChartAntiAliasingEnabled(bool enabled) noexcept
 
 /// The ImDrawList AA bits HistoryChart overrides for the lifetime of one chart. Correction vs.
 /// this feature's original commit message: verified against the vendored implot_items.cpp that
-/// ImPlot 1.0's line renderer checks AntiAliasedLines/AntiAliasedLinesUseTex, but its shaded-fill
-/// renderer (RendererShaded::Render, backing PlotShaded) does not consult AntiAliasedFill at all
+/// ImPlot 1.0's line renderer checks the anti-aliased lines bit (ImDrawFlags_AALines since ImGui 1.93, which merged
+/// AntiAliasedLines and AntiAliasedLinesUseTex), but its shaded-fill renderer (RendererShaded::Render, backing
+/// PlotShaded) does not consult the fill bit (ImDrawFlags_AAFill) at all
 /// -- it always emits the same triangle-strip geometry regardless of that bit. Clearing it here
 /// is therefore harmless-but-currently-inert for ImPlot's fills specifically (kept for
 /// forward-compatibility and because other draw-list content within the plot region, e.g.
 /// ImGui's own filled shapes, does honor it); the real, measured benefit is confined to line/
 /// gridline rendering (AddPolyline/_PathArcToFastEx).
-inline constexpr ImDrawListFlags CHART_ANTI_ALIASING_FLAGS_MASK =
-    ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedLinesUseTex | ImDrawListFlags_AntiAliasedFill;
+inline constexpr ImDrawFlags CHART_ANTI_ALIASING_FLAGS_MASK = ImDrawFlags_AALines | ImDrawFlags_AAFill;
 
 /// Pure bit-manipulation backing HistoryChart's anti-aliasing override, extracted so it's
 /// testable without a live ImGui context (see CONTRIBUTING.md's "extract the pure decision
 /// logic into a small header" pattern). Clears exactly CHART_ANTI_ALIASING_FLAGS_MASK's bits
 /// from `flags`, preserving every other bit untouched.
-[[nodiscard]] constexpr ImDrawListFlags clearChartAntiAliasingFlags(ImDrawListFlags flags) noexcept
+[[nodiscard]] constexpr ImDrawFlags clearChartAntiAliasingFlags(ImDrawFlags flags) noexcept
 {
     return flags & ~CHART_ANTI_ALIASING_FLAGS_MASK;
 }
@@ -326,7 +326,7 @@ class PlotFontGuard
         ImFont* chartFont = UI::Theme::get().chartFont();
         if (chartFont != nullptr)
         {
-            ImGui::PushFont(chartFont);
+            ImGui::PushFont(chartFont, chartFont->LegacySize);
             m_FontPushed = true;
         }
     }
@@ -3173,7 +3173,7 @@ class HistoryChart
     std::chrono::steady_clock::time_point m_Start;
     const char* m_Id = "";
     int m_VtxBefore = 0;
-    ImDrawListFlags m_SavedDrawListFlags = 0;
+    ImDrawFlags m_SavedDrawListFlags = 0;
     ChartDataScope m_PreviousDataScope;
     bool m_DataScopeSet = false;
     bool m_Measure = false;

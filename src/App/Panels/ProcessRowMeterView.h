@@ -186,7 +186,7 @@ inline bool renderCellSparkline(const Settings& settings,
         }
         if (run >= 2)
         {
-            ImGui::GetWindowDrawList()->AddPolyline(points.data(), static_cast<int>(run), color, ImDrawFlags_None, SPARKLINE_THICKNESS_PX);
+            ImGui::GetWindowDrawList()->AddPolyline(points.data(), static_cast<int>(run), color, SPARKLINE_THICKNESS_PX);
             drew = true;
         }
         ++i; // past the gap

@@ -180,7 +180,7 @@ Output render(const Input& input)
     ImFont* titleFont = UI::Theme::get().titleFont();
     if (titleFont != nullptr)
     {
-        ImGui::PushFont(titleFont);
+        ImGui::PushFont(titleFont, titleFont->LegacySize);
     }
 
     // Now get the font size after pushing (ImGui::GetFontSize() returns current font size)
@@ -233,7 +233,7 @@ Output render(const Input& input)
     const bool pushedChromeIcons = chromeIcons != nullptr;
     if (pushedChromeIcons)
     {
-        ImGui::PushFont(chromeIcons);
+        ImGui::PushFont(chromeIcons, chromeIcons->LegacySize);
     }
 
     // The window's top-right resize corner is the resize border's, not the Close button's (#2882):
@@ -372,12 +372,8 @@ Output render(const Input& input)
     {
         constexpr float BORDER_THICKNESS = 1.0F;
         ImDrawList* drawList = ImGui::GetForegroundDrawList();
-        drawList->AddRect(ImVec2(0.0F, 0.0F),
-                          ImVec2(windowWidth, windowHeight),
-                          ImGui::ColorConvertFloat4ToU32(scheme.border),
-                          0.0F,
-                          ImDrawFlags_None,
-                          BORDER_THICKNESS);
+        drawList->AddRect(
+            ImVec2(0.0F, 0.0F), ImVec2(windowWidth, windowHeight), ImGui::ColorConvertFloat4ToU32(scheme.border), 0.0F, BORDER_THICKNESS);
     }
 
     ImGui::PopStyleColor(); // WindowBg

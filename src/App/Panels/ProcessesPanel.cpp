@@ -207,7 +207,7 @@ void drawPrimaryRowMarker(const ImVec4& color)
     const ProcessRowSelection::Marker marker = ProcessRowSelection::markerFor(
         ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), drawList->GetClipRectMin().x, drawList->GetClipRectMax().x, ImGui::GetFontSize());
     const ImU32 col = ImGui::ColorConvertFloat4ToU32(color);
-    drawList->AddRect(marker.outlineMin, marker.outlineMax, col, 0.0F, ImDrawFlags_None, marker.outlineThickness);
+    drawList->AddRect(marker.outlineMin, marker.outlineMax, col, 0.0F, marker.outlineThickness);
     drawList->AddRectFilled(marker.barMin, marker.barMax, col);
     ImGui::TablePopBackgroundChannel();
 }
