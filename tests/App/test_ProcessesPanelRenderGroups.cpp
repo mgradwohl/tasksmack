@@ -102,6 +102,9 @@ TEST_F(ProcessesPanelRenderTest, OnAttachLeavesThePlatformFactoryToTheSamplerThr
     EXPECT_FALSE(panel->firstSnapshotAdopted());
     EXPECT_EQ(panel->processCount(), 0U) << "no read has happened on this thread";
     EXPECT_FALSE(panel->waitForFirstSample(std::chrono::milliseconds(20))) << "a seed arrived while the factory was held";
+    // The app's loop runs meanwhile: the model's empty, unsampled version 0 isn't adopted as a generation (#4417).
+    panel->onUpdate(1.0F / 60.0F);
+    EXPECT_FALSE(panel->firstSnapshotAdopted()) << "the model's unsampled version 0 was adopted before the seed";
 
     gate->count_down();
     ASSERT_TRUE(panel->waitForFirstSample());

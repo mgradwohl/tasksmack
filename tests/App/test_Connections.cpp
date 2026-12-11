@@ -1201,7 +1201,8 @@ TEST_F(ConnectionsPanelRenderTest, AReattachedPanelClosesThroughItsNewActionsOnl
 }
 
 // #4417: a panel attached again shows its new reader's connections. The new model's first generation has the number
-// the old model's last one had, so rows kept from the old one would match it and stay.
+// the old model's last one had, so rows kept from the old one would match it and stay. The user's sort stays: the
+// table keeps its sort indicator and reads the sort only when it changes, so the rows must keep following it.
 TEST_F(ConnectionsPanelRenderTest, AReattachedPanelShowsTheNewReadersRows)
 {
     const auto reads = std::make_shared<std::atomic<int>>(0);
@@ -1216,6 +1217,7 @@ TEST_F(ConnectionsPanelRenderTest, AReattachedPanelShowsTheNewReadersRows)
             }
             return std::make_unique<ListReader>(std::vector<SystemConnection>{
                 socket(400, "sshd", ConnectionProtocol::Tcp, {10, 0, 0, 5}, 22, {10, 0, 0, 9}, 50022, ConnectionState::Established),
+                socket(500, "nginx", ConnectionProtocol::Tcp, {0, 0, 0, 0}, 80, {0, 0, 0, 0}, 0, ConnectionState::Listen),
             });
         },
         [](Core::Event&) {});
@@ -1228,6 +1230,22 @@ TEST_F(ConnectionsPanelRenderTest, AReattachedPanelShowsTheNewReadersRows)
     const std::string before = frameUntil(panel, "firefox");
     EXPECT_TRUE(before.contains("firefox")) << before;
     EXPECT_EQ(panel.publishedVersion(), 1U);
+    // Process descending: a click on its header, the default sort, turns it around.
+    ImVec2 firstRow(-1.0F, -1.0F);
+    static_cast<void>(frame(panel, &firstRow));
+    ASSERT_GT(firstRow.y, 0.0F);
+    const float rowHeight = ImGui::GetTextLineHeight() + (ImGui::GetStyle().CellPadding.y * 2.0F);
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(firstRow.x, firstRow.y - rowHeight);
+    static_cast<void>(frame(panel));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    static_cast<void>(frame(panel));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    static_cast<void>(frame(panel));
+    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    const std::string sorted = frame(panel);
+    ASSERT_TRUE(sorted.contains("firefox") && sorted.contains("cupsd")) << sorted;
+    ASSERT_LT(sorted.find("firefox"), sorted.find("cupsd")) << "the header click didn't sort by Process descending: " << sorted;
     panel.onDetach();
 
     panel.onAttach();
@@ -1240,7 +1258,11 @@ TEST_F(ConnectionsPanelRenderTest, AReattachedPanelShowsTheNewReadersRows)
     ASSERT_EQ(panel.publishedVersion(), 1U) << "the new model's first read, numbered as the old model's was";
     const std::string after = frame(panel);
     EXPECT_TRUE(after.contains("sshd")) << after;
+    EXPECT_TRUE(after.contains("nginx")) << after;
     EXPECT_FALSE(after.contains("firefox")) << "the old model's rows were kept: " << after;
+    EXPECT_LT(after.find("sshd"), after.find("nginx")) << "the rows lost the user's sort (Process descending), which the header "
+                                                          "still shows: "
+                                                       << after;
     panel.onDetach();
 }
 

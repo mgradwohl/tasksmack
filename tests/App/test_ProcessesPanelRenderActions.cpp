@@ -1300,6 +1300,12 @@ TEST_F(ProcessesPanelRenderTest, AReattachedPanelAdoptsTheNewModelFromItsSeed)
     EXPECT_FALSE(panel->processCapabilities().hasThreadCount);
     EXPECT_FALSE(panel->waitForFirstSample(std::chrono::milliseconds(20))) << "a seed arrived while the platform was held";
     EXPECT_FALSE(panel->firstSnapshotAdopted());
+    // The app's loop, while the platform is held: onUpdate() and a frame adopt whatever the new model has published,
+    // and its unsampled version 0 is no generation, so nothing is adopted until the seed.
+    panel->onUpdate(1.0F / 60.0F);
+    static_cast<void>(renderAndCapture(*panel));
+    EXPECT_FALSE(panel->firstSnapshotAdopted()) << "the new model's empty, unsampled version 0 was adopted as a generation";
+    EXPECT_FALSE(panel->processCapabilities().hasThreadCount);
 
     secondSeed->count_down();
     ASSERT_TRUE(panel->waitForFirstSample());
