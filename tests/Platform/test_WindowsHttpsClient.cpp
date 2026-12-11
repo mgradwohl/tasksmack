@@ -25,6 +25,7 @@
 #include <expected>
 #include <future>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -219,6 +220,11 @@ struct FakeHttp // NOLINT(clang-analyzer-optin.performance.Padding)
     /// The step whose call starts (the read is given its buffer) and then throws std::bad_alloc (#3342).
     Step throwAt = Step::None;
     std::string body = R"({"tag_name":"v1.2.3"})";
+    /// When not empty, the body is served in chunks of these sizes (one QueryDataAvailable/ReadData pair each),
+    /// then the body ends; the sizes are taken from the front of body (#4370).
+    std::vector<std::size_t> chunkSizes;
+    /// From this many chunks served on, a read returns no bytes though data was announced (a short read)
+    std::size_t emptyReadFrom = std::numeric_limits<std::size_t>::max();
     // Seen
     DWORD openFlags = 0;
     DWORD_PTR context = 0;
@@ -226,6 +232,8 @@ struct FakeHttp // NOLINT(clang-analyzer-optin.performance.Padding)
     DWORD callbackFlags = 0;
     Step reached = Step::None;
     bool bodyServed = false;
+    std::size_t chunksServed = 0; ///< Chunks fully read so far
+    std::size_t bytesServed = 0;  ///< Body bytes handed out by chunked reads
     void* readBuffer = nullptr;
     DWORD readLength = 0;
     int requestCloses = 0;
@@ -442,7 +450,15 @@ BOOL WINAPI fakeQueryDataAvailable(HINTERNET /*handle*/, LPDWORD available)
     DWORD count = 0;
     {
         const std::scoped_lock lock(fakeHttp().mutex);
-        count = fakeHttp().bodyServed ? 0 : static_cast<DWORD>(fakeHttp().body.size());
+        FakeHttp& fake = fakeHttp();
+        if (fake.chunkSizes.empty())
+        {
+            count = fake.bodyServed ? 0 : static_cast<DWORD>(fake.body.size());
+        }
+        else if (fake.chunksServed < fake.chunkSizes.size())
+        {
+            count = static_cast<DWORD>(fake.chunkSizes[fake.chunksServed]);
+        }
     }
     reach(Step::QueryData, WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE, &count, sizeof(count));
     return TRUE;
@@ -457,7 +473,22 @@ BOOL WINAPI fakeReadData(HINTERNET /*handle*/, LPVOID buffer, DWORD length, LPDW
         const std::scoped_lock lock(fake.mutex);
         fake.readBuffer = buffer;
         fake.readLength = length;
-        if (fake.pendingAt != Step::Read)
+        if (!fake.chunkSizes.empty())
+        {
+            if (fake.chunksServed >= fake.chunkSizes.size())
+            {
+                // A read past the last chunk: the client should have stopped when nothing more was available.
+                ADD_FAILURE() << "ReadData called after all " << fake.chunkSizes.size() << " chunks were served";
+            }
+            else if (fake.chunksServed < fake.emptyReadFrom)
+            {
+                copied = std::min(length, static_cast<DWORD>(fake.chunkSizes[fake.chunksServed]));
+                std::memcpy(buffer, fake.body.data() + fake.bytesServed, copied);
+                fake.bytesServed += copied;
+                ++fake.chunksServed;
+            }
+        }
+        else if (fake.pendingAt != Step::Read)
         {
             copied = std::min(length, static_cast<DWORD>(fake.body.size()));
             std::memcpy(buffer, fake.body.data(), copied);
@@ -755,6 +786,83 @@ TEST(WindowsHttpsFakeRequestTest, AThreeHundredWithoutALocationIsTheReplyEvenWit
     ASSERT_TRUE(response.has_value()) << response.error();
     EXPECT_EQ(response->status, 304);
     EXPECT_EQ(scope.fake().locationQueries, 1);
+}
+
+/// Serves @p bodySize bytes of 'x' in chunks of @p chunks bytes each, with the request's cap at @p cap (#4370).
+HttpsRequest chunkedRequest(FakeHttp& fake, std::size_t cap, std::vector<std::size_t> chunks, std::size_t bodySize)
+{
+    fake.body.assign(bodySize, 'x');
+    fake.chunkSizes = std::move(chunks);
+    HttpsRequest request = validRequest();
+    request.maxBodyBytes = cap;
+    return request;
+}
+
+TEST(WindowsHttpsFakeRequestTest, ABodyOfExactlyTheCapArrivesWholeAcrossThreeChunks)
+{
+    FakeHttpScope scope;
+    const HttpsRequest request = chunkedRequest(scope.fake(), 10, {4, 3, 3}, 10);
+    WindowsHttpsClient client(fakeFunctions());
+    const std::stop_source stop;
+    const auto response = client.get(request, stop.get_token());
+    ASSERT_TRUE(response.has_value()) << response.error();
+    EXPECT_EQ(response->body, std::string(10, 'x'));
+    EXPECT_EQ(scope.fake().chunksServed, 3U);
+    EXPECT_EQ(scope.fake().requestCloses, 1);
+}
+
+TEST(WindowsHttpsFakeRequestTest, ABodyOneByteOverTheCapAcrossChunksIsRefusedAndTheRequestClosedOnce)
+{
+    FakeHttpScope scope;
+    const HttpsRequest request = chunkedRequest(scope.fake(), 10, {4, 3, 4}, 11);
+    WindowsHttpsClient client(fakeFunctions());
+    const std::stop_source stop;
+    const auto response = client.get(request, stop.get_token());
+    ASSERT_FALSE(response.has_value());
+    EXPECT_NE(response.error().find("longer than 10 bytes"), std::string::npos) << response.error();
+    EXPECT_EQ(scope.fake().chunksServed, 2U); // the third chunk was refused before it was read
+    EXPECT_EQ(scope.fake().requestCloses, 1);
+}
+
+TEST(WindowsHttpsFakeRequestTest, AChunkPastAFullBodyIsRefused)
+{
+    // The body is exactly at its cap after one chunk, so nothing more fits: the subtraction bottoms at zero.
+    FakeHttpScope scope;
+    const HttpsRequest request = chunkedRequest(scope.fake(), 10, {10, 1}, 11);
+    WindowsHttpsClient client(fakeFunctions());
+    const std::stop_source stop;
+    const auto response = client.get(request, stop.get_token());
+    ASSERT_FALSE(response.has_value());
+    EXPECT_NE(response.error().find("longer than 10 bytes"), std::string::npos) << response.error();
+    EXPECT_EQ(scope.fake().chunksServed, 1U);
+    EXPECT_EQ(scope.fake().requestCloses, 1);
+}
+
+TEST(WindowsHttpsFakeRequestTest, AZeroByteAvailableCountEndsTheBodyEarly)
+{
+    FakeHttpScope scope;
+    const HttpsRequest request = chunkedRequest(scope.fake(), 10, {4, 0, 3}, 7);
+    WindowsHttpsClient client(fakeFunctions());
+    const std::stop_source stop;
+    const auto response = client.get(request, stop.get_token());
+    ASSERT_TRUE(response.has_value()) << response.error();
+    EXPECT_EQ(response->body, std::string(4, 'x')); // the zero ends it, the chunk after it is never asked for
+    EXPECT_EQ(scope.fake().requestCloses, 1);
+}
+
+TEST(WindowsHttpsFakeRequestTest, AnEmptyReadEndsTheBodyWithWhatWasRead)
+{
+    FakeHttpScope scope;
+    FakeHttp& fake = scope.fake();
+    const HttpsRequest request = chunkedRequest(fake, 10, {4, 3}, 7);
+    WindowsHttpsClient client(fakeFunctions());
+    const std::stop_source stop;
+    fake.emptyReadFrom = 1; // the first chunk reads normally, the second read returns nothing
+    const auto response = client.get(request, stop.get_token());
+    ASSERT_TRUE(response.has_value()) << response.error();
+    EXPECT_EQ(response->body, std::string(4, 'x'));
+    EXPECT_EQ(fake.chunksServed, 1U);
+    EXPECT_EQ(fake.requestCloses, 1);
 }
 
 /// Stops a request while @p step is pending, and checks the worker closes the request handle once, itself,
