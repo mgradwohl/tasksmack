@@ -31,6 +31,15 @@ TEST(SamplingConfigTest, RefreshIntervalsArePositive)
     EXPECT_GT(REFRESH_INTERVAL_DEFAULT_MS, 0);
 }
 
+// The rate floor (#4408) is positive, so a zero interval is never rated, and below the fastest refresh interval, so a
+// pass at that interval is.
+TEST(SamplingConfigTest, TheRateFloorIsBelowTheFastestRefreshInterval)
+{
+    static_assert(MIN_ELAPSED_FOR_RATES_SECONDS > 0.0);
+    static_assert(MIN_ELAPSED_FOR_RATES_SECONDS < static_cast<double>(REFRESH_INTERVAL_MIN_MS) / 1000.0);
+    EXPECT_DOUBLE_EQ(MIN_ELAPSED_FOR_RATES_SECONDS, static_cast<double>(REFRESH_INTERVAL_MIN_MS) / 2000.0);
+}
+
 TEST(SamplingConfigTest, HistorySecondsArePositive)
 {
     EXPECT_GT(HISTORY_SECONDS_MIN, 0);

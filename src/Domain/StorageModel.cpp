@@ -490,9 +490,8 @@ StorageModel::computeDiskSnapshot(const Platform::DiskCounters& current, DiskSta
 
     // The sampler's first callback can immediately follow the synchronous seed read.
     // Suppress only that implausibly short seed transition; normal second samples
-    // should produce rates without requiring a third observation.
-    constexpr double MIN_SEED_ELAPSED_SECONDS = static_cast<double>(Sampling::REFRESH_INTERVAL_MIN_MS) / 2000.0;
-    if (deltaSeconds <= 0.0 || (state.isSeedTransition && deltaSeconds < MIN_SEED_ELAPSED_SECONDS))
+    // should produce rates without requiring a third observation (SamplingConfig.h says why).
+    if (deltaSeconds <= 0.0 || (state.isSeedTransition && deltaSeconds < Sampling::MIN_ELAPSED_FOR_RATES_SECONDS))
     {
         return snap;
     }
