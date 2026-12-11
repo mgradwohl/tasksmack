@@ -445,7 +445,8 @@ jobs:
           set -euo pipefail
           files=$(rpm -ql tasksmack | grep -v '/$' || true)
           dnf remove -y tasksmack
-          left=$(while IFS= read -r f; do [[ -e "$f" && ! -d "$f" ]] && echo "$f"; done <<<"$files")
+          # `if`, not `&&`: a false test as the loop's last command would fail the substitution under set -e.
+          left=$(while IFS= read -r f; do if [[ -e "$f" && ! -d "$f" ]]; then echo "$f"; fi; done <<<"$files")
           if [[ -n "$left" ]]; then
             echo "Files left after dnf remove:" >&2
             echo "$left" >&2
