@@ -33,6 +33,8 @@
 #include <utility>
 #include <vector>
 
+#include <unistd.h>
+
 namespace Platform
 {
 namespace
@@ -789,6 +791,79 @@ TEST(LinuxSystemProbeTest, ConcurrentFirstNumaReadsSeeEveryNode)
             EXPECT_EQ(count, 4U);
         }
     }
+}
+
+// #4996: concurrent first reads each see every zram device; none takes the device list before its first listing is
+// done (as ConcurrentFirstNumaReadsSeeEveryNode, #3498).
+TEST(LinuxSystemProbeTest, ConcurrentFirstZramReadsSeeEveryDevice)
+{
+    ScopedTempDir root("ts_test_sys_zram_race");
+    const std::filesystem::path proc = root.path / "proc";
+    std::filesystem::create_directories(proc);
+    std::ofstream(proc / "meminfo") << "MemTotal: 2000 kB\nMemFree: 1000 kB\n";
+    constexpr int DEVICES = 32; // a longer listing, so the first reads overlap it
+    for (int id = 0; id < DEVICES; ++id)
+    {
+        const std::filesystem::path dir = root.path / "sys" / "block" / ("zram" + std::to_string(id));
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "mm_stat") << "1000 500 600 0 600 0 0 0 0\n";
+    }
+
+    constexpr int ROUNDS = 20;
+    constexpr int THREADS = 8;
+    for (int round = 0; round < ROUNDS; ++round)
+    {
+        LinuxSystemProbe probe(proc, proc / "no-sys-class-net", root.path / "no-cpu-sysfs", root.path);
+        std::atomic<bool> go{false};
+        std::vector<std::uint64_t> seen(THREADS, 0);
+        std::vector<std::thread> threads;
+        threads.reserve(THREADS);
+        for (int t = 0; t < THREADS; ++t)
+        {
+            threads.emplace_back(
+                [&probe, &go, &seen, t]
+                {
+                    while (!go.load(std::memory_order_acquire))
+                    {
+                        std::this_thread::yield();
+                    }
+                    seen[static_cast<std::size_t>(t)] = probe.read().memory.zramOriginalBytes;
+                });
+        }
+        go.store(true, std::memory_order_release);
+        for (std::thread& thread : threads)
+        {
+            thread.join();
+        }
+        for (const std::uint64_t original : seen)
+        {
+            EXPECT_EQ(original, 1000ULL * DEVICES);
+        }
+    }
+}
+
+// #4996 review: a /sys/block that can't be opened isn't kept as an empty list for a rescan interval; the next read
+// lists it again. (A missing /sys/block is no zram, and is kept: CompressedSwapComesFromMeminfoAndZramMmStat.)
+TEST(LinuxSystemProbeTest, AnUnreadableBlockRootIsListedAgainOnTheNextRead)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root reads a directory whatever its mode";
+    }
+    ScopedTempDir root("ts_test_sys_zram_unreadable");
+    const std::filesystem::path proc = root.path / "proc";
+    std::filesystem::create_directories(proc);
+    std::ofstream(proc / "meminfo") << "MemTotal: 2000 kB\nMemFree: 1000 kB\n";
+    const std::filesystem::path block = root.path / "sys" / "block";
+    std::filesystem::create_directories(block / "zram0");
+    std::ofstream(block / "zram0" / "mm_stat") << "1000 500 600 0 600 0 0 0 0\n";
+
+    LinuxSystemProbe probe(proc, proc / "no-sys-class-net", root.path / "no-cpu-sysfs", root.path);
+    std::filesystem::permissions(block, std::filesystem::perms::none);
+    const bool firstHasZram = probe.read().memory.hasZram;
+    std::filesystem::permissions(block, std::filesystem::perms::owner_all);
+    EXPECT_FALSE(firstHasZram);
+    EXPECT_TRUE(probe.read().memory.hasZram); // within the rescan interval: listed again, not the cached empty list
 }
 
 TEST(LinuxSystemProbeTest, CpuDetailsComeFromTheInjectedProcAndCpuSysfsRoots)
