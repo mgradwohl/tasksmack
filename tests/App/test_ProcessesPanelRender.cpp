@@ -80,6 +80,9 @@ TEST_F(ProcessesPanelRenderTest, AnAdoptedPlatformWithNoUdpCollectorSaysCounting
 class VersionedUdpCollector final : public Platform::IUdpTrafficCollector
 {
   public:
+    VersionedUdpCollector() = default;
+    explicit VersionedUdpCollector(std::string problem) : m_Problem(std::move(problem))
+    {}
     [[nodiscard]] Platform::UdpCollectorStartResult start() override
     {
         return Platform::UdpCollectorStartResult::Started;
@@ -153,6 +156,40 @@ TEST_F(ProcessesPanelRenderTest, TheUdpProblemIsReadOnItsVersionChangeNotEveryUp
     EXPECT_EQ(panel->udpProblemReadsForTesting(), 2U);
     EXPECT_EQ(collector->problemCalls(), 2);
     EXPECT_EQ(events.udpStatus.back().problem, "The network event trace couldn't start; TaskSmack's log says why");
+    panel->onDetach();
+}
+
+// #4382: a collector adopted by a later attach starts its versions over, so its first problem is read even when its
+// version equals the last collector's.
+TEST_F(ProcessesPanelRenderTest, AReplacementUdpCollectorsProblemIsReadEvenAtTheSameVersion)
+{
+    const auto first = std::make_shared<VersionedUdpCollector>("Needs TaskSmack running as administrator");
+    const auto second = std::make_shared<VersionedUdpCollector>("The network event trace couldn't start; look at the log");
+    ASSERT_EQ(first->problemVersion(), second->problemVersion());
+    int made = 0;
+    SelectionSink events;
+    const auto panel = std::make_unique<ProcessesPanel>(
+        [&]
+        {
+            auto probe = std::make_unique<TestMocks::MockProcessProbe>();
+            probe->withProcess(TestMocks::makeProcessCounters(1, "init", 'S', 10, 5, 100, std::uint64_t{1} << 20U, 0));
+            return ProcessesPanelPlatform{
+                .probe = std::move(probe),
+                .actions = std::make_unique<TestMocks::MockProcessActions>(),
+                .udpCollector = made++ == 0 ? first : second,
+                .icons = nullptr,
+            };
+        },
+        events.sink());
+    attachAndSeed(*panel);
+    panel->onUpdate(1.0F / 60.0F);
+    ASSERT_FALSE(events.udpStatus.empty());
+    EXPECT_EQ(events.udpStatus.back().problem, "Needs TaskSmack running as administrator");
+    panel->onDetach();
+
+    attachAndSeed(*panel);
+    panel->onUpdate(1.0F / 60.0F);
+    EXPECT_EQ(events.udpStatus.back().problem, "The network event trace couldn't start; look at the log");
     panel->onDetach();
 }
 

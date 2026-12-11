@@ -772,14 +772,33 @@ TEST_F(ProcessesPanelUserGroupsTest, ASessionsSignInTimeIsFormattedOncePerRebuil
     renderUntilLoaded(*panel);
     static_cast<void>(renderUntil(*panel, "Active"));
     ASSERT_GE(panel->sessionSignInBuildsForTesting(), 1U);
+    // The feed publishes on its own thread, and a publication rebuilds the groups whether or not it changed. So the
+    // count is tied to the publications seen, not to a fixed allowance: at most one rebuild for each, however slow the
+    // runner, and none while nothing is published.
     const std::size_t builds = panel->sessionSignInBuildsForTesting();
+    const std::uint64_t versionBefore = feed.publishedVersion();
     for (int frame = 0; frame < 100; ++frame)
     {
         static_cast<void>(renderAndCapture(*panel));
     }
-    // One session drawn a hundred times would be a hundred formats each frame; a sample that lands meanwhile
-    // rebuilds the groups, which is allowed a few times.
-    EXPECT_LE(panel->sessionSignInBuildsForTesting() - builds, 4U) << "a hundred frames, the same session";
+    const std::uint64_t publications = feed.publishedVersion() - versionBefore;
+    EXPECT_LE(panel->sessionSignInBuildsForTesting() - builds, publications + 1U) << "a hundred frames, the same session";
+    if (publications == 0)
+    {
+        EXPECT_EQ(panel->sessionSignInBuildsForTesting(), builds) << "no publication, so no rebuild";
+    }
+
+    // A publication that lands rebuilds the text, once however many frames follow it.
+    const std::uint64_t seen = feed.publishedVersion();
+    static_cast<void>(renderUntil(*panel, "Active"));
+    for (int attempt = 0; attempt < 200 && feed.publishedVersion() == seen; ++attempt)
+    {
+        static_cast<void>(renderAndCapture(*panel));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    ASSERT_GT(feed.publishedVersion(), seen) << "the feed publishes again";
+    static_cast<void>(renderAndCapture(*panel));
+    EXPECT_GT(panel->sessionSignInBuildsForTesting(), builds);
     panel->onDetach();
     feed.stop();
 }

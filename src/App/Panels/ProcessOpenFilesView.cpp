@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <ctime>
 #include <format>
 #include <span>
 #include <string>
@@ -93,6 +94,7 @@ void ProcessOpenFilesView::render(bool hasOpenFiles)
         }
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
+        refreshScannedText(std::time(nullptr));
         ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", m_ScannedText.c_str());
     }
 

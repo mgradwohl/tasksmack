@@ -23,6 +23,7 @@
 #include <imgui.h>
 // imgui_stdlib.h extends imgui.h's API for std::string, so it follows it.
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -464,8 +465,11 @@ SystemInfoViewResult renderSystemInfoView(const Domain::SystemInfoSnapshot* snap
         // Measured again only when the visible rows or the font change, not every frame (#4382).
         const ImFont* const font = ImGui::GetFont();
         const std::uint64_t fontGeneration = UI::Theme::get().fontGeneration();
+        // The size is compared by bit pattern: identity is the intent (any change of size re-measures, a missed one would
+        // leave a stale width), and a float == would be a rounding-tolerance question nobody is asking.
+        const bool sameFontSize = std::bit_cast<std::uint32_t>(state.widest.fontSize) == std::bit_cast<std::uint32_t>(ImGui::GetFontSize());
         if (state.widest.builtFor != state.visibleBuilds || state.widest.font != font || state.widest.fontGeneration != fontGeneration ||
-            state.widest.fontSize != ImGui::GetFontSize())
+            !sameFontSize)
         {
             float measured = 0.0F;
             for (const auto& visible : state.visible)

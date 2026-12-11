@@ -16,6 +16,7 @@
 #include <imgui_internal.h>
 
 #include <atomic>
+#include <ctime>
 #include <latch>
 #include <optional>
 #include <string>
@@ -354,6 +355,22 @@ TEST_F(ProcessOpenFilesViewRenderTest, TheScanTimeAndStatusAreBuiltOncePerScanNo
     text = renderAndCapture(view, true);
     EXPECT_TRUE(text.contains("Access denied")) << text;
     EXPECT_EQ(view.textBuildsForTesting(), 2U);
+}
+
+// #4382: the scan time says "Yesterday ..." once the day turns, so it is formatted again then, without a new scan.
+TEST_F(ProcessOpenFilesViewRenderTest, TheScanTimeIsFormattedAgainWhenTheDayTurns)
+{
+    ProcessOpenFilesView view;
+    view.applyResult(statusOnly(OpenFilesReadStatus::Ok));
+    ASSERT_EQ(view.textBuildsForTesting(), 1U);
+    const std::time_t validUntil = view.scannedTextValidUntilForTesting();
+    EXPECT_GT(validUntil, std::time(nullptr)) << "built just now, so good for a while";
+
+    view.refreshScannedText(validUntil - 1);
+    EXPECT_EQ(view.textBuildsForTesting(), 1U) << "nothing changed before then";
+    view.refreshScannedText(validUntil);
+    EXPECT_EQ(view.textBuildsForTesting(), 2U) << "formatted again from then";
+    EXPECT_GT(view.scannedTextValidUntilForTesting(), validUntil);
 }
 
 TEST_F(ProcessOpenFilesViewRenderTest, DeniedAndFailedShowANoteNotATable)

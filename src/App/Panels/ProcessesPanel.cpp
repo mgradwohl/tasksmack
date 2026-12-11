@@ -1293,6 +1293,8 @@ void ProcessesPanel::adoptPlatform()
     // The UDP event trace's collector (#1492), started by the hook if Settings had it on; the toggle
     // and detach go through this panel from here.
     m_UdpCollector = std::move(contents->udpCollector);
+    // A new collector's versions start over and may equal the last one's: read its problem afresh (#4382).
+    m_UdpProblemVersion = 0;
 #ifndef _WIN32
     // Adopted, and no collector: a Standard session, since only TaskSmack started as root loads the counter (#3580).
     // The setting stays on offer, and counts from the next Administrator session; Settings says what it needs. Only
