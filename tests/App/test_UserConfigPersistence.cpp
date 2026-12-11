@@ -1051,6 +1051,10 @@ TEST_F(UserConfigSaveLoadFixture, StartAtSignInsBuildIsReadOnlyWithIt)
         {"start_at_sign_in = true\n", StartAtSignIn{}},
         {"start_at_sign_in = true\nstart_at_sign_in_seen_by = \"0.9.0+abc\"\n", StartAtSignIn{.seenBy = "0.9.0+abc"}},
         {"start_at_sign_in = false\nstart_at_sign_in_seen_by = \"0.9.0+abc\"\n", std::nullopt},
+        // The build is at most 256 bytes: one that long is kept, and a longer one is dropped, leaving the setting on.
+        {"start_at_sign_in = true\nstart_at_sign_in_seen_by = \"" + std::string(256, 'x') + "\"\n",
+         StartAtSignIn{.seenBy = std::string(256, 'x')}},
+        {"start_at_sign_in = true\nstart_at_sign_in_seen_by = \"" + std::string(257, 'x') + "\"\n", StartAtSignIn{}},
     };
     auto& config = UserConfig::get();
     for (const auto& [table, expected] : cases)
