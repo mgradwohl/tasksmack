@@ -1897,6 +1897,221 @@ TEST(PeImageMatchTest, APseudoRelocationCantHideAChangedDynamicRelocation)
     EXPECT_EQ(compare(running, mapImage(running, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Matches);
 }
 
+// #5020: an "Any CPU" .NET image is PE32 and IL-only. A 64-bit process runs it with its headers converted to PE32+ in
+// memory, as Windows 11 x64 was seen to: magic, optional header widened, section table 16 bytes on, and nothing else
+// (Machine, ImageBase and the entry point kept, the image neither relocated nor its import slots filled).
+namespace
+{
+
+constexpr std::uint32_t IL_BASE = 0x400000;
+constexpr std::uint64_t IL_MAPPED_AT = 0xEE0000; // where it was mapped: not its ImageBase, yet not relocated
+constexpr std::uint32_t IL_IAT_RVA = TEXT_RVA;   // one 4-byte slot and a zero: _CorExeMain from mscoree.dll
+constexpr std::uint32_t IL_CLR_RVA = TEXT_RVA + 8;
+constexpr std::uint32_t IL_CLR_SIZE = 0x48;
+constexpr std::uint32_t IL_IMPORTS_RVA = TEXT_RVA + 0x60;
+constexpr std::uint32_t IL_NAMES_RVA = TEXT_RVA + 0x90;
+constexpr std::uint32_t IL_STUB_FIXUP_RVA = TEXT_RVA + 0xA2; // the entry stub's jmp [IAT]: a HIGHLOW
+constexpr std::uint32_t IL_ENTRY_RVA = TEXT_RVA + 0xA0;
+constexpr std::uint32_t IL_ONLY = 0x1;
+constexpr std::uint32_t IL_32BIT_REQUIRED = 0x2;
+
+/// The optional header's fields, written for PE32 (@p pe32Plus false) or PE32+, the same values in both; the section
+/// table after it. In @p out's headers, which hold the DOS and file headers already.
+void writeIlOnlyHeaders(Bytes& out, bool pe32Plus)
+{
+    put16(out, NT + 4, 0x14C);                   // Machine: i386, in memory too
+    put16(out, NT + 6, 3);                       // NumberOfSections
+    put32(out, NT + 8, 0x5F5E100U);              // TimeDateStamp
+    put16(out, NT + 20, pe32Plus ? 0xF0 : 0xE0); // SizeOfOptionalHeader
+    put16(out, NT + 22, 0x0102);                 // Characteristics: executable, 32-bit machine
+    put16(out, OPTIONAL, pe32Plus ? 0x20B : 0x10B);
+    put16(out, OPTIONAL + 2, 0x0030);           // linker version
+    put32(out, OPTIONAL + 4, SECTION_SIZE);     // SizeOfCode
+    put32(out, OPTIONAL + 8, 2 * SECTION_SIZE); // SizeOfInitializedData
+    put32(out, OPTIONAL + 16, IL_ENTRY_RVA);    // AddressOfEntryPoint
+    put32(out, OPTIONAL + 20, TEXT_RVA);        // BaseOfCode
+    if (pe32Plus)
+    {
+        put64(out, OPTIONAL + 24, IL_BASE);
+    }
+    else
+    {
+        put32(out, OPTIONAL + 24, RDATA_RVA); // BaseOfData
+        put32(out, OPTIONAL + 28, IL_BASE);
+    }
+    put32(out, OPTIONAL + 32, 0x1000); // SectionAlignment
+    put32(out, OPTIONAL + 36, 0x200);  // FileAlignment
+    put16(out, OPTIONAL + 40, 4);      // MajorOperatingSystemVersion
+    put16(out, OPTIONAL + 48, 6);      // MajorSubsystemVersion
+    put32(out, OPTIONAL + 56, IMAGE_SIZE);
+    put32(out, OPTIONAL + 60, HEADERS);
+    put32(out, OPTIONAL + 64, 0x29773); // CheckSum
+    put16(out, OPTIONAL + 68, 3);       // Subsystem: console
+    put16(out, OPTIONAL + 70, 0x8560);  // DllCharacteristics: NX_COMPAT, DYNAMIC_BASE, NO_SEH, TS_AWARE
+    // The stack's and the heap's reserve and commit.
+    for (std::size_t i = 0; const std::uint32_t size : {0x100000U, 0x1000U, 0x100000U, 0x1000U})
+    {
+        if (pe32Plus)
+        {
+            put64(out, OPTIONAL + 72 + (i * 8), size);
+        }
+        else
+        {
+            put32(out, OPTIONAL + 72 + (i * 4), size);
+        }
+        ++i;
+    }
+    const std::size_t directories = OPTIONAL + (pe32Plus ? 112 : 96);
+    put32(out, directories - 4, 16); // NumberOfRvaAndSizes
+    const auto dir = [&](std::size_t index, std::uint32_t rva, std::uint32_t size)
+    {
+        put32(out, directories + (index * 8), rva);
+        put32(out, directories + (index * 8) + 4, size);
+    };
+    dir(1, IL_IMPORTS_RVA, 40);
+    dir(5, RELOC_RVA, 12);
+    dir(12, IL_IAT_RVA, 8);
+    dir(14, IL_CLR_RVA, IL_CLR_SIZE);
+    const std::size_t table = OPTIONAL + (pe32Plus ? 240 : 224);
+    const auto sectionAt = [&](std::uint32_t index, std::uint32_t rva, std::uint32_t raw, std::uint32_t characteristics)
+    {
+        const std::size_t at = table + (static_cast<std::size_t>(index) * 40);
+        put32(out, at + 8, SECTION_SIZE);
+        put32(out, at + 12, rva);
+        put32(out, at + 16, SECTION_SIZE);
+        put32(out, at + 20, raw);
+        put32(out, at + 36, characteristics);
+    };
+    sectionAt(0, TEXT_RVA, TEXT_RAW, TEXT_FLAGS);
+    sectionAt(1, RDATA_RVA, RDATA_RAW, RDATA_FLAGS); // .rsrc
+    sectionAt(2, RELOC_RVA, RELOC_RAW, 0x42000040U); // .reloc
+}
+
+/// An Any CPU .NET executable: PE32, its IAT, CLI header (with @p clrFlags), import table and entry stub in .text.
+Bytes makeIlOnlyFile(std::uint32_t clrFlags = IL_ONLY)
+{
+    Bytes file(RELOC_RAW + SECTION_SIZE, std::byte{0});
+    file[0] = std::byte{'M'};
+    file[1] = std::byte{'Z'};
+    put32(file, 0x3C, NT);
+    put32(file, NT, 0x00004550U);
+    writeIlOnlyHeaders(file, false);
+    for (std::uint32_t i = 0xC0; i < SECTION_SIZE; ++i)
+    {
+        file[TEXT_RAW + i] = static_cast<std::byte>(((i * 7U) + 3U) & 0xFFU); // IL and metadata
+        file[RDATA_RAW + i] = static_cast<std::byte>(((i * 5U) + 1U) & 0xFFU);
+    }
+    put32(file, rawOf(IL_IAT_RVA), TEXT_RVA + 0xB0);  // the hint/name of _CorExeMain
+    put32(file, rawOf(IL_CLR_RVA), IL_CLR_SIZE);      // cb
+    put16(file, rawOf(IL_CLR_RVA) + 4, 2);            // MajorRuntimeVersion
+    put16(file, rawOf(IL_CLR_RVA) + 6, 5);            // MinorRuntimeVersion
+    put32(file, rawOf(IL_CLR_RVA) + 16, clrFlags);    // Flags
+    put32(file, rawOf(IL_IMPORTS_RVA), IL_NAMES_RVA); // OriginalFirstThunk
+    put32(file, rawOf(IL_IMPORTS_RVA) + 12, TEXT_RVA + 0xC0);
+    put32(file, rawOf(IL_IMPORTS_RVA) + 16, IL_IAT_RVA); // FirstThunk
+    put32(file, rawOf(IL_NAMES_RVA), TEXT_RVA + 0xB0);
+    put16(file, rawOf(IL_ENTRY_RVA), 0x25FF);                    // jmp dword ptr [...]
+    put32(file, rawOf(IL_STUB_FIXUP_RVA), IL_BASE + IL_IAT_RVA); // ... the IAT slot: relocated in a 32-bit process
+    put32(file, RELOC_RAW, TEXT_RVA);
+    put32(file, RELOC_RAW + 4, 12);
+    put16(file, RELOC_RAW + 8, static_cast<std::uint16_t>((3U << 12U) | (IL_STUB_FIXUP_RVA - TEXT_RVA)));
+    return file;
+}
+
+/// @p file as a 64-bit process maps it: its headers rewritten as PE32+, written field by field (not shifted from the
+/// file's) but for the data directories, which are the file's; and its sections the file's, at their RVAs.
+Bytes mapAsPe32Plus(const Bytes& file)
+{
+    Bytes image(IMAGE_SIZE, std::byte{0});
+    std::copy_n(file.begin(), OPTIONAL, image.begin()); // the DOS header and stub, the signature, the file header
+    writeIlOnlyHeaders(image, true);
+    std::copy_n(file.begin() + OPTIONAL + 96, 16 * 8, image.begin() + OPTIONAL + 112);
+    for (const auto& [rva, raw] : {std::pair{TEXT_RVA, TEXT_RAW}, {RDATA_RVA, RDATA_RAW}, {RELOC_RVA, RELOC_RAW}})
+    {
+        std::copy_n(file.begin() + raw, SECTION_SIZE, image.begin() + rva);
+    }
+    return image;
+}
+
+} // namespace
+
+TEST(PeImageMatchTest, AnAnyCpuDotNetImageConvertedToPe32PlusMatchesItsFile)
+{
+    const Bytes file = makeIlOnlyFile();
+    const auto result = compare(file, mapAsPe32Plus(file), IL_MAPPED_AT);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+    // The same at its preferred base.
+    EXPECT_EQ(compare(file, mapAsPe32Plus(file), IL_BASE).verdict, Verdict::Matches);
+}
+
+TEST(PeImageMatchTest, APe32ImageConvertedWithoutBeingIlOnlyDiffers)
+{
+    const auto refused = [](const Bytes& file)
+    {
+        const auto result = compare(file, mapAsPe32Plus(file), IL_MAPPED_AT);
+        EXPECT_EQ(result.verdict, Verdict::Differs) << result.why;
+        EXPECT_EQ(result.why, "its headers in memory aren't its file's");
+    };
+    // Not IL-only: its native code would run, and its headers are never converted.
+    refused(makeIlOnlyFile(0));
+    // 32BITREQUIRED: it runs under WOW64, unconverted.
+    refused(makeIlOnlyFile(IL_ONLY | IL_32BIT_REQUIRED));
+    // No CLI header at all.
+    Bytes noClr = makeIlOnlyFile();
+    put32(noClr, OPTIONAL + 96 + (14 * 8), 0);
+    put32(noClr, OPTIONAL + 96 + (14 * 8) + 4, 0);
+    refused(noClr);
+    // A CLI header in no section compared (here, past every section's raw data).
+    Bytes clrOutside = makeIlOnlyFile();
+    put32(clrOutside, OPTIONAL + 96 + (14 * 8), RDATA_RVA + SECTION_SIZE + 0x10);
+    refused(clrOutside);
+    // Something the loader would write into: a TLS directory. (The image's directories are the file's, so each of
+    // these differs from its image only in what the conversion is refused for.)
+    Bytes withTlsDirectory = makeIlOnlyFile();
+    put32(withTlsDirectory, OPTIONAL + 96 + (9 * 8), RDATA_RVA + 0xC0);
+    put32(withTlsDirectory, OPTIONAL + 96 + (9 * 8) + 4, 24);
+    refused(withTlsDirectory);
+}
+
+TEST(PeImageMatchTest, AConvertedHeaderChangedAnywhereElseDiffers)
+{
+    const Bytes file = makeIlOnlyFile();
+    const auto changed = [&file](std::size_t at, std::uint32_t value, int width)
+    {
+        Bytes image = mapAsPe32Plus(file);
+        if (width == 2)
+        {
+            put16(image, at, static_cast<std::uint16_t>(value));
+        }
+        else
+        {
+            put32(image, at, value);
+        }
+        const auto result = compare(file, image, IL_MAPPED_AT);
+        EXPECT_EQ(result.verdict, Verdict::Differs) << "at 0x" << std::hex << at;
+        EXPECT_EQ(result.why, "its headers in memory aren't its file's") << "at 0x" << std::hex << at;
+    };
+    changed(OPTIONAL + 16, IL_ENTRY_RVA + 0x10, 4);           // AddressOfEntryPoint
+    changed(NT + 4, 0x8664, 2);                               // Machine: not seen changed, so not accepted
+    changed(OPTIONAL + 76, 1, 4);                             // SizeOfStackReserve's high half
+    changed(OPTIONAL + 112 + (14 * 8) + 4, 0x50, 4);          // the CLI header's size
+    changed(SECTION_TABLE + 36, TEXT_FLAGS | 0x80000000U, 4); // .text made writable
+    changed(SECTION_TABLE + (3 * 40), 0x2E, 2);               // a fourth section header, past the table
+}
+
+TEST(PeImageMatchTest, AConvertedImagesSectionsAreStillComparedWhole)
+{
+    // Nothing is skipped: not the import slot, which isn't filled, nor the stub's fixup, which isn't relocated.
+    for (const std::uint32_t rva : {IL_IAT_RVA, IL_STUB_FIXUP_RVA, TEXT_RVA + 0x150U})
+    {
+        Bytes image = mapAsPe32Plus(makeIlOnlyFile());
+        image[rva] ^= std::byte{0x5A};
+        const auto result = compare(makeIlOnlyFile(), image, IL_MAPPED_AT);
+        EXPECT_EQ(result.verdict, Verdict::Differs) << result.why;
+        EXPECT_NE(result.why.find("its code in memory isn't its file's"), std::string::npos) << result.why;
+    }
+}
+
 // #4022 review: Windows hides a service's, the system's and another user's token from a standard session, so a hidden
 // token in another session is Windows' refusal (checked as its file, with a note), and one in TaskSmack's own session is
 // the process's own (unconfirmed).

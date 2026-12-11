@@ -36,6 +36,12 @@
 // list, a header field, a table read here (the dynamic relocation table too) or a skipped slot. A list that can't be found (version 1, or
 // none) or read leaves a mismatch unreadable, not changed. Not caught: a file changed only at those targets.
 //
+// An "Any CPU" .NET image (PE32, IL-only, not 32BITREQUIRED, with no TLS, load configuration or delay imports) that a
+// 64-bit process runs has its headers converted to PE32+ in memory by Windows (#5020): they are compared with the
+// file's converted the same way (magic, optional header widened, directories and section table 16 bytes on), and
+// everything else exactly; its loader neither relocates it nor fills its import slots, so nothing in it is skipped.
+// A PE32 image whose headers read as PE32+ in memory without all of that still differs.
+//
 // Not compared, so refused as unreadable: a low-alignment image and a 32-bit one without NX_COMPAT, whose data can
 // run. An image Windows may patch at places nothing here locates (hot patches, ARM64X metadata's slots, or dynamic
 // relocations this can't read: a kind it can't size, or a damaged table) is compared, but a mismatch there is reported
