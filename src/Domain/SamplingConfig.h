@@ -40,9 +40,12 @@ inline constexpr int REFRESH_INTERVAL_DEFAULT_MS = 1000;
 inline constexpr int REFRESH_INTERVAL_MIN_MS = 100;
 inline constexpr int REFRESH_INTERVAL_MAX_MS = 5000;
 
-/// The shortest interval, in seconds, a delta is turned into a rate over: half the fastest refresh interval. A shorter
-/// one (an immediate first background poll, say) is treated as "no previous data", so a near-zero denominator can't
-/// make a startup spike. ProcessModel and SystemModel both use it (#4783: each had its own copy).
+/// The shortest interval, in seconds, a delta is turned into a rate over: half the fastest refresh interval, so a
+/// near-zero denominator can't make a startup spike (an immediate first background poll, say). The one copy (#4783,
+/// #4408). ProcessModel and SystemModel treat every shorter interval as "no previous data". StorageModel suppresses
+/// only its seed transition, the sampler's first pass straight after the synchronous seed read, and rates any later
+/// interval: BackgroundSampler holds a forced refresh until REFRESH_INTERVAL_MIN_MS after a pass starts, so a later
+/// one is never shorter in the app.
 inline constexpr double MIN_ELAPSED_FOR_RATES_SECONDS = static_cast<double>(REFRESH_INTERVAL_MIN_MS) / 2000.0;
 
 // -----------------------------------------------------------------------------
