@@ -1041,7 +1041,8 @@ KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE proc
     HANDLE question = executable.get();
     const LONG status = fns.ntQueryInformationProcess(
         asker.get(), PROCESS_IMAGE_FILE_MAPPING_CLASS, static_cast<void*>(&question), sizeof(question), nullptr);
-    if (status >= 0)
+    // Only STATUS_SUCCESS is Windows' yes: a nonzero success or informational status isn't the recognized answer.
+    if (status == 0)
     {
         return {.answer = ImageFileAnswer::IsItsImage, .why = {}, .windowsRefused = false};
     }

@@ -939,6 +939,13 @@ TEST_F(WindowsImageBindingTest, AnOddAnswerRefusesTheImage)
     ASSERT_FALSE(odd.has_value());
     EXPECT_EQ(odd.error(), unconfirmed("the answer was NTSTATUS 0xC0000008"));
 
+    // A nonzero success or informational status isn't Windows' yes either.
+    FakeProcess::reset(m_Image);
+    FakeProcess::kernelStatus = 0x00000103; // STATUS_PENDING
+    const auto pending = bind(false);
+    ASSERT_FALSE(pending.has_value());
+    EXPECT_EQ(pending.error(), unconfirmed("the answer was NTSTATUS 0x00000103"));
+
     FakeProcess::reset(m_Image);
     FakeProcess::reOpenError = ERROR_SHARING_VIOLATION;
     const auto sharing = bind(false);
@@ -1192,6 +1199,22 @@ struct ProgramDecoy
         path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
 }
 
+/// Whether this process's token is elevated (TokenElevation); true when it can't be read, so the checks that assume a
+/// standard user are left out rather than failing on an administrator's full token (CI's runners run elevated).
+[[nodiscard]] bool tokenIsElevated()
+{
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) == FALSE)
+    {
+        return true;
+    }
+    const Windows::UniqueHandle owned{token};
+    TOKEN_ELEVATION elevation{};
+    DWORD size = 0;
+    return GetTokenInformation(owned.get(), TokenElevation, &elevation, sizeof(elevation), &size) == FALSE ||
+           elevation.TokenIsElevated != 0;
+}
+
 [[nodiscard]] std::filesystem::path ownExecutable()
 {
     std::wstring path(32768, L'\0');
@@ -1333,13 +1356,18 @@ TEST_F(WindowsImageBindingRealTest, WhetherTheUserCouldHaveChangedAFileOrFolder)
     EXPECT_FALSE(Windows::userCouldHaveChanged(system.get(), PlacedObject::File));
     const Windows::UniqueHandle systemFolder = openFolder(systemFile(L"cmd.exe").parent_path());
     ASSERT_TRUE(systemFolder) << GetLastError();
-    EXPECT_FALSE(Windows::userCouldHaveChanged(systemFolder.get(), PlacedObject::Folder));
     const Windows::UniqueHandle windowsFolder = openFolder(systemFile(L"cmd.exe").parent_path().parent_path());
     ASSERT_TRUE(windowsFolder) << GetLastError();
-    EXPECT_FALSE(Windows::userCouldHaveChanged(windowsFolder.get(), PlacedObject::Folder));
     const Windows::UniqueHandle root = openFolder(systemFile(L"cmd.exe").root_path());
     ASSERT_TRUE(root) << GetLastError();
-    EXPECT_FALSE(Windows::userCouldHaveChanged(root.get(), PlacedObject::VolumeRoot));
+    // An administrator's full token may change System32, the Windows folder and the root, so an elevated TaskSmack
+    // keeps fewer bindings (it fails closed, and can usually ask Windows anyway); these hold for a standard token.
+    if (!tokenIsElevated())
+    {
+        EXPECT_FALSE(Windows::userCouldHaveChanged(systemFolder.get(), PlacedObject::Folder));
+        EXPECT_FALSE(Windows::userCouldHaveChanged(windowsFolder.get(), PlacedObject::Folder));
+        EXPECT_FALSE(Windows::userCouldHaveChanged(root.get(), PlacedObject::VolumeRoot));
+    }
     EXPECT_TRUE(Windows::userCouldHaveChanged(root.get(), PlacedObject::Folder)) << "any user may add a folder to the root";
 
     const Windows::UniqueHandle temp = openFolder(std::filesystem::temp_directory_path());
