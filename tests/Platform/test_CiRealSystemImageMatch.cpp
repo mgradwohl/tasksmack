@@ -131,7 +131,10 @@ TEST_F(CiRealSystemImageMatchTest, AnImageWhoseFileWasOverwrittenAfterwardsIsRef
     EXPECT_NE(opened.error().find(CHANGED), std::string::npos) << opened.error();
 }
 
-#if !defined(TASKSMACK_CI_STUB_RELOCATED_PATH) && !defined(_M_ARM64)
+// ARM64 requires ASLR, so no image can be linked at a base Windows must move it from: the relocated stub and its test
+// are x64 only (tests/CMakeLists.txt). Left out, not skipped, so the ARM64 job's skip allowlist needn't name it.
+#if !defined(_M_ARM64) && !defined(__aarch64__)
+#ifndef TASKSMACK_CI_STUB_RELOCATED_PATH
 #error "TASKSMACK_CI_STUB_RELOCATED_PATH must name TaskSmackCiStubRelocated.exe (tests/CMakeLists.txt)"
 #endif
 
@@ -139,9 +142,6 @@ TEST_F(CiRealSystemImageMatchTest, AnImageWhoseFileWasOverwrittenAfterwardsIsRef
 // by Windows' answer that its file is the process's image file, and compared with it where the loader mapped it.
 TEST_F(CiRealSystemImageMatchTest, ARelocatedImageIsBoundByWindowsAnswer)
 {
-#ifndef TASKSMACK_CI_STUB_RELOCATED_PATH
-    GTEST_SKIP() << "ARM64 requires ASLR, so no image can be linked at a base Windows must move it from (tests/CMakeLists.txt)";
-#else
     const std::filesystem::path stub = std::filesystem::path(TASKSMACK_CI_STUB_RELOCATED_PATH).make_preferred();
     Scratch scratch;
     STARTUPINFOW startup{};

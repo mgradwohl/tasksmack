@@ -1777,8 +1777,19 @@ if(WIN32)
     # always has taken (0x7FFE0000, the shared user data page), so Windows relocates it and its image isn't at its
     # entry point, as a .NET Framework executable's isn't. test_CiRealSystemImageMatch.cpp binds it by Windows' answer.
     # x64 only: ARM64 requires ASLR, so the linker refuses /DYNAMICBASE:NO there, and an ASLR image's section is made at
-    # its random base, where its entry point is mapped; the test skips on ARM64.
-    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    # its random base, where its entry point is mapped; the test isn't built for ARM64. Decided from what the compiler
+    # targets, as cmake/Packaging.cmake does, not CMAKE_SYSTEM_PROCESSOR (AMD64 for an emulated x64 CMake on ARM64).
+    block(SCOPE_FOR VARIABLES PROPAGATE TASKSMACK_TESTS_TARGET_ARM64)
+        include(CheckCXXSourceCompiles)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+        check_cxx_source_compiles(
+            "#if !defined(__aarch64__) && !defined(_M_ARM64)
+#error not ARM64
+#endif
+int main() { return 0; }"
+            TASKSMACK_TESTS_TARGET_ARM64)
+    endblock()
+    if(NOT TASKSMACK_TESTS_TARGET_ARM64)
         add_executable(TaskSmackCiStubRelocated WIN32 Support/CiStub.cpp)
         target_compile_features(TaskSmackCiStubRelocated PRIVATE cxx_std_23)
         tasksmack_apply_default_warnings(TaskSmackCiStubRelocated)
