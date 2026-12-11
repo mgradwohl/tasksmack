@@ -69,7 +69,7 @@ class UdpTraceSwitch
     /// Failed outcome of one that couldn't be started; nullopt when there is neither.
     [[nodiscard]] std::optional<Outcome> update(bool wait = false)
     {
-        std::optional<Outcome> finished = m_Task.poll(wait);
+        std::optional<Outcome> finished = takeFinished(wait);
         std::optional<Outcome> failedToStart = startIfDue();
         return finished.has_value() ? std::move(finished) : std::move(failedToStart);
     }
@@ -85,7 +85,7 @@ class UdpTraceSwitch
     std::optional<Outcome> shutdown()
     {
         m_Wanted.reset();
-        return m_Task.poll(/*wait=*/true);
+        return takeFinished(/*wait=*/true);
     }
 
   private:
@@ -96,6 +96,18 @@ class UdpTraceSwitch
     [[nodiscard]] static Outcome failedSwitch(std::string detail)
     {
         return Outcome{.enabled = false, .result = std::unexpected(std::move(detail))};
+    }
+
+    /// The switch that finished, if any: one that threw comes back from failedSwitch(), which can't know whether it
+    /// was a start or a stop, so it is told here (#4415).
+    [[nodiscard]] std::optional<Outcome> takeFinished(bool wait)
+    {
+        std::optional<Outcome> finished = m_Task.poll(wait);
+        if (finished.has_value() && !finished->result.has_value())
+        {
+            finished->enabled = m_Running;
+        }
+        return finished;
     }
 
     /// Whether a switch is asked for that isn't the last one started.
@@ -114,6 +126,7 @@ class UdpTraceSwitch
         }
         const bool enabled = m_Wanted.value_or(false);
         m_Started = enabled; // not retried every frame when no thread could be started
+        m_Running = enabled;
         // The worker shares the collector (the probe holds it too); its outcome comes back through the
         // future, which orders one switch after the last.
         std::optional<Outcome> failed = m_Task.start(
@@ -137,6 +150,7 @@ class UdpTraceSwitch
     std::shared_ptr<Platform::IUdpTrafficCollector> m_Collector; // the last request()'s
     std::optional<bool> m_Wanted;                                // what the toggle asks for; nullopt: nothing
     std::optional<bool> m_Started;                               // the last switch started
+    bool m_Running = false;                                      // whether the switch running (or last run) is a start
     // Destroying this waits for a switch still running; it owns a share of the collector.
     BackgroundTask<Outcome> m_Task;
 };

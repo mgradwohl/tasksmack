@@ -222,6 +222,8 @@ TEST(UdpTraceSwitchTest, ACollectorThatThrowsIsAnOutcomeThatSaysWhy)
     const UdpTraceSwitch::Outcome threw = outcome.value_or(UdpTraceSwitch::Outcome{});
     EXPECT_FALSE(threw.result.has_value());
     EXPECT_EQ(threw.result.error_or(""), "StartTraceW broke");
+    // A start that threw is a start that failed, not a stop: the panel logs "couldn't start" (#4415).
+    EXPECT_TRUE(threw.enabled);
     EXPECT_FALSE(traceSwitch.pending());
 }
 
