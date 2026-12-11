@@ -29,6 +29,12 @@
 // patch them, the header fields read here, or the import and relocation tables. Not caught: a file changed only within
 // those ranges (a few bytes at each patched call or fixup).
 //
+// And in an image that imports Cygwin's or MSYS2's runtime (cygwin1.dll, msys-2.0.dll), the bytes its pseudo-relocations
+// name (#4988): the runtime rewrites references to imported data after loading, read-only data included. The list is
+// found in the file's read-only data by its version 2 header and entries that read import slots, and must be the only
+// one; no entry may patch the list, a header field or a table read here. A list that can't be found (version 1, or
+// none) or read leaves a mismatch unreadable, not changed. Not caught: a file changed only at those targets.
+//
 // Not compared, so refused as unreadable: a low-alignment image and a 32-bit one without NX_COMPAT, whose data can
 // run. An image Windows may patch at places nothing here locates (hot patches, ARM64X metadata's slots, or dynamic
 // relocations this can't read: a kind it can't size, or a damaged table) is compared, but a mismatch there is reported

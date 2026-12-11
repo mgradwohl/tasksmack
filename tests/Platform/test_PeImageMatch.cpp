@@ -20,6 +20,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -1719,6 +1720,123 @@ TEST(PeImageMatchTest, SystemDllsDynamicRelocationsAreRead)
     {
         GTEST_SKIP() << "no system DLL with dynamic relocations here";
     }
+}
+
+// #4988: Cygwin's and MSYS2's runtime applies an image's pseudo-relocations after loading, in read-only data too, so
+// those bytes alone are skipped, where the list is found in the file.
+namespace
+{
+
+constexpr std::uint32_t RUNTIME_NAME_RVA = RDATA_RVA + 0x100;   // the import's module name
+constexpr std::uint32_t PSEUDO_LIST_RVA = RDATA_RVA + 0x1C0;    // the list, at the end of read-only data, as ld puts it
+constexpr std::uint32_t PSEUDO_DATA_TARGET = RDATA_RVA + 0x180; // 8 bytes of read-only data
+constexpr std::uint32_t PSEUDO_CODE_TARGET = TEXT_RVA + 0x40;   // 4 bytes of code
+constexpr std::uint32_t RUNTIME_SLOT = IAT_RVA + 8;             // the import slot an entry reads
+
+/// A version 2 list: the header (0, 0, 1), then @p entries, three DWORDs each (sym, target, flags).
+Bytes pseudoList(std::initializer_list<std::uint32_t> entries)
+{
+    return concat({dwords({0, 0, 1}), dwords(entries)});
+}
+
+/// The usual list: 64 bits of read-only data and 32 of code, both read from RUNTIME_SLOT.
+Bytes usualPseudoList()
+{
+    return pseudoList({RUNTIME_SLOT, PSEUDO_DATA_TARGET, 64, RUNTIME_SLOT, PSEUDO_CODE_TARGET, 32});
+}
+
+/// @p file whose one import is @p module, with @p list (raw bytes) in its read-only data at @p at.
+Bytes withPseudoRelocations(Bytes file, const Bytes& list, std::string_view module = "msys-2.0.dll", std::uint32_t at = PSEUDO_LIST_RVA)
+{
+    for (std::size_t i = 0; i < module.size(); ++i)
+    {
+        file[rawOf(RUNTIME_NAME_RVA) + i] = static_cast<std::byte>(module[i]);
+    }
+    file[rawOf(RUNTIME_NAME_RVA) + module.size()] = std::byte{0};
+    std::ranges::copy(list, file.begin() + static_cast<std::ptrdiff_t>(rawOf(at)));
+    return file;
+}
+
+/// The verdict on @p file mapped at @p base, with one byte at each RVA in @p rewritten changed in memory.
+Platform::PeImage::Result
+rewrittenAt(const Bytes& file, std::initializer_list<std::uint32_t> rewritten, std::uint64_t base = PREFERRED_BASE)
+{
+    auto image = mapImage(file, base);
+    for (const std::uint32_t rva : rewritten)
+    {
+        image[rva] ^= std::byte{0x5A};
+    }
+    return compare(file, image, base);
+}
+
+} // namespace
+
+TEST(PeImageMatchTest, WhatAnMsysRuntimesPseudoRelocationsPatchIsntCompared)
+{
+    for (const std::string_view module : {"msys-2.0.dll", "CYGWIN1.DLL"})
+    {
+        const Bytes file = withPseudoRelocations(makeFile(), usualPseudoList(), module);
+        for (const std::uint64_t base : {PREFERRED_BASE, RELOCATED_BASE})
+        {
+            const auto result = rewrittenAt(file, {PSEUDO_DATA_TARGET, PSEUDO_DATA_TARGET + 7, PSEUDO_CODE_TARGET + 3}, base);
+            EXPECT_EQ(result.verdict, Verdict::Matches) << module << ": " << result.why;
+        }
+    }
+}
+
+TEST(PeImageMatchTest, AByteAnMsysImagesPseudoRelocationsDontNameDiffers)
+{
+    const Bytes file = withPseudoRelocations(makeFile(), usualPseudoList());
+    for (const std::uint32_t rva : {PSEUDO_DATA_TARGET + 8, PSEUDO_DATA_TARGET - 1, PSEUDO_CODE_TARGET + 4, TEXT_RVA + 0x80U})
+    {
+        const auto result = rewrittenAt(file, {PSEUDO_DATA_TARGET, rva});
+        EXPECT_EQ(result.verdict, Verdict::Differs) << std::hex << rva << ": " << result.why;
+    }
+    // The list itself is compared: a file that changed it reads as changed.
+    Bytes changed = file;
+    put32(changed, rawOf(PSEUDO_LIST_RVA + 16), PSEUDO_DATA_TARGET + 0x10);
+    EXPECT_EQ(compare(changed, mapImage(file, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, PseudoRelocationsInAnImageThatDoesntImportTheRuntimeArentSkipped)
+{
+    const Bytes file = withPseudoRelocations(makeFile(), usualPseudoList(), "msys-2.0.dll.bak");
+    const auto result = rewrittenAt(file, {PSEUDO_DATA_TARGET});
+    EXPECT_EQ(result.verdict, Verdict::Differs) << result.why;
+    EXPECT_NE(result.why.find("read-only data"), std::string::npos) << result.why;
+}
+
+TEST(PeImageMatchTest, AnMsysImageWhosePseudoRelocationsCantBeReadIsUnreadableNotChanged)
+{
+    const std::vector<std::pair<std::string_view, Bytes>> lists = {
+        {"no list", {}},
+        {"a version 1 list (no header)", dwords({0x10, PSEUDO_DATA_TARGET})},
+        {"an unknown version", dwords({0, 0, 2, RUNTIME_SLOT, PSEUDO_DATA_TARGET, 64})},
+        {"a size this can't patch", pseudoList({RUNTIME_SLOT, PSEUDO_DATA_TARGET, 24})},
+        {"flags beyond the size", pseudoList({RUNTIME_SLOT, PSEUDO_DATA_TARGET, 0x100 | 64})},
+        {"a target past its section", pseudoList({RUNTIME_SLOT, RDATA_RVA + SECTION_SIZE - 4, 64})},
+        {"a target in no section", pseudoList({RUNTIME_SLOT, IMAGE_SIZE - 0x100, 64})},
+        {"overlapping targets", pseudoList({RUNTIME_SLOT, PSEUDO_DATA_TARGET, 64, RUNTIME_SLOT, PSEUDO_DATA_TARGET + 4, 32})},
+        {"a target in the list", pseudoList({RUNTIME_SLOT, PSEUDO_LIST_RVA + 4, 32})},
+        {"a target in an import slot", pseudoList({RUNTIME_SLOT, IAT_RVA + 4, 32})},
+        {"a target in the import table", pseudoList({RUNTIME_SLOT, IMPORTS_RVA + 12, 32})},
+        {"a target in the relocation table", pseudoList({RUNTIME_SLOT, RELOC_RVA + 8, 16})},
+    };
+    for (const auto& [what, list] : lists)
+    {
+        const Bytes file = withPseudoRelocations(makeFile(), list);
+        const auto same = rewrittenAt(file, {});
+        EXPECT_EQ(same.verdict, Verdict::Matches) << what << ": nothing skipped, and nothing differs: " << same.why;
+        const auto result = rewrittenAt(file, {PSEUDO_DATA_TARGET});
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << what << ": " << result.why;
+        EXPECT_NE(result.why.find("pseudo-relocation"), std::string::npos) << what << ": " << result.why;
+    }
+    // Two lists: which one the runtime reads can't be told.
+    const Bytes twice =
+        withPseudoRelocations(withPseudoRelocations(makeFile(), usualPseudoList()), usualPseudoList(), "msys-2.0.dll", RDATA_RVA + 0x140);
+    const auto result = rewrittenAt(twice, {PSEUDO_DATA_TARGET});
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_NE(result.why.find("told apart"), std::string::npos) << result.why;
 }
 
 // #4022 review: Windows hides a service's, the system's and another user's token from a standard session, so a hidden
