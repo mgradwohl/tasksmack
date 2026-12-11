@@ -33,8 +33,16 @@
 // name can change; a decoy is refused as another file. Windows can't always be asked: the question needs
 // PROCESS_QUERY_INFORMATION on the process and FILE_EXECUTE on the file. For an image at its entry point, a refusal
 // that Windows made (a process of another account or with more privilege, which TaskSmack can't ask unelevated; a
-// file another account owns, such as a packaged app's under WindowsApps) leaves the binding as it was, with a note; a
-// refusal the process or its user could have arranged (its own DACL, its own file's permissions) refuses the image.
+// packaged app, whose file under WindowsApps the user may read but not run or change) leaves the binding as it was,
+// with a note, but only when the held file is also the file at the name the kernel recorded when it created the
+// process (ProcessImageFileName, which a rename doesn't change): a same-user process can map a packaged app's signed
+// file as a decoy, or hide its token in another session, but can't make its creation name hold that file. Any other
+// refusal (the process's own DACL, a file whose permissions TaskSmack's account can change, a process that isn't
+// packaged) refuses the image. Without the calls to ask at all, every image is refused.
+//
+// The mapping taken as the image, at the entry point or the PEB's hint, must also be mapped as Windows maps a program
+// (AllocationProtect PAGE_EXECUTE_WRITECOPY, as every executable image on a measured machine was): a decoy mapped as
+// a resource (LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE), SEC_IMAGE_NO_EXECUTE) isn't taken.
 //
 // An image that isn't mapped at its entry point (a .NET Framework executable, or a native one relocated off a
 // preferred base that was taken) is bound only by that answer (#4075). Its mapping is found from the PEB's
@@ -61,6 +69,7 @@
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
 // clang-format on
 
+#include "Platform/ImageReadRefusal.h"
 #include "WindowsHandles.h"
 #include "WindowsLocalNtFile.h"
 #include "WindowsNtQuery.h"
@@ -108,17 +117,29 @@ struct ImageFileFunctions
     /// the file under the image's name again. Without them nothing is opened, and the image reads as unreadable.
     LocalFileFunctions localFile{};
     /// ReOpenFile(): the held file again, for FILE_EXECUTE, which Windows' answer to whether it is the process's image
-    /// file needs (#4075, askWhetherImageFile()). Null: Windows isn't asked (tests' fakes; the system's calls have it).
+    /// file needs (#4075, askWhetherImageFile()). Null: Windows can't be asked, and the image is refused.
     HANDLE(WINAPI* reOpenFile)(HANDLE file, DWORD access, DWORD share, DWORD flags) = nullptr;
-    /// Whether the file a handle is open on is owned by the account TaskSmack runs as (#4075): when its permissions
-    /// keep TaskSmack from asking Windows, only a file another account owns is let through. Null: taken as owned by it.
-    bool (*fileOwnedByUser)(HANDLE file) = nullptr;
+    /// Whether TaskSmack's account could change the file a handle is open on, or its permissions (#4075,
+    /// userCanChangeFile()): when the file's permissions keep TaskSmack from asking Windows, only a file the user can't
+    /// change counts as Windows' refusal. Null: taken as one the user can change.
+    bool (*fileUserCanChange)(HANDLE file) = nullptr;
+    /// GetPackageFullName(): whether the process is a packaged app (#4075), the only kind whose own executable the user
+    /// may be refused FILE_EXECUTE on. Null: taken as not packaged.
+    LONG(WINAPI* getPackageFullName)(HANDLE process, UINT32* length, PWSTR name) = nullptr;
+    /// What TaskSmack can learn about a process that refused it access (Platform/ImageReadRefusal.h): its token and
+    /// session against TaskSmack's. Null: read from the process (tests' fakes replace it).
+    ReadRefusalEvidence (*refusalEvidence)(HANDLE process, std::int32_t pid) = nullptr;
 };
 
-/// Whether the file @p file is open on (with READ_CONTROL) is owned by the account TaskSmack runs as: its owner SID is
-/// TaskSmack's token user (#4075). An owner that can't be read counts as TaskSmack's account. ImageFileFunctions'
-/// fileOwnedByUser for the system's calls.
-[[nodiscard]] bool fileOwnedByCurrentUser(HANDLE file);
+/// Whether TaskSmack's account could change the file @p file is open on (with READ_CONTROL), or its permissions: an
+/// AccessCheck of its security descriptor (its integrity label included) with TaskSmack's token grants WRITE_DAC,
+/// WRITE_OWNER, FILE_WRITE_DATA or DELETE (#4075). Ownership alone isn't the test: a file Administrators own may still
+/// give Everyone full control. Any failure answers true. ImageFileFunctions' fileUserCanChange for the system's calls.
+[[nodiscard]] bool userCanChangeFile(HANDLE file);
+
+/// Whether @p process (PROCESS_QUERY_LIMITED_INFORMATION) runs with a package identity, by fns.getPackageFullName.
+/// No call, or no package, answers false.
+[[nodiscard]] bool isPackagedProcess(const ImageFileFunctions& fns, HANDLE process);
 
 /// Windows' answer to whether a held file is the one a process's image section was made from (#4075).
 enum class ImageFileAnswer : std::uint8_t
@@ -131,11 +152,14 @@ enum class ImageFileAnswer : std::uint8_t
 struct KernelImageAnswer
 {
     ImageFileAnswer answer = ImageFileAnswer::NotAsked;
-    /// Why Windows wasn't asked, beginning "its" or "the", or empty when it was (and when the calls aren't there).
+    /// Why Windows wasn't asked, in words to follow "couldn't be confirmed (", or empty when it was.
     std::string why;
-    /// Whether it wasn't asked because Windows refused it, not the process or the file's owner: the process runs as
-    /// another account or with more privilege, the file's permissions were set by another account, or this Windows
-    /// can't be asked. The process can choose none of these, unlike its own DACL or its own file's.
+    /// Whether it wasn't asked because Windows refused it, not the process or its user: the process runs as another
+    /// account or with more privilege (by its token, or, when the token is hidden too, by its session), it is a
+    /// packaged app whose file the user can't change and may not run, or this Windows can't be asked. Even then
+    /// openProcessImageFile() keeps an image's binding only when the file at the name the kernel recorded when the
+    /// process was created is the held file (#4075): a hidden token and a session can be arranged, and a packaged app's
+    /// file can be mapped as a decoy.
     bool windowsRefused = false;
 };
 

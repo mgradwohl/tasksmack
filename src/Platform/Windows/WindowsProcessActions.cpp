@@ -42,6 +42,7 @@
 #endif
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
 #include <psapi.h>   // GetMappedFileNameW (K32GetMappedFileNameW, in kernel32), for the image hash (#3861)
+#include <appmodel.h> // GetPackageFullName, for the image hash's binding (#4075)
 // clang-format on
 
 #include <algorithm>
@@ -603,7 +604,8 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .compareObjectHandles = nullptr,
         .localFile = {},
         .reOpenFile = nullptr,
-        .fileOwnedByUser = nullptr,
+        .fileUserCanChange = nullptr,
+        .getPackageFullName = nullptr,
 #else
         .getMappedFileName = &GetMappedFileNameW,
         .virtualQueryEx = &VirtualQueryEx,
@@ -611,7 +613,8 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .compareObjectHandles = Windows::compareObjectHandlesFunction(),
         .localFile = Windows::systemLocalFileFunctions(),
         .reOpenFile = &ReOpenFile,
-        .fileOwnedByUser = &Windows::fileOwnedByCurrentUser,
+        .fileUserCanChange = &Windows::userCanChangeFile,
+        .getPackageFullName = &GetPackageFullName,
 #endif
 #ifdef TASKSMACK_NO_FILE_LOCATION
         .fileLocation = {}, // TaskSmackHelper.exe: no shell calls in the elevated image (#3426)
@@ -1561,11 +1564,12 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
             .getExitCodeProcess = m_Fns.getExitCodeProcess,
             .getProcessInformation = m_Fns.getProcessInformation,
             .readProcessMemory = m_Fns.readProcessMemory,
-            .openProcess = m_Fns.readProcessMemory != nullptr ? m_Fns.openProcess : nullptr,
+            .openProcess = m_Fns.openProcess, // the comparison's reader and the handle Windows is asked through
             .compareObjectHandles = m_Fns.compareObjectHandles,
             .localFile = m_Fns.localFile,
             .reOpenFile = m_Fns.reOpenFile,
-            .fileOwnedByUser = m_Fns.fileOwnedByUser,
+            .fileUserCanChange = m_Fns.fileUserCanChange,
+            .getPackageFullName = m_Fns.getPackageFullName,
         },
         process.handle.get(),
         target.pid,

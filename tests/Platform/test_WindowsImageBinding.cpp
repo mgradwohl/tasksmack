@@ -3,10 +3,13 @@
 /// (Windows::askWhetherImageFile(), ProcessImageFileMapping), so a decoy mapped where the image is, or named by the
 /// PEB's ImageBaseAddress, is refused; an image away from its entry point (a .NET Framework executable, a relocated
 /// one) is bound by that answer alone; and one at its entry point keeps its binding, with a note, only when Windows
-/// kept the question from being asked. Through fakes, and on this test process with the real calls, a few of them
-/// wrapped to stage the attacks: a decoy (cmd.exe, mapped here as an image resource) at the entry point or at the PEB's
-/// hint. Nothing here is privileged, nothing is started and nothing changes the machine.
+/// kept the question from being asked and the file at the name the process was created from is the one held. A
+/// mapping taken as the image must be mapped as a program (PAGE_EXECUTE_WRITECOPY). Through fakes, and on this test
+/// process with the real calls, a few of them wrapped to stage the attacks: a decoy (cmd.exe, mapped here as an
+/// executable image section, never run, or as an image resource) at the entry point or at the PEB's hint. Nothing here
+/// is privileged, nothing is started and nothing outside the temp folder changes.
 
+#include "Platform/ImageReadRefusal.h"
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsImageFile.h"
@@ -23,11 +26,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <winternl.h> // PROCESS_BASIC_INFORMATION
+#include <sddl.h>     // ConvertStringSecurityDescriptorToSecurityDescriptorW
+#include <winternl.h> // PROCESS_BASIC_INFORMATION, UNICODE_STRING
 // clang-format on
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
@@ -35,6 +40,8 @@
 #include <format>
 #include <fstream>
 #include <ios>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -66,6 +73,7 @@ struct FakeSectionImageInformation
 static_assert(sizeof(void*) != 8 || sizeof(FakeSectionImageInformation) == 64);
 
 constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0;
+constexpr ULONG PROCESS_IMAGE_FILE_NAME_CLASS = 27;
 constexpr ULONG PROCESS_IMAGE_INFORMATION_CLASS = 37;
 constexpr ULONG PROCESS_IMAGE_FILE_MAPPING_CLASS = 44;
 constexpr LONG STATUS_UNSUCCESSFUL_VALUE = static_cast<LONG>(0xC0000001UL);
@@ -74,9 +82,19 @@ constexpr LONG STATUS_INVALID_HANDLE_VALUE = static_cast<LONG>(0xC0000008UL);
 
 /// The refusals, as openProcessImageFile() words them with nothing to add.
 constexpr std::string_view NOT_AT_ENTRY_POINT = "Its executable's image isn't where Windows says it is, so it couldn't be confirmed";
+constexpr std::string_view NOT_A_PROGRAM =
+    "Its executable's image isn't mapped where Windows says it is the way Windows maps a program, so it couldn't be confirmed";
 constexpr std::string_view NOT_ITS_IMAGE =
     "Its executable isn't the file Windows started the process from, so the file there isn't the image it runs";
 constexpr std::string_view UNCONFIRMED = "Its executable couldn't be confirmed as the image it runs (";
+constexpr std::string_view PACKAGED = "it is a packaged app, whose file TaskSmack may read but not ask about";
+constexpr std::string_view NOTE = "its file wasn't confirmed by Windows as the one it started from: ";
+
+/// @p why as the refusal unconfirmed() words it, with nothing to add.
+[[nodiscard]] std::string unconfirmed(std::string_view why)
+{
+    return std::format("{}{})", UNCONFIRMED, why);
+}
 
 /// The NT name (\Device\HarddiskVolumeN\...) of the file at @p path, as GetMappedFileNameW writes one.
 [[nodiscard]] std::wstring ntNameOf(const std::filesystem::path& path)
@@ -117,29 +135,41 @@ constexpr std::uintptr_t FAKE_PEB = 0x7000;
 struct FakeProcess
 {
     static inline std::wstring mappedName;
+    static inline std::wstring creationName; // what ProcessImageFileName answers: the name at creation
     static inline ULONG imageFileSize = 3;
     static inline bool relocated = false;
+    static inline bool resourceMapping = false; // the image mapping isn't mapped as a program
     static inline std::uintptr_t pebImageBase = EXE_BASE;
     static inline LONG kernelStatus = 0;             // what ProcessImageFileMapping answers
     static inline bool askerDenied = false;          // OpenProcess for PROCESS_QUERY_INFORMATION is refused
+    static inline bool sameProcess = true;           // what CompareObjectHandles answers
     static inline DWORD reOpenError = ERROR_SUCCESS; // ReOpenFile fails with this, when not 0
-    static inline bool ownedByUser = true;           // what the file-owner check answers
+    static inline bool userCanChange = true;         // what the file-change check answers
+    static inline bool packaged = false;             // whether GetPackageFullName finds a package
+    static inline ReadRefusalEvidence evidence{};    // what the refusal evidence says
     static inline int kernelQuestions = 0;
     static inline int mappedQueries = 0;
+    static inline int handleComparisons = 0;
     static inline ACCESS_MASK reOpenAccess = 0;
 
     static void reset(const std::filesystem::path& image)
     {
         mappedName = ntNameOf(image);
+        creationName = mappedName;
         imageFileSize = 3;
         relocated = false;
+        resourceMapping = false;
         pebImageBase = EXE_BASE;
         kernelStatus = 0;
         askerDenied = false;
+        sameProcess = true;
         reOpenError = ERROR_SUCCESS;
-        ownedByUser = true;
+        userCanChange = true;
+        packaged = false;
+        evidence = ReadRefusalEvidence{.tokenShowsPrivilege = false, .theirSession = 1, .ourSession = 1};
         kernelQuestions = 0;
         mappedQueries = 0;
+        handleComparisons = 0;
         reOpenAccess = 0;
     }
 
@@ -167,6 +197,23 @@ struct FakeProcess
             {
                 *written = sizeof(basic);
             }
+            return 0;
+        }
+        if (infoClass == PROCESS_IMAGE_FILE_NAME_CLASS)
+        {
+            // As the kernel writes it: the UNICODE_STRING, then its characters right after it.
+            const std::size_t bytes = creationName.size() * sizeof(wchar_t);
+            if (length < sizeof(UNICODE_STRING) + bytes)
+            {
+                return STATUS_INVALID_INFO_CLASS_VALUE;
+            }
+            auto* const text = static_cast<std::byte*>(info) + sizeof(UNICODE_STRING);
+            std::memcpy(text, creationName.data(), bytes);
+            UNICODE_STRING name{};
+            name.Length = static_cast<USHORT>(bytes);
+            name.MaximumLength = static_cast<USHORT>(bytes);
+            name.Buffer = reinterpret_cast<PWSTR>(text); // the characters just written
+            std::memcpy(info, &name, sizeof(name));
             return 0;
         }
         if (infoClass == PROCESS_IMAGE_FILE_MAPPING_CLASS && length == sizeof(HANDLE))
@@ -201,6 +248,8 @@ struct FakeProcess
         *info = MEMORY_BASIC_INFORMATION{};
         info->BaseAddress = fakeAddress(image ? EXE_BASE : at);
         info->AllocationBase = image ? fakeAddress(EXE_BASE) : nullptr;
+        const DWORD programProtect = resourceMapping ? PAGE_READONLY : PAGE_EXECUTE_WRITECOPY;
+        info->AllocationProtect = image ? programProtect : 0;
         info->RegionSize = image ? EXE_END - EXE_BASE : 0x1000;
         info->State = image ? MEM_COMMIT : MEM_FREE;
         info->Type = image ? MEM_IMAGE : 0;
@@ -228,6 +277,11 @@ struct FakeProcess
         }
         return OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentProcessId());
     }
+    static BOOL WINAPI compareObjectHandles(HANDLE /*first*/, HANDLE /*second*/)
+    {
+        ++handleComparisons;
+        return sameProcess ? TRUE : FALSE;
+    }
     static HANDLE WINAPI reOpenFile(HANDLE file, DWORD access, DWORD share, DWORD flags)
     {
         reOpenAccess = access;
@@ -238,9 +292,18 @@ struct FakeProcess
         }
         return ReOpenFile(file, access, share, flags);
     }
-    static bool fileOwnedByUser(HANDLE /*file*/)
+    static bool fileUserCanChange(HANDLE /*file*/)
     {
-        return ownedByUser;
+        return userCanChange;
+    }
+    static LONG WINAPI getPackageFullName(HANDLE /*process*/, UINT32* length, PWSTR /*name*/)
+    {
+        *length = packaged ? 64 : 0;
+        return packaged ? ERROR_INSUFFICIENT_BUFFER : APPMODEL_ERROR_NO_PACKAGE;
+    }
+    static ReadRefusalEvidence refusalEvidence(HANDLE /*process*/, std::int32_t /*pid*/)
+    {
+        return evidence;
     }
 
     /// Every call faked but the file opens. @p compare: whether the image's memory can be read (fails: unreadable),
@@ -255,10 +318,12 @@ struct FakeProcess
             .getProcessInformation = nullptr,
             .readProcessMemory = compare ? &readProcessMemory : nullptr,
             .openProcess = &openProcess,
-            .compareObjectHandles = nullptr,
+            .compareObjectHandles = &compareObjectHandles,
             .localFile = Windows::systemLocalFileFunctions(),
             .reOpenFile = &reOpenFile,
-            .fileOwnedByUser = &fileOwnedByUser,
+            .fileUserCanChange = &fileUserCanChange,
+            .getPackageFullName = &getPackageFullName,
+            .refusalEvidence = &refusalEvidence,
         };
     }
 };
@@ -270,9 +335,7 @@ class WindowsImageBindingTest : public ::testing::Test
   protected:
     void SetUp() override
     {
-        const auto* const info = ::testing::UnitTest::GetInstance()->current_test_info();
-        m_Image =
-            std::filesystem::temp_directory_path() / std::format("tasksmack-image-binding-{}-{}.exe", GetCurrentProcessId(), info->name());
+        m_Image = fileNamed(L".exe");
         std::ofstream(m_Image, std::ios::binary) << "abc";
         FakeProcess::reset(m_Image);
         ASSERT_FALSE(FakeProcess::mappedName.empty());
@@ -281,6 +344,26 @@ class WindowsImageBindingTest : public ::testing::Test
     {
         std::error_code ec;
         std::filesystem::remove(m_Image, ec);
+        std::filesystem::remove(m_Other, ec);
+    }
+
+    /// A path in the temp folder, this process's and this test's own, ending in @p suffix.
+    [[nodiscard]] static std::filesystem::path fileNamed(std::wstring_view suffix)
+    {
+        const auto* const info = ::testing::UnitTest::GetInstance()->current_test_info();
+        std::filesystem::path path =
+            std::filesystem::temp_directory_path() / std::format("tasksmack-image-binding-{}-{}", GetCurrentProcessId(), info->name());
+        path += suffix;
+        return path;
+    }
+
+    /// The faked process created from another file than the one mapped: the attacker's own exe, while the mapping at
+    /// its entry point is a decoy's.
+    void createdFromAnotherFile()
+    {
+        m_Other = fileNamed(L"-started.exe");
+        std::ofstream(m_Other, std::ios::binary) << "xyz";
+        FakeProcess::creationName = ntNameOf(m_Other);
     }
 
     [[nodiscard]] static std::expected<Windows::HeldImageFile, std::string> bind(bool compare)
@@ -289,19 +372,33 @@ class WindowsImageBindingTest : public ::testing::Test
     }
 
     std::filesystem::path m_Image;
+    std::filesystem::path m_Other;
 };
 
-// Without the calls that ask Windows, an image away from its entry point is refused as before (#4057), and nothing is
-// looked up by a name.
-TEST_F(WindowsImageBindingTest, AnImageAwayFromItsEntryPointIsntBoundWithoutWindowsAnswer)
+// Without the calls that ask Windows, no image is bound (#4075): one away from its entry point is refused as before
+// (#4057), with nothing looked up by a name, and one at it says Windows can't be asked.
+TEST_F(WindowsImageBindingTest, WithoutTheCallsToAskWindowsNoImageIsBound)
 {
     FakeProcess::relocated = true;
     Windows::ImageFileFunctions fns = FakeProcess::functions(true);
     fns.reOpenFile = nullptr;
-    const auto refused = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
-    ASSERT_FALSE(refused.has_value());
-    EXPECT_EQ(refused.error(), NOT_AT_ENTRY_POINT);
+    const auto away = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
+    ASSERT_FALSE(away.has_value());
+    EXPECT_EQ(away.error(), NOT_AT_ENTRY_POINT);
     EXPECT_EQ(FakeProcess::mappedQueries, 0);
+
+    FakeProcess::reset(m_Image);
+    fns = FakeProcess::functions(false);
+    fns.reOpenFile = nullptr;
+    const auto atEntry = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
+    ASSERT_FALSE(atEntry.has_value());
+    EXPECT_EQ(atEntry.error(), unconfirmed("Windows' calls to ask which file it runs aren't available"));
+
+    fns = FakeProcess::functions(false);
+    fns.openProcess = nullptr;
+    const auto noOpen = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
+    ASSERT_FALSE(noOpen.has_value());
+    EXPECT_EQ(noOpen.error(), unconfirmed("Windows' calls to ask which file it runs aren't available"));
     EXPECT_EQ(FakeProcess::kernelQuestions, 0);
 }
 
@@ -318,8 +415,9 @@ TEST_F(WindowsImageBindingTest, ADecoyNamedByThePebIsRefusedByWindowsAnswer)
     EXPECT_EQ(FakeProcess::reOpenAccess, static_cast<ACCESS_MASK>(SYNCHRONIZE | FILE_EXECUTE));
 }
 
-// The hint is only taken where an image mapping starts: free memory, or a page inside a mapping, refuses the image.
-TEST_F(WindowsImageBindingTest, AHintThatIsntWhereAnImageMappingStartsIsRefused)
+// The hint is only taken where an image mapping made to run starts: free memory, a page inside a mapping, or a mapping
+// made as a resource refuses the image.
+TEST_F(WindowsImageBindingTest, AHintThatIsntWhereAProgramMappingStartsIsRefused)
 {
     FakeProcess::relocated = true;
     for (const std::uintptr_t hint : {RELOCATED_ENTRY, EXE_BASE + 0x1000, std::uintptr_t{0}})
@@ -329,6 +427,23 @@ TEST_F(WindowsImageBindingTest, AHintThatIsntWhereAnImageMappingStartsIsRefused)
         ASSERT_FALSE(refused.has_value()) << std::format("{:#x}", hint);
         EXPECT_EQ(refused.error(), NOT_AT_ENTRY_POINT) << std::format("{:#x}", hint);
     }
+    FakeProcess::pebImageBase = EXE_BASE;
+    FakeProcess::resourceMapping = true;
+    const auto resource = bind(true);
+    ASSERT_FALSE(resource.has_value());
+    EXPECT_EQ(resource.error(), NOT_AT_ENTRY_POINT);
+    EXPECT_EQ(FakeProcess::kernelQuestions, 0);
+}
+
+// A decoy mapped as a resource where the entry point is (LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE), or a
+// SEC_IMAGE_NO_EXECUTE view of a packaged app's file, which needs only read access) isn't taken as the image.
+TEST_F(WindowsImageBindingTest, AResourceMappingAtTheEntryPointIsRefused)
+{
+    FakeProcess::resourceMapping = true;
+    const auto refused = bind(false);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error(), NOT_A_PROGRAM);
+    EXPECT_EQ(FakeProcess::mappedQueries, 0);
     EXPECT_EQ(FakeProcess::kernelQuestions, 0);
 }
 
@@ -349,25 +464,27 @@ TEST_F(WindowsImageBindingTest, AnImageAwayFromItsEntryPointIsRefusedWheneverWin
 {
     FakeProcess::relocated = true;
     FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
-    FakeProcess::ownedByUser = false; // a packaged app's file, say
-    const auto permissions = bind(true);
-    ASSERT_FALSE(permissions.has_value());
-    EXPECT_EQ(permissions.error(),
-              std::string(UNCONFIRMED) + "its file's permissions, which another account set, don't let TaskSmack ask)");
+    FakeProcess::userCanChange = false;
+    FakeProcess::packaged = true;
+    const auto packagedApp = bind(true);
+    ASSERT_FALSE(packagedApp.has_value());
+    EXPECT_EQ(packagedApp.error(), unconfirmed(PACKAGED));
 
     FakeProcess::reset(m_Image);
     FakeProcess::relocated = true;
     FakeProcess::kernelStatus = STATUS_INVALID_INFO_CLASS_VALUE;
     const auto unknown = bind(true);
     ASSERT_FALSE(unknown.has_value());
-    EXPECT_EQ(unknown.error(), std::string(UNCONFIRMED) + "this version of Windows can't be asked)");
+    EXPECT_EQ(unknown.error(), unconfirmed("this version of Windows can't be asked"));
 
     FakeProcess::reset(m_Image);
     FakeProcess::relocated = true;
     FakeProcess::askerDenied = true;
-    const auto asker = bind(true);
-    ASSERT_FALSE(asker.has_value());
-    EXPECT_EQ(asker.error(), std::string(UNCONFIRMED) + "the process refuses to be asked)");
+    FakeProcess::evidence = {.tokenShowsPrivilege = true, .theirSession = 0, .ourSession = 1};
+    const auto privileged = bind(true);
+    ASSERT_FALSE(privileged.has_value());
+    EXPECT_EQ(privileged.error(),
+              unconfirmed("it runs as another account or with more privilege, which only an administrator can ask about"));
     EXPECT_EQ(FakeProcess::kernelQuestions, 0);
 }
 
@@ -388,61 +505,135 @@ TEST_F(WindowsImageBindingTest, ADecoyAtTheEntryPointIsRefusedByWindowsAnswer)
     EXPECT_EQ(FakeProcess::kernelQuestions, 1);
 }
 
-// At the entry point, a question Windows kept from being asked (the file's permissions set by another account, as a
-// packaged app's are; a Windows that doesn't know it) leaves the binding as it was, with a note saying so.
+// The handle Windows is asked through must be the process meant: a PID that names another process now isn't asked about.
+TEST_F(WindowsImageBindingTest, APidThatNamesAnotherProcessNowIsntAskedAbout)
+{
+    FakeProcess::sameProcess = false;
+    const auto refused = bind(false);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error(), unconfirmed("its process ID now names another process"));
+    EXPECT_GE(FakeProcess::handleComparisons, 1);
+    EXPECT_EQ(FakeProcess::kernelQuestions, 0);
+}
+
+// At the entry point, a question Windows kept from being asked (a packaged app's file the user may read but not run or
+// change; a Windows that doesn't know it; a process of another account) leaves the binding as it was, with a note, when
+// the file at the name the process was created from is the held one.
 TEST_F(WindowsImageBindingTest, AtTheEntryPointARefusalWindowsMadeKeepsTheBindingWithANote)
 {
     FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
-    FakeProcess::ownedByUser = false;
-    const auto permissions = bind(false);
-    ASSERT_TRUE(permissions.has_value()) << permissions.error();
-    EXPECT_EQ(permissions->notCompared,
-              "its file wasn't confirmed by Windows as the one it started from: its file's permissions, which another account set, "
-              "don't let TaskSmack ask");
+    FakeProcess::userCanChange = false;
+    FakeProcess::packaged = true;
+    const auto packagedApp = bind(false);
+    ASSERT_TRUE(packagedApp.has_value()) << packagedApp.error();
+    EXPECT_EQ(packagedApp->notCompared, std::string(NOTE) + std::string(PACKAGED));
 
     FakeProcess::reset(m_Image);
     FakeProcess::kernelStatus = STATUS_INVALID_INFO_CLASS_VALUE;
     const auto unknown = bind(false);
     ASSERT_TRUE(unknown.has_value()) << unknown.error();
-    EXPECT_EQ(unknown->notCompared,
-              "its file wasn't confirmed by Windows as the one it started from: this version of Windows can't be asked");
+    EXPECT_EQ(unknown->notCompared, std::string(NOTE) + "this version of Windows can't be asked");
 
-    // Without the calls (a table that has none), as before #4075 and with no note.
-    Windows::ImageFileFunctions fns = FakeProcess::functions(false);
-    fns.reOpenFile = nullptr;
-    const auto noCalls = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
-    ASSERT_TRUE(noCalls.has_value()) << noCalls.error();
-    EXPECT_TRUE(noCalls->notCompared.empty()) << noCalls->notCompared;
+    FakeProcess::reset(m_Image);
+    FakeProcess::askerDenied = true;
+    FakeProcess::evidence = {.tokenShowsPrivilege = true, .theirSession = 1, .ourSession = 1};
+    const auto privileged = bind(false);
+    ASSERT_TRUE(privileged.has_value()) << privileged.error();
+    EXPECT_EQ(privileged->notCompared,
+              std::string(NOTE) + "it runs as another account or with more privilege, which only an administrator can ask about");
 }
 
-// At the entry point, a refusal the process or its user could have arranged refuses the image: the process's own DACL,
-// the permissions of a file the user owns (or one whose owner can't be told), or an answer that isn't yes or no.
-TEST_F(WindowsImageBindingTest, AtTheEntryPointARefusalTheProcessCouldArrangeRefusesIt)
+// The Store-app decoy (#4075 review): a same-user process pads its exe, unmaps its image and maps a packaged app's
+// signed exe from WindowsApps where it was. TaskSmack may read that file but not run it, and can't change it, so
+// Windows can't be asked. The process isn't packaged, and the file at the name it was created from is its own exe:
+// either refuses the decoy.
+TEST_F(WindowsImageBindingTest, APackagedAppsFileAsADecoyAtTheEntryPointIsRefused)
+{
+    createdFromAnotherFile();
+    FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+    FakeProcess::userCanChange = false;
+    const auto notPackaged = bind(false);
+    ASSERT_FALSE(notPackaged.has_value());
+    EXPECT_EQ(notPackaged.error(), unconfirmed("its file's permissions don't let TaskSmack ask, and it isn't a packaged app"));
+
+    FakeProcess::packaged = true; // a sparse package, say: still created from its own exe
+    const auto otherFile = bind(false);
+    ASSERT_FALSE(otherFile.has_value());
+    EXPECT_EQ(otherFile.error(), unconfirmed(std::string(PACKAGED) + ", and the file at the name it was started from isn't this one"));
+
+    FakeProcess::creationName = L"\\Device\\HarddiskVolume999\\gone.exe"; // a volume that isn't there
+    const auto gone = bind(false);
+    ASSERT_FALSE(gone.has_value());
+    EXPECT_TRUE(gone.error().starts_with(
+        std::format("{}{}, and the file at the name it was started from can't be opened: ", UNCONFIRMED, PACKAGED)))
+        << gone.error();
+}
+
+// A file the user can change or re-permit (whoever owns it: one Administrators own may still give Everyone full
+// control) has permissions the user could have set to keep TaskSmack from asking, so it refuses the image.
+TEST_F(WindowsImageBindingTest, AFileTheUserCanChangeIsTheUsersRefusal)
 {
     FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
-    const auto owned = bind(false);
-    ASSERT_FALSE(owned.has_value());
-    EXPECT_EQ(owned.error(),
-              std::format("{}its file can't be opened to ask: {})", UNCONFIRMED, WinString::win32ErrorText(ERROR_ACCESS_DENIED)));
+    FakeProcess::userCanChange = true;
+    FakeProcess::packaged = true;
+    const auto refused = bind(false);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error(), unconfirmed("its file's permissions don't let TaskSmack ask, and TaskSmack's account can change them"));
 
+    // Without the check, the same: taken as the user's to change.
     Windows::ImageFileFunctions fns = FakeProcess::functions(false);
-    fns.fileOwnedByUser = nullptr;
-    FakeProcess::ownedByUser = false; // not asked: no call
-    const auto unknownOwner = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
-    ASSERT_FALSE(unknownOwner.has_value());
-    EXPECT_EQ(unknownOwner.error(), owned.error());
+    fns.fileUserCanChange = nullptr;
+    const auto unknown = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
+    ASSERT_FALSE(unknown.has_value());
+    EXPECT_EQ(unknown.error(), refused.error());
+}
 
-    FakeProcess::reset(m_Image);
-    FakeProcess::askerDenied = true; // this test process's token: the same account at the same level
-    const auto asker = bind(false);
-    ASSERT_FALSE(asker.has_value());
-    EXPECT_EQ(asker.error(), std::string(UNCONFIRMED) + "the process refuses to be asked)");
+// The process's refusal to be asked counts as Windows' only by its readable token, or, when its token is hidden too, by
+// its session (#4075 review: a same-user task in session 0 can hide both). Either way the creation name must hold the
+// held file, so a hidden token in another session can't keep a decoy bound.
+TEST_F(WindowsImageBindingTest, AHiddenTokenInAnotherSessionKeepsTheBindingOnlyByItsCreationName)
+{
+    FakeProcess::askerDenied = true;
+    FakeProcess::evidence = {.tokenShowsPrivilege = std::nullopt, .theirSession = 0, .ourSession = 1};
+    const auto ownFile = bind(false);
+    ASSERT_TRUE(ownFile.has_value()) << ownFile.error();
+    EXPECT_TRUE(ownFile->notCompared.starts_with(NOTE)) << ownFile->notCompared;
 
+    createdFromAnotherFile();
+    const auto decoy = bind(false);
+    ASSERT_FALSE(decoy.has_value());
+    EXPECT_EQ(decoy.error(),
+              unconfirmed("it runs as another account or with more privilege, which only an administrator can ask about, and the file at "
+                          "the name it was started from isn't this one"));
+
+    // Same session, token hidden: the process's own refusal.
     FakeProcess::reset(m_Image);
+    FakeProcess::askerDenied = true;
+    FakeProcess::evidence = {.tokenShowsPrivilege = std::nullopt, .theirSession = 1, .ourSession = 1};
+    const auto sameSession = bind(false);
+    ASSERT_FALSE(sameSession.has_value());
+    EXPECT_EQ(sameSession.error(), unconfirmed("the process refuses to be asked"));
+
+    // Same account at the same level, token readable: its own refusal too.
+    FakeProcess::evidence = {.tokenShowsPrivilege = false, .theirSession = 0, .ourSession = 1};
+    const auto readable = bind(false);
+    ASSERT_FALSE(readable.has_value());
+    EXPECT_EQ(readable.error(), unconfirmed("the process refuses to be asked"));
+}
+
+// An answer that is neither yes nor no refuses the image.
+TEST_F(WindowsImageBindingTest, AnOddAnswerRefusesTheImage)
+{
     FakeProcess::kernelStatus = STATUS_INVALID_HANDLE_VALUE;
     const auto odd = bind(false);
     ASSERT_FALSE(odd.has_value());
-    EXPECT_EQ(odd.error(), std::string(UNCONFIRMED) + "the answer was NTSTATUS 0xC0000008)");
+    EXPECT_EQ(odd.error(), unconfirmed("the answer was NTSTATUS 0xC0000008"));
+
+    FakeProcess::reset(m_Image);
+    FakeProcess::reOpenError = ERROR_SHARING_VIOLATION;
+    const auto sharing = bind(false);
+    ASSERT_FALSE(sharing.has_value());
+    EXPECT_EQ(sharing.error(), unconfirmed("its file can't be opened to ask: " + WinString::win32ErrorText(ERROR_SHARING_VIOLATION)));
 }
 
 /// This test process, with the real calls, three of them wrapped to stage an attack on it: ProcessImageInformation can
@@ -533,25 +724,88 @@ struct StagedSelf
     return ec ? 0 : static_cast<ULONG>(size);
 }
 
-/// A signed system file, mapped into this process as an image resource: the decoy. Unmapped when it goes.
-struct Decoy
+/// cmd.exe, mapped into this process as an image resource: a decoy that isn't mapped as a program. Unmapped when it goes.
+struct ResourceDecoy
 {
     std::filesystem::path path = systemFile(L"cmd.exe");
     HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     std::uintptr_t base = reinterpret_cast<std::uintptr_t>(module) & ~std::uintptr_t{3}; // the low bits mark a resource mapping
     ULONG size = fileSize(path);
 
-    Decoy() = default;
-    Decoy(const Decoy&) = delete;
-    Decoy& operator=(const Decoy&) = delete;
-    Decoy(Decoy&&) = delete;
-    Decoy& operator=(Decoy&&) = delete;
-    ~Decoy()
+    ResourceDecoy() = default;
+    ResourceDecoy(const ResourceDecoy&) = delete;
+    ResourceDecoy& operator=(const ResourceDecoy&) = delete;
+    ResourceDecoy(ResourceDecoy&&) = delete;
+    ResourceDecoy& operator=(ResourceDecoy&&) = delete;
+    ~ResourceDecoy()
     {
         if (module != nullptr)
         {
             FreeLibrary(module);
         }
+    }
+};
+
+using NtCreateSectionFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, void*, PLARGE_INTEGER, ULONG, ULONG, HANDLE);
+using NtMapViewOfSectionFn = LONG(NTAPI*)(HANDLE, HANDLE, PVOID*, ULONG_PTR, SIZE_T, PLARGE_INTEGER, PSIZE_T, ULONG, ULONG, ULONG);
+using NtUnmapViewOfSectionFn = LONG(NTAPI*)(HANDLE, PVOID);
+
+/// cmd.exe's image section, mapped into this process as Windows maps a program (PAGE_EXECUTE_WRITECOPY), as a process
+/// that swaps a decoy in for its own image maps it. Nothing in it runs: no loader sees it, and no thread starts there.
+/// Unmapped when it goes.
+struct ProgramDecoy
+{
+    std::filesystem::path path = systemFile(L"cmd.exe");
+    void* view = nullptr;
+    ULONG size = fileSize(path);
+
+    ProgramDecoy()
+    {
+        const auto createSection = Windows::ntdllProc<NtCreateSectionFn>("NtCreateSection");
+        const auto mapView = Windows::ntdllProc<NtMapViewOfSectionFn>("NtMapViewOfSection");
+        const Windows::UniqueHandle file(CreateFileW(
+            path.c_str(), GENERIC_READ | FILE_EXECUTE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (createSection == nullptr || mapView == nullptr || !file)
+        {
+            return;
+        }
+        HANDLE section = nullptr;
+        constexpr ULONG SEC_IMAGE_ATTRIBUTE = 0x1000000;
+        if (createSection(&section,
+                          SECTION_MAP_READ | SECTION_MAP_EXECUTE | SECTION_QUERY,
+                          nullptr,
+                          nullptr,
+                          PAGE_EXECUTE_READ,
+                          SEC_IMAGE_ATTRIBUTE,
+                          file.get()) < 0)
+        {
+            return;
+        }
+        const Windows::UniqueHandle held(section);
+        SIZE_T viewSize = 0;
+        constexpr ULONG VIEW_UNMAP = 2;
+        if (mapView(held.get(), GetCurrentProcess(), &view, 0, 0, nullptr, &viewSize, VIEW_UNMAP, 0, PAGE_EXECUTE_WRITECOPY) < 0)
+        {
+            view = nullptr;
+        }
+    }
+    ProgramDecoy(const ProgramDecoy&) = delete;
+    ProgramDecoy& operator=(const ProgramDecoy&) = delete;
+    ProgramDecoy(ProgramDecoy&&) = delete;
+    ProgramDecoy& operator=(ProgramDecoy&&) = delete;
+    ~ProgramDecoy()
+    {
+        if (view != nullptr)
+        {
+            if (const auto unmap = Windows::ntdllProc<NtUnmapViewOfSectionFn>("NtUnmapViewOfSection"); unmap != nullptr)
+            {
+                unmap(GetCurrentProcess(), view);
+            }
+        }
+    }
+    [[nodiscard]] std::uintptr_t base() const noexcept
+    {
+        return reinterpret_cast<std::uintptr_t>(view);
     }
 };
 
@@ -585,7 +839,32 @@ class WindowsImageBindingRealTest : public ::testing::Test
     void TearDown() override
     {
         StagedSelf::reset();
+        std::error_code ec;
+        std::filesystem::remove(m_Scratch, ec);
     }
+
+    /// A scratch file in the temp folder with @p sddl as its whole DACL (protected, so nothing is inherited), or empty
+    /// when it can't be made.
+    [[nodiscard]] std::filesystem::path scratchWithDacl(std::wstring_view sddl)
+    {
+        const auto* const info = ::testing::UnitTest::GetInstance()->current_test_info();
+        m_Scratch =
+            std::filesystem::temp_directory_path() / std::format("tasksmack-image-binding-{}-{}.bin", GetCurrentProcessId(), info->name());
+        std::ofstream(m_Scratch, std::ios::binary) << "abc";
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(std::wstring(sddl).c_str(), SDDL_REVISION_1, &descriptor, nullptr) == 0)
+        {
+            return {};
+        }
+        const std::unique_ptr<void, decltype(&LocalFree)> held(descriptor, &LocalFree);
+        if (SetFileSecurityW(m_Scratch.c_str(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, descriptor) == 0)
+        {
+            return {};
+        }
+        return m_Scratch;
+    }
+
+    std::filesystem::path m_Scratch;
 };
 
 // The kernel's own answer, on this process: its own executable is its image file, and a signed system file isn't.
@@ -599,14 +878,42 @@ TEST_F(WindowsImageBindingRealTest, WindowsSaysThisProcesssExecutableIsItsImageF
     const Windows::KernelImageAnswer yes = Windows::askWhetherImageFile(Windows::systemImageFileFunctions(), self.get(), pid, own.get());
     EXPECT_EQ(yes.answer, Windows::ImageFileAnswer::IsItsImage) << yes.why;
 
-    const Decoy decoy;
-    const Windows::UniqueHandle other = openForRead(decoy.path);
+    const Windows::UniqueHandle other = openForRead(systemFile(L"cmd.exe"));
     ASSERT_TRUE(other) << GetLastError();
     const Windows::KernelImageAnswer no = Windows::askWhetherImageFile(Windows::systemImageFileFunctions(), self.get(), pid, other.get());
     EXPECT_EQ(no.answer, Windows::ImageFileAnswer::IsntItsImage) << no.why;
 
-    EXPECT_TRUE(Windows::fileOwnedByCurrentUser(own.get())) << "the test's own build output is the user's";
-    EXPECT_FALSE(Windows::fileOwnedByCurrentUser(other.get())) << "System32's files are TrustedInstaller's";
+    EXPECT_FALSE(Windows::isPackagedProcess(Windows::systemImageFileFunctions(), self.get())) << "the test runs unpackaged";
+}
+
+// Whether the user can change a file is its effective access, not its owner (#4075 review): the test's own build output
+// and a file whose DACL gives Everyone WRITE_DAC are the user's to change; System32's cmd.exe isn't, nor is a file of the
+// user's whose OWNER RIGHTS entry takes the owner's implicit WRITE_DAC away and which grants the user only read and run.
+TEST_F(WindowsImageBindingRealTest, WhetherTheUserCanChangeAFileIsItsEffectiveAccess)
+{
+    const Windows::UniqueHandle own = openForRead(ownExecutable());
+    ASSERT_TRUE(own);
+    EXPECT_TRUE(Windows::userCanChangeFile(own.get()));
+    const Windows::UniqueHandle system = openForRead(systemFile(L"cmd.exe"));
+    ASSERT_TRUE(system);
+    EXPECT_FALSE(Windows::userCanChangeFile(system.get()));
+
+    const std::filesystem::path readOnly = scratchWithDacl(L"D:P(A;;FR;;;OW)(A;;FRFX;;;WD)");
+    ASSERT_FALSE(readOnly.empty()) << GetLastError();
+    {
+        const Windows::UniqueHandle file = openForRead(readOnly);
+        ASSERT_TRUE(file) << GetLastError();
+        EXPECT_FALSE(Windows::userCanChangeFile(file.get())) << "owner rights taken away, only read and run granted";
+    }
+    std::error_code ec;
+    std::filesystem::remove(readOnly, ec);
+
+    const std::filesystem::path everyone = scratchWithDacl(L"D:P(A;;FR;;;OW)(A;;0x40000;;;WD)(A;;FR;;;WD)"); // WRITE_DAC to Everyone
+    ASSERT_FALSE(everyone.empty()) << GetLastError();
+    const Windows::UniqueHandle file = openForRead(everyone);
+    ASSERT_TRUE(file) << GetLastError();
+    EXPECT_TRUE(Windows::userCanChangeFile(file.get())) << "Everyone may rewrite its DACL";
+    EXPECT_TRUE(Windows::userCanChangeFile(INVALID_HANDLE_VALUE)) << "a descriptor that can't be read answers yes";
 }
 
 // This process bound with the real calls is bound with Windows' answer and compared: nothing left unconfirmed.
@@ -636,14 +943,14 @@ TEST_F(WindowsImageBindingRealTest, AnImageAwayFromItsEntryPointIsBoundByWindows
     EXPECT_EQ(Windows::fileIdentity(bound->file.get()), Windows::fileIdentity(own.get()));
 }
 
-// #4057's attack on the hint: the PEB names a signed file's image mapping, and the exe was padded to its size. Every
-// other check passes (it is an image mapping, under that file's name, of that size); Windows' answer refuses it.
+// #4057's attack on the hint: the PEB names a signed file's image, mapped as a program, and the exe was padded to its
+// size. It is an image mapping made to run, under that file's name, of that size; Windows' answer refuses it.
 TEST_F(WindowsImageBindingRealTest, ADecoyAtThePebsHintIsRefused)
 {
-    const Decoy decoy;
-    ASSERT_NE(decoy.module, nullptr) << GetLastError();
+    const ProgramDecoy decoy;
+    ASSERT_NE(decoy.view, nullptr);
     StagedSelf::entryNotImage = true;
-    StagedSelf::pebHint = decoy.base;
+    StagedSelf::pebHint = decoy.base();
     StagedSelf::pretendSize = decoy.size;
     const Windows::UniqueHandle self = openSelf();
     ASSERT_TRUE(self);
@@ -653,30 +960,46 @@ TEST_F(WindowsImageBindingRealTest, ADecoyAtThePebsHintIsRefused)
     EXPECT_EQ(refused.error(), NOT_ITS_IMAGE);
 }
 
-// #4075's attack at the entry point: a signed file's image where the entry point is (here: the entry point reported
-// inside the decoy's mapping), and the exe padded to its size. Its mapping, name, identity and size are all the decoy's;
-// Windows' answer refuses it before its memory is compared.
+// #4075's attack at the entry point: a signed file's image mapped as a program where the entry point is (here: the entry
+// point reported inside the decoy's mapping), and the exe padded to its size. Its mapping, name, identity and size are
+// all the decoy's; Windows' answer refuses it before its memory is compared.
 TEST_F(WindowsImageBindingRealTest, ADecoyAtTheEntryPointIsRefused)
 {
-    const Decoy decoy;
-    ASSERT_NE(decoy.module, nullptr) << GetLastError();
-    StagedSelf::pretendEntry = reinterpret_cast<void*>(decoy.base + 0x1000); // NOLINT(performance-no-int-to-ptr) - inside the decoy
+    const ProgramDecoy decoy;
+    ASSERT_NE(decoy.view, nullptr);
+    StagedSelf::pretendEntry = reinterpret_cast<void*>(decoy.base() + 0x1000); // NOLINT(performance-no-int-to-ptr) - inside the decoy
     StagedSelf::pretendSize = decoy.size;
     const Windows::UniqueHandle self = openSelf();
     ASSERT_TRUE(self);
-    const auto pid = static_cast<std::int32_t>(GetCurrentProcessId());
-    const auto refused = Windows::openProcessImageFile(StagedSelf::functions(), self.get(), pid, {});
+    const auto refused =
+        Windows::openProcessImageFile(StagedSelf::functions(), self.get(), static_cast<std::int32_t>(GetCurrentProcessId()), {});
     ASSERT_FALSE(refused.has_value()) << "bound " << WinString::wideToUtf8(Windows::heldFileName(refused->file.get()));
     EXPECT_EQ(refused.error(), NOT_ITS_IMAGE);
+}
 
-    // Without Windows' answer, the mapping, name, identity and size checks all pass, and only the comparison is left:
-    // here it refuses the resource mapping, whose load-configuration pointers no loader wrote, but a process can write
-    // those into a decoy it maps (#4075 measured the full attack on a suspended child, which bound cmd.exe).
-    Windows::ImageFileFunctions unasked = StagedSelf::functions();
-    unasked.reOpenFile = nullptr;
-    const auto unaskedResult = Windows::openProcessImageFile(unasked, self.get(), pid, {});
-    ASSERT_FALSE(unaskedResult.has_value());
-    EXPECT_TRUE(unaskedResult.error().starts_with(UNCONFIRMED)) << unaskedResult.error();
+// A decoy mapped as a resource, which needs only read access to its file (so a packaged app's file can be one), isn't
+// taken as the image at the entry point or at the PEB's hint (#4075 review).
+TEST_F(WindowsImageBindingRealTest, AResourceMappedDecoyIsNeverTakenAsTheImage)
+{
+    const ResourceDecoy decoy;
+    ASSERT_NE(decoy.module, nullptr) << GetLastError();
+    const Windows::UniqueHandle self = openSelf();
+    ASSERT_TRUE(self);
+    const auto pid = static_cast<std::int32_t>(GetCurrentProcessId());
+
+    StagedSelf::pretendEntry = reinterpret_cast<void*>(decoy.base + 0x1000); // NOLINT(performance-no-int-to-ptr) - inside the decoy
+    StagedSelf::pretendSize = decoy.size;
+    const auto atEntry = Windows::openProcessImageFile(StagedSelf::functions(), self.get(), pid, {});
+    ASSERT_FALSE(atEntry.has_value());
+    EXPECT_EQ(atEntry.error(), NOT_A_PROGRAM);
+
+    StagedSelf::reset();
+    StagedSelf::entryNotImage = true;
+    StagedSelf::pebHint = decoy.base;
+    StagedSelf::pretendSize = decoy.size;
+    const auto atHint = Windows::openProcessImageFile(StagedSelf::functions(), self.get(), pid, {});
+    ASSERT_FALSE(atHint.has_value());
+    EXPECT_EQ(atHint.error(), NOT_AT_ENTRY_POINT);
 }
 
 } // namespace

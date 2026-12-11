@@ -17,13 +17,15 @@
 #define NOMINMAX
 #endif
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
-#include <aclapi.h>   // GetSecurityInfo (fileOwnedByCurrentUser())
+#include <aclapi.h>   // GetSecurityInfo (userCanChangeFile())
+#include <appmodel.h> // GetPackageFullName (isPackagedProcess())
 #include <psapi.h>    // GetMappedFileNameW (K32GetMappedFileNameW, in kernel32)
 #include <winternl.h> // PROCESS_BASIC_INFORMATION (the PEB's address, #4075)
 #include <winver.h>   // VerQueryValueW
 // clang-format on
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -88,12 +90,17 @@ constexpr DWORD IMAGE_NAME_CHARS = 32768; // the longest path Windows allows, wi
 /// STATUS_UNSUCCESSFUL when it is another file (measured on Windows 11; phnt documents the class as "q: HANDLE (input)").
 constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0;
 constexpr ULONG PROCESS_IMAGE_FILE_MAPPING_CLASS = 44;
+constexpr ULONG PROCESS_IMAGE_FILE_NAME_CLASS = 27; // ProcessImageFileName: the NT name at creation, as a UNICODE_STRING
 constexpr LONG STATUS_UNSUCCESSFUL_VALUE = static_cast<LONG>(0xC0000001UL);
 constexpr LONG STATUS_NOT_IMPLEMENTED_VALUE = static_cast<LONG>(0xC0000002UL);
 constexpr LONG STATUS_INVALID_INFO_CLASS_VALUE = static_cast<LONG>(0xC0000003UL);
 /// The PEB's ImageBaseAddress, after its four flag bytes and Mutant: at 0x10 in a 64-bit PEB, 0x8 in a 32-bit one. The
 /// native PEB of a 32-bit process under WOW64 has it too (#4075, measured).
 constexpr std::uintptr_t PEB_IMAGE_BASE_OFFSET = 2 * sizeof(void*);
+
+/// The refusal for an image mapping at the entry point that wasn't made to run (#4075): a decoy mapped as a resource.
+constexpr std::string_view NOT_A_PROGRAM =
+    "Its executable's image isn't mapped where Windows says it is the way Windows maps a program, so it couldn't be confirmed";
 
 /// The refusal for an image that isn't at its entry point and that Windows didn't confirm by its file (#4057, #4075).
 constexpr std::string_view NOT_AT_ENTRY_POINT = "Its executable's image isn't where Windows says it is, so it couldn't be confirmed";
@@ -187,20 +194,41 @@ struct ImageLocation
 }
 #endif
 
-/// Whether @p address in @p process is in an image mapping (VirtualQueryEx's MEM_IMAGE), or the call's Win32 error when
-/// it fails: a failed query isn't an answer that the image is elsewhere. Without the call, assumed so.
-[[nodiscard]] std::expected<bool, DWORD> isImageAt(const ImageFileFunctions& fns, HANDLE process, const void* address)
+/// What is mapped at an address in a process, for the image's binding.
+enum class MappedAt : std::uint8_t
+{
+    Program,    ///< An image mapping made to run: the loader's PAGE_EXECUTE_WRITECOPY
+    OtherImage, ///< An image mapping made otherwise, such as a resource or a SEC_IMAGE_NO_EXECUTE view (#4075)
+    NoImage,    ///< No image mapping
+};
+
+/// A region's mapping, by VirtualQueryEx's Type and AllocationProtect. Every executable image's whole allocation is
+/// mapped PAGE_EXECUTE_WRITECOPY (#4075: measured on all 152 processes this machine showed, .NET, WOW64, relocated and
+/// packaged ones included), and an image mapped as data or a resource (LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE))
+/// isn't, so a decoy mapped that way is never taken as the image.
+[[nodiscard]] MappedAt mappedAt(const MEMORY_BASIC_INFORMATION& region) noexcept
+{
+    if (region.Type != MEM_IMAGE)
+    {
+        return MappedAt::NoImage;
+    }
+    return region.AllocationProtect == PAGE_EXECUTE_WRITECOPY ? MappedAt::Program : MappedAt::OtherImage;
+}
+
+/// What is mapped at @p address in @p process (mappedAt()), or the call's Win32 error when it fails: a failed query
+/// isn't an answer that the image is elsewhere. Without the call, assumed to be the program.
+[[nodiscard]] std::expected<MappedAt, DWORD> isImageAt(const ImageFileFunctions& fns, HANDLE process, const void* address)
 {
     if (fns.virtualQueryEx == nullptr)
     {
-        return true;
+        return MappedAt::Program;
     }
     MEMORY_BASIC_INFORMATION region{};
     if (fns.virtualQueryEx(process, address, &region, sizeof(region)) == 0)
     {
         return std::unexpected(GetLastError());
     }
-    return region.Type == MEM_IMAGE;
+    return mappedAt(region);
 }
 
 /// Whether @p process has exited, by GetExitCodeProcess (no call, or a failed one: not known to have).
@@ -265,7 +293,8 @@ locateImageByHint(const ImageFileFunctions& fns, HANDLE process, std::int32_t pi
         return refused();
     }
     MEMORY_BASIC_INFORMATION region{};
-    if (fns.virtualQueryEx(reader.get(), base, &region, sizeof(region)) == 0 || region.Type != MEM_IMAGE || region.AllocationBase != base)
+    if (fns.virtualQueryEx(reader.get(), base, &region, sizeof(region)) == 0 || mappedAt(region) != MappedAt::Program ||
+        region.AllocationBase != base)
     {
         return refused();
     }
@@ -284,14 +313,18 @@ locateImageByHint(const ImageFileFunctions& fns, HANDLE process, std::int32_t pi
 [[nodiscard]] std::expected<ImageLocation, std::string>
 locateImage(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, void* entryPoint, std::string_view notDone)
 {
-    const std::expected<bool, DWORD> isImage = isImageAt(fns, process, entryPoint);
+    const std::expected<MappedAt, DWORD> isImage = isImageAt(fns, process, entryPoint);
     if (!isImage.has_value())
     {
         return std::unexpected(std::format("Its executable can't be read: {}", describe(isImage.error())));
     }
-    if (!*isImage)
+    if (*isImage == MappedAt::NoImage)
     {
         return locateImageByHint(fns, process, pid, notDone);
+    }
+    if (*isImage == MappedAt::OtherImage)
+    {
+        return std::unexpected(withNotDone(std::string(NOT_A_PROGRAM), notDone));
     }
     const std::expected<std::wstring, DWORD> name = mappedFileName(fns, process, entryPoint);
     if (name.has_value())
@@ -305,32 +338,71 @@ locateImage(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, voi
 
 } // namespace
 
-bool fileOwnedByCurrentUser(HANDLE file)
+bool userCanChangeFile(HANDLE file)
 {
-    PSID owner = nullptr;
+    // The file's whole security descriptor, its label included, so AccessCheck applies integrity as Windows does.
+    constexpr SECURITY_INFORMATION WHAT =
+        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (GetSecurityInfo(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &descriptor) != ERROR_SUCCESS)
+    if (GetSecurityInfo(file, SE_FILE_OBJECT, WHAT, nullptr, nullptr, nullptr, nullptr, &descriptor) != ERROR_SUCCESS)
     {
         return true;
     }
     const std::unique_ptr<void, decltype(&LocalFree)> held(descriptor, &LocalFree);
-    HANDLE token = nullptr;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) == 0)
+    HANDLE processToken = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &processToken) == 0)
     {
         return true;
     }
-    const UniqueHandle ownToken(token);
-    DWORD size = 0;
-    static_cast<void>(GetTokenInformation(ownToken.get(), TokenUser, nullptr, 0, &size));
-    std::vector<std::byte> user(size);
-    if (size == 0 || GetTokenInformation(ownToken.get(), TokenUser, user.data(), size, &size) == 0)
+    const UniqueHandle ownToken(processToken);
+    HANDLE impersonation = nullptr;
+    if (DuplicateToken(ownToken.get(), SecurityIdentification, &impersonation) == 0)
     {
         return true;
     }
-    // GetTokenInformation's buffer holds a TOKEN_USER
-    return EqualSid(owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid) != 0;
+    const UniqueHandle token(impersonation);
+    // Any one of these lets the user rewrite the file, replace it, or give itself FILE_EXECUTE back.
+    constexpr std::array<DWORD, 4> CHANGES{WRITE_DAC, WRITE_OWNER, FILE_WRITE_DATA, DELETE};
+    GENERIC_MAPPING mapping{
+        .GenericRead = FILE_GENERIC_READ,
+        .GenericWrite = FILE_GENERIC_WRITE,
+        .GenericExecute = FILE_GENERIC_EXECUTE,
+        .GenericAll = FILE_ALL_ACCESS,
+    };
+    for (const DWORD change : CHANGES)
+    {
+        DWORD wanted = change;
+        MapGenericMask(&wanted, &mapping);
+        std::array<std::byte, 256> privileges{};
+        auto privilegesSize = static_cast<DWORD>(privileges.size());
+        DWORD granted = 0;
+        BOOL allowed = FALSE;
+        if (AccessCheck(descriptor,
+                        token.get(),
+                        wanted,
+                        &mapping,
+                        reinterpret_cast<PPRIVILEGE_SET>(privileges.data()), // the buffer AccessCheck fills
+                        &privilegesSize,
+                        &granted,
+                        &allowed) == 0 ||
+            allowed != FALSE)
+        {
+            return true; // granted, or not known: the user's to change
+        }
+    }
+    return false;
 }
 
+bool isPackagedProcess(const ImageFileFunctions& fns, HANDLE process)
+{
+    if (fns.getPackageFullName == nullptr)
+    {
+        return false;
+    }
+    UINT32 length = 0;
+    const LONG result = fns.getPackageFullName(process, &length, nullptr);
+    return result == ERROR_INSUFFICIENT_BUFFER || result == ERROR_SUCCESS;
+}
 ImageFileFunctions systemImageFileFunctions() noexcept
 {
     return {
@@ -344,7 +416,8 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .compareObjectHandles = compareObjectHandlesFunction(),
         .localFile = systemLocalFileFunctions(),
         .reOpenFile = &ReOpenFile,
-        .fileOwnedByUser = &fileOwnedByCurrentUser,
+        .fileUserCanChange = &userCanChangeFile,
+        .getPackageFullName = &GetPackageFullName,
     };
 }
 
@@ -444,6 +517,11 @@ namespace
     return evidence;
 }
 
+/// What fns.refusalEvidence says about @p process, or readRefusalEvidence()'s answer without that call.
+[[nodiscard]] ReadRefusalEvidence evidenceFor(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid)
+{
+    return fns.refusalEvidence != nullptr ? fns.refusalEvidence(process, pid) : readRefusalEvidence(process, pid);
+}
 /// The held @p file compared with the image @p process (PID @p pid) runs from @p entryPoint (#4022,
 /// Platform/PeImageMatch.h): an empty string when they match, why not when the comparison wasn't allowed
 /// (HeldImageFile::notCompared), or the refusal when they differ or can't be compared. @p atEntryPoint false: the image
@@ -471,7 +549,7 @@ namespace
         if (!reader)
         {
             const DWORD error = GetLastError();
-            if (error == ERROR_ACCESS_DENIED && readRefusedByPrivilege(readRefusalEvidence(process, pid)))
+            if (error == ERROR_ACCESS_DENIED && readRefusedByPrivilege(evidenceFor(fns, process, pid)))
             {
                 return std::string("its image in memory wasn't compared with its file: it runs as another account or "
                                    "with more privilege, which only an administrator can read");
@@ -575,11 +653,57 @@ namespace
 
 } // namespace
 
+namespace
+{
+
+/// Why the file at the name the kernel recorded for @p process when it created it (ProcessImageFileName, class 27: an
+/// NT name that a rename doesn't change, unlike QueryFullProcessImageNameW's) isn't the file @p held (#4075), or
+/// nullopt when it is. Opened as the held file was, by Windows::openLocalNtFile(): no link followed, no share opened.
+[[nodiscard]] std::optional<std::string> creationNameMismatch(const ImageFileFunctions& fns, HANDLE process, const FileIdentity& held)
+{
+    std::vector<std::byte> buffer(sizeof(UNICODE_STRING) + (IMAGE_NAME_CHARS * sizeof(wchar_t)));
+    ULONG written = 0;
+    if (fns.ntQueryInformationProcess == nullptr ||
+        fns.ntQueryInformationProcess(process, PROCESS_IMAGE_FILE_NAME_CLASS, buffer.data(), static_cast<ULONG>(buffer.size()), &written) <
+            0)
+    {
+        return std::string("the name it was started from can't be read");
+    }
+    UNICODE_STRING name{};
+    std::memcpy(&name, buffer.data(), sizeof(name));
+    const auto* const first = reinterpret_cast<const std::byte*>(name.Buffer);
+    if (name.Buffer == nullptr || name.Length == 0 || first < buffer.data() + sizeof(name) ||
+        first + name.Length > buffer.data() + buffer.size())
+    {
+        return std::string("the name it was started from can't be read");
+    }
+    const std::wstring_view started(name.Buffer, name.Length / sizeof(wchar_t));
+    const std::expected<UniqueHandle, std::string> there =
+        openNtName(fns,
+                   started,
+                   {.access = FILE_READ_ATTRIBUTES, .share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, .sequential = false});
+    if (!there.has_value())
+    {
+        return std::format("the file at the name it was started from can't be opened: {}", there.error());
+    }
+    const std::optional<FileIdentity> identity = fileIdentity(there->get());
+    if (!identity.has_value() || *identity != held)
+    {
+        return std::string("the file at the name it was started from isn't this one");
+    }
+    return std::nullopt;
+}
+
+} // namespace
 KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, HANDLE file)
 {
     if (fns.ntQueryInformationProcess == nullptr || fns.openProcess == nullptr || fns.reOpenFile == nullptr)
     {
-        return {.answer = ImageFileAnswer::NotAsked, .why = {}, .windowsRefused = true};
+        return {
+            .answer = ImageFileAnswer::NotAsked,
+            .why = "Windows' calls to ask which file it runs aren't available",
+            .windowsRefused = false,
+        };
     }
     // The caller's handle has limited query access, which ProcessImageFileMapping refuses: a second one, checked to be
     // the same process object, so a PID reused since isn't asked about.
@@ -587,7 +711,7 @@ KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE proc
     if (!asker)
     {
         const DWORD error = GetLastError();
-        if (error == ERROR_ACCESS_DENIED && readRefusedByPrivilege(readRefusalEvidence(process, pid)))
+        if (error == ERROR_ACCESS_DENIED && readRefusedByPrivilege(evidenceFor(fns, process, pid)))
         {
             return {
                 .answer = ImageFileAnswer::NotAsked,
@@ -615,12 +739,29 @@ KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE proc
     if (!executable)
     {
         const DWORD error = GetLastError();
-        // A file's permissions are its owner's to set: one the user owns may have been set to keep TaskSmack from asking.
-        if (error == ERROR_ACCESS_DENIED && fns.fileOwnedByUser != nullptr && !fns.fileOwnedByUser(file))
+        // Only a packaged app's own executable is legitimately one its user may read but not run (WindowsApps' files),
+        // and only one the user can't change or re-permit is Windows' refusal: any other was arranged by the user.
+        if (error == ERROR_ACCESS_DENIED)
         {
+            if (fns.fileUserCanChange == nullptr || fns.fileUserCanChange(file))
+            {
+                return {
+                    .answer = ImageFileAnswer::NotAsked,
+                    .why = "its file's permissions don't let TaskSmack ask, and TaskSmack's account can change them",
+                    .windowsRefused = false,
+                };
+            }
+            if (!isPackagedProcess(fns, process))
+            {
+                return {
+                    .answer = ImageFileAnswer::NotAsked,
+                    .why = "its file's permissions don't let TaskSmack ask, and it isn't a packaged app",
+                    .windowsRefused = false,
+                };
+            }
             return {
                 .answer = ImageFileAnswer::NotAsked,
-                .why = "its file's permissions, which another account set, don't let TaskSmack ask",
+                .why = "it is a packaged app, whose file TaskSmack may read but not ask about",
                 .windowsRefused = true,
             };
         }
@@ -747,20 +888,18 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
         return std::unexpected(notItsImage(notDone));
     case ImageFileAnswer::NotAsked:
         // An image found only by the PEB's hint is bound by Windows' answer alone. One at its entry point keeps the
-        // binding it had when Windows, not the process or its user, kept the question from being asked.
-        if (!image->atEntryPoint)
-        {
-            return std::unexpected(unconfirmed(
-                kernel.why.empty() ? "Windows can't be asked whether it is the file the process started from" : kernel.why, notDone));
-        }
-        if (!kernel.windowsRefused)
+        // binding it had only when Windows, not the process or its user, kept the question from being asked, and the
+        // held file is the one at the name the kernel recorded when it created the process (a packaged app's file
+        // mapped as a decoy isn't, nor is anything a hidden token in another session hides).
+        if (!image->atEntryPoint || !kernel.windowsRefused)
         {
             return std::unexpected(unconfirmed(kernel.why, notDone));
         }
-        if (!kernel.why.empty())
+        if (const std::optional<std::string> mismatch = creationNameMismatch(fns, process, *held); mismatch.has_value())
         {
-            notAsked = std::format("its file wasn't confirmed by Windows as the one it started from: {}", kernel.why);
+            return std::unexpected(unconfirmed(std::format("{}, and {}", kernel.why, *mismatch), notDone));
         }
+        notAsked = std::format("its file wasn't confirmed by Windows as the one it started from: {}", kernel.why);
         break;
     }
     std::expected<std::string, std::string> compared =
