@@ -172,7 +172,10 @@ elseif(UNIX)
     set(CPACK_RPM_SPEC_MORE_DEFINE
         "%define use_source_date_epoch_as_buildtime 1"
         "%define clamp_mtime_to_source_date_epoch 1"
-        "%define _buildhost tasksmack")
+        "%define _buildhost tasksmack"
+        # No /usr/lib/.build-id links: they're for a -debuginfo package, which TaskSmack doesn't publish, and the
+        # .rpm keeps to /usr/bin and /usr/share as the .deb does.
+        "%define _build_id_links none")
     foreach(_ts_dep IN LISTS _ts_rpm_recommends)
         list(APPEND CPACK_RPM_SPEC_MORE_DEFINE "Recommends: ${_ts_dep}")
     endforeach()
