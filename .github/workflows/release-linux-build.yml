@@ -48,6 +48,7 @@ jobs:
             timeout: 60
     permissions:
       contents: read
+      actions: read  # setup-llvm reads the pinned LLVM .debs' backup artifact on a cache miss (#4982)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -72,13 +73,28 @@ jobs:
         # release branch's, so a tag cut from release/X.Y reads main's), and a PR branch's dry run
         # restores only. verify-reproducibility restores the same entry, so both builds of a tag
         # install the same snapshot whenever one is cached.
+        # A set restored from its backup artifact (#4982) is saved too: the cache entry was gone.
         if: >-
-          steps.llvm.outputs.package-cache-staged == 'true' &&
+          (steps.llvm.outputs.package-cache-staged == 'true' || steps.llvm.outputs.package-backup-restored == 'true') &&
           (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.llvm.outputs.package-cache-path }}
           key: ${{ steps.llvm.outputs.package-cache-key }}
+
+      - name: Back up the LLVM .debs (main only)
+        # The cache's evict-proof copy (#4982; setup-llvm/llvm-debs-backup.sh): a main run that staged a new
+        # set uploads it at once, so a release never waits for llvm-cache-warm.yml to make the first backup.
+        if: steps.llvm.outputs.package-cache-staged == 'true' && github.ref == 'refs/heads/main'
+        # A safety net, not part of the build: a failed upload warns, and llvm-cache-warm.yml makes the backup.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: llvm-debs-backup-${{ steps.llvm.outputs.package-cache-key }}
+          path: ${{ steps.llvm.outputs.package-cache-path }}/*.deb
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
 
       - name: Setup Python for GLAD
         uses: ./.github/actions/setup-python-glad

@@ -264,6 +264,7 @@ jobs:
     needs: [validate]
     permissions:
       contents: read
+      actions: read  # setup-llvm's backup of the pinned LLVM .debs (#4982)
     uses: ./.github/workflows/release-linux-build.yml
     with:
       llvm_linux_release: ${{ needs.validate.outputs.llvm_linux_release }}

@@ -714,6 +714,14 @@ endif()
 add_test(NAME CachePruneStaleScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_cache_prune_stale.py)
 
+# setup-llvm's backup of the pinned LLVM .debs, restored when an evicted cache entry misses (#4982). The
+# script runs only on Linux runners, so the test is Linux-only: it runs it under bash with a fake gh, and
+# needs jq (as gh --jq does).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME LlvmDebsBackupScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_llvm_debs_backup.py)
+endif()
+
 # cmake/ReproducibleTarball.cmake makes the Linux .tar.gz byte-reproducible (#2636). It needs GNU
 # tar, so the test is Linux-only, like the script's use.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

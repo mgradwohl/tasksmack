@@ -488,8 +488,16 @@ the one place that pins it, for both architectures (#3393).
   snapshot it saved after apt.llvm.org moves on. Release runs on `main` and `release/*` (dry runs) save it on a
   miss; a tag run only restores, from main's entry. So run a dry run from main before tagging, and both builds of
   the tag install the same snapshot. GitHub evicts an entry no run has read for 7 days, so `llvm-cache-warm.yml`
-  restores it on both architectures every Monday and Thursday (#3825). When it finds the entry gone, it fails,
-  and a dry run from main saves it again.
+  restores it on both architectures every Monday and Thursday (#3825).
+- **The backup (#4982):** GitHub also evicts entries when the repository's 10 GB cache quota fills, whoever reads
+  them, which left a release unable to install its pinned LLVM in #4972. So the release's `.deb`s are kept as a
+  workflow artifact too, `llvm-debs-backup-<cache key>`, which no eviction reaches. A main release run uploads one
+  when it stages a new set, and the cache warm uploads a fresh one once the newest is 30 days old, well inside its
+  90-day retention (after a bump whose cache a dry run already saved, run `llvm-cache-warm.yml` by hand from
+  main, so the backup exists before the next Monday or Thursday). On a cache miss, Setup LLVM installs from the newest backup a main run uploaded (jobs that pin
+  the release grant `actions: read` for it), checks the release as it does for the cache, and a main run saves the
+  cache entry again from it. Only when both are gone does a run need apt.llvm.org, and then only a bump helps once
+  it has moved on.
 - **Every other Linux job (#3635):** Setup LLVM caches their `.deb`s too, keyed by LLVM major, OS image,
   architecture, package set and ISO week. The week's first run on `main` refreshes from apt.llvm.org and saves;
   later runs install from the cache. A run that finds only an earlier week's entry tries apt.llvm.org for a fresh
