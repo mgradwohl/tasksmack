@@ -366,6 +366,8 @@ jobs:
           [[ "$(field NAME)" == "tasksmack" ]] || { echo "::error::Name is '$(field NAME)', expected tasksmack"; fail=1; }
           [[ "$(field ARCH)" == "$EXPECTED_RPM_ARCH" ]] || { echo "::error::Arch is '$(field ARCH)', expected $EXPECTED_RPM_ARCH"; fail=1; }
           [[ "$(field LICENSE)" == "MIT" ]] || { echo "::error::License is '$(field LICENSE)', expected MIT"; fail=1; }
+          # Packaging.cmake's spec defines took effect (#2636): a fixed build host, as a reproducible build needs.
+          [[ "$(field BUILDHOST)" == "tasksmack" ]] || { echo "::error::Build host is '$(field BUILDHOST)', expected tasksmack: the spec's defines were dropped"; fail=1; }
           summary=$(field SUMMARY)
           if [[ -z "$summary" || "${summary,,}" == tasksmack* ]]; then
             echo "::error::Summary '$summary' is empty or starts with the package name"

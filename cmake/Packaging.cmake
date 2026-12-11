@@ -179,6 +179,10 @@ elseif(UNIX)
     foreach(_ts_dep IN LISTS _ts_rpm_suggests)
         list(APPEND CPACK_RPM_SPEC_MORE_DEFINE "Suggests: ${_ts_dep}")
     endforeach()
+    # One line each: CPack 3.31 writes a list here as one line with ';' between the entries, which rpmbuild reads as
+    # the first %define's value, so neither the defines nor the dependencies take effect. Newer CPack joins a list
+    # itself, and a single string is left as it is.
+    list(JOIN CPACK_RPM_SPEC_MORE_DEFINE "\n" CPACK_RPM_SPEC_MORE_DEFINE)
 endif()
 
 include(CPack)
