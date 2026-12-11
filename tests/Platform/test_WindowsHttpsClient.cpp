@@ -475,7 +475,12 @@ BOOL WINAPI fakeReadData(HINTERNET /*handle*/, LPVOID buffer, DWORD length, LPDW
         fake.readLength = length;
         if (!fake.chunkSizes.empty())
         {
-            if (fake.chunksServed < fake.emptyReadFrom)
+            if (fake.chunksServed >= fake.chunkSizes.size())
+            {
+                // A read past the last chunk: the client should have stopped when nothing more was available.
+                ADD_FAILURE() << "ReadData called after all " << fake.chunkSizes.size() << " chunks were served";
+            }
+            else if (fake.chunksServed < fake.emptyReadFrom)
             {
                 copied = std::min(length, static_cast<DWORD>(fake.chunkSizes[fake.chunksServed]));
                 std::memcpy(buffer, fake.body.data() + fake.bytesServed, copied);
