@@ -62,6 +62,22 @@ try {
         Assert-True ($output -match '(?m)^PATH=.*fakebin') "[$label] the new PATH entry is missing:`n$output"
     }
 
+    # Dot-sourced, it changes the caller's environment and nothing else: the caller's error preference, and none of
+    # its helpers or variables, are left behind, whether it entered Visual Studio or found none.
+    foreach ($case in @(
+            @{ Name = 'entered'; Args = "-InstallPath '$install' -Method VcVars" }
+            @{ Name = 'none found'; Args = "-InstallPath '$(Join-Path $root 'nothing-here')'" }
+        )) {
+        $script = "`$ErrorActionPreference = 'Continue'; . '$devEnv' $($case.Args) 2>`$null; " +
+        "'EAP=' + `$ErrorActionPreference; 'FN=' + [bool](Get-Command Find-VsInstall -ErrorAction SilentlyContinue); " +
+        "'VARS=' + [bool](Get-Variable devEnvVarPattern, install, newEnv -ErrorAction SilentlyContinue)"
+        $output = & $pwsh -NoProfile -Command $script 2>&1 | Out-String
+        $label = $case.Name
+        Assert-True ($output -match '(?m)^EAP=Continue\s*$') "[$label] the caller's ErrorActionPreference changed:`n$output"
+        Assert-True ($output -match '(?m)^FN=False\s*$') "[$label] a helper function was left in the caller's session:`n$output"
+        Assert-True ($output -match '(?m)^VARS=False\s*$') "[$label] the script's variables were left in the caller's session:`n$output"
+    }
+
     # -Command: the colon-separated gtest filter arrives whole, and the command's exit code is the script's.
     $filter = '--gtest_filter=-*OnDisplay*:UiScenario*:ApplicationTest.*'
     $output = & $pwsh -NoProfile -File $devEnv -InstallPath $install -Method VcVars -Command ('"' + $echoArgs + '" ' + $filter) 2>&1 | Out-String

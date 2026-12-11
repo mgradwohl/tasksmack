@@ -45,10 +45,12 @@ param(
     [string]$InstallPath
 )
 
-$ErrorActionPreference = 'Stop'
-
 # Dot-sourced, `return` ends this script and keeps the caller's session; run as a script, `exit` sets the code.
 $devEnvDotSourced = $MyInvocation.InvocationName -eq '.'
+# Dot-sourced, this script runs in the caller's scope: its error preference is put back, and its helpers and
+# variables removed, when it ends (the try/finally below), so the caller's session keeps only the environment.
+$devEnvSavedErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Stop'
 $devEnvComSpec = if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' }
 
 # The variables a Visual Studio environment sets (and a stale one leaves behind): removed before entering.
@@ -141,52 +143,63 @@ function Get-VcVarsEnvironment {
     return Invoke-CleanChild -FileName $devEnvComSpec -RawArguments $raw
 }
 
-$install = Find-VsInstall
-if (-not $install) {
-    Stop-DevEnv 'no Visual Studio with the C++ tools (Microsoft.VisualStudio.Component.VC.Tools.x86.x64) found. Run pwsh tools/setup-dev.ps1 to install Visual Studio 2026 Build Tools.'
-    return
-}
-
-$useDevShell = $Method -eq 'DevShell' -or ($Method -eq 'Auto' -and (Test-Path -LiteralPath (Join-Path $install 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')))
 try {
-    $lines = if ($useDevShell) { Get-DevShellEnvironment -Install $install -ArchName $Arch } else { Get-VcVarsEnvironment -Install $install -ArchName $Arch }
-}
-catch {
-    Stop-DevEnv "could not enter the Visual Studio environment of $install : $_"
-    return
-}
+    $install = Find-VsInstall
+    if (-not $install) {
+        Stop-DevEnv 'no Visual Studio with the C++ tools (Microsoft.VisualStudio.Component.VC.Tools.x86.x64) found. Run pwsh tools/setup-dev.ps1 to install Visual Studio 2026 Build Tools.'
+        return
+    }
 
-# Parse NAME=VALUE (cmd's own "=C:=..." entries start with =, and are skipped).
-$newEnv = [ordered]@{}
-foreach ($line in $lines) {
-    if ($line -match '^([^=\s][^=]*)=(.*)$') { $newEnv[$Matches[1]] = $Matches[2] }
-}
-if (-not $newEnv.Contains('INCLUDE') -or -not $newEnv.Contains('LIB')) {
-    Stop-DevEnv "entering $install did not set INCLUDE and LIB"
-    return
-}
+    $useDevShell = $Method -eq 'DevShell' -or ($Method -eq 'Auto' -and (Test-Path -LiteralPath (Join-Path $install 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')))
+    try {
+        $lines = if ($useDevShell) { Get-DevShellEnvironment -Install $install -ArchName $Arch } else { Get-VcVarsEnvironment -Install $install -ArchName $Arch }
+    }
+    catch {
+        Stop-DevEnv "could not enter the Visual Studio environment of $install : $_"
+        return
+    }
 
-# Replace, don't merge: drop the session's stale Visual Studio variables the new environment doesn't set.
-foreach ($entry in @(Get-ChildItem Env:)) {
-    if ($entry.Name -match $devEnvVarPattern -and -not $newEnv.Contains($entry.Name)) {
-        [Environment]::SetEnvironmentVariable($entry.Name, $null, 'Process')
+    # Parse NAME=VALUE (cmd's own "=C:=..." entries start with =, and are skipped).
+    $newEnv = [ordered]@{}
+    foreach ($line in $lines) {
+        if ($line -match '^([^=\s][^=]*)=(.*)$') { $newEnv[$Matches[1]] = $Matches[2] }
+    }
+    if (-not $newEnv.Contains('INCLUDE') -or -not $newEnv.Contains('LIB')) {
+        Stop-DevEnv "entering $install did not set INCLUDE and LIB"
+        return
+    }
+
+    # Replace, don't merge: drop the session's stale Visual Studio variables the new environment doesn't set.
+    foreach ($entry in @(Get-ChildItem Env:)) {
+        if ($entry.Name -match $devEnvVarPattern -and -not $newEnv.Contains($entry.Name)) {
+            [Environment]::SetEnvironmentVariable($entry.Name, $null, 'Process')
+        }
+    }
+    foreach ($name in $newEnv.Keys) {
+        if ([Environment]::GetEnvironmentVariable($name, 'Process') -ne $newEnv[$name]) {
+            [Environment]::SetEnvironmentVariable($name, $newEnv[$name], 'Process')
+        }
+    }
+
+    $toolset = if ($newEnv.Contains('VCToolsVersion')) { $newEnv['VCToolsVersion'] } else { 'unknown version' }
+    Write-Host "dev-env: entered Visual Studio at $install (MSVC toolset $toolset, $Arch)"
+
+    if ($PSBoundParameters.ContainsKey('Command')) {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($devEnvComSpec)
+        $psi.Arguments = '/d /s /c "' + $Command + '"'
+        $psi.UseShellExecute = $false
+        $process = [System.Diagnostics.Process]::Start($psi)
+        $process.WaitForExit()
+        $global:LASTEXITCODE = $process.ExitCode
+        if (-not $devEnvDotSourced) { exit $process.ExitCode }
     }
 }
-foreach ($name in $newEnv.Keys) {
-    if ([Environment]::GetEnvironmentVariable($name, 'Process') -ne $newEnv[$name]) {
-        [Environment]::SetEnvironmentVariable($name, $newEnv[$name], 'Process')
+finally {
+    if ($devEnvDotSourced) {
+        $ErrorActionPreference = $devEnvSavedErrorAction
+        Remove-Item -Path Function:Stop-DevEnv, Function:Find-VsInstall, Function:Invoke-CleanChild, Function:Get-DevShellEnvironment,
+            Function:Get-VcVarsEnvironment -ErrorAction SilentlyContinue
+        Remove-Variable -Name Command, Arch, Method, VsWherePath, InstallPath, devEnvComSpec, devEnvVarPattern, install,
+            useDevShell, lines, newEnv, toolset, devEnvSavedErrorAction, devEnvDotSourced -ErrorAction SilentlyContinue
     }
-}
-
-$toolset = if ($newEnv.Contains('VCToolsVersion')) { $newEnv['VCToolsVersion'] } else { 'unknown version' }
-Write-Host "dev-env: entered Visual Studio at $install (MSVC toolset $toolset, $Arch)"
-
-if ($PSBoundParameters.ContainsKey('Command')) {
-    $psi = [System.Diagnostics.ProcessStartInfo]::new($devEnvComSpec)
-    $psi.Arguments = '/d /s /c "' + $Command + '"'
-    $psi.UseShellExecute = $false
-    $process = [System.Diagnostics.Process]::Start($psi)
-    $process.WaitForExit()
-    $global:LASTEXITCODE = $process.ExitCode
-    if (-not $devEnvDotSourced) { exit $process.ExitCode }
 }
