@@ -858,6 +858,10 @@ Three established ways to get real coverage of such a file's logic:
      tools/ui-compare.sh origin/main renovate/imgui-1.94
      ```
 
+     On Windows, `pwsh tools/ui-compare.ps1 origin/main renovate/imgui-1.94` does the same with the `win-debug`
+     preset (`-Out`, `-Seed`, `-Work`, `-Keep`, `-Jobs N`). There is no Xvfb there: the scenarios open a window and
+     drive the mouse on your desktop, so run it only when nobody is using the machine.
+
      - **Dependencies:** each worktree reuses this checkout's FetchContent sources read-only for every
        dependency it pins at the same commit. The bumped one is downloaded.
      - **Reading the numbers:** live values (CPU %, times) and System Information's real-machine facts move a
@@ -2020,7 +2024,7 @@ lines naming those files (#4220): `profile-perf.sh` (`PERF_DATA`, `LOG`), `analy
 `REPORT`), `profile-heap.sh` (`HEAPTRACK_DATA`, `LOG`), and on Windows `profile-etw.ps1` and
 `analyze-etw.ps1`. `profile-perf.sh` prints them after a failed capture too, so the file may be partial:
 check the exit status before using it. The others report differently: `measure-idle.sh` (and `.ps1`) print a
-`RESULT` line and write JSON, `pgo.sh` and `ui-compare.sh` print a summary only.
+`RESULT` line and write JSON, `pgo.sh` and `ui-compare.sh` (and their `.ps1` twins) print a summary only.
 
 ### Linux — CPU profiling (perf)
 
@@ -2530,7 +2534,17 @@ cmake --build --preset debug
 ./tools/time-trace.sh --list
 ```
 
-Each `.cpp` file generates a `<source>.json` trace alongside its `.o` file. `tools/time-trace.sh` merges all traces into `build/debug/time-trace-merged.json` for easy visualization.
+On Windows, with a `win-` preset (clang-cl writes the same `.json` files):
+
+```powershell
+cmake --preset win-debug -DTASKSMACK_ENABLE_TIME_TRACE=ON
+cmake --build --preset win-debug
+pwsh tools/time-trace.ps1              # merge build\win-debug's traces and open the result
+pwsh tools/time-trace.ps1 -List        # list them only
+pwsh tools/time-trace.ps1 -NoOpen win-release   # merge without opening, another preset
+```
+
+Each `.cpp` file generates a `<source>.json` trace alongside its `.o` file. `tools/time-trace.sh` (or `time-trace.ps1`) merges all traces into `build/debug/time-trace-merged.json` for easy visualization.
 
 ### Resize Performance Instrumentation
 
@@ -3322,7 +3336,7 @@ We use GitHub Actions for our CI workflows. They are categorized as follows:
     - `Developer tool checks (Linux)` (Ubuntu): the Python tool tests that read those files, plus the three automation tests.
     - `Developer tool checks (Windows)` (windows-2025): the pwsh ones (`tools/test-*.ps1`).
 
-    `tools/run-dev-tool-tests.py linux|windows` runs the classifier's `DEV_TOOL_TESTS` the way their ctest entries do: one at a time, with `TASKSMACK_TEST_BASH` or `TASKSMACK_TEST_PYTHON` set. Run it locally to check a change the same way. `CI Success` requires both jobs to pass whenever `dev_tools_only` is true. On the list: `profile-perf.sh`, `profile-heap.sh`, `analyze-perf.sh`, `time-trace.sh`, `pgo.sh`/`pgo.ps1`, `measure-idle.sh`/`measure-idle.ps1` with their samplers and summary readers, `ui-compare.sh` and its report, `bench.ps1` and the `cmake-cache.ps1` reader it shares with the ETW scripts, the ETW capture and analysis scripts and their `.wprp` profiles, and `perf-data/win-baseline*.json`.
+    `tools/run-dev-tool-tests.py linux|windows` runs the classifier's `DEV_TOOL_TESTS` the way their ctest entries do: one at a time, with `TASKSMACK_TEST_BASH` or `TASKSMACK_TEST_PYTHON` set. Run it locally to check a change the same way. `CI Success` requires both jobs to pass whenever `dev_tools_only` is true. On the list: `profile-perf.sh`, `profile-heap.sh`, `analyze-perf.sh`, `time-trace.sh`/`time-trace.ps1`, `pgo.sh`/`pgo.ps1`, `measure-idle.sh`/`measure-idle.ps1` with their samplers and summary readers, `ui-compare.sh`/`ui-compare.ps1` and its report, `bench.ps1` and the `cmake-cache.ps1` reader it shares with the ETW scripts, the ETW capture and analysis scripts and their `.wprp` profiles, and `perf-data/win-baseline*.json`.
 
     Never on the list:
     - anything a workflow reads;

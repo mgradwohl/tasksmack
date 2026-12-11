@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tools/time-trace.sh — Collect Clang -ftime-trace JSON files and open them in chrome://tracing.
-# Bash only for now (#4512): -ftime-trace works on Windows too, and #4907 adds a .ps1 twin.
+# Windows twin: tools/time-trace.ps1 (#4907), with -Preset spelled as a positional argument, -List and -NoOpen.
 #
 # Requires a build configured with -DTASKSMACK_ENABLE_TIME_TRACE=ON.
 #
