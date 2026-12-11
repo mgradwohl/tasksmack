@@ -1036,7 +1036,7 @@ struct WaitSeam
     std::wstring threadName;    ///< The calling thread's description
     std::atomic<DWORD> result{0xFFFF'FFFFU};
     std::atomic<bool> wakeOpenAfterWait{false}; ///< The wake event was still open, and set, when the wait returned
-    std::atomic<bool> returned{false};          ///< The stand-in returned, a while after the wait did
+    UniqueHandle thread; ///< The calling thread, duplicated: signalled once it has ended, so a test can see it joined (#4360)
 };
 
 WaitSeam* g_WaitSeam = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables) - the stand-in's, set per test
@@ -1054,10 +1054,18 @@ WaitSeam* g_WaitSeam = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-glob
     return name;
 }
 
+/// How long the stand-in keeps the watch's thread alive after its wait returns: see seamWait().
+constexpr std::chrono::milliseconds JOIN_HOLD{250};
+
 DWORD WINAPI seamWait(DWORD count, const HANDLE* handles, BOOL waitAll, DWORD /*milliseconds*/)
 {
     WaitSeam& seam = *g_WaitSeam;
     seam.threadName = currentThreadName();
+    HANDLE self = nullptr;
+    if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, SYNCHRONIZE, FALSE, 0) != 0)
+    {
+        seam.thread.reset(self);
+    }
     switch (seam.then.load())
     {
     case WaitSeam::Then::Fail:
@@ -1078,8 +1086,10 @@ DWORD WINAPI seamWait(DWORD count, const HANDLE* handles, BOOL waitAll, DWORD /*
     seam.result = result;
     // handles[1] is the wake: still open (a closed handle fails the wait), and set.
     seam.wakeOpenAfterWait = count == 2 && WaitForSingleObject(handles[1], 0) == WAIT_OBJECT_0;
-    std::this_thread::sleep_for(50ms); // a destructor that didn't join would be gone by now
-    seam.returned = true;
+    // The thread is held a while after the wait returns. A destructor that joins waits it out, so the test's check
+    // passes whatever the hold; one that doesn't join returns while the thread is still held, and the check fails
+    // unless the test thread then stalls for the whole hold. The hold is that margin, never what makes a pass (#4360).
+    std::this_thread::sleep_for(JOIN_HOLD);
     return result;
 }
 
@@ -1141,7 +1151,10 @@ TEST_F(ProcessWatchWorkerTest, CancellingDuringTheWaitWakesItAndJoinsBeforeTheEv
         ASSERT_TRUE(entered());
     }
     EXPECT_LT(since(start), WAIT) << "the wake, not the stand-in's bound, ended the wait";
-    EXPECT_TRUE(m_Seam.returned) << "the destructor joined the watch's thread";
+    // The thread's handle is signalled only once it has ended: with the stand-in holding the thread after its wait,
+    // it's signalled the moment the destructor returns only if the destructor joined it (#4360).
+    ASSERT_TRUE(m_Seam.thread);
+    EXPECT_EQ(WaitForSingleObject(m_Seam.thread.get(), 0), WAIT_OBJECT_0) << "the destructor joined the watch's thread";
     EXPECT_EQ(m_Seam.result.load(), WAIT_OBJECT_0 + 1) << "the wake ended it";
     EXPECT_TRUE(m_Seam.wakeOpenAfterWait) << "the wake event outlives the wait";
     EXPECT_FALSE(token.stop_requested()) << "the watch's own end doesn't stop the session";
