@@ -11,6 +11,8 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <ctime>
 #include <format>
@@ -1922,6 +1924,33 @@ TEST(FormatTest, AValueThatRoundsToTheNextUnitIsPrintedInIt)
     EXPECT_EQ(UI::Format::splitPowerForAlignment(0.00099996).unitPart, " mW");
     // Below the window, the smaller unit stays.
     EXPECT_EQ(UI::Format::formatBytes(1048524.0).find("MiB"), std::string::npos) << "1023.9 KiB";
+}
+
+// #4945: the powers of ten come from a table up to 6 decimals and from std::pow() past it, with the same results; and the
+// unit check skips its rounding below 1023 without changing a unit.
+TEST(FormatTest, RoundingUsesTheSamePowersOfTenWithOrWithoutTheTable)
+{
+    EXPECT_DOUBLE_EQ(UI::Format::roundHalfAwayFromZero(2.5, 0), 3.0);
+    EXPECT_DOUBLE_EQ(UI::Format::roundHalfAwayFromZero(-2.5, 0), -3.0);
+    EXPECT_DOUBLE_EQ(UI::Format::roundHalfAwayFromZero(3.25, 1), 3.3);
+    EXPECT_DOUBLE_EQ(UI::Format::roundHalfAwayFromZero(1250.0, -2), 1300.0) << "a negative count: std::pow()";
+    for (const double value : {0.123456789, 1023.95, 98765.4321, -42.4242424})
+    {
+        for (int decimals = 0; decimals <= 8; ++decimals) // 7 and 8 are past the table
+        {
+            // The same bits, not merely within a few ULPs: the table must change no printed digit (#4945).
+            const double factor = std::pow(10.0, decimals);
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(UI::Format::roundHalfAwayFromZero(value, decimals)),
+                      std::bit_cast<std::uint64_t>(std::round(value * factor) / factor))
+                << value << " at " << decimals << " decimals";
+        }
+    }
+
+    EXPECT_EQ(std::string(UI::Format::chooseByteUnit(1022.99).suffix), "B");
+    EXPECT_EQ(std::string(UI::Format::chooseByteUnit(1023.0).suffix), "B");
+    EXPECT_EQ(std::string(UI::Format::chooseByteUnit(1023.94).suffix), "B");
+    EXPECT_EQ(std::string(UI::Format::chooseByteUnit(1023.95).suffix), "KiB") << "rounds to 1024.0 B";
+    EXPECT_EQ(std::string(UI::Format::chooseByteUnit(-1023.95).suffix), "KiB");
 }
 
 } // namespace
