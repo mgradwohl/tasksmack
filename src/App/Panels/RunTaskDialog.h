@@ -5,6 +5,7 @@
 // recent ones, or a file chosen with Browse...), and "Run as administrator" where the platform can.
 
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/IProcessActions.h"
 
 #include <imgui.h>
@@ -62,8 +63,8 @@ class RunTaskDialog
     struct BrowseSlot
     {
         std::mutex mutex;
-        std::optional<std::string> path; ///< What the file dialog chose, until the next render() takes it
-        bool pending = false;            ///< The file dialog is open
+        std::optional<std::string> path TS_GUARDED_BY(mutex); ///< What the file dialog chose, until the next render() takes it
+        bool pending TS_GUARDED_BY(mutex) = false;            ///< The file dialog is open
     };
 
     void takeBrowseResult();
