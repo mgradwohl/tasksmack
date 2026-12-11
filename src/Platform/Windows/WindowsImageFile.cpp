@@ -1097,7 +1097,11 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
         }
         return std::unexpected(image.error());
     }
-    // Shared for read only, so the file held can't be renamed, deleted or written while it is held.
+    // Shared for read only, so the file held can't be renamed, deleted or written while it is held. The image comparison,
+    // the hash and the signature check each read it again through this handle, which is sound because nothing can write
+    // it in between (#4986, measured on NTFS and pinned by WindowsImageBindingRealTest): a writable view or section of
+    // the file made before this open, even with its handles closed, fails this open as a sharing violation; once it is
+    // held, a writer is refused, and a writable section needs one; and a running image's file refuses writers anyway.
     std::expected<UniqueHandle, std::string> opened =
         openNtName(fns, image->name, {.access = GENERIC_READ, .share = FILE_SHARE_READ, .sequential = true});
     if (!opened.has_value())

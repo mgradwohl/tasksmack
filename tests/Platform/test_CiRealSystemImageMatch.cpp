@@ -131,6 +131,9 @@ TEST_F(CiRealSystemImageMatchTest, AnImageWhoseFileWasOverwrittenAfterwardsIsRef
     EXPECT_NE(opened.error().find(CHANGED), std::string::npos) << opened.error();
 }
 
+// ARM64 requires ASLR, so no image can be linked at a base Windows must move it from: the relocated stub and its test
+// are x64 only (tests/CMakeLists.txt). Left out, not skipped, so the ARM64 job's skip allowlist needn't name it.
+#if !defined(_M_ARM64) && !defined(__aarch64__)
 #ifndef TASKSMACK_CI_STUB_RELOCATED_PATH
 #error "TASKSMACK_CI_STUB_RELOCATED_PATH must name TaskSmackCiStubRelocated.exe (tests/CMakeLists.txt)"
 #endif
@@ -180,6 +183,7 @@ TEST_F(CiRealSystemImageMatchTest, ARelocatedImageIsBoundByWindowsAnswer)
     ASSERT_TRUE(file);
     EXPECT_EQ(Platform::Windows::fileIdentity(bound->file.get()), Platform::Windows::fileIdentity(file.get()));
 }
+#endif
 
 // No false refusal: every process the runner can open is its file's image, so none may read as changed. The ones that
 // can't be compared at all are listed, so a kind that can't be is seen.

@@ -1,6 +1,7 @@
 // Efficiency mode on Linux (#3071, #3330, #3331, #3332): LinuxProcessControl::setEfficiencyMode() and the memory of what
 // it changed, split from LinuxProcessControl.cpp (#3772). The nice and cgroup-weight rules are LinuxEfficiencyMode.h's.
 
+#include "Domain/ThreadSafety.h"
 #include "LinuxEfficiencyMode.h"
 #include "LinuxProcessActionsDetail.h"
 #include "LinuxProcessControl.h"
@@ -48,11 +49,11 @@ struct LinuxProcessControl::EfficiencyMemory
     };
     using Key = std::pair<std::int32_t, std::uint64_t>; ///< PID and start time
     std::mutex mutex;                                   ///< Held only to read or change the two below, never over a call
-    std::map<Key, Before> byProcess;
+    std::map<Key, Before> byProcess TS_GUARDED_BY(mutex);
     /// The processes a setEfficiencyMode() is changing now (#3330): an on and an off from two objects sharing this
     /// memory would otherwise interleave their read, change and record, and lose what on found. A second one for the
     /// same process meanwhile is refused rather than waited for.
-    std::set<Key> busy;
+    std::set<Key> busy TS_GUARDED_BY(mutex);
 };
 
 namespace

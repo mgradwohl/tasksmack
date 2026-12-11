@@ -29,6 +29,7 @@
 #include "Domain/SensorModel.h"
 #include "Domain/StorageModel.h"
 #include "Domain/SystemModel.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IGPUProbe.h"
 #include "Platform/ThreadName.h"
@@ -174,11 +175,14 @@ namespace
     struct Shared
     {
         std::mutex mutex;
-        std::function<SystemMetricsProbes()> makeProbes; ///< guarded by mutex; empty once it has run
-        SystemMetricsProbes probes;                      ///< guarded by mutex; each member emptied by its taker
+        std::function<SystemMetricsProbes()> makeProbes TS_GUARDED_BY(mutex); ///< empty once it has run
+        SystemMetricsProbes probes TS_GUARDED_BY(mutex);                      ///< each member emptied by its taker
     };
     const auto shared = std::make_shared<Shared>();
-    shared->makeProbes = std::move(makeProbes);
+    {
+        const std::scoped_lock lock(shared->mutex); // no other thread has it yet; taken so the analysis sees the write
+        shared->makeProbes = std::move(makeProbes);
+    }
     // Runs the factory if no taker has yet (one that throws stays, as under call_once, for the next taker
     // to retry; the sampler's start hook logs the failure), then hands @p take the result, still locked.
     const auto made = [shared](auto take)

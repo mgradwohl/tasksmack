@@ -1,6 +1,7 @@
 #include "LinuxStartup.h"
 
 #include "Domain/SamplingConfig.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/IServiceActions.h"
 #include "Platform/IStartupActions.h"
 #include "Platform/IStartupProbe.h"
@@ -472,8 +473,8 @@ CronSources cronSources()
     struct Cache
     {
         std::mutex mutex;
-        std::optional<std::chrono::steady_clock::time_point> readAt;
-        std::optional<std::string> text;
+        std::optional<std::chrono::steady_clock::time_point> readAt TS_GUARDED_BY(mutex);
+        std::optional<std::string> text TS_GUARDED_BY(mutex);
         std::optional<std::string> crontab;                  ///< The crontab to run, set once below
         std::optional<std::vector<std::string>> environment; ///< As root, the environment it gets
     };
