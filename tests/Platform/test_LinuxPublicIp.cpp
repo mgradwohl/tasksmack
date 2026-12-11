@@ -274,6 +274,8 @@ TEST(LinuxPublicIpTest, ASilentResolverTimesOutAndOneNotListeningRefuses)
     EXPECT_TRUE(info.v4.empty());
     EXPECT_EQ(info.v4Unavailable, "The resolver didn't answer within 1 s");
     EXPECT_GE(took, std::chrono::milliseconds(250));
+    // Only a time says the lookup gave up rather than waiting on: 5 s is over ten times the 300 ms timeout, room for a
+    // loaded runner, and well short of a wait with no timeout at all (#4359).
     EXPECT_LT(took, std::chrono::seconds(5));
     // The refusal is the kernel's ICMPv6 Port Unreachable, which its global ICMP budget (icmp_msgs_per_sec, burst 50)
     // can withhold while parallel tests probe closed ports at once (#4634): then the closed port only times out. A few

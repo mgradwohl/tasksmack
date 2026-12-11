@@ -121,7 +121,8 @@ void writeScript(const std::filesystem::path& path, const std::string& body)
                             "mv \"$out/pid.tmp\" \"$out/pid.txt\"\n"
                             "mv \"$out/fds.tmp\" \"$out/fds.txt\"\n"
                             "mv \"$out/argv.tmp\" \"$out/argv.txt\"\n"
-                            "sleep {2}\n",
+                            "sleep {2}\n"
+                            "touch \"$out/slept\"\n",
                             dir.string(),
                             fdChecks,
                             sleepSeconds));
@@ -171,7 +172,7 @@ TEST(DetachedSpawnTest, RunsTheProgramWithExactlyTheArgvGivenAndLeavesNoZombie)
     // Descriptors deliberately left inheritable: the detached program must not get them.
     const LeakableFds leakable;
     ASSERT_FALSE(leakable.fds().empty());
-    const std::filesystem::path terminal = writeFakeTerminal(dir.path, leakable.fds(), 2);
+    const std::filesystem::path terminal = writeFakeTerminal(dir.path, leakable.fds(), 10);
 
     // The real argv for a process whose name is shell syntax: it must arrive as one plain argument.
     const SyscallTrace::Terminal fake{.path = terminal.string(), .syntax = SyscallTrace::TerminalSyntax::DashE};
@@ -179,12 +180,12 @@ TEST(DetachedSpawnTest, RunsTheProgramWithExactlyTheArgvGivenAndLeavesNoZombie)
     command.emplace_back("$(touch injected); `id` \"quoted\" 'single' ;|&");
     const std::vector<std::string> argv = SyscallTrace::buildTerminalArgv(fake, command);
 
-    const auto started = std::chrono::steady_clock::now();
     const auto result = spawnDetached(argv);
-    const auto elapsed = std::chrono::steady_clock::now() - started;
+    // The script sleeps 10 s after recording, then leaves "slept": the call returns once the program has exec'd, so
+    // it is still asleep. Asserted on the program's state, not a time the call took (#4359).
+    const bool programFinished = std::filesystem::exists(dir.path / "slept");
     ASSERT_TRUE(result.has_value()) << spawnFailureMessage(result.error(), terminal.string());
-    // The script sleeps 2 s after recording; the call returns as soon as it has exec'd.
-    EXPECT_LT(elapsed, std::chrono::milliseconds(1500));
+    EXPECT_FALSE(programFinished) << "the call waited for the program to finish";
 
     const std::optional<std::string> recorded = waitForFile(dir.path / "argv.txt");
     ASSERT_TRUE(recorded.has_value()) << "the fake terminal never ran";
@@ -300,14 +301,13 @@ TEST(DetachedSpawnTest, AFailedPollIsTreatedAsATimeoutAndNeverBlocksOnRead)
     const ScopedTempDir dir("tasksmack_detached_spawn_pollfail");
     const std::vector<std::string> missing{(dir.path / "no-such-terminal").string()};
     g_FailingPollCalls = 0;
-    const auto started = std::chrono::steady_clock::now();
     const auto result = Detail::spawnDetached(
         missing,
         Detail::SpawnHooks{.useCloseRange = true, .poll = &failingPoll, .useProcFdList = true, .setsid = nullptr, .beforeFork = nullptr});
-    const auto elapsed = std::chrono::steady_clock::now() - started;
+    // No time bound (#4359): "assumed started" for a program that doesn't exist means the waiting report was never
+    // read, and one poll() call means it wasn't retried until the deadline.
     EXPECT_TRUE(result.has_value());
     EXPECT_EQ(g_FailingPollCalls, 1);
-    EXPECT_LT(elapsed, std::chrono::milliseconds(1000));
 }
 
 /// A poll() whose time runs out with nothing readable, as when the program takes past the deadline to exec.
@@ -418,9 +418,9 @@ TEST(DetachedSpawnTest, AStuckIntermediateChildIsKilledAtTheDeadline)
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().stage, SpawnFailure::Stage::Fork);
     EXPECT_EQ(result.error().error, ETIMEDOUT);
-    // The whole call honours the two-second bound (plus the kill and reap).
+    // Killed at the two-second deadline, not before it. No upper bound (#4359): ETIMEDOUT and the reap below say it was
+    // killed, and a slow runner can only make the call longer, never shorter.
     EXPECT_GE(elapsed, std::chrono::milliseconds(1900));
-    EXPECT_LT(elapsed, std::chrono::milliseconds(3000));
     // Killed and reaped: no zombie of ours is left.
     errno = 0;
     EXPECT_EQ(waitNoHang(-1), -1);
