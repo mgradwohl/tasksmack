@@ -604,7 +604,7 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .compareObjectHandles = nullptr,
         .localFile = {},
         .reOpenFile = nullptr,
-        .userCouldHavePlaced = nullptr,
+        .userCouldHaveChanged = nullptr,
         .getPackageFullName = nullptr,
 #else
         .getMappedFileName = &GetMappedFileNameW,
@@ -613,7 +613,7 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .compareObjectHandles = Windows::compareObjectHandlesFunction(),
         .localFile = Windows::systemLocalFileFunctions(),
         .reOpenFile = &ReOpenFile,
-        .userCouldHavePlaced = &Windows::userCouldHavePlacedFile,
+        .userCouldHaveChanged = &Windows::userCouldHaveChanged,
         .getPackageFullName = &GetPackageFullName,
 #endif
 #ifdef TASKSMACK_NO_FILE_LOCATION
@@ -1568,7 +1568,7 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
             .compareObjectHandles = m_Fns.compareObjectHandles,
             .localFile = m_Fns.localFile,
             .reOpenFile = m_Fns.reOpenFile,
-            .userCouldHavePlaced = m_Fns.userCouldHavePlaced,
+            .userCouldHaveChanged = m_Fns.userCouldHaveChanged,
             .getPackageFullName = m_Fns.getPackageFullName,
         },
         process.handle.get(),

@@ -134,7 +134,7 @@ struct WindowsProcessFunctions
     /// openProcess opens the handle it is asked through). Null reOpenFile or openProcess: Windows can't be asked, so no
     /// image is hashed.
     HANDLE(WINAPI* reOpenFile)(HANDLE file, DWORD access, DWORD share, DWORD flags) = nullptr;
-    bool (*userCouldHavePlaced)(HANDLE file, HANDLE folder) = nullptr;
+    bool (*userCouldHaveChanged)(HANDLE object, Windows::PlacedObject kind) = nullptr;
     LONG(WINAPI* getPackageFullName)(HANDLE process, UINT32* length, PWSTR name) = nullptr;
     /// Explorer asked to show that executable selected (#3426). Null queryFullProcessImageName, or no
     /// selectInFolder and no startProcess here: no Open file location (canOpenFileLocation false), as in

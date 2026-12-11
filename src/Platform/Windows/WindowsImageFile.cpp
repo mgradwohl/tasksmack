@@ -17,7 +17,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
-#include <aclapi.h>   // GetSecurityInfo (userCanChangeFile())
+#include <aclapi.h>   // GetSecurityInfo (userCouldHaveChanged())
 #include <appmodel.h> // GetPackageFullName (isPackagedProcess())
 #include <psapi.h>    // GetMappedFileNameW (K32GetMappedFileNameW, in kernel32)
 #include <winternl.h> // PROCESS_BASIC_INFORMATION (the PEB's address, #4075)
@@ -91,6 +91,7 @@ constexpr DWORD IMAGE_NAME_CHARS = 32768; // the longest path Windows allows, wi
 constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0;
 constexpr ULONG PROCESS_IMAGE_FILE_MAPPING_CLASS = 44;
 constexpr ULONG PROCESS_IMAGE_FILE_NAME_CLASS = 27; // ProcessImageFileName: the NT name at creation, as a UNICODE_STRING
+constexpr LONG STATUS_ACCESS_DENIED_VALUE = static_cast<LONG>(0xC0000022UL);
 constexpr LONG STATUS_UNSUCCESSFUL_VALUE = static_cast<LONG>(0xC0000001UL);
 constexpr LONG STATUS_NOT_IMPLEMENTED_VALUE = static_cast<LONG>(0xC0000002UL);
 constexpr LONG STATUS_INVALID_INFO_CLASS_VALUE = static_cast<LONG>(0xC0000003UL);
@@ -414,66 +415,64 @@ struct ObjectSecurity
     return false;
 }
 
-/// A token's TOKEN_USER or TOKEN_GROUPS, in a buffer of its own size, or empty when it can't be read.
-[[nodiscard]] std::vector<std::byte> tokenInformation(HANDLE token, TOKEN_INFORMATION_CLASS what)
-{
-    DWORD size = 0;
-    static_cast<void>(GetTokenInformation(token, what, nullptr, 0, &size));
-    std::vector<std::byte> buffer(size);
-    if (size == 0 || GetTokenInformation(token, what, buffer.data(), size, &size) == 0)
-    {
-        return {};
-    }
-    return buffer;
-}
-
-/// Whether @p owner is @p token's user, or a group in it that may own what it creates (SE_GROUP_OWNER: Administrators
-/// when elevated). Not readable answers true.
-[[nodiscard]] bool ownedByToken(PSID owner, HANDLE token)
-{
-    const std::vector<std::byte> user = tokenInformation(token, TokenUser);
-    const std::vector<std::byte> groups = tokenInformation(token, TokenGroups);
-    if (owner == nullptr || user.empty() || groups.empty())
-    {
-        return true;
-    }
-    // GetTokenInformation's buffers hold a TOKEN_USER and a TOKEN_GROUPS
-    if (EqualSid(owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid) != 0)
-    {
-        return true;
-    }
-    const auto* const list = reinterpret_cast<const TOKEN_GROUPS*>(groups.data());
-    const std::span<const SID_AND_ATTRIBUTES> each(static_cast<const SID_AND_ATTRIBUTES*>(list->Groups), list->GroupCount);
-    return std::ranges::any_of(each,
-                               [owner](const SID_AND_ATTRIBUTES& group)
-                               { return (group.Attributes & SE_GROUP_OWNER) != 0 && EqualSid(owner, group.Sid) != 0; });
-}
-
 // Any one of these on the file lets the user rewrite it, replace it, or give itself FILE_EXECUTE back.
 constexpr std::array<DWORD, 4> FILE_CHANGES{WRITE_DAC, WRITE_OWNER, FILE_WRITE_DATA, DELETE};
-// Any one of these on its folder lets the user put a file in it, take one out, rename the folder, or give itself either.
-constexpr std::array<DWORD, 5> FOLDER_CHANGES{FILE_ADD_FILE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, DELETE};
+// Any one of these on a folder lets the user put a file or folder in it, take one out, rename the folder, or give itself
+// any of them.
+constexpr std::array<DWORD, 6> FOLDER_CHANGES{FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, DELETE};
+// A volume's root: Windows grants every signed-in user FILE_ADD_SUBDIRECTORY on a system drive's root (so anyone may make
+// C:\something), which adds a new name but can't replace one, and the root itself can't be renamed.
+constexpr std::array<DWORD, 4> ROOT_CHANGES{FILE_ADD_FILE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER};
+
+/// NT SERVICE\TrustedInstaller: S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464.
+[[nodiscard]] bool isTrustedInstaller(PSID sid) noexcept
+{
+    constexpr std::array<DWORD, 6> SUB_AUTHORITIES{80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464};
+    if (IsValidSid(sid) == 0 || *GetSidSubAuthorityCount(sid) != SUB_AUTHORITIES.size())
+    {
+        return false;
+    }
+    const SID_IDENTIFIER_AUTHORITY* const authority = GetSidIdentifierAuthority(sid);
+    constexpr SID_IDENTIFIER_AUTHORITY NT_AUTHORITY = SECURITY_NT_AUTHORITY;
+    if (std::memcmp(authority, &NT_AUTHORITY, sizeof(NT_AUTHORITY)) != 0)
+    {
+        return false;
+    }
+    for (DWORD i = 0; i < SUB_AUTHORITIES.size(); ++i)
+    {
+        if (*GetSidSubAuthority(sid, i) != SUB_AUTHORITIES.at(i))
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 } // namespace
 
-bool userCanChangeFile(HANDLE file)
+bool ownerKeepsBinding(PSID owner) noexcept
 {
-    const std::optional<ObjectSecurity> security = objectSecurity(file);
-    const UniqueHandle token = identificationToken();
-    return !security.has_value() || !token || grantsAny(*security, token.get(), FILE_CHANGES);
+    return owner != nullptr && IsValidSid(owner) != 0 && (IsWellKnownSid(owner, WinLocalSystemSid) != 0 || isTrustedInstaller(owner));
 }
 
-bool userCouldHavePlacedFile(HANDLE file, HANDLE folder)
+bool userCouldHaveChanged(HANDLE object, PlacedObject kind)
 {
-    const std::optional<ObjectSecurity> fileSecurity = objectSecurity(file);
-    const std::optional<ObjectSecurity> folderSecurity = objectSecurity(folder);
+    const std::optional<ObjectSecurity> security = objectSecurity(object);
     const UniqueHandle token = identificationToken();
-    if (!fileSecurity.has_value() || !folderSecurity.has_value() || !token)
+    if (!security.has_value() || !token || !ownerKeepsBinding(security->owner))
     {
         return true;
     }
-    return ownedByToken(fileSecurity->owner, token.get()) || grantsAny(*fileSecurity, token.get(), FILE_CHANGES) ||
-           grantsAny(*folderSecurity, token.get(), FOLDER_CHANGES);
+    switch (kind)
+    {
+    case PlacedObject::File:
+        return grantsAny(*security, token.get(), FILE_CHANGES);
+    case PlacedObject::Folder:
+        return grantsAny(*security, token.get(), FOLDER_CHANGES);
+    case PlacedObject::VolumeRoot:
+        return grantsAny(*security, token.get(), ROOT_CHANGES);
+    }
+    return true;
 }
 bool isPackagedProcess(const ImageFileFunctions& fns, HANDLE process)
 {
@@ -498,7 +497,7 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .compareObjectHandles = compareObjectHandlesFunction(),
         .localFile = systemLocalFileFunctions(),
         .reOpenFile = &ReOpenFile,
-        .userCouldHavePlaced = &userCouldHavePlacedFile,
+        .userCouldHaveChanged = &userCouldHaveChanged,
         .getPackageFullName = &GetPackageFullName,
     };
 }
@@ -738,6 +737,167 @@ namespace
 namespace
 {
 
+/// An NT name split as "\Device\<volume>\" (its root) and the plain names under it, folders first, the file last.
+struct SplitNtName
+{
+    std::wstring_view root;
+    std::vector<std::wstring_view> names;
+};
+
+/// @p name split (SplitNtName), or nullopt when it isn't "\Device\<volume>\<name>\...\<name>" with plain names.
+[[nodiscard]] std::optional<SplitNtName> splitNtName(std::wstring_view name)
+{
+    constexpr std::wstring_view DEVICE = L"\\Device\\";
+    if (!name.starts_with(DEVICE))
+    {
+        return std::nullopt;
+    }
+    const std::size_t volumeEnd = name.find(L'\\', DEVICE.size());
+    if (volumeEnd == std::wstring_view::npos || volumeEnd == DEVICE.size())
+    {
+        return std::nullopt;
+    }
+    SplitNtName split{.root = name.substr(0, volumeEnd + 1), .names = {}};
+    std::wstring_view rest = name.substr(volumeEnd + 1);
+    while (!rest.empty())
+    {
+        const std::size_t slash = rest.find(L'\\');
+        const std::wstring_view part = rest.substr(0, slash);
+        if (part.empty() || part == L"." || part == L"..")
+        {
+            return std::nullopt;
+        }
+        split.names.push_back(part);
+        if (slash == std::wstring_view::npos)
+        {
+            break;
+        }
+        rest = rest.substr(slash + 1);
+        if (rest.empty())
+        {
+            return std::nullopt; // a trailing separator: no file named
+        }
+    }
+    if (split.names.empty())
+    {
+        return std::nullopt;
+    }
+    return split;
+}
+
+/// The refusal for a file TaskSmack's user could have put where the process was started from.
+constexpr std::string_view COULD_HAVE_PLACED = "TaskSmack's account could have put the file at the name it was started from";
+
+/// Why the file at @p started (the NT name the process was created from) isn't the file @p held, or one TaskSmack's
+/// user couldn't have put there (#4075), or nullopt when it is both. The name proves only which file is there now: a
+/// process can rename its own exe away and put another file there. So every folder from the volume's root down is
+/// opened by a handle relative to the one above it (no link followed, so a folder swapped at its name since isn't
+/// read), and must be owned by TrustedInstaller or LocalSystem and not let the user add, remove or rename what is in it
+/// (userCouldHaveChanged()); then the file, opened relative to its folder, must be the held one and pass the same
+/// owner rule and not be the user's to change. A folder the user may not open at all (C:\Program Files\WindowsApps)
+/// passes only under a checked folder and when each change, tried on its own, is refused; below it names are opened
+/// whole, through folders the user can't change. Anything else that can't be opened or read refuses it.
+[[nodiscard]] std::optional<std::string>
+placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const FileIdentity& held)
+{
+    const std::optional<SplitNtName> split = splitNtName(started);
+    if (!split.has_value())
+    {
+        return std::string("the name it was started from can't be read");
+    }
+    constexpr ULONG SHARE_ALL = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    constexpr LocalFileAccess FOLDER_ACCESS{
+        .access = FILE_READ_ATTRIBUTES | READ_CONTROL,
+        .share = SHARE_ALL,
+        .sequential = false,
+        .directory = true,
+        .probe = false,
+    };
+    constexpr LocalFileAccess FILE_ACCESS{
+        .access = FILE_READ_ATTRIBUTES | READ_CONTROL,
+        .share = SHARE_ALL,
+        .sequential = false,
+        .directory = false,
+        .probe = false,
+    };
+    const auto couldChange = [&fns](HANDLE object, PlacedObject kind)
+    {
+        return fns.userCouldHaveChanged == nullptr || fns.userCouldHaveChanged(object, kind);
+    };
+    std::expected<UniqueHandle, std::string> root = openNtName(fns, split->root, FOLDER_ACCESS);
+    if (!root.has_value())
+    {
+        return std::format("the folder it was started from can't be opened: {}", root.error());
+    }
+    if (couldChange(root->get(), PlacedObject::VolumeRoot))
+    {
+        return std::string(COULD_HAVE_PLACED);
+    }
+    // The folder last opened, or none after one TaskSmack may not open at all (WindowsApps, which its user can't
+    // open): below that, each is opened by its whole name, which only checked folders lead to.
+    UniqueHandle folder = std::move(*root);
+    std::wstring path(split->root);
+    bool parentChecked = false; // the folder above is a checked folder, not the root, where anyone may add folders
+    const auto open = [&](std::wstring_view name, const LocalFileAccess& access)
+    {
+        return folder ? openLocalNtFileAt(folder.get(), name, access, fns.localFile)
+                      : openLocalNtFile(std::wstring(path) + std::wstring(name), access, fns.localFile);
+    };
+    for (std::size_t i = 0; i + 1 < split->names.size(); ++i)
+    {
+        const std::wstring_view name = split->names[i];
+        std::expected<UniqueHandle, LocalFileError> next = open(name, FOLDER_ACCESS);
+        if (!next.has_value())
+        {
+            const LocalFileError& error = next.error();
+            const bool denied = error.reason == LocalFileRefusal::OpenFailed && error.status == STATUS_ACCESS_DENIED_VALUE;
+            // A folder the user can't open isn't one it made (it couldn't have, under a checked folder that lets it add
+            // nothing) and must not let it change anything in it either: each change is tried on its own, and only a
+            // refusal of every one lets it pass.
+            if (!denied || !parentChecked)
+            {
+                return std::format("the folder it was started from can't be opened: {}", describeLocalFileError(error));
+            }
+            for (const DWORD change : FOLDER_CHANGES)
+            {
+                const std::expected<UniqueHandle, LocalFileError> tried =
+                    open(name, {.access = change, .share = SHARE_ALL, .sequential = false, .directory = true, .probe = true});
+                if (tried.has_value() || tried.error().reason != LocalFileRefusal::OpenFailed ||
+                    tried.error().status != STATUS_ACCESS_DENIED_VALUE)
+                {
+                    return std::string(COULD_HAVE_PLACED);
+                }
+            }
+            folder = UniqueHandle(nullptr);
+        }
+        else
+        {
+            if (couldChange(next->get(), PlacedObject::Folder))
+            {
+                return std::string(COULD_HAVE_PLACED);
+            }
+            folder = std::move(*next);
+        }
+        path += name;
+        path += L'\\';
+        parentChecked = true;
+    }
+    const std::expected<UniqueHandle, LocalFileError> there = open(split->names.back(), FILE_ACCESS);
+    if (!there.has_value())
+    {
+        return std::format("the file at the name it was started from can't be opened: {}", describeLocalFileError(there.error()));
+    }
+    const std::optional<FileIdentity> identity = fileIdentity(there->get());
+    if (!identity.has_value() || *identity != held)
+    {
+        return std::string("the file at the name it was started from isn't this one");
+    }
+    if (couldChange(there->get(), PlacedObject::File))
+    {
+        return std::string(COULD_HAVE_PLACED);
+    }
+    return std::nullopt;
+}
 /// Why the file at the name the kernel recorded for @p process when it created it (ProcessImageFileName, class 27: an
 /// NT name that a rename doesn't change, unlike QueryFullProcessImageNameW's) isn't the file @p held (#4075), or
 /// nullopt when it is. Opened as the held file was, by Windows::openLocalNtFile(): no link followed, no share opened.
@@ -759,42 +919,8 @@ namespace
     {
         return std::string("the name it was started from can't be read");
     }
-    const std::wstring_view started(name.Buffer, name.Length / sizeof(wchar_t));
-    constexpr ULONG SHARE_ALL = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    const std::expected<UniqueHandle, std::string> there =
-        openNtName(fns, started, {.access = FILE_READ_ATTRIBUTES | READ_CONTROL, .share = SHARE_ALL, .sequential = false});
-    if (!there.has_value())
-    {
-        return std::format("the file at the name it was started from can't be opened: {}", there.error());
-    }
-    const std::optional<FileIdentity> identity = fileIdentity(there->get());
-    if (!identity.has_value() || *identity != held)
-    {
-        return std::string("the file at the name it was started from isn't this one");
-    }
-    // The name proves only which file is there now: a process can rename its own exe away and put another file there
-    // (#4075). So the file must be one TaskSmack's user couldn't have put there: not theirs, not theirs to change, in a
-    // folder they can't add files to or remove them from.
-    const std::size_t slash = started.rfind(L'\\');
-    if (slash == std::wstring_view::npos || slash == 0)
-    {
-        return std::string("the folder it was started from can't be read");
-    }
-    const std::expected<UniqueHandle, std::string> folder =
-        openNtName(fns,
-                   started.substr(0, slash),
-                   {.access = FILE_READ_ATTRIBUTES | READ_CONTROL, .share = SHARE_ALL, .sequential = false, .directory = true});
-    if (!folder.has_value())
-    {
-        return std::format("the folder it was started from can't be opened: {}", folder.error());
-    }
-    if (fns.userCouldHavePlaced == nullptr || fns.userCouldHavePlaced(there->get(), folder->get()))
-    {
-        return std::string("TaskSmack's account could have put the file at the name it was started from");
-    }
-    return std::nullopt;
+    return placementRefusal(fns, std::wstring_view(name.Buffer, name.Length / sizeof(wchar_t)), held);
 }
-
 } // namespace
 KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, HANDLE file)
 {

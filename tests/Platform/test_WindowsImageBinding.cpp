@@ -26,7 +26,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <sddl.h>     // ConvertStringSecurityDescriptorToSecurityDescriptorW
+#include <sddl.h>     // ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW
 #include <winternl.h> // PROCESS_BASIC_INFORMATION, UNICODE_STRING
 // clang-format on
 
@@ -43,10 +43,12 @@
 #include <memory>
 #include <optional>
 #include <print>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace Platform
 {
@@ -118,6 +120,37 @@ constexpr std::string_view NOTE = "its file wasn't confirmed by Windows as the o
     return name;
 }
 
+/// The NT name of the folder at @p path, or empty.
+[[nodiscard]] std::wstring ntFolderNameOf(const std::filesystem::path& path)
+{
+    const Windows::UniqueHandle folder(CreateFileW(path.c_str(),
+                                                   FILE_READ_ATTRIBUTES,
+                                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                   nullptr,
+                                                   OPEN_EXISTING,
+                                                   FILE_FLAG_BACKUP_SEMANTICS,
+                                                   nullptr));
+    if (!folder)
+    {
+        return {};
+    }
+    std::wstring name(32768, L'\0');
+    name.resize(GetFinalPathNameByHandleW(folder.get(), name.data(), static_cast<DWORD>(name.size()), VOLUME_NAME_NT));
+    return name;
+}
+
+/// The file at @p path, open only to read its identity.
+[[nodiscard]] Windows::UniqueHandle openForIdentity(const std::filesystem::path& path)
+{
+    return Windows::UniqueHandle(CreateFileW(path.c_str(),
+                                             FILE_READ_ATTRIBUTES,
+                                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                             nullptr,
+                                             OPEN_EXISTING,
+                                             FILE_ATTRIBUTE_NORMAL,
+                                             nullptr));
+}
+
 /// A fake address in the faked process: an integer, never dereferenced.
 [[nodiscard]] void* fakeAddress(std::uintptr_t value)
 {
@@ -142,12 +175,17 @@ struct FakeProcess
     static inline bool relocated = false;
     static inline bool resourceMapping = false; // the image mapping isn't mapped as a program
     static inline std::uintptr_t pebImageBase = EXE_BASE;
-    static inline LONG kernelStatus = 0;             // what ProcessImageFileMapping answers
-    static inline bool askerDenied = false;          // OpenProcess for PROCESS_QUERY_INFORMATION is refused
-    static inline bool sameProcess = true;           // what CompareObjectHandles answers
-    static inline DWORD reOpenError = ERROR_SUCCESS; // ReOpenFile fails with this, when not 0
-    static inline bool couldHavePlaced = false;      // what the placement check answers
-    static inline int placementChecks = 0;
+    static inline LONG kernelStatus = 0;                // what ProcessImageFileMapping answers
+    static inline bool askerDenied = false;             // OpenProcess for PROCESS_QUERY_INFORMATION is refused
+    static inline bool sameProcess = true;              // what CompareObjectHandles answers
+    static inline DWORD reOpenError = ERROR_SUCCESS;    // ReOpenFile fails with this, when not 0
+    static inline bool couldHavePlaced = false;         // whether the placement check says the user could change the file
+    static inline std::vector<std::wstring> changeable; // NT names of folders the placement check says the user could change
+    static inline std::vector<Windows::PlacedObject> placementChecks;
+    static inline std::wstring swapAtFolder;      // the folder name whose relative open triggers swap
+    static inline void (*swap)() = nullptr;       // run just after that open: the folder swapped at its name
+    static inline std::wstring denyFolder;        // a folder name every open of which is refused, as WindowsApps
+    static inline ACCESS_MASK grantProbe = 0;     // except one for exactly this access
     static inline bool packaged = false;          // whether GetPackageFullName finds a package
     static inline ReadRefusalEvidence evidence{}; // what the refusal evidence says
     static inline int kernelQuestions = 0;
@@ -168,7 +206,12 @@ struct FakeProcess
         sameProcess = true;
         reOpenError = ERROR_SUCCESS;
         couldHavePlaced = false;
-        placementChecks = 0;
+        changeable.clear();
+        placementChecks.clear();
+        swapAtFolder.clear();
+        swap = nullptr;
+        denyFolder.clear();
+        grantProbe = 0;
         packaged = false;
         evidence = ReadRefusalEvidence{.tokenShowsPrivilege = false, .theirSession = 1, .ourSession = 1};
         kernelQuestions = 0;
@@ -296,17 +339,58 @@ struct FakeProcess
         }
         return ReOpenFile(file, access, share, flags);
     }
-    /// Both handles must be real ones: the file at the creation name and its folder.
-    static bool userCouldHavePlaced(HANDLE file, HANDLE folder)
+    /// The handle must be a real one, a folder exactly when @p kind says so: true for the file when couldHavePlaced, for a
+    /// folder whose NT name is in changeable, and for anything else wrong.
+    static bool userCouldHaveChanged(HANDLE object, Windows::PlacedObject kind)
     {
-        ++placementChecks;
+        placementChecks.push_back(kind);
         BY_HANDLE_FILE_INFORMATION info{};
-        if (GetFileInformationByHandle(folder, &info) == 0 || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-            GetFileInformationByHandle(file, &info) == 0)
+        if (GetFileInformationByHandle(object, &info) == 0 ||
+            ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == (kind == Windows::PlacedObject::File))
         {
             return true;
         }
-        return couldHavePlaced;
+        if (kind == Windows::PlacedObject::File)
+        {
+            return couldHavePlaced;
+        }
+        std::wstring name(32768, L'\0');
+        name.resize(GetFinalPathNameByHandleW(object, name.data(), static_cast<DWORD>(name.size()), VOLUME_NAME_NT));
+        return name.empty() ||
+               std::ranges::any_of(changeable,
+                                   [&name](const std::wstring& folder)
+                                   { return CompareStringOrdinal(name.c_str(), -1, folder.c_str(), -1, TRUE) == CSTR_EQUAL; });
+    }
+    /// NtCreateFile, then swap() after the relative open of the folder named swapAtFolder.
+    static NTSTATUS NTAPI ntCreateFile(PHANDLE handle,
+                                       ACCESS_MASK access,
+                                       POBJECT_ATTRIBUTES attributes,
+                                       PIO_STATUS_BLOCK status,
+                                       PLARGE_INTEGER size,
+                                       ULONG fileAttributes,
+                                       ULONG share,
+                                       ULONG disposition,
+                                       ULONG options,
+                                       PVOID ea,
+                                       ULONG eaLength)
+    {
+        if (!denyFolder.empty() && (options & FILE_DIRECTORY_FILE) != 0 && attributes->ObjectName != nullptr)
+        {
+            const std::wstring_view name(attributes->ObjectName->Buffer, attributes->ObjectName->Length / sizeof(wchar_t));
+            const std::size_t slash = name.rfind(L'\\');
+            if (name.substr(slash == std::wstring_view::npos ? 0 : slash + 1) == denyFolder && (grantProbe == 0 || access != grantProbe))
+            {
+                return static_cast<NTSTATUS>(0xC0000022L); // STATUS_ACCESS_DENIED
+            }
+        }
+        const NTSTATUS result = Windows::systemLocalFileFunctions().ntCreateFile(
+            handle, access, attributes, status, size, fileAttributes, share, disposition, options, ea, eaLength);
+        if (result >= 0 && swap != nullptr && attributes->RootDirectory != nullptr && attributes->ObjectName != nullptr &&
+            std::wstring_view(attributes->ObjectName->Buffer, attributes->ObjectName->Length / sizeof(wchar_t)) == swapAtFolder)
+        {
+            swap();
+        }
+        return result;
     }
     static LONG WINAPI getPackageFullName(HANDLE /*process*/, UINT32* length, PWSTR /*name*/)
     {
@@ -331,9 +415,14 @@ struct FakeProcess
             .readProcessMemory = compare ? &readProcessMemory : nullptr,
             .openProcess = &openProcess,
             .compareObjectHandles = &compareObjectHandles,
-            .localFile = Windows::systemLocalFileFunctions(),
+            .localFile =
+                {
+                    .ntCreateFile = &ntCreateFile,
+                    .ntQueryVolumeInformationFile = Windows::systemLocalFileFunctions().ntQueryVolumeInformationFile,
+                    .getFileInformationByHandleEx = Windows::systemLocalFileFunctions().getFileInformationByHandleEx,
+                },
             .reOpenFile = &reOpenFile,
-            .userCouldHavePlaced = &userCouldHavePlaced,
+            .userCouldHaveChanged = &userCouldHaveChanged,
             .getPackageFullName = &getPackageFullName,
             .refusalEvidence = &refusalEvidence,
         };
@@ -357,6 +446,10 @@ class WindowsImageBindingTest : public ::testing::Test
         std::error_code ec;
         std::filesystem::remove(m_Image, ec);
         std::filesystem::remove(m_Other, ec);
+        for (const std::filesystem::path& folder : m_Folders)
+        {
+            std::filesystem::remove_all(folder, ec);
+        }
     }
 
     /// A path in the temp folder, this process's and this test's own, ending in @p suffix.
@@ -385,6 +478,7 @@ class WindowsImageBindingTest : public ::testing::Test
 
     std::filesystem::path m_Image;
     std::filesystem::path m_Other;
+    std::vector<std::filesystem::path> m_Folders;
 };
 
 // Without the calls that ask Windows, no image is bound (#4075): one away from its entry point is refused as before
@@ -571,12 +665,12 @@ TEST_F(WindowsImageBindingTest, APackagedAppsFileAsADecoyAtTheEntryPointIsRefuse
     EXPECT_EQ(otherFile.error(), unconfirmed(std::string(PACKAGED) + ", and the file at the name it was started from isn't this one"));
 
     FakeProcess::creationName = L"\\Device\\HarddiskVolume999\\gone.exe"; // a volume that isn't there
+    FakeProcess::placementChecks.clear();
     const auto gone = bind(false);
     ASSERT_FALSE(gone.has_value());
-    EXPECT_TRUE(gone.error().starts_with(
-        std::format("{}{}, and the file at the name it was started from can't be opened: ", UNCONFIRMED, PACKAGED)))
+    EXPECT_TRUE(gone.error().starts_with(std::format("{}{}, and the folder it was started from can't be opened: ", UNCONFIRMED, PACKAGED)))
         << gone.error();
-    EXPECT_EQ(FakeProcess::placementChecks, 0);
+    EXPECT_TRUE(FakeProcess::placementChecks.empty());
 }
 
 // N1 and N3 of the #4075 re-review: the process renames its own exe away and puts the decoy at the name it was created
@@ -593,7 +687,9 @@ TEST_F(WindowsImageBindingTest, AFileTheUserCouldHavePutAtItsCreationNameIsRefus
     const auto packagedApp = bind(false);
     ASSERT_FALSE(packagedApp.has_value());
     EXPECT_EQ(packagedApp.error(), unconfirmed(std::string(PACKAGED) + std::string(PLACED)));
-    EXPECT_EQ(FakeProcess::placementChecks, 1);
+    ASSERT_GE(FakeProcess::placementChecks.size(), 3U) << "the root, each folder, then the file";
+    EXPECT_EQ(FakeProcess::placementChecks.front(), Windows::PlacedObject::VolumeRoot);
+    EXPECT_EQ(FakeProcess::placementChecks.back(), Windows::PlacedObject::File);
 
     FakeProcess::reset(m_Image);
     FakeProcess::couldHavePlaced = true;
@@ -616,12 +712,127 @@ TEST_F(WindowsImageBindingTest, AFileTheUserCouldHavePutAtItsCreationNameIsRefus
     FakeProcess::reset(m_Image);
     FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
     Windows::ImageFileFunctions fns = FakeProcess::functions(false);
-    fns.userCouldHavePlaced = nullptr;
+    fns.userCouldHaveChanged = nullptr;
     const auto unknown = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
     ASSERT_FALSE(unknown.has_value());
     EXPECT_EQ(unknown.error(), unconfirmed("its file's permissions don't let TaskSmack ask" + std::string(PLACED)));
 }
 
+// Round three of the #4075 review: a file another account owns but the user could write (one an elevated process of
+// theirs made, owned by Administrators) is rewritten as a decoy and moved into a folder the user made and then locked
+// with OWNER RIGHTS. Every folder from the root down is checked, so a folder the user could change refuses the image,
+// whether it is the file's own folder or one above it, and the file itself isn't reached.
+TEST_F(WindowsImageBindingTest, AFolderOnTheWayTheUserCouldChangeIsRefused)
+{
+    constexpr std::string_view PLACED = ", and TaskSmack's account could have put the file at the name it was started from";
+    const std::filesystem::path parent = m_Image.parent_path();
+    for (const std::filesystem::path& folder : {parent, parent.parent_path()})
+    {
+        FakeProcess::reset(m_Image);
+        FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+        FakeProcess::packaged = true;
+        FakeProcess::changeable = {ntFolderNameOf(folder)};
+        ASSERT_FALSE(FakeProcess::changeable.front().empty());
+        const auto refused = bind(false);
+        ASSERT_FALSE(refused.has_value()) << folder.string();
+        EXPECT_EQ(refused.error(), unconfirmed(std::string(PACKAGED) + std::string(PLACED))) << folder.string();
+        EXPECT_EQ(FakeProcess::placementChecks.back(), Windows::PlacedObject::Folder) << folder.string();
+    }
+}
+
+/// The names in @p ntName, "\Device\HarddiskVolumeN\a\b" as {"Device", "HarddiskVolumeN", "a", "b"}.
+[[nodiscard]] std::vector<std::wstring> namesIn(std::wstring_view ntName)
+{
+    std::vector<std::wstring> names;
+    for (const auto part : std::views::split(ntName, L'\\'))
+    {
+        if (!std::ranges::empty(part))
+        {
+            names.emplace_back(std::ranges::begin(part), std::ranges::end(part));
+        }
+    }
+    return names;
+}
+
+// A folder the user can't open at all (C:\Program Files\WindowsApps refuses even FILE_READ_ATTRIBUTES): its owner and
+// permissions can't be read, so it passes only under a checked folder (not the root, where anyone may add one) and only
+// when each change (FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, DELETE) is refused
+// when tried on its own; below it, names are opened whole.
+TEST_F(WindowsImageBindingTest, AFolderTheUserCantOpenPassesOnlyWhenEveryChangeIsRefused)
+{
+    const std::vector<std::wstring> names = namesIn(FakeProcess::creationName);
+    ASSERT_GE(names.size(), 5U);
+    FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+    FakeProcess::packaged = true;
+    FakeProcess::denyFolder = names[names.size() - 2]; // the file's own folder
+    const auto kept = bind(false);
+    ASSERT_TRUE(kept.has_value()) << kept.error();
+    EXPECT_EQ(kept->notCompared, std::string(NOTE) + std::string(PACKAGED));
+    EXPECT_EQ(FakeProcess::placementChecks.back(), Windows::PlacedObject::File);
+
+    for (const ACCESS_MASK change : std::array<ACCESS_MASK, 5>{FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, WRITE_DAC, DELETE})
+    {
+        FakeProcess::grantProbe = change;
+        const auto refused = bind(false);
+        ASSERT_FALSE(refused.has_value()) << std::format("{:#x}", change);
+        EXPECT_EQ(refused.error(),
+                  unconfirmed(std::string(PACKAGED) + ", and TaskSmack's account could have put the file at the name it was started from"))
+            << std::format("{:#x}", change);
+    }
+
+    FakeProcess::grantProbe = 0;
+    FakeProcess::denyFolder = names[2]; // right under the volume's root
+    const auto underRoot = bind(false);
+    ASSERT_FALSE(underRoot.has_value());
+    EXPECT_TRUE(underRoot.error().contains("the folder it was started from can't be opened")) << underRoot.error();
+}
+/// The folders the swap test moves: the folder the process was started from, where it goes, and the new one put there.
+struct SwapPaths
+{
+    static inline std::filesystem::path folder;
+    static inline std::filesystem::path movedTo;
+    static inline std::filesystem::path decoy; // the held file, linked into the new folder under the started name
+    static inline std::wstring leaf;
+    static inline bool swapped = false;
+};
+
+// The folder swapped at its name between two lookups: the walk has opened the folder the process was started from when
+// the process renames it away and makes a new folder there, holding a link to the decoy under the started name. A
+// lookup by name would now find the decoy, but the file is opened relative to the folder handle the walk checked, so it
+// is the original file, which isn't the decoy.
+TEST_F(WindowsImageBindingTest, AFolderSwappedAtItsNameBetweenLookupsIsntRead)
+{
+    SwapPaths::folder = fileNamed(L"-started");
+    SwapPaths::movedTo = fileNamed(L"-moved");
+    SwapPaths::decoy = m_Image;
+    SwapPaths::leaf = L"E.exe";
+    SwapPaths::swapped = false;
+    m_Folders = {SwapPaths::folder, SwapPaths::movedTo};
+    ASSERT_TRUE(std::filesystem::create_directory(SwapPaths::folder));
+    std::ofstream(SwapPaths::folder / SwapPaths::leaf, std::ios::binary) << "xyz";
+    FakeProcess::creationName = ntNameOf(SwapPaths::folder / SwapPaths::leaf);
+    ASSERT_FALSE(FakeProcess::creationName.empty());
+    FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+    FakeProcess::packaged = true;
+    FakeProcess::swapAtFolder = SwapPaths::folder.filename().wstring();
+    FakeProcess::swap = []
+    {
+        std::error_code ec;
+        std::filesystem::rename(SwapPaths::folder, SwapPaths::movedTo, ec);
+        SwapPaths::swapped = !ec && std::filesystem::create_directory(SwapPaths::folder, ec) &&
+                             CreateHardLinkW((SwapPaths::folder / SwapPaths::leaf).c_str(), SwapPaths::decoy.c_str(), nullptr) != 0;
+    };
+    const auto refused = bind(false);
+    ASSERT_TRUE(SwapPaths::swapped) << "the swap must have happened, mid-walk";
+    ASSERT_FALSE(refused.has_value()) << "bound to the decoy at the swapped folder";
+    EXPECT_EQ(refused.error(), unconfirmed(std::string(PACKAGED) + ", and the file at the name it was started from isn't this one"));
+    // A lookup by the name now finds the decoy: only the handle kept it out.
+    const Windows::UniqueHandle byName = openForIdentity(SwapPaths::folder / SwapPaths::leaf);
+    const Windows::UniqueHandle decoy = openForIdentity(m_Image);
+    ASSERT_TRUE(byName);
+    ASSERT_TRUE(decoy);
+    EXPECT_EQ(Windows::fileIdentity(byName.get()), Windows::fileIdentity(decoy.get()));
+}
 // The process's refusal to be asked counts as Windows' only by its readable token, or, when its token is hidden too, by
 // its session (#4075 review: a same-user task in session 0 can hide both). Either way the creation name must hold the
 // held file, and one TaskSmack's user couldn't have put there.
@@ -632,7 +843,12 @@ TEST_F(WindowsImageBindingTest, AHiddenTokenInAnotherSessionKeepsTheBindingOnlyB
     const auto systemFile = bind(false); // a service's file in System32, say
     ASSERT_TRUE(systemFile.has_value()) << systemFile.error();
     EXPECT_TRUE(systemFile->notCompared.starts_with(NOTE)) << systemFile->notCompared;
-    EXPECT_EQ(FakeProcess::placementChecks, 1);
+    ASSERT_GE(FakeProcess::placementChecks.size(), 3U);
+    EXPECT_EQ(FakeProcess::placementChecks.front(), Windows::PlacedObject::VolumeRoot);
+    EXPECT_TRUE(std::all_of(FakeProcess::placementChecks.begin() + 1,
+                            FakeProcess::placementChecks.end() - 1,
+                            [](Windows::PlacedObject kind) { return kind == Windows::PlacedObject::Folder; }));
+    EXPECT_EQ(FakeProcess::placementChecks.back(), Windows::PlacedObject::File);
 
     createdFromAnotherFile();
     const auto decoy = bind(false);
@@ -982,49 +1198,93 @@ TEST_F(WindowsImageBindingRealTest, WindowsSaysThisProcesssExecutableIsItsImageF
     EXPECT_FALSE(Windows::isPackagedProcess(Windows::systemImageFileFunctions(), self.get())) << "the test runs unpackaged";
 }
 
-// Whether the user can change a file is its effective access (#4075 review): the test's own build output and a file
-// whose DACL gives Everyone WRITE_DAC are the user's to change; System32's cmd.exe isn't, and nor, by access alone, is a
-// file of the user's whose OWNER RIGHTS entry takes the owner's implicit WRITE_DAC away. That self-locked file is the
-// re-review's N1, so whether the user could have put a file where it is also asks who owns it and what its folder lets
-// the user do: only System32's cmd.exe, in System32, is a file the user couldn't have put there.
-TEST_F(WindowsImageBindingRealTest, WhetherTheUserCouldHavePutAFileWhereItIs)
+/// The SID @p sddl names (a string SID or an SDDL alias such as "SY"), freed when it goes.
+using HeldSid = std::unique_ptr<void, decltype(&LocalFree)>;
+[[nodiscard]] HeldSid sidOf(const wchar_t* sddl)
 {
+    PSID sid = nullptr;
+    if (ConvertStringSidToSidW(sddl, &sid) == 0)
+    {
+        return {nullptr, &LocalFree};
+    }
+    return {sid, &LocalFree};
+}
+
+// Round three of the #4075 review: only LocalSystem and TrustedInstaller own what a kept binding may rest on. The
+// user's own SID and Administrators (an elevated process of an admin user's makes files Administrators own) don't.
+TEST_F(WindowsImageBindingRealTest, OnlyTheSystemAndTrustedInstallerAreOwnersABindingMayRestOn)
+{
+    EXPECT_TRUE(Windows::ownerKeepsBinding(sidOf(L"SY").get()));
+    EXPECT_TRUE(Windows::ownerKeepsBinding(sidOf(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464").get()));
+    EXPECT_FALSE(Windows::ownerKeepsBinding(sidOf(L"BA").get())) << "Administrators";
+    EXPECT_FALSE(Windows::ownerKeepsBinding(sidOf(L"WD").get())) << "Everyone";
+    EXPECT_FALSE(Windows::ownerKeepsBinding(sidOf(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478465").get()))
+        << "a service SID one off TrustedInstaller's";
+    EXPECT_FALSE(Windows::ownerKeepsBinding(nullptr));
+    HANDLE token = nullptr;
+    ASSERT_NE(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token), 0);
+    const Windows::UniqueHandle held(token);
+    std::array<std::byte, 256> user{};
+    DWORD size = 0;
+    ASSERT_NE(GetTokenInformation(held.get(), TokenUser, user.data(), static_cast<DWORD>(user.size()), &size), 0);
+    EXPECT_FALSE(Windows::ownerKeepsBinding(reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid)) << "the user";
+}
+
+// What the user could have changed, on real files and folders: System32, its cmd.exe and the volume's root it is on
+// aren't; the test's own build output and folder, the temp folder, a file of the user's whose OWNER RIGHTS entry takes
+// the owner's implicit WRITE_DAC away, and a folder of the user's locked the same way are (the owner is the user), and so
+// is anything that can't be read.
+TEST_F(WindowsImageBindingRealTest, WhetherTheUserCouldHaveChangedAFileOrFolder)
+{
+    using Windows::PlacedObject;
     const Windows::UniqueHandle own = openForRead(ownExecutable());
     ASSERT_TRUE(own);
-    EXPECT_TRUE(Windows::userCanChangeFile(own.get()));
+    EXPECT_TRUE(Windows::userCouldHaveChanged(own.get(), PlacedObject::File));
     const Windows::UniqueHandle ownFolder = openFolder(ownExecutable().parent_path());
     ASSERT_TRUE(ownFolder) << GetLastError();
-    EXPECT_TRUE(Windows::userCouldHavePlacedFile(own.get(), ownFolder.get()));
+    EXPECT_TRUE(Windows::userCouldHaveChanged(ownFolder.get(), PlacedObject::Folder));
 
     const Windows::UniqueHandle system = openForRead(systemFile(L"cmd.exe"));
     ASSERT_TRUE(system);
-    EXPECT_FALSE(Windows::userCanChangeFile(system.get()));
+    EXPECT_FALSE(Windows::userCouldHaveChanged(system.get(), PlacedObject::File));
     const Windows::UniqueHandle systemFolder = openFolder(systemFile(L"cmd.exe").parent_path());
     ASSERT_TRUE(systemFolder) << GetLastError();
-    EXPECT_FALSE(Windows::userCouldHavePlacedFile(system.get(), systemFolder.get()));
+    EXPECT_FALSE(Windows::userCouldHaveChanged(systemFolder.get(), PlacedObject::Folder));
+    const Windows::UniqueHandle windowsFolder = openFolder(systemFile(L"cmd.exe").parent_path().parent_path());
+    ASSERT_TRUE(windowsFolder) << GetLastError();
+    EXPECT_FALSE(Windows::userCouldHaveChanged(windowsFolder.get(), PlacedObject::Folder));
+    const Windows::UniqueHandle root = openFolder(systemFile(L"cmd.exe").root_path());
+    ASSERT_TRUE(root) << GetLastError();
+    EXPECT_FALSE(Windows::userCouldHaveChanged(root.get(), PlacedObject::VolumeRoot));
+    EXPECT_TRUE(Windows::userCouldHaveChanged(root.get(), PlacedObject::Folder)) << "any user may add a folder to the root";
 
     const Windows::UniqueHandle temp = openFolder(std::filesystem::temp_directory_path());
     ASSERT_TRUE(temp) << GetLastError();
-    EXPECT_TRUE(Windows::userCouldHavePlacedFile(system.get(), temp.get())) << "a folder the user can add files to";
-    EXPECT_TRUE(Windows::userCouldHavePlacedFile(system.get(), INVALID_HANDLE_VALUE)) << "a folder that can't be read";
+    EXPECT_TRUE(Windows::userCouldHaveChanged(temp.get(), PlacedObject::Folder));
+    EXPECT_TRUE(Windows::userCouldHaveChanged(INVALID_HANDLE_VALUE, PlacedObject::File)) << "a descriptor that can't be read";
 
     const std::filesystem::path locked = scratchWithDacl(L"D:P(A;;FR;;;OW)(A;;FRFX;;;WD)");
     ASSERT_FALSE(locked.empty()) << GetLastError();
     {
         const Windows::UniqueHandle file = openForRead(locked);
         ASSERT_TRUE(file) << GetLastError();
-        EXPECT_FALSE(Windows::userCanChangeFile(file.get())) << "owner rights taken away, only read and run granted";
-        EXPECT_TRUE(Windows::userCouldHavePlacedFile(file.get(), systemFolder.get())) << "but the user owns it";
+        EXPECT_TRUE(Windows::userCouldHaveChanged(file.get(), PlacedObject::File)) << "locked, but the user owns it";
     }
     std::error_code ec;
     std::filesystem::remove(locked, ec);
 
-    const std::filesystem::path everyone = scratchWithDacl(L"D:P(A;;FR;;;OW)(A;;0x40000;;;WD)(A;;FR;;;WD)"); // WRITE_DAC to Everyone
-    ASSERT_FALSE(everyone.empty()) << GetLastError();
-    const Windows::UniqueHandle file = openForRead(everyone);
-    ASSERT_TRUE(file) << GetLastError();
-    EXPECT_TRUE(Windows::userCanChangeFile(file.get())) << "Everyone may rewrite its DACL";
-    EXPECT_TRUE(Windows::userCanChangeFile(INVALID_HANDLE_VALUE)) << "a descriptor that can't be read answers yes";
+    const auto* const info = ::testing::UnitTest::GetInstance()->current_test_info();
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / std::format("tasksmack-image-binding-{}-{}-folder", GetCurrentProcessId(), info->name());
+    ASSERT_TRUE(std::filesystem::create_directory(folder, ec)) << ec.message();
+    ASSERT_TRUE(lockedWith(folder, L"D:P(A;;FR;;;OW)(A;;FR;;;WD)")) << GetLastError();
+    {
+        const Windows::UniqueHandle handle = openFolder(folder);
+        ASSERT_TRUE(handle) << GetLastError();
+        EXPECT_TRUE(Windows::userCouldHaveChanged(handle.get(), PlacedObject::Folder)) << "locked, but the user owns it";
+    }
+    std::filesystem::remove(folder, ec); // the temp folder's FILE_DELETE_CHILD removes it
+    EXPECT_FALSE(ec) << ec.message();
 }
 // This process bound with the real calls is bound with Windows' answer and compared: nothing left unconfirmed.
 TEST_F(WindowsImageBindingRealTest, ThisProcessBindsAtItsEntryPointWithWindowsAnswer)
