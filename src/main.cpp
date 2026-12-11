@@ -715,9 +715,9 @@ auto runApp(const App::LaunchOptions& launch) -> int
         spdlog::warn(
             "Can't take the single-instance lock {}: {}; starting anyway", Core::pathToUtf8(instanceLockPath), instanceLock->error());
     }
-    else if (!instanceLock->error().empty())
+    else if (const std::optional<std::string>& handOver = instanceLock->handOverWarning(); handOver.has_value())
     {
-        spdlog::warn("Single-instance lock {}: {}", Core::pathToUtf8(instanceLockPath), instanceLock->error()); // #2437
+        spdlog::warn("Single-instance lock {}: {}", Core::pathToUtf8(instanceLockPath), *handOver); // #2437
     }
 
     userConfig.load();

@@ -223,6 +223,7 @@ TEST_F(InstanceLockTest, AsRootWhatItCreatesGoesToTheConfigsUser)
     const InstanceLock lock(nested, InstanceLock::Testing{.effectiveUid = 0});
     EXPECT_EQ(lock.status(), InstanceLock::Status::Acquired);
     EXPECT_EQ(lock.error(), "");
+    EXPECT_FALSE(lock.handOverWarning().has_value());
     struct stat home = {};
     struct stat made = {};
     struct stat file = {};
@@ -239,7 +240,9 @@ TEST_F(InstanceLockTest, AsRootAFailedHandOverStillLocksAndSaysWhy)
     const auto nested = m_Dir / "made" / "tasksmack.lock";
     const InstanceLock lock(nested, InstanceLock::Testing{.effectiveUid = 0, .failChown = true});
     EXPECT_EQ(lock.status(), InstanceLock::Status::Acquired);
-    EXPECT_TRUE(lock.error().starts_with("couldn't give " + (m_Dir / "made").string())) << lock.error();
+    EXPECT_EQ(lock.error(), "") << "held: nothing for error() to explain";
+    const std::string warning = lock.handOverWarning().value_or("");
+    EXPECT_TRUE(warning.starts_with("couldn't give " + (m_Dir / "made").string())) << warning;
 }
 
 // #2437 (#2479): the main case is a config directory that already exists, so only the lock file itself is
@@ -254,7 +257,8 @@ TEST_F(InstanceLockTest, AsRootAnExistingLockFileIsHandedOver)
     std::ofstream(lockPath) << "";
     const InstanceLock lock(lockPath, InstanceLock::Testing{.effectiveUid = 0, .failChown = true});
     EXPECT_EQ(lock.status(), InstanceLock::Status::Acquired);
-    EXPECT_TRUE(lock.error().starts_with("couldn't give " + lockPath.string())) << lock.error();
+    const std::string warning = lock.handOverWarning().value_or("");
+    EXPECT_TRUE(warning.starts_with("couldn't give " + lockPath.string())) << warning;
 }
 
 // #4156: run as root for a user, the lock's folder is never made, nor the lock opened, through a link of theirs.
@@ -294,6 +298,7 @@ TEST_F(InstanceLockTest, NotRootNothingIsHandedOver)
     const InstanceLock lock(m_Dir / "tasksmack.lock", InstanceLock::Testing{.effectiveUid = 1000, .failChown = true});
     EXPECT_EQ(lock.status(), InstanceLock::Status::Acquired);
     EXPECT_EQ(lock.error(), "");
+    EXPECT_FALSE(lock.handOverWarning().has_value());
 }
 #endif
 

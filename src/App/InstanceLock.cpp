@@ -147,7 +147,10 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
         handOverError =
             "couldn't give " + lockPath.string() + " to its user: " + std::system_category().message(testing.failChown ? EPERM : errno);
     }
-    m_Error = std::move(handOverError);
+    if (!handOverError.empty())
+    {
+        m_HandOverWarning = std::move(handOverError);
+    }
 #endif
 }
 
