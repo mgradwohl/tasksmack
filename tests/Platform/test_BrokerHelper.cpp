@@ -1054,6 +1054,9 @@ WaitSeam* g_WaitSeam = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-glob
     return name;
 }
 
+/// How long the stand-in keeps the watch's thread alive after its wait returns: see seamWait().
+constexpr std::chrono::milliseconds JOIN_HOLD{250};
+
 DWORD WINAPI seamWait(DWORD count, const HANDLE* handles, BOOL waitAll, DWORD /*milliseconds*/)
 {
     WaitSeam& seam = *g_WaitSeam;
@@ -1083,6 +1086,10 @@ DWORD WINAPI seamWait(DWORD count, const HANDLE* handles, BOOL waitAll, DWORD /*
     seam.result = result;
     // handles[1] is the wake: still open (a closed handle fails the wait), and set.
     seam.wakeOpenAfterWait = count == 2 && WaitForSingleObject(handles[1], 0) == WAIT_OBJECT_0;
+    // The thread is held a while after the wait returns. A destructor that joins waits it out, so the test's check
+    // passes whatever the hold; one that doesn't join returns while the thread is still held, and the check fails
+    // unless the test thread then stalls for the whole hold. The hold is that margin, never what makes a pass (#4360).
+    std::this_thread::sleep_for(JOIN_HOLD);
     return result;
 }
 
@@ -1144,8 +1151,8 @@ TEST_F(ProcessWatchWorkerTest, CancellingDuringTheWaitWakesItAndJoinsBeforeTheEv
         ASSERT_TRUE(entered());
     }
     EXPECT_LT(since(start), WAIT) << "the wake, not the stand-in's bound, ended the wait";
-    // The thread's handle is signalled only once it has ended: set the moment the destructor returns, it was joined,
-    // with no fixed sleep for a destructor that didn't join to lose a race against (#4360).
+    // The thread's handle is signalled only once it has ended: with the stand-in holding the thread after its wait,
+    // it's signalled the moment the destructor returns only if the destructor joined it (#4360).
     ASSERT_TRUE(m_Seam.thread);
     EXPECT_EQ(WaitForSingleObject(m_Seam.thread.get(), 0), WAIT_OBJECT_0) << "the destructor joined the watch's thread";
     EXPECT_EQ(m_Seam.result.load(), WAIT_OBJECT_0 + 1) << "the wake ended it";
