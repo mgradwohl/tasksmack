@@ -9,6 +9,7 @@
 
 #include "Domain/PublicationSlot.h"
 #include "Platform/ISystemInfoProbe.h"
+#include "ThreadSafety.h"
 
 #include <atomic>
 #include <cstddef>
@@ -45,7 +46,7 @@ class CrashHistory
     /// Reads the crashes and publishes them. Off the UI thread; reads are serialised. A read that
     /// throws (a std::exception or anything else) is published as an unlisted CrashesInfo carrying the
     /// message, so nothing crosses threads but a plain value (#1685, #1706).
-    void read();
+    void read() TS_EXCLUDES(m_ReadMutex, m_PublishMutex);
 
     /// Takes the start-order ticket of a read starting now. Tickets only grow, whatever the wall clock
     /// does: publications are ordered by them, not by readAtUnixSeconds, so a backward clock step
@@ -59,10 +60,11 @@ class CrashHistory
     /// took @p readOrder from beginRead() as it started: the System Information read's (#1399), so
     /// Process Details shows what the System tab shows without reading the log again. A read that
     /// started before the one already published is dropped, however late it finishes (#1773).
-    void publish(Platform::CrashesInfo crashes, std::uint64_t readAtUnixSeconds, std::uint64_t readOrder);
+    void publish(Platform::CrashesInfo crashes, std::uint64_t readAtUnixSeconds, std::uint64_t readOrder)
+        TS_EXCLUDES(m_ReadMutex, m_PublishMutex);
 
     /// Publishes @p crashes as a read starting now (its ticket is taken here).
-    void publish(Platform::CrashesInfo crashes, std::uint64_t readAtUnixSeconds)
+    void publish(Platform::CrashesInfo crashes, std::uint64_t readAtUnixSeconds) TS_EXCLUDES(m_ReadMutex, m_PublishMutex)
     {
         publish(std::move(crashes), readAtUnixSeconds, beginRead());
     }
@@ -79,11 +81,11 @@ class CrashHistory
     }
 
   private:
-    ReadFn m_Read;                     // called under m_ReadMutex only
-    std::mutex m_ReadMutex;            // one read() at a time
-    std::mutex m_PublishMutex;         // orders publications from read() and from the System Information read
-    std::uint64_t m_LastVersion = 0;   // guarded by m_PublishMutex
-    std::uint64_t m_LastReadOrder = 0; // guarded by m_PublishMutex
+    ReadFn m_Read TS_GUARDED_BY(m_ReadMutex);
+    std::mutex m_ReadMutex;    // one read() at a time; publish() excludes it, so it is never held with m_PublishMutex
+    std::mutex m_PublishMutex; // orders publications from read() and from the System Information read
+    std::uint64_t m_LastVersion TS_GUARDED_BY(m_PublishMutex) = 0;
+    std::uint64_t m_LastReadOrder TS_GUARDED_BY(m_PublishMutex) = 0;
     std::atomic<std::uint64_t> m_NextReadOrder{0};
     PublicationSlot<CrashHistorySnapshot> m_Slot;
 };
