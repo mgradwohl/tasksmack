@@ -322,6 +322,21 @@ if(NOT WIN32)
     set_tests_properties(AdministratorLauncherTools PROPERTIES TIMEOUT 60)
 endif()
 
+# The AppStream metadata the Linux packages install (#4460) validates: appstreamcli, offline, on the file CMake
+# configured. Reported as skipped where appstreamcli isn't installed (the appstream package); the release's package
+# validation always runs it on the installed file.
+if(UNIX AND NOT APPLE)
+    find_program(TASKSMACK_APPSTREAMCLI NAMES appstreamcli)
+    if(TASKSMACK_APPSTREAMCLI)
+        add_test(NAME MetainfoValidates
+            COMMAND ${TASKSMACK_APPSTREAMCLI} validate --no-net --explain
+                    ${CMAKE_BINARY_DIR}/generated/app.tasksmack.TaskSmack.metainfo.xml)
+    else()
+        add_test(NAME MetainfoValidates COMMAND sh -c "echo 'appstreamcli is not installed'; exit 77")
+    endif()
+    set_tests_properties(MetainfoValidates PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+endif()
+
 # tools/setup-dev.sh stops before rewriting a Windows .venv in a checkout shared with WSL (#2351).
 # Sourced with a stub python3.15, so it installs nothing and runs under Git for Windows' bash too.
 if(TASKSMACK_BASH)
