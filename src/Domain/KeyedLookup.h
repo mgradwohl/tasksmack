@@ -142,8 +142,7 @@ template<typename Value> class KeyedLookup
     [[nodiscard]] bool waitUntilIdle(std::chrono::milliseconds timeout) TS_EXCLUDES(m_Mutex)
     {
         UniqueLock lock(m_Mutex);
-        return m_Idle.wait_for(
-            lock.lock(), timeout, [this] TS_REQUIRES(m_Mutex) { return (m_Queue.empty() && !m_LookingUp) || m_Failed; });
+        return m_Idle.wait_for(lock.lock(), timeout, [this] TS_REQUIRES(m_Mutex) { return (m_Queue.empty() && !m_LookingUp) || m_Failed; });
     }
 
     /// The keys held, answered or waiting (tests).
