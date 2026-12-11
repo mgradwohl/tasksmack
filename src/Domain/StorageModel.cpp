@@ -9,6 +9,7 @@
 #include "PublicationSlot.h"
 #include "SamplingConfig.h"
 #include "SharedHistory.h"
+#include "ThreadSafety.h"
 
 #include <spdlog/spdlog.h>
 
@@ -19,7 +20,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -114,7 +114,7 @@ void StorageModel::sampleSeries(const CounterSeriesSource& next)
     while (next(counters, now))
     {
         {
-            const std::shared_lock lock(m_Mutex);
+            const SharedLock lock(m_Mutex);
             if (!m_Timestamps.empty() && std::chrono::duration<double>(now.time_since_epoch()).count() <= m_Timestamps.latest())
             {
                 continue;
@@ -149,8 +149,12 @@ void StorageModel::applySample(const Platform::SystemDiskCounters& counters,
     pending.diskStates = m_DiskStates;
     pending.latest = computeSnapshot(counters, caps, now, pending.diskStates);
 
+    // The trace's figures, from the sample before the commit moves it into m_LatestSnapshot (#4346).
+    const std::size_t diskCount = pending.latest.disks.size();
+    const double totalRead = pending.latest.totalReadBytesPerSec;
+    const double totalWrite = pending.latest.totalWriteBytesPerSec;
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         stageHistoryAppend(pending, pending.latest, nowSeconds);
         commitHistoryAppend(pending, nowSeconds);
     }
@@ -161,9 +165,9 @@ void StorageModel::applySample(const Platform::SystemDiskCounters& counters,
     }
 
     spdlog::trace("StorageModel: sampled {} disks, total read: {:.2f} MB/s, write: {:.2f} MB/s",
-                  m_LatestSnapshot.disks.size(),
-                  m_LatestSnapshot.totalReadBytesPerSec / (1024.0 * 1024.0),
-                  m_LatestSnapshot.totalWriteBytesPerSec / (1024.0 * 1024.0));
+                  diskCount,
+                  totalRead / (1024.0 * 1024.0),
+                  totalWrite / (1024.0 * 1024.0));
 }
 
 StorageSnapshot StorageModel::computeSnapshot(const Platform::SystemDiskCounters& counters,
@@ -404,7 +408,7 @@ void StorageModel::pruneAbsentDisks(double nowSeconds) noexcept
         // loop above, which made the whole prune step O(N*M) for M stale disks against an
         // m_DiskOrder of size N. m_DiskReadHistory has already had the stale names removed above,
         // so "no longer present there" is precisely the prune condition.
-        std::erase_if(m_DiskOrder, [this](const std::string& name) { return !m_DiskReadHistory.contains(name); });
+        std::erase_if(m_DiskOrder, [this](const std::string& name) TS_REQUIRES(m_Mutex) { return !m_DiskReadHistory.contains(name); });
     }
 }
 
@@ -430,7 +434,7 @@ void StorageModel::publish()
     // m_WriterMutex.
     auto publication = std::make_shared<StoragePublication>();
     {
-        const std::shared_lock stateLock(m_Mutex);
+        const SharedLock stateLock(m_Mutex);
         publication->version = m_PublicationVersion + 1;
         publication->snapshot = m_LatestSnapshot;
         publication->timestamps = m_Timestamps.view();
@@ -566,7 +570,7 @@ void StorageModel::setMaxHistorySeconds(double seconds)
 {
     const std::scoped_lock writerLock(m_WriterMutex);
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         // The same guardrail as SystemModel and GPUModel, so every model keeps the same window (#1145).
         m_MaxHistorySeconds = Sampling::clampHistorySeconds(seconds);
         applyHistoryCapacity();
