@@ -33,6 +33,7 @@ constexpr std::uint32_t DIRECTORY_DELAY_IMPORT = 13;
 constexpr std::uint32_t DIRECTORY_COUNT = 16;
 constexpr std::uint32_t SCN_MEM_EXECUTE = 0x20000000U;
 constexpr std::uint32_t SCN_MEM_WRITE = 0x80000000U;
+constexpr std::uint32_t SCN_MEM_READ = 0x40000000U;
 constexpr std::uint16_t DLL_NX_COMPAT = 0x0100;
 constexpr std::uint16_t REL_ABSOLUTE = 0;
 constexpr std::uint16_t REL_HIGHLOW = 3;
@@ -136,9 +137,16 @@ struct Section
     std::uint64_t rawPointer = 0;
     std::uint32_t characteristics = 0;
 
-    /// Compared unless it is data the process may write: writable and not executable.
+    /// Compared unless it is data the process may write (writable and not executable), or mapped with no access at
+    /// all: neither readable, writable nor executable, as clang's coverage mapping (.lcovfun, .lcovmap) is. Windows
+    /// maps such a section PAGE_NOACCESS, so nothing in it can run or be read, and its header, which says so, is
+    /// compared with the rest (#4959).
     [[nodiscard]] bool compared() const noexcept
     {
+        if ((characteristics & (SCN_MEM_READ | SCN_MEM_WRITE | SCN_MEM_EXECUTE)) == 0)
+        {
+            return false;
+        }
         return (characteristics & SCN_MEM_WRITE) == 0 || (characteristics & SCN_MEM_EXECUTE) != 0;
     }
 };
