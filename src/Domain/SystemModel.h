@@ -8,6 +8,7 @@
 #include "SamplingConfig.h"
 #include "SharedHistory.h"
 #include "SystemSnapshot.h"
+#include "ThreadSafety.h"
 
 #include <atomic>
 #include <cstddef>
@@ -77,12 +78,12 @@ class SystemModel : public ISamplable
 
     /// Refresh system data from the probe and compute new snapshot.
     /// Thread-safe.
-    void refresh();
+    void refresh() TS_EXCLUDES(m_WriterMutex, m_Mutex);
 
     /// Update with externally-provided counters (for background sampler).
     /// Thread-safe.
-    void updateFromCounters(const Platform::SystemCounters& counters);
-    void updateFromCounters(const Platform::SystemCounters& counters, double nowSeconds);
+    void updateFromCounters(const Platform::SystemCounters& counters) TS_EXCLUDES(m_WriterMutex, m_Mutex);
+    void updateFromCounters(const Platform::SystemCounters& counters, double nowSeconds) TS_EXCLUDES(m_WriterMutex, m_Mutex);
 
     /// Fills in the next sample of a series: its counters and time (seconds on the same
     /// steady_clock-epoch base as updateFromCounters()), returning false when there are no more.
@@ -93,30 +94,31 @@ class SystemModel : public ISamplable
     /// fills the whole window at startup, #1413), which one publish per sample would make O(N^2). A
     /// sample not later than the newest one held is skipped, so the history stays in time order.
     /// @p next runs under the model's lock and must not call back into it. Thread-safe.
-    void updateFromCounterSeries(const CounterSeriesSource& next);
+    void updateFromCounterSeries(const CounterSeriesSource& next) TS_EXCLUDES(m_WriterMutex, m_Mutex);
 
     /// Get latest computed snapshot (copy for thread safety).
-    [[nodiscard]] SystemSnapshot snapshot() const;
+    [[nodiscard]] SystemSnapshot snapshot() const TS_EXCLUDES(m_Mutex);
 
     [[nodiscard]] std::shared_ptr<const SystemPublication> publication() const noexcept;
     [[nodiscard]] std::uint64_t publicationVersion() const noexcept;
 
     /// What the underlying probe supports: the defaults (nothing) until a probe is set. Thread-safe.
-    [[nodiscard]] Platform::SystemCapabilities capabilities() const;
+    [[nodiscard]] Platform::SystemCapabilities capabilities() const TS_EXCLUDES(m_Mutex);
 
     /// Gives a model built with DeferredProbeTag its probes (#2731): the system probe, and the power
     /// probe or null for no battery, on the sampler thread before its first sample (the sampler's start
     /// hook). Neither probe is read here beyond its capabilities.
     /// Sampler thread only (#4434): the sampling path reads the probe outside the model's lock, so a call from another thread while it
     /// samples would race. A probe already held is replaced.
-    void setProbes(std::unique_ptr<Platform::ISystemProbe> probe, std::unique_ptr<Platform::IPowerProbe> powerProbe = nullptr);
+    void setProbes(std::unique_ptr<Platform::ISystemProbe> probe, std::unique_ptr<Platform::IPowerProbe> powerProbe = nullptr)
+        TS_EXCLUDES(m_WriterMutex, m_Mutex);
 
     /// Configure maximum retained history duration (seconds), clamped to SamplingConfig's range.
     /// Trims the history to the new window and republishes it at once, once anything has been
     /// published, rather than leaving the old window on show until the next sample (#1145).
-    void setMaxHistorySeconds(double seconds);
+    void setMaxHistorySeconds(double seconds) TS_EXCLUDES(m_WriterMutex, m_Mutex);
     /// Thread-safe: read under m_Mutex, which setMaxHistorySeconds() writes it under (#1176).
-    [[nodiscard]] double maxHistorySeconds() const;
+    [[nodiscard]] double maxHistorySeconds() const TS_EXCLUDES(m_Mutex);
 
     /// The network rate ceiling, bytes/s ([metrics] max_sane_rate_bps, shared with ProcessModel, #1291).
     /// An interface rate (or the aggregate fallback rate) above it is taken for a counter glitch: it
@@ -127,45 +129,47 @@ class SystemModel : public ISamplable
   private:
     /// The constructor's and setProbes()' shared body: holds the probes and caches their capabilities.
     /// Requires m_WriterMutex held and m_Mutex not held.
-    void installProbes(std::unique_ptr<Platform::ISystemProbe> probe, std::unique_ptr<Platform::IPowerProbe> powerProbe);
+    void installProbes(std::unique_ptr<Platform::ISystemProbe> probe, std::unique_ptr<Platform::IPowerProbe> powerProbe)
+        TS_REQUIRES(m_WriterMutex) TS_EXCLUDES(m_Mutex);
 
     // The probes: set by the constructor or setProbes() (under m_WriterMutex), read by the sampling
     // path, which is one thread (the sampler's, which also runs setProbes() from its start hook) and
-    // runs its reads outside any lock as before.
+    // runs its reads outside any lock as before. So, unlike the state below, they carry no
+    // TS_GUARDED_BY (#4346): one thread, not a lock, keeps them safe.
     std::unique_ptr<Platform::ISystemProbe> m_Probe;
     std::unique_ptr<Platform::IPowerProbe> m_PowerProbe;
-    Platform::SystemCapabilities m_Capabilities;     // written under m_Mutex (unique); capabilities() reads it shared
-    Platform::PowerCapabilities m_PowerCapabilities; // sampling thread only
+    Platform::SystemCapabilities m_Capabilities TS_GUARDED_BY(m_Mutex); // capabilities() reads it shared
+    Platform::PowerCapabilities m_PowerCapabilities;                    // sampling thread only
 
     // Previous counters for delta calculation
-    Platform::SystemCounters m_PrevCounters;
+    Platform::SystemCounters m_PrevCounters TS_GUARDED_BY(m_WriterMutex);
     // Positions of m_PrevCounters' / the current counters' interfaces sorted by name, for O(log n)
     // name lookups instead of linear scans (#1415). Writer-only scratch, reused across samples.
-    std::vector<std::size_t> m_PrevInterfaceIndex;
-    std::vector<std::size_t> m_InterfaceIndex;
-    double m_PrevTimestamp = 0.0;
-    bool m_HasPrevious = false;
+    std::vector<std::size_t> m_PrevInterfaceIndex TS_GUARDED_BY(m_WriterMutex);
+    std::vector<std::size_t> m_InterfaceIndex TS_GUARDED_BY(m_WriterMutex);
+    double m_PrevTimestamp TS_GUARDED_BY(m_WriterMutex) = 0.0;
+    bool m_HasPrevious TS_GUARDED_BY(m_WriterMutex) = false;
 
     // Latest computed snapshot
-    SystemSnapshot m_Snapshot;
+    SystemSnapshot m_Snapshot TS_GUARDED_BY(m_Mutex);
 
     // History buffers (shared append-only series, trimmed by time window): publish() hands out views
     // of them instead of copies (#1412)
-    SharedHistoryBuffer<float> m_CpuHistory;
-    SharedHistoryBuffer<float> m_CpuUserHistory;
-    SharedHistoryBuffer<float> m_CpuSystemHistory;
-    SharedHistoryBuffer<float> m_CpuIowaitHistory;
-    SharedHistoryBuffer<float> m_CpuIdleHistory;
-    SharedHistoryBuffer<float> m_MemoryHistory;
-    SharedHistoryBuffer<float> m_MemoryCachedHistory;
-    SharedHistoryBuffer<float> m_SwapHistory;
-    SharedHistoryBuffer<float> m_CompressionRatioHistory;
-    SharedHistoryBuffer<float> m_BatteryChargeHistory;
-    SharedHistoryBuffer<float> m_NetRxHistory;
-    SharedHistoryBuffer<float> m_NetTxHistory;
+    SharedHistoryBuffer<float> m_CpuHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_CpuUserHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_CpuSystemHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_CpuIowaitHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_CpuIdleHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_MemoryHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_MemoryCachedHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_SwapHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_CompressionRatioHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_BatteryChargeHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_NetRxHistory TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<float> m_NetTxHistory TS_GUARDED_BY(m_Mutex);
     // Per-interface network history (keyed by interface name)
-    std::unordered_map<std::string, SharedHistoryBuffer<float>> m_PerInterfaceRxHistory;
-    std::unordered_map<std::string, SharedHistoryBuffer<float>> m_PerInterfaceTxHistory;
+    std::unordered_map<std::string, SharedHistoryBuffer<float>> m_PerInterfaceRxHistory TS_GUARDED_BY(m_Mutex);
+    std::unordered_map<std::string, SharedHistoryBuffer<float>> m_PerInterfaceTxHistory TS_GUARDED_BY(m_Mutex);
     // Wall-clock time (nowSeconds, same clock as m_Timestamps) each interface name was last
     // seen in a live sample, so a name absent for longer than the configured history window
     // (at which point its buffers hold nothing but NaN padding) can be pruned instead of
@@ -176,31 +180,34 @@ class SystemModel : public ISamplable
     // fastest *supported* refresh cadence, not the actual one, so a cycle-count threshold
     // could retain stale entries far longer than m_MaxHistorySeconds at any slower cadence
     // (e.g. ~10x longer at the default 1s refresh / 5 minute window).
-    std::unordered_map<std::string, double> m_InterfaceLastSeenSeconds;
-    SharedHistoryBuffer<double> m_Timestamps;
-    std::vector<SharedHistoryBuffer<float>> m_PerCoreHistory; // Indexed by core id, not probe list position (#1229)
-    std::vector<std::size_t> m_SeenCoreIds;                   // Every core id reported this session, ascending (#1262)
+    std::unordered_map<std::string, double> m_InterfaceLastSeenSeconds TS_GUARDED_BY(m_Mutex);
+    SharedHistoryBuffer<double> m_Timestamps TS_GUARDED_BY(m_Mutex);
+    std::vector<SharedHistoryBuffer<float>> m_PerCoreHistory TS_GUARDED_BY(m_Mutex); // Indexed by core id, not probe list position (#1229)
+    std::vector<std::size_t> m_SeenCoreIds TS_GUARDED_BY(m_Mutex); // Every core id reported this session, ascending (#1262)
 
-    double m_MaxHistorySeconds = Domain::Sampling::HISTORY_SECONDS_DEFAULT; // Default 5 minutes
+    double m_MaxHistorySeconds TS_GUARDED_BY(m_Mutex) = Domain::Sampling::HISTORY_SECONDS_DEFAULT; // Default 5 minutes
     std::atomic<double> m_MaxSaneNetworkRateBps{Sampling::MAX_SANE_RATE_BPS_DEFAULT};
 
     PublicationSlot<SystemPublication> m_Publication;
-    std::uint64_t m_PublicationVersion = 0; // guarded by m_WriterMutex; the last committed generation
+    std::uint64_t m_PublicationVersion TS_GUARDED_BY(m_WriterMutex) = 0; // the last committed generation
 
     // Thread safety. m_WriterMutex serialises the writers from the counter processing through the
     // publication commit, so generations are numbered and committed in order; readers never take
-    // it, and it is taken before m_Mutex, never while holding it. m_Mutex guards the state above for
-    // snapshot() and maxHistorySeconds(): writers mutate it exclusively, and publish() reads it
-    // under a shared lock.
-    std::mutex m_WriterMutex;
+    // it, and it is taken before m_Mutex, never while holding it. It alone guards the writer's
+    // state: the delta baseline (m_PrevCounters, m_PrevTimestamp, m_HasPrevious), the interface
+    // indexes and m_PublicationVersion. m_Mutex guards the snapshot, the history and the
+    // capabilities, for snapshot(), capabilities() and maxHistorySeconds(): writers mutate them
+    // exclusively, and publish() reads them under a shared lock. Each member's TS_GUARDED_BY says which.
+    std::mutex m_WriterMutex TS_ACQUIRED_BEFORE(m_Mutex);
     mutable std::shared_mutex m_Mutex;
 
     // Helpers
     // Locks once and applies both the power reading (if any) and the counter-derived
     // snapshot atomically, so readers never observe one cycle's power paired with the
     // previous cycle's CPU/memory/network data.
-    void
-    updateFromCountersLocked(const Platform::SystemCounters& counters, double nowSeconds, const std::optional<PowerStatus>& powerStatus);
+    void updateFromCountersLocked(const Platform::SystemCounters& counters,
+                                  double nowSeconds,
+                                  const std::optional<PowerStatus>& powerStatus) TS_EXCLUDES(m_WriterMutex, m_Mutex);
     /// Computes one sample and applies it to the snapshot and history as a transaction with the strong
     /// guarantee: everything that can throw (std::bad_alloc) runs before anything is changed, so a throw
     /// here leaves the snapshot and history as they were -- every series still aligned with
@@ -209,12 +216,12 @@ class SystemModel : public ISamplable
     /// which the next successful publish catches up.
     void computeSnapshot(const Platform::SystemCounters& counters,
                          double nowSeconds,
-                         const std::optional<PowerStatus>& powerStatus = std::nullopt);
+                         const std::optional<PowerStatus>& powerStatus = std::nullopt) TS_REQUIRES(m_WriterMutex, m_Mutex);
     /// Build the next generation from the history state under a shared lock, then commit it.
     /// Strong guarantee: a throw while building leaves the publication and its version unchanged.
     /// Requires m_WriterMutex held and m_Mutex not held.
-    void publish();
-    void trimHistory(double nowSeconds) noexcept;
+    void publish() TS_REQUIRES(m_WriterMutex) TS_EXCLUDES(m_Mutex);
+    void trimHistory(double nowSeconds) noexcept TS_REQUIRES(m_Mutex);
 
     /// One sample's history append, staged: every allocation it needs is made here, so applying it
     /// cannot fail part way (#1412).
@@ -232,24 +239,25 @@ class SystemModel : public ISamplable
     /// Create and backfill the series this sample introduces (new core slots, new interfaces) in
     /// @p pending, and reserve room for one more sample in every existing series and the slots,
     /// buckets and map entries the append will use. May throw; changes nothing observable.
-    /// Requires m_Mutex held exclusively.
+    /// Requires m_WriterMutex and m_Mutex held exclusively (it reads the writer's interface index).
     void stageHistoryAppend(PendingHistory& pending,
                             const Platform::SystemCounters& counters,
                             const SystemSnapshot& snap,
                             std::size_t coreSlots,
-                            double nowSeconds);
+                            double nowSeconds) TS_REQUIRES(m_WriterMutex, m_Mutex);
     /// Apply a staged append: adopt the staged series and append this sample to every series. Uses
     /// only what stageHistoryAppend() reserved, so it does not allocate or throw.
     void commitHistoryAppend(PendingHistory& pending,
                              const Platform::SystemCounters& counters,
                              const SystemSnapshot& snap,
-                             double nowSeconds) noexcept;
-    void applyHistoryCapacity();
+                             double nowSeconds) noexcept TS_REQUIRES(m_WriterMutex, m_Mutex);
+    void applyHistoryCapacity() TS_REQUIRES(m_Mutex);
     [[nodiscard]] static CpuUsage computeCpuUsage(const Platform::CpuCounters& current, const Platform::CpuCounters& previous);
     [[nodiscard]] PowerStatus computePowerStatus(const Platform::PowerCounters& counters) const;
 
     /// Find a previous interface by name for rate calculation: a binary search of m_PrevInterfaceIndex.
-    [[nodiscard]] const Platform::SystemCounters::InterfaceCounters* findPreviousInterface(const std::string& name) const;
+    [[nodiscard]] const Platform::SystemCounters::InterfaceCounters* findPreviousInterface(const std::string& name) const
+        TS_REQUIRES(m_WriterMutex);
 };
 
 } // namespace Domain
