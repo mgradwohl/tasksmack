@@ -5,6 +5,7 @@
 // publishes from its own thread after every pass: a short lock and a copy of a fixed-size histogram,
 // allocating only for a sampler's first row. Readers take a copy (snapshot()).
 
+#include "ThreadSafety.h"
 #include "TimingHistogram.h"
 
 #include <cstdint>
@@ -37,14 +38,15 @@ class SamplerTimingBoard
 
     /// Replace @p sampler's row (adding it the first time). Never throws: a row that can't be added
     /// (std::bad_alloc) is simply missing until a later pass adds it, and sampling is unaffected.
-    void publish(std::string_view sampler, const TimingHistogram& pass, std::uint64_t overruns, std::uint64_t backoffs) noexcept;
+    void publish(std::string_view sampler, const TimingHistogram& pass, std::uint64_t overruns, std::uint64_t backoffs) noexcept
+        TS_EXCLUDES(m_Mutex);
 
     /// A copy of every row, in the order the samplers first published.
-    [[nodiscard]] std::vector<SamplerTimingRow> snapshot() const;
+    [[nodiscard]] std::vector<SamplerTimingRow> snapshot() const TS_EXCLUDES(m_Mutex);
 
   private:
     mutable std::mutex m_Mutex;
-    std::vector<SamplerTimingRow> m_Rows; // guarded by m_Mutex
+    std::vector<SamplerTimingRow> m_Rows TS_GUARDED_BY(m_Mutex);
 };
 
 } // namespace Domain
