@@ -71,6 +71,21 @@ TEST(Utf8CaseFoldTest, ContainsFindsTheIssuesScenarios)
     EXPECT_FALSE(containsFoldedCase("Straße", "STRASSE")) << "simple folding, not full: ß is not ss";
 }
 
+// #4974: an ASCII term is one pass over the text, which notes any non-ASCII byte as it goes and folds only then.
+TEST(Utf8CaseFoldTest, AnAsciiTermFindsWhateverTheTextHoldsAndWhereverItIs)
+{
+    constexpr std::string_view KELVIN = "\xE2\x84\xAA"; // U+212A KELVIN SIGN, whose fold is "k"
+    EXPECT_TRUE(containsFoldedCase("Émile.exe --LOGIN", "login")) << "an ASCII match after non-ASCII text";
+    EXPECT_TRUE(containsFoldedCase("--login Émile.exe", "LOGIN")) << "an ASCII match before non-ASCII text";
+    EXPECT_FALSE(containsFoldedCase("abcé", "xyz")) << "non-ASCII only past the last place a match could start";
+    EXPECT_FALSE(containsFoldedCase("plain ascii text", "xyz"));
+    EXPECT_TRUE(containsFoldedCase(std::string(KELVIN) + "k", "kk")) << "a match by folding with no ASCII match";
+    EXPECT_TRUE(containsFoldedCase(std::string(KELVIN) + std::string(KELVIN), "kk")) << "only folds, no ASCII text at all";
+    EXPECT_FALSE(containsFoldedCase(KELVIN, "kkkk")) << "a term longer than the text in bytes";
+    EXPECT_FALSE(containsFoldedCase("ab", "abc")) << "an ASCII term longer than ASCII text";
+    EXPECT_TRUE(containsFoldedCase("x" + std::string(KELVIN), "XK")) << "a match that ends in the non-ASCII tail";
+}
+
 TEST(Utf8CaseFoldTest, EqualsAndAffixesFoldWhateverTheByteLengths)
 {
     EXPECT_TRUE(equalsFoldedCase("Élodie", "élodie"));

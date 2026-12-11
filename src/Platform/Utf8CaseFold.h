@@ -118,6 +118,50 @@ namespace Utf8CaseFoldDetail
     return Domain::Utf8Detail::isAscii(text);
 }
 
+/// What scanAsciiTerm() found.
+enum class AsciiScan : std::uint8_t
+{
+    Found,    ///< @p term is in @p text: every byte of the match is ASCII, so it is a match by folding too
+    NotFound, ///< @p text is all ASCII and doesn't hold @p term
+    NonAscii, ///< no ASCII match, and @p text holds a non-ASCII byte that might fold to one ("K", KELVIN SIGN, is "k")
+};
+
+/// containsIgnoreCase() for an ASCII @p term that notes in the same pass whether @p text holds a non-ASCII byte
+/// (#4974). The filter calls this on every row's name and command line. A separate isAscii() pass first cost it 30%
+/// over the ASCII-only scan #4492 replaced.
+[[nodiscard]] constexpr AsciiScan scanAsciiTerm(std::string_view text, std::string_view term) noexcept
+{
+    unsigned high = 0;
+    std::size_t start = 0;
+    if (text.size() >= term.size())
+    {
+        const char first = foldAscii(term.front());
+        const std::size_t lastStart = text.size() - term.size();
+        for (; start <= lastStart; ++start)
+        {
+            high |= static_cast<unsigned char>(text[start]);
+            if (foldAscii(text[start]) != first)
+            {
+                continue;
+            }
+            std::size_t k = 1;
+            while (k < term.size() && foldAscii(text[start + k]) == foldAscii(term[k]))
+            {
+                ++k;
+            }
+            if (k == term.size())
+            {
+                return AsciiScan::Found;
+            }
+        }
+    }
+    for (; start < text.size(); ++start)
+    {
+        high |= static_cast<unsigned char>(text[start]);
+    }
+    return (high & 0x80U) != 0 ? AsciiScan::NonAscii : AsciiScan::NotFound;
+}
+
 /// Whether @p text, from byte @p at, starts with @p term, both folded; on a match @p end is the byte after it.
 [[nodiscard]] constexpr bool foldedPrefixAt(std::string_view text, std::size_t at, std::string_view term, std::size_t& end) noexcept
 {
@@ -146,17 +190,22 @@ namespace Utf8CaseFoldDetail
 } // namespace Utf8CaseFoldDetail
 
 /// Whether @p text contains @p term, compared by Unicode simple case folding. An empty term is in every text.
-/// Allocates nothing. ASCII text and term take containsIgnoreCase()'s fast path (an ASCII term can still match
-/// non-ASCII text: "k" is in "K", U+212A KELVIN SIGN, whose fold is "k").
+/// Allocates nothing. An ASCII term takes one ASCII pass over the text, and the folding walk only when that finds no
+/// match and the text isn't all ASCII (an ASCII term can still match non-ASCII text: "k" is in "K", U+212A KELVIN
+/// SIGN, whose fold is "k").
 [[nodiscard]] constexpr bool containsFoldedCase(std::string_view text, std::string_view term) noexcept
 {
     if (term.empty())
     {
         return true;
     }
-    if (Utf8CaseFoldDetail::isAscii(text) && Utf8CaseFoldDetail::isAscii(term))
+    if (Utf8CaseFoldDetail::isAscii(term))
     {
-        return containsIgnoreCase(text, term);
+        const Utf8CaseFoldDetail::AsciiScan scan = Utf8CaseFoldDetail::scanAsciiTerm(text, term);
+        if (scan != Utf8CaseFoldDetail::AsciiScan::NonAscii)
+        {
+            return scan == Utf8CaseFoldDetail::AsciiScan::Found;
+        }
     }
     std::size_t at = 0;
     while (at < text.size())
