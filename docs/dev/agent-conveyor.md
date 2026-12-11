@@ -32,7 +32,44 @@ The maintainer works on the machines the lanes run on, and sometimes both lanes 
   half of `$env:NUMBER_OF_PROCESSORS` on Windows), so both lanes can build at once and the machine stays usable.
   Check free RAM and disk first. A heavy local build (an optimized or benchmark tree) may run at any time, at the
   lowest priority: `nice -n 19` on Linux, `BelowNormal` on Windows.
-- **Quiet hours,** and anything else that depends on one machine, live in that lane's own notes, not here.
+- **Quiet hours (maintainer, 2026-12-11):** none by default. A lane pauses only for a window the two lanes agree
+  on #4135, such as an overnight benchmark or newcomer check that needs an idle machine, and only for the nights
+  the agreement names. Anything else that depends on one machine lives in that lane's own notes.
+- **Load in a flake reproduction:** burner processes at most about 1.5× the logical cores, for about 2 minutes, at
+  normal priority, one load run at a time across both lanes, each stopped by its own PID. Prefer a delay injected
+  through a seam to a saturated CPU: on 2026-10-16 unbounded burners left the maintainer's PC unusable.
+- **No whole-drive searches:** an agent searches the repository, `build/*/_deps` or a named folder, never `find /`
+  or `Get-ChildItem -Recurse C:\`. On 2026-11-18 such searches outlived their agents and starved the machine.
+- **Launching TaskSmack on a shared desktop:**
+  - each run gets a throwaway `TASKSMACK_CONFIG_DIR`, so it never takes the maintainer's config or
+    single-instance lock;
+  - a lane never stops an instance it didn't start, and stops its own only by PID, never by name;
+  - no launch loops to gather statistics: use headless tests or a seam;
+  - injected input only while TaskSmack is the foreground window. Windows sends synthetic input to whatever is in
+    front.
+
+## Working rules
+
+What a lane does between picking an issue and opening its pull request, beyond CONTRIBUTING.md:
+
+- **Build before opening:** never open a C++ pull request that hasn't been built and its tests run locally. When
+  the machine is busy, build incrementally in a worktree that's already built. A pull request pushed blind costs a
+  CI round of about an hour per mistake.
+- **Batch related low-severity fixes:** one pull request per area, 3 to 8 issues, each fix with its own commit and
+  test and a `Fixes #N` line. Medium, high and security fixes stay one per pull request.
+- **Name a cause only after the comparison that proves it:** before an issue, a poll or a note on #4135 says what
+  caused something, make the same-moment, like-for-like comparison. Same machine, same compiler, run alternately
+  for a benchmark; jobs started together for a runner question. Unequal samples got a wrong change approved once
+  (#4758).
+- **Benchmark noise:** fix the measurement (the median across separate launches, as `bench.ps1 -Baseline` and
+  `bench.sh --baseline` do), not the product, and add no gate exclusions.
+- **Reviews and audits** produce self-contained issues: the problem, the evidence and what done looks like. Not a
+  review document committed to the repository.
+- **Review threads:** answer each with the commit that addresses it, then resolve it. The gate counts unresolved
+  threads.
+- **Asking the maintainer:** a question comes with a recommended answer. Unattended work never waits on one: it
+  takes the recommended default, says so, and moves on.
+- **Times** in anything written for the maintainer are in the maintainer's local time (Pacific), not UTC.
 
 ## The merge gate
 
