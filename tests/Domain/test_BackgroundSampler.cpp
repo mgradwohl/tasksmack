@@ -1074,7 +1074,9 @@ TEST(BackgroundSamplerTest, SamplableDestroyedWhileSamplerRunningDoesNotCrash)
     // is still running, with no explicit stop-then-reset ordering. Under TSan this would flag a
     // use-after-free with the old raw-pointer storage; with weak_ptr it's simply skipped.
     samplable.reset();
-    std::this_thread::sleep_for(50ms); // Give the sampler thread several iterations to observe the expired weak_ptr
+    // Several passes, counted by the sampler, that each find the weak_ptr expired (#4360)
+    const std::uint64_t passesBefore = sampler.metrics().pass.samples;
+    EXPECT_TRUE(waitFor([&sampler, passesBefore] { return sampler.metrics().pass.samples >= passesBefore + 3; }, 10000ms));
 
     sampler.stop();
 
@@ -1823,8 +1825,11 @@ TEST(BackgroundSamplerTest, APassThatSampledNothingDoesNotWakeTheFrameLoop)
         sampler.addSamplable(released);
     } // its owner released it: every pass skips it
     sampler.start();
-    std::this_thread::sleep_for(350ms); // three passes or so
+    // Three passes, counted by the sampler itself: none called a samplable (#4360: a fixed sleep let a sampler that ran
+    // no pass pass the test).
+    EXPECT_TRUE(waitFor([&sampler] { return sampler.metrics().pass.samples >= 3; }, 10000ms));
     sampler.stop();
+    EXPECT_GE(sampler.metrics().pass.samples, 3U);
     EXPECT_EQ(PublicationWakeCounter::wakes(), 0);
 }
 

@@ -281,19 +281,36 @@ TEST(SensorModelTest, ASamplerOfItsOwnReadsTheSensorsAtItsIntervalWithNothingEls
         100ms);
     BackgroundSampler sampler(SamplerConfig{.interval = 100ms, .firstSampleAfterInterval = false, .threadName = "ts-test-sensors"});
     sampler.addSamplable(model, "sensors");
+    // Started before the sampler, so every read counted below falls inside the time measured (#4360 review).
+    const auto started = std::chrono::steady_clock::now();
     sampler.start();
-    std::this_thread::sleep_for(1000ms);
-    const int atShortInterval = reads.load();
+    // Counted in reads and in the sampler's passes, not in a fixed second (#4360): a starved sampler waits longer but
+    // can't pass the test by running no pass.
+    const auto waitFor = [](auto done)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        while (!done() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        return done();
+    };
+    // Three reads at 100 ms take about 200 ms; at a 1 s cadence they'd take 2 s.
+    ASSERT_TRUE(waitFor([&reads] { return reads.load() >= 3; })) << "reads: " << reads.load();
+    const auto threeReads = std::chrono::steady_clock::now() - started;
+
+    // At 5 s the sampler runs no pass within a short test, so there are no passes to count: this half stays a window of
+    // time, and asks only that at most one read lands in it (the pass under way when the interval changed).
     sampler.setInterval(5000ms);
     model->setInterval(5000ms);
-    std::this_thread::sleep_for(150ms); // let the sample under way and the one due finish
+    std::this_thread::sleep_for(150ms); // let the sample under way finish
     const int afterChange = reads.load();
     std::this_thread::sleep_for(1000ms);
     const int atLongInterval = reads.load() - afterChange;
     sampler.stop();
 
-    // Loose bounds: a busy runner overruns and backs off, but not by a factor of three.
-    EXPECT_GE(atShortInterval, 3) << "about 10 reads in 1 s at 100 ms";
+    // Loose bound: a busy runner overruns and backs off, but not by a factor of seven.
+    EXPECT_LT(threeReads, std::chrono::milliseconds{1500}) << "three reads at 100 ms";
     EXPECT_LE(atLongInterval, 1) << "at most one read in 1 s at 5 s";
 }
 

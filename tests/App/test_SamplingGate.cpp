@@ -100,8 +100,15 @@ TEST(SamplingGateTest, AClosedGateDoesNotWakeItsSamplersFrameLoop)
     Domain::BackgroundSampler sampler(config);
     sampler.addSamplable(gate);
     sampler.start();
-    std::this_thread::sleep_for(300ms); // several passes, every one through the closed gate
+    // Three passes, counted by the sampler, every one through the closed gate (#4360: a fixed sleep let a sampler that
+    // ran no pass at all pass the test).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (sampler.metrics().pass.samples < 3 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
     sampler.stop();
+    EXPECT_GE(sampler.metrics().pass.samples, 3U);
     EXPECT_EQ(wakes.load(), 0);
     EXPECT_EQ(target->count, 0);
     static_cast<void>(Domain::PublicationWake::setHandler(previous));
