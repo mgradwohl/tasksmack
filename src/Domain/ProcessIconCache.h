@@ -37,6 +37,7 @@
 
 #include "Domain/DrainTrigger.h"
 #include "Domain/LruMap.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/IProcessIconSource.h"
 
 #include <array>
@@ -160,7 +161,8 @@ template<typename Faults = NoIconCacheFaults> class BasicProcessIconCache
     /// process it opens by PID, so a reused PID's icon isn't drawn on this row (#4183).
     /// UI thread; allocates only then.
     [[nodiscard]] std::shared_ptr<const ProcessIconImage>
-    lookup(std::uint64_t uniqueKey, std::int32_t pid, std::string_view name, int sizePx, std::uint64_t startTimeTicks = 0);
+    lookup(std::uint64_t uniqueKey, std::int32_t pid, std::string_view name, int sizePx, std::uint64_t startTimeTicks = 0)
+        TS_EXCLUDES(m_Mutex);
 
     /// The icon of the file at @p path (a program, or an image such as a packaged app's logo; #1800),
     /// filed under @p fileKey (iconFileKey(path)), at @p sizePx; nullptr while it loads, when it has
@@ -168,13 +170,13 @@ template<typename Faults = NoIconCacheFaults> class BasicProcessIconCache
     /// icons by name too (Linux). Queues the load the first time the file is asked for at that
     /// size. UI thread; allocates only then.
     [[nodiscard]] std::shared_ptr<const ProcessIconImage>
-    lookupFile(std::uint64_t fileKey, std::string_view path, std::string_view name, int sizePx);
+    lookupFile(std::uint64_t fileKey, std::string_view path, std::string_view name, int sizePx) TS_EXCLUDES(m_Mutex);
 
     /// Runs the queued loads on the calling thread, newest first; how many ran. For a cache made with
     /// startWorker false; with a worker it races it harmlessly.
-    std::size_t loadPending();
+    std::size_t loadPending() TS_EXCLUDES(m_Mutex);
 
-    [[nodiscard]] Stats stats() const;
+    [[nodiscard]] Stats stats() const TS_EXCLUDES(m_Mutex);
 
   private:
     struct Request
@@ -204,25 +206,25 @@ template<typename Faults = NoIconCacheFaults> class BasicProcessIconCache
                                                                       std::uint64_t startTimeTicks,
                                                                       std::string_view name,
                                                                       std::string_view path,
-                                                                      int sizePx);
+                                                                      int sizePx) TS_EXCLUDES(m_Mutex);
     /// The processes map, or the files map for a lookupFile() request. Called with the lock held.
-    [[nodiscard]] LruMap<std::uint64_t, ProcessEntry>& entries(bool file) noexcept
+    [[nodiscard]] LruMap<std::uint64_t, ProcessEntry>& entries(bool file) noexcept TS_REQUIRES(m_Mutex)
     {
         return file ? m_Files : m_Processes;
     }
     /// The worker's job: run the queued loads, newest first, until the queue is empty or @p stop is
     /// signalled, waking the frame loop each time the queue drains.
-    void drain(const std::stop_token& stop);
+    void drain(const std::stop_token& stop) TS_EXCLUDES(m_Mutex);
     /// Has the worker drain the queue; called without the lock held. A refused drain takes the queued
     /// loads back; a worker that has ended is reported (reportWorkerFailure()).
-    void wakeWorker();
+    void wakeWorker() TS_EXCLUDES(m_Mutex);
     /// Logs, once, that the worker is Failed (no thread could be started, or a drain threw), whenever
     /// that happened; called without the lock held, by every lookup. The rows keep the generic icon.
-    void reportWorkerFailure();
+    void reportWorkerFailure() TS_EXCLUDES(m_Mutex);
     /// Loads one request; the source is called without the lock held.
-    void load(const Request& request);
+    void load(const Request& request) TS_EXCLUDES(m_Mutex);
     /// Drops the process or file, so its next lookup queues a load again (after a load threw).
-    void forget(bool file, std::uint64_t key);
+    void forget(bool file, std::uint64_t key) TS_EXCLUDES(m_Mutex);
     [[nodiscard]] std::string iconKey(std::string_view executablePath, std::string_view name, int sizePx) const;
 
     std::unique_ptr<Platform::IProcessIconSource> m_Source;
@@ -232,13 +234,13 @@ template<typename Faults = NoIconCacheFaults> class BasicProcessIconCache
     bool m_KeyByName = false; // the source's findsIconsByName() (#2462)
 
     mutable std::mutex m_Mutex;
-    LruMap<std::uint64_t, ProcessEntry> m_Processes;
-    LruMap<std::uint64_t, ProcessEntry> m_Files;
-    LruMap<std::string, std::shared_ptr<const ProcessIconImage>> m_Icons;
-    LruMap<std::string, bool> m_Misses;
-    std::deque<Request> m_Queue;
-    std::uint64_t m_NextIconId = 1;
-    std::uint64_t m_Loads = 0;
+    LruMap<std::uint64_t, ProcessEntry> m_Processes TS_GUARDED_BY(m_Mutex);
+    LruMap<std::uint64_t, ProcessEntry> m_Files TS_GUARDED_BY(m_Mutex);
+    LruMap<std::string, std::shared_ptr<const ProcessIconImage>> m_Icons TS_GUARDED_BY(m_Mutex);
+    LruMap<std::string, bool> m_Misses TS_GUARDED_BY(m_Mutex);
+    std::deque<Request> m_Queue TS_GUARDED_BY(m_Mutex);
+    std::uint64_t m_NextIconId TS_GUARDED_BY(m_Mutex) = 1;
+    std::uint64_t m_Loads TS_GUARDED_BY(m_Mutex) = 0;
     std::atomic<bool> m_WorkerFailureReported{false}; // reportWorkerFailure() has logged that the worker failed
 
     DrainTrigger m_Drain; // Last: stopped and joined before the state above is destroyed (#3790)
