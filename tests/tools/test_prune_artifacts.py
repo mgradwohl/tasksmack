@@ -14,9 +14,19 @@ SPEC.loader.exec_module(prune)
 NOW = datetime.datetime(2026, 11, 21, 12, 0, tzinfo=datetime.timezone.utc)
 
 
-def artifact(aid, name, hours_ago, branch="main", expired=False):
+REPO_ID = 1111
+
+
+def artifact(aid, name, hours_ago, branch="main", expired=False, head_repo=REPO_ID):
     created = (NOW - datetime.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"id": aid, "name": name, "created_at": created, "branch": branch, "expired": expired}
+    return {
+        "id": aid,
+        "name": name,
+        "created_at": created,
+        "branch": branch,
+        "expired": expired,
+        "head_repository_id": head_repo,
+    }
 
 
 def ids(chosen):
@@ -36,6 +46,21 @@ class SelectForDeletionTests(unittest.TestCase):
             6,
         )
         self.assertEqual(ids(chosen), [1, 2])
+
+    def test_a_forks_newer_copy_from_its_own_main_never_supersedes_ours(self):
+        # A fork's pull request from the fork's main reports head_branch main too (#4982): the LLVM .deb backup a
+        # release restores from must survive a newer same-named upload of the fork's, and so must any other.
+        chosen = prune.select_for_deletion(
+            [
+                artifact(1, "llvm-debs-backup-Linux-llvm-debs-23.1.8-x", 200),
+                artifact(2, "llvm-debs-backup-Linux-llvm-debs-23.1.8-x", 20, head_repo=2222),
+                artifact(3, "linux-debug-test-results", 30),
+                artifact(4, "linux-debug-test-results", 10, head_repo=2222),
+            ],
+            NOW,
+            6,
+        )
+        self.assertEqual(chosen, [], "each is the newest of its name on main of its own repository")
 
     def test_a_recent_copy_stays_for_a_run_still_going(self):
         chosen = prune.select_for_deletion(
