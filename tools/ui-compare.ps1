@@ -54,7 +54,7 @@ $ScriptDir = $PSScriptRoot
 $ProjectRoot = Split-Path -Parent $ScriptDir
 
 # Where this checkout's configure put its dependency sources (cmake/Dependencies.cmake's order, #4214).
-$script:Seed = if ($env:FETCHCONTENT_BASE_DIR) { $env:FETCHCONTENT_BASE_DIR } else { Join-Path $ProjectRoot '.cache\fetchcontent' }
+$script:Seed = if ($env:FETCHCONTENT_BASE_DIR) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:FETCHCONTENT_BASE_DIR) } else { Join-Path $ProjectRoot '.cache\fetchcontent' }
 $script:Out = ''
 $script:Work = ''
 $script:Keep = $false
@@ -292,7 +292,8 @@ function Invoke-Main {
                 $value = $Arguments[$i + 1]
                 switch ($option) {
                     'out' { $script:Out = $value }
-                    'seed' { $script:Seed = $value }
+                    # Absolute now: the check runs here, but CMake reads the path inside the scratch worktree.
+                    'seed' { $script:Seed = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value) }
                     'work' { $script:Work = $value }
                     'jobs' {
                         $parsed = 0

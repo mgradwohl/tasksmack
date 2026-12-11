@@ -264,10 +264,22 @@ exit 0
     Assert-True ($calls[0] -like "*-DFETCHCONTENT_SOURCE_DIR_IMGUI=$($seeded.Replace('\', '/')) *") "Ref one is seeded with the seed's imgui: $($calls[0])"
     Assert-True ($calls[3] -notlike '*FETCHCONTENT_SOURCE_DIR*') "Ref two, which bumps imgui, downloads it: $($calls[3])"
     Assert-True ($r.Err -like "*imgui: ffffffffffff isn't the seed's checkout*") "The bump is named: $($r.Err)"
-    $defaultWork = Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'tsuc-*' -ErrorAction SilentlyContinue
-    Assert-True (@($defaultWork).Count -eq 0) "The default scratch directory is removed: $(@($defaultWork | ForEach-Object FullName) -join ", ")"
+    # This run's own scratch directory, read from the cache argument it passed (other tsuc-* folders in the temp
+    # folder belong to other runs, or to a -Keep run, and aren't this test's business).
+    $scratch = [regex]::Match($calls[0], '(tsuc-[0-9a-f]{8})').Groups[1].Value
+    Assert-True ([bool]$scratch) "The run's scratch directory is named in its cmake call: $($calls[0])"
+    $defaultWork = Join-Path ([System.IO.Path]::GetTempPath()) $scratch
+    Assert-True (-not (Test-Path -LiteralPath $defaultWork)) "The default scratch directory is removed: $defaultWork"
     Assert-True ((Get-WorktreePath).Count -eq $baseWorktrees) 'No worktree is left'
     Assert-True ($out2 -and (Test-Path -LiteralPath (Join-Path $out2 'index.html'))) 'The default-work run wrote its report'
+
+    # --- a relative -Seed is made absolute: CMake reads it inside the scratch worktree, not here -------------
+    Remove-Item -LiteralPath $callLog -ErrorAction SilentlyContinue
+    $out3 = Join-Path $root 'report3'
+    $r = Invoke-UiCompare @('-Out', $out3, '-Seed', (Split-Path -Leaf $seedDir), 'one', 'two') $seams (Split-Path -Parent $seedDir)
+    Assert-True ($r.ExitCode -eq 0) "The relative-seed run exits 0: $($r.Err)"
+    $calls = @(Get-Content -LiteralPath $callLog)
+    Assert-True ($calls[0] -like "*-DFETCHCONTENT_SOURCE_DIR_IMGUI=$($seeded.Replace('\', '/')) *") "A relative -Seed reaches CMake as the absolute path: $($calls[0])"
 
     # --- the default report directory: ui-compare-<a>-vs-<b> in the current directory ----------------------
     $cwd = Join-Path $root 'cwd'
