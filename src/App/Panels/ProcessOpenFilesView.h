@@ -26,12 +26,14 @@
 #include "Platform/Utf8CaseFold.h"
 #include "ProcessEnvironmentView.h"
 #include "SectionCaches.h"
+#include "UI/Format.h"
 
 #include <algorithm>
 #include <chrono>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <span>
 #include <stop_token>
@@ -164,6 +166,8 @@ class ProcessOpenFilesView
         m_HasRead = false;
         m_Status = Platform::OpenFilesReadStatus::Ok;
         m_Detail.clear();
+        m_ScannedText.clear();
+        m_StatusText.clear();
         m_Truncated = false;
         m_NamesIncomplete = false;
         m_ScanProgress = 0;
@@ -179,6 +183,14 @@ class ProcessOpenFilesView
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
         m_Status = result.status;
         m_Detail = std::move(result.detail);
+        // The two lines the section shows from a scan, formatted once per scan, not every frame (#4382).
+        buildScannedText(std::time(nullptr));
+        m_StatusText = std::string(Detail::openFilesStatusText(m_Status));
+        if (m_Status == Platform::OpenFilesReadStatus::Failed && !m_Detail.empty())
+        {
+            m_StatusText += ": " + m_Detail;
+        }
+        ++m_TextBuilds;
         m_Truncated = result.truncated;
         m_NamesIncomplete = result.namesIncomplete;
         m_HexDescriptors = result.hexDescriptors;
@@ -313,12 +325,51 @@ class ProcessOpenFilesView
 
     void renderTable();
 
+  public:
+    /// Formats the scan time again when the day has turned since it was (#4382): "Scanned Yesterday 23:58" must not
+    /// stay "Scanned 23:58:12" past midnight. Cheap: one comparison until then. The panel calls it each frame.
+    void refreshScannedText(std::time_t now)
+    {
+        if (m_HasRead && now >= m_ScannedTextValidUntil)
+        {
+            buildScannedText(now);
+            ++m_TextBuilds;
+        }
+    }
+
+    /// When the scan time's text next needs formatting (tests only).
+    [[nodiscard]] std::time_t scannedTextValidUntilForTesting() const noexcept
+    {
+        return m_ScannedTextValidUntil;
+    }
+
+    /// How often the scan time and status lines were built (#4382): once per scan taken in, not once per frame.
+    [[nodiscard]] std::size_t textBuildsForTesting() const noexcept
+    {
+        return m_TextBuilds;
+    }
+
+  private:
+    void buildScannedText(std::time_t now)
+    {
+        m_ScannedText = "Scanned " + UI::Format::formatEpochDateTimeShort(m_ScannedAtEpochSeconds);
+        // Good until the local day turns, but looked at again at least every quarter hour: a clock change moves the
+        // midnight this counts to by an hour, and the reformat is a few hundred nanoseconds.
+        constexpr std::int64_t RECHECK_SECONDS = 900;
+        const std::int64_t untilMidnight = UI::Format::secondsUntilLocalMidnight(now);
+        m_ScannedTextValidUntil = now + static_cast<std::time_t>(std::clamp<std::int64_t>(untilMidnight, 1, RECHECK_SECONDS));
+    }
+
     bool m_HasRead = false;
     Platform::OpenFilesReadStatus m_Status = Platform::OpenFilesReadStatus::Ok;
     std::string m_Detail;
+    std::string m_ScannedText;                 // "Scanned 12:04:31", built when the scan is taken in (#4382)
+    std::string m_StatusText;                  // the line for a read that did not list files, built with it
+    std::size_t m_TextBuilds = 0;              // how often those two were built, for tests
     bool m_Truncated = false;                  // the read listed only the first MAX_OPEN_FILES
     bool m_NamesIncomplete = false;            // some handles were not named (Windows)
     bool m_HexDescriptors = false;             // Windows handles: the column is HANDLE, not FD
+    std::time_t m_ScannedTextValidUntil = 0;   // the text above is formatted again from this time on (#4382)
     std::uint64_t m_ScannedAtEpochSeconds = 0; // when the last scan was taken in ("Scanned 12:04:31")
     std::size_t m_ScanProgress = 0;            // handles typed so far by the scan in flight (Windows; 0 on Linux)
     std::vector<Row> m_Rows;

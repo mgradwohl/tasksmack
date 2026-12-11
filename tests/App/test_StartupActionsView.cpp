@@ -230,6 +230,20 @@ TEST(StartupActionsViewTest, ARequestWhileBusyIsIgnoredAndTheResultExpires)
     EXPECT_TRUE(view.lastResult().text.empty());
 }
 
+// #4382: the progress line is built once per action, not every frame it is drawn while the action runs.
+TEST(StartupActionsViewTest, TheProgressLineIsBuiltOncePerAction)
+{
+    const auto fake = std::make_shared<FakeStartupActions>();
+    StartupActionsView view(fake);
+    view.request({.enable = true, .entry = entry("OneDrive", StartupLocation::RunUser, false)});
+    EXPECT_EQ(view.progressTextBuildsForTesting(), 1U);
+    ASSERT_TRUE(waitFinished(view));
+    EXPECT_EQ(view.progressTextBuildsForTesting(), 1U) << "taking the result in builds nothing";
+    view.request({.enable = true, .entry = entry("Teams", StartupLocation::RunUser, false)});
+    EXPECT_EQ(view.progressTextBuildsForTesting(), 2U);
+    ASSERT_TRUE(waitFinished(view));
+}
+
 // #3671: in a TaskSmack elevated as another account, the per-user entries are that account's and read-only; the
 // all-users ones stay as they are (an elevated copy changes them).
 TEST(StartupActionsDetailTest, AnotherAccountsPerUserEntriesAreReadOnly)

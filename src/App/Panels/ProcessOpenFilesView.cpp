@@ -3,7 +3,6 @@
 #include "AuthenticateToReadButton.h"
 #include "Core/AnimationRequest.h"
 #include "Platform/IProcessOpenFiles.h"
-#include "UI/Format.h"
 #include "UI/FrameOutline.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
@@ -12,6 +11,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <ctime>
 #include <format>
 #include <span>
 #include <string>
@@ -94,19 +94,14 @@ void ProcessOpenFilesView::render(bool hasOpenFiles)
         }
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(
-            UI::Theme::get().scheme().textMuted, "Scanned %s", UI::Format::formatEpochDateTimeShort(m_ScannedAtEpochSeconds).c_str());
+        refreshScannedText(std::time(nullptr));
+        ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", m_ScannedText.c_str());
     }
 
     if (m_Status != Platform::OpenFilesReadStatus::Ok)
     {
         // A muted note, not an empty table (which would read as "no files open") and not an error.
-        std::string text(Detail::openFilesStatusText(m_Status));
-        if (m_Status == Platform::OpenFilesReadStatus::Failed && !m_Detail.empty())
-        {
-            text += ": " + m_Detail;
-        }
-        mutedWrapped(text);
+        mutedWrapped(m_StatusText);
         // Another user's process: an administrator can read it (#2309).
         Detail::drawAuthenticateToReadButton(*this, "open_files");
         return;

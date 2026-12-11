@@ -12,6 +12,7 @@
 #include "Platform/IStartupProbe.h"
 #include "Platform/ThreadName.h"
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
@@ -123,6 +124,12 @@ class StartupActionsView
     /// caller can have the list re-read.
     [[nodiscard]] bool takeFinished();
 
+    /// How often the progress line has been built (#4382): once per run(), not once per frame.
+    [[nodiscard]] std::size_t progressTextBuildsForTesting() const noexcept
+    {
+        return m_ProgressTextBuilds;
+    }
+
     [[nodiscard]] bool busy() const noexcept
     {
         return m_Worker.busy();
@@ -185,6 +192,8 @@ class StartupActionsView
     std::string m_ConfirmQuestion;
     BackgroundTask<Platform::StartupActionResult> m_Worker{Platform::STARTUP_ACTION_THREAD_NAME, &Platform::StartupActionResult::failed};
     StartupActionRequest m_Running;
+    std::string m_ProgressText; // the progress line of m_Running, built when it starts (#4382)
+    std::size_t m_ProgressTextBuilds = 0;
     StartupActionMessage m_Result;
     float m_ResultSecondsLeft = 0.0F;
 };

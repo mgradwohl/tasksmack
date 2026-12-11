@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -692,6 +693,26 @@ class ProcessIoPriorityView
                                      : std::string("Current I/O priority: unknown");
     }
 
+    /// currentText() for the card's note, built again only when the value, nice or policy it is built from changes
+    /// (#4382), not every frame the card draws.
+    [[nodiscard]] const std::string& cachedCurrentText(std::optional<std::int32_t> currentNice, Platform::SchedPolicy schedPolicy)
+    {
+        if (!m_CurrentTextKey.has_value() || m_CurrentTextKey->current != m_Current || m_CurrentTextKey->nice != currentNice ||
+            m_CurrentTextKey->policy != schedPolicy)
+        {
+            m_CurrentTextKey = CurrentTextKey{.current = m_Current, .nice = currentNice, .policy = schedPolicy};
+            m_CurrentText = currentText(currentNice, schedPolicy);
+            ++m_CurrentTextBuilds;
+        }
+        return m_CurrentText;
+    }
+
+    /// How often cachedCurrentText() has built its text (#4382), for tests.
+    [[nodiscard]] std::size_t currentTextBuildsForTesting() const noexcept
+    {
+        return m_CurrentTextBuilds;
+    }
+
     /// Why the last read failed, empty when it did not.
     [[nodiscard]] const std::string& readError() const noexcept
     {
@@ -718,6 +739,17 @@ class ProcessIoPriorityView
 
   private:
     static constexpr Platform::ProcessTarget NO_TARGET{.pid = -1, .startTimeTicks = 0};
+
+    /// What cachedCurrentText() was built from (#4382).
+    struct CurrentTextKey
+    {
+        std::optional<Platform::IoPriority> current;
+        std::optional<std::int32_t> nice;
+        Platform::SchedPolicy policy = Platform::SchedPolicy::Unknown;
+    };
+    std::optional<CurrentTextKey> m_CurrentTextKey;
+    std::string m_CurrentText;
+    std::size_t m_CurrentTextBuilds = 0;
 
     /// A permission refusal the platform can ask to redo (#2308), through the panel's actions (which
     /// outlive this view).

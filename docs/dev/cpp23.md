@@ -143,13 +143,16 @@ Update this page in the same PR as the bump.
 - **Say which lock guards a member, and the order locks are taken in**, at the declaration: `TS_GUARDED_BY(m_Mutex)`
   on the member and `TS_REQUIRES(m_Mutex)` on a `...Locked()` helper (`src/Domain/ThreadSafety.h`, #4346). Linux
   builds compile with `-Wthread-safety`, so touching the member without the lock fails the build. libc++ doesn't
-  annotate `std::unique_lock`, so wait on a condition variable through `Domain::UniqueLock`: pass `lock()` to the
-  wait and give the predicate lambda `TS_REQUIRES`. It doesn't annotate `std::shared_lock` either, so take a shared
-  lock through `Domain::SharedLock`, and an exclusive one through `std::scoped_lock`. The annotations are empty on
-  Windows, whose STL mutex isn't a capability. `Worker`, `BackgroundSampler`, `PublicationSlot`, `GPUModel`,
-  `SystemModel`, `ProcessModel`, `StorageModel` and `Core::VideoBackend` are annotated so far; a static member is
-  guarded the same way. A lambda that runs under its caller's lock, such as an `erase_if` predicate, gets
-  `TS_REQUIRES` too (`ProcessModel::computeSnapshotsLocked()`).
+  annotate `std::unique_lock`, so wait on a condition variable through `Domain::UniqueLock`: pass `lock()` to the wait
+  and give the predicate lambda `TS_REQUIRES`. It doesn't annotate `std::shared_lock` either, so take a shared lock
+  through `Domain::SharedLock`, and an exclusive one through `std::scoped_lock`. The annotations are empty on Windows,
+  whose STL mutex isn't a capability. Every lock that guards a member in Domain, Core, App and Platform/Linux is
+  annotated: a new one gets its annotations in the same change. That includes a struct's lock inside a function (the
+  panels' hand-off slots, the cron cache) and a static member (`Core::VideoBackend`). Two mutexes reached through a
+  function are left bare, `OwnerOnlyUmask::mutex()` (`LinuxCoreDump.h`) and the username cache's: they guard other
+  functions' statics, not members, so there is nothing to name. So is a lock that guards no data at all, such as the
+  log flusher's, which only paces a timed wait (`DebugLogFile.cpp`). A lambda that runs under its caller's lock, such
+  as an `erase_if` predicate, gets `TS_REQUIRES` too (`ProcessModel::computeSnapshotsLocked()`).
 - **A member read under either of two locks** (written holding both, read holding either) is guarded by one of them,
   since the analysis knows one guard per member. Reads under the other go through a small accessor marked
   `TS_REQUIRES(other) TS_NO_ANALYSIS`, with the rule beside it: the accessor is the only unchecked code, and every

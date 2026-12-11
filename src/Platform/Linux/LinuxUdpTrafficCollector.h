@@ -49,6 +49,7 @@ class LinuxUdpTrafficCollector final : public IUdpTrafficCollector
     [[nodiscard]] std::vector<UdpProcessTraffic> sample() override TS_EXCLUDES(m_Mutex);
     /// Why it isn't counting: the load's or the last read's error; empty while it counts or before start().
     [[nodiscard]] std::string problem() const override TS_EXCLUDES(m_StatusMutex);
+    [[nodiscard]] std::uint64_t problemVersion() const noexcept override;
     /// Whether the counter couldn't load on this system (the last start() failed).
     [[nodiscard]] bool unsupported() const override;
 
@@ -66,6 +67,7 @@ class LinuxUdpTrafficCollector final : public IUdpTrafficCollector
     /// the UI never waits behind a sample's conversion under m_Mutex (#3589 review). Taken after m_Mutex, never before.
     mutable std::mutex m_StatusMutex;
     std::string m_StatusProblem TS_GUARDED_BY(m_StatusMutex);
+    std::atomic<std::uint64_t> m_StatusVersion{1}; // One more each publishProblem() (#4382); never 0
 
     /// Copies m_Problem into m_StatusProblem. Called with m_Mutex held.
     void publishProblem() TS_REQUIRES(m_Mutex) TS_EXCLUDES(m_StatusMutex);

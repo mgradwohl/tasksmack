@@ -207,7 +207,7 @@ void drawPrimaryRowMarker(const ImVec4& color)
     const ProcessRowSelection::Marker marker = ProcessRowSelection::markerFor(
         ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), drawList->GetClipRectMin().x, drawList->GetClipRectMax().x, ImGui::GetFontSize());
     const ImU32 col = ImGui::ColorConvertFloat4ToU32(color);
-    drawList->AddRect(marker.outlineMin, marker.outlineMax, col, 0.0F, ImDrawFlags_None, marker.outlineThickness);
+    drawList->AddRect(marker.outlineMin, marker.outlineMax, col, 0.0F, marker.outlineThickness);
     drawList->AddRectFilled(marker.barMin, marker.barMax, col);
     ImGui::TablePopBackgroundChannel();
 }
@@ -1293,6 +1293,8 @@ void ProcessesPanel::adoptPlatform()
     // The UDP event trace's collector (#1492), started by the hook if Settings had it on; the toggle
     // and detach go through this panel from here.
     m_UdpCollector = std::move(contents->udpCollector);
+    // A new collector's versions start over and may equal the last one's: read its problem afresh (#4382).
+    m_UdpProblemVersion = 0;
 #ifndef _WIN32
     // Adopted, and no collector: a Standard session, since only TaskSmack started as root loads the counter (#3580).
     // The setting stays on offer, and counts from the next Administrator session; Settings says what it needs. Only
@@ -1514,14 +1516,28 @@ void ProcessesPanel::onUpdate(float deltaTime)
     // What the UDP counter is doing, for Settings (#3366): three reads under the collector's own short lock, no I/O.
     if (m_UdpCollector)
     {
-        UdpCountingStatus status{
-            .delivering = m_UdpCollector->isDelivering(),
-            .unsupported = m_UdpCollector->unsupported(),
-            .problem = m_UdpCollector->problem(),
-        };
-        if (status != m_UdpStatus)
+        // The problem text is read only when the collector says it changed (#4382): unelevated on Windows it is a
+        // 40-character string, which costs an allocation each frame. A collector with no version (0) is read every frame.
+        const std::uint64_t problemVersion = m_UdpCollector->problemVersion();
+        const bool problemStale = problemVersion == 0 || problemVersion != m_UdpProblemVersion;
+        const bool delivering = m_UdpCollector->isDelivering();
+        const bool unsupported = m_UdpCollector->unsupported();
+        std::string problem;
+        if (problemStale)
         {
-            m_UdpStatus = std::move(status);
+            problem = m_UdpCollector->problem();
+            m_UdpProblemVersion = problemVersion;
+            ++m_UdpProblemReads;
+        }
+        if (delivering != m_UdpStatus.delivering || unsupported != m_UdpStatus.unsupported ||
+            (problemStale && problem != m_UdpStatus.problem))
+        {
+            m_UdpStatus.delivering = delivering;
+            m_UdpStatus.unsupported = unsupported;
+            if (problemStale)
+            {
+                m_UdpStatus.problem = std::move(problem);
+            }
             raiseUdpStatus();
         }
     }

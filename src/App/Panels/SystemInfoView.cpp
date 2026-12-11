@@ -23,6 +23,7 @@
 #include <imgui.h>
 // imgui_stdlib.h extends imgui.h's API for std::string, so it follows it.
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -99,6 +100,7 @@ void rebuildIfStale(const Domain::SystemInfoSnapshot& snapshot,
         return;
     }
     state.visible = SystemInfo::visibleSections(state.sections, state.filter, state.showIdentifiers);
+    ++state.visibleBuilds;
     state.visibleVersion = state.sectionsGeneration;
     state.visibleFilter = state.filter;
     state.visibleShowIdentifiers = state.showIdentifiers;
@@ -460,16 +462,35 @@ SystemInfoViewResult renderSystemInfoView(const Domain::SystemInfoSnapshot* snap
     bool publicIp = false;
     if (ImGui::BeginChild("##SystemInfoSections", ImVec2(0.0F, 0.0F)))
     {
-        float widestLabel = 0.0F;
-        for (const auto& visible : state.visible)
+        // Measured again only when the visible rows or the font change, not every frame (#4382).
+        const ImFont* const font = ImGui::GetFont();
+        const std::uint64_t fontGeneration = UI::Theme::get().fontGeneration();
+        // The size is compared by bit pattern: identity is the intent (any change of size re-measures, a missed one would
+        // leave a stale width), and a float == would be a rounding-tolerance question nobody is asking.
+        const bool sameFontSize = std::bit_cast<std::uint32_t>(state.widest.fontSize) == std::bit_cast<std::uint32_t>(ImGui::GetFontSize());
+        if (state.widest.builtFor != state.visibleBuilds || state.widest.font != font || state.widest.fontGeneration != fontGeneration ||
+            !sameFontSize)
         {
-            for (const std::size_t index : visible.rows)
+            float measured = 0.0F;
+            for (const auto& visible : state.visible)
             {
-                widestLabel =
-                    std::max(widestLabel,
-                             ImGui::CalcTextSize(state.sections[visible.section].rows[index].shownLabel(state.showIdentifiers).c_str()).x);
+                for (const std::size_t index : visible.rows)
+                {
+                    measured = std::max(
+                        measured,
+                        ImGui::CalcTextSize(state.sections[visible.section].rows[index].shownLabel(state.showIdentifiers).c_str()).x);
+                }
             }
+            state.widest = {
+                .width = measured,
+                .builtFor = state.visibleBuilds,
+                .font = font,
+                .fontGeneration = fontGeneration,
+                .fontSize = ImGui::GetFontSize(),
+            };
+            ++state.widestLabelMeasures;
         }
+        const float widestLabel = state.widest.width;
         const float labelWidth = UI::LineLayout::labelColumnWidth(widestLabel, ImGui::GetFontSize());
         for (const auto& visible : state.visible)
         {

@@ -2871,23 +2871,22 @@ TEST_F(ChartAntiAliasingTest, SetterUpdatesGetter)
 
 TEST(ClearChartAntiAliasingFlagsTest, ClearsExactlyTheThreeAABits)
 {
-    constexpr ImDrawListFlags allAaBitsPlusUnrelated = ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedLinesUseTex |
-                                                       ImDrawListFlags_AntiAliasedFill | ImDrawListFlags_AllowVtxOffset;
+    constexpr ImDrawFlags allAaBitsPlusUnrelated = ImDrawFlags_AALines | ImDrawFlags_AAFill | ImDrawFlags_UseVtxOffset;
 
-    const ImDrawListFlags cleared = clearChartAntiAliasingFlags(allAaBitsPlusUnrelated);
+    const ImDrawFlags cleared = clearChartAntiAliasingFlags(allAaBitsPlusUnrelated);
 
-    EXPECT_EQ(cleared, ImDrawListFlags_AllowVtxOffset) << "only the non-AA bit should survive";
+    EXPECT_EQ(cleared, ImDrawFlags_UseVtxOffset) << "only the non-AA bit should survive";
 }
 
 TEST(ClearChartAntiAliasingFlagsTest, PreservesUnrelatedBitsWhenNoAABitsSet)
 {
-    constexpr ImDrawListFlags flags = ImDrawListFlags_AllowVtxOffset;
+    constexpr ImDrawFlags flags = ImDrawFlags_UseVtxOffset;
     EXPECT_EQ(clearChartAntiAliasingFlags(flags), flags);
 }
 
 TEST(ClearChartAntiAliasingFlagsTest, IsIdempotentOnAlreadyClearedFlags)
 {
-    const ImDrawListFlags onceCleared = clearChartAntiAliasingFlags(ImDrawListFlags_AntiAliasedLines);
+    const ImDrawFlags onceCleared = clearChartAntiAliasingFlags(ImDrawFlags_AALines);
     EXPECT_EQ(clearChartAntiAliasingFlags(onceCleared), onceCleared);
 }
 

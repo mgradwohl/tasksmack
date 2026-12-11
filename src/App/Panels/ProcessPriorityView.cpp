@@ -88,7 +88,7 @@ void drawPriorityBadge(ImDrawList* drawList, const PrioritySliderContext& ctx, s
 
     // Only the top corners are rounded: the arrow hangs from the bottom edge, which must be flat for
     // the arrow to join it rather than dangle from a curve (#1533).
-    drawList->AddRectFilled(badgeMin, badgeMax, badgeColorU32, ctx.metrics.badgeCornerRadius, ImDrawFlags_RoundCornersTop);
+    drawList->AddRectFilled(badgeMin, badgeMax, badgeColorU32, ctx.metrics.badgeCornerRadius, ImDrawFlags_RoundTop);
 
     // Arrow pointing down from the badge at the thumb, its base held to the badge's bottom edge so it
     // never overhangs where the badge is clamped at a track end.

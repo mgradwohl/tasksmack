@@ -298,6 +298,27 @@ jobs:
           desktop-file-validate "${entries[@]}"
           echo "${entries[*]}: valid."
 
+      - name: Validate the AppStream metadata
+        # appstreamcli, offline, on the metainfo the .deb installs (#4460): what GNOME Software and KDE Discover read
+        # for TaskSmack's description, license and release. It must name this release's version. After the launch,
+        # as above: the appstream package brings libraries of its own.
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          apt-get install -y --no-install-recommends appstream
+          metainfo=/usr/share/metainfo/app.tasksmack.TaskSmack.metainfo.xml
+          if [[ ! -f "$metainfo" ]]; then
+            echo "The .deb doesn't install $metainfo" >&2
+            exit 1
+          fi
+          appstreamcli validate --no-net --explain "$metainfo"
+          if ! grep -qF "<release version=\"${VERSION}\"" "$metainfo"; then
+            echo "$metainfo doesn't name release ${VERSION}:" >&2
+            grep -n '<release ' "$metainfo" >&2 || true
+            exit 1
+          fi
+          echo "$metainfo: valid, release ${VERSION}."
+
   validate-linux-rpm:
     name: Validate the Linux .rpm on Fedora (${{ matrix.arch }})
     # The .rpm (#4449) in a clean Fedora, as validate-linux-package checks the .deb in a clean Ubuntu: its metadata
@@ -417,10 +438,11 @@ jobs:
           fi
           for file in /usr/bin/TaskSmack /usr/share/applications/app.tasksmack.TaskSmack.desktop \
                       /usr/share/applications/app.tasksmack.TaskSmack.Administrator.desktop \
-                      /usr/share/polkit-1/actions/app.tasksmack.TaskSmack.Administrator.policy; do
+                      /usr/share/polkit-1/actions/app.tasksmack.TaskSmack.Administrator.policy \
+                      /usr/share/metainfo/app.tasksmack.TaskSmack.metainfo.xml; do
             grep -qxF "$file" <<<"$files" || { echo "The .rpm doesn't ship $file" >&2; exit 1; }
           done
-          echo "The .rpm contains only the expected locations, with the launchers and the polkit action."
+          echo "The .rpm contains only the expected locations, with the launchers, the polkit action and the metainfo."
 
       - name: Install the .rpm in a clean environment
         # Its Requires only: with weak dependencies off, a library the binary needs but the .rpm only recommends

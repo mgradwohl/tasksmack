@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (#4460): what GNOME Software, KDE Discover and other software centers show for an installed
+     TaskSmack. CMake fills in the release (cmake/InstallRules.cmake), in a release
+     build only, and installs it to share/metainfo. Checked with `appstreamcli validate` by the
+     MetainfoValidates ctest and by the release's package validation. -->
+<component type="desktop-application">
+  <id>app.tasksmack.TaskSmack</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>TaskSmack</name>
+  <summary>Modern system monitor and task manager</summary>
+  <description>
+    <p>
+      TaskSmack is a system monitor and task manager for Linux and Windows. It shows what every process is doing and
+      the history of the whole machine, and lets you act on processes, services and startup apps.
+    </p>
+    <ul>
+      <li>A sortable, filterable process table with a tree view, configurable columns and per-process details</li>
+      <li>CPU, memory, swap, storage, network, GPU, NPU and battery history charts</li>
+      <li>End, suspend and resume processes, and change their priority, CPU affinity and I/O priority</li>
+      <li>Services and Startup tabs for systemd units, XDG autostart entries and cron jobs</li>
+      <li>22 bundled themes, user themes and a configurable update interval</li>
+    </ul>
+    <p>
+      Started as TaskSmack (Administrator), it runs as root to see and act on every process. Started normally, it never
+      asks for a password.
+    </p>
+  </description>
+  <developer id="app.tasksmack">
+    <name>Matt Gradwohl</name>
+  </developer>
+  <launchable type="desktop-id">app.tasksmack.TaskSmack.desktop</launchable>
+  <provides>
+    <binary>TaskSmack</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+  </categories>
+  <keywords>
+    <keyword>system monitor</keyword>
+    <keyword>task manager</keyword>
+    <keyword>process</keyword>
+    <keyword>cpu</keyword>
+    <keyword>memory</keyword>
+  </keywords>
+  <url type="homepage">https://github.com/mgradwohl/tasksmack</url>
+  <url type="bugtracker">https://github.com/mgradwohl/tasksmack/issues</url>
+  <url type="help">https://mgradwohl.github.io/tasksmack/</url>
+  <url type="vcs-browser">https://github.com/mgradwohl/tasksmack</url>
+  <content_rating type="oars-1.1"/>@TASKSMACK_METAINFO_RELEASES@
+</component>

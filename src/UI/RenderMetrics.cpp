@@ -112,7 +112,7 @@ void RenderMetrics::renderOverlay(bool* open)
     // GetDrawData() then returns null -- and this overlay draws during the build phase, so
     // reading it here reported a confident 0 on every frame (see #907).
     //
-    // The two counts are distinct: ImDrawData::CmdListsCount is the number of ImDrawList objects
+    // The two counts are distinct: ImDrawData::CmdLists.Size is the number of ImDrawList objects
     // (roughly one per ImGui window), while each list's own CmdBuffer holds one ImDrawCmd per real
     // draw call, so the true draw-call count is the sum over every list's CmdBuffer (see #875).
     ImGui::Text("Total: %d vertices, %d indices, %d draw calls (%d command lists)",

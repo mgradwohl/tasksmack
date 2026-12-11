@@ -335,6 +335,8 @@ void ServiceActionsView::run(ServiceActionRequest request)
 {
     m_Result = {};
     m_Running = request;
+    m_ProgressText = SvcDetail::progressText(m_Running); // once per run(), not every frame it draws (#4382)
+    ++m_ProgressTextBuilds;
     // The worker owns copies of everything it uses; it shares only its result and a new stop token's
     // state (a cancel() of an earlier action does not carry over) with this view. An action that throws
     // is a failed result, built on the worker (BackgroundTask, #1685).
@@ -490,7 +492,7 @@ void ServiceActionsView::renderResultLine()
     const auto& scheme = UI::Theme::get().scheme();
     if (busy())
     {
-        ImGui::TextColored(scheme.textMuted, "%s", SvcDetail::progressText(m_Running).c_str());
+        ImGui::TextColored(scheme.textMuted, "%s", m_ProgressText.c_str());
     }
     else if (!m_Result.text.empty())
     {

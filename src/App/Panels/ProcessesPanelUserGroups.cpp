@@ -117,6 +117,17 @@ void ProcessesPanel::renderSessionRow(std::size_t groupIndex, std::size_t sessio
     {
         texts.sessionName.assign(m_Groups[groupIndex].sessions.size(), {});
     }
+    if (texts.sessionSignIn.size() != m_Groups[groupIndex].sessions.size())
+    {
+        // Sign-in times never change for a session: formatted once per groups rebuild, not every frame (#4382).
+        texts.sessionSignIn.clear();
+        texts.sessionSignIn.reserve(m_Groups[groupIndex].sessions.size());
+        for (const Platform::UserSession& listed : m_Groups[groupIndex].sessions)
+        {
+            texts.sessionSignIn.push_back(UserGrouping::sessionSignInTime(listed));
+            ++m_SessionSignInBuilds;
+        }
+    }
     std::string& rowName = texts.sessionName[sessionIndex];
     if (rowName.empty())
     {
@@ -182,7 +193,7 @@ void ProcessesPanel::renderSessionRow(std::size_t groupIndex, std::size_t sessio
         }
         else if (col == ProcessColumn::StartTime)
         {
-            if (const std::string signedIn = UserGrouping::sessionSignInTime(session); !signedIn.empty())
+            if (const std::string& signedIn = texts.sessionSignIn[sessionIndex]; !signedIn.empty())
             {
                 UI::Widgets::cellText(signedIn,
                                       {.rightAligned = true, .clippedTooltip = true, .layoutFullText = true, .trailingReservePx = 0.0F});

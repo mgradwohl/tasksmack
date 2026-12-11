@@ -11,9 +11,13 @@
 #include "Platform/ISystemInfoProbe.h"
 #include "UI/CellText.h"
 
+#include <imgui.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -118,6 +122,18 @@ struct SystemInfoViewState
     SystemInfo::ReadAtForm readAtForm = SystemInfo::ReadAtForm::Full;
 
     std::vector<SystemInfo::VisibleSection> visible;
+    std::uint64_t visibleBuilds = 0; ///< Counts rebuilds of `visible` (#4382)
+    /// The widest shown label, and what it was measured for (#4382): remeasured when the visible rows or the font change.
+    struct WidestLabel
+    {
+        float width = 0.0F;
+        std::uint64_t builtFor = std::numeric_limits<std::uint64_t>::max();
+        const ImFont* font = nullptr;
+        std::uint64_t fontGeneration = 0;
+        float fontSize = 0.0F;
+    };
+    WidestLabel widest;
+    std::size_t widestLabelMeasures = 0; ///< How often the label column was measured, for tests
     std::uint64_t visibleVersion = 0;
     std::string visibleFilter;
     bool visibleShowIdentifiers = false;

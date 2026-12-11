@@ -644,6 +644,27 @@ TEST_F(ServiceActionsViewRenderTest, StartFromTheMenuRunsWithoutAConfirm)
     EXPECT_EQ(view.lastResult().text, "Started Spooler");
 }
 
+// #4382: the progress line is built once per action, not every frame it is drawn while the action runs.
+TEST_F(ServiceActionsViewRenderTest, TheProgressLineIsBuiltOncePerActionNotEveryFrame)
+{
+    const auto fake = std::make_shared<GatedServiceActions>();
+    ServiceActionsView view(fake);
+    const auto spooler = service("Spooler", ServiceState::Stopped);
+    view.request(SvcDetail::makeRequest(ServiceActionKind::Start, spooler)); // no confirm
+    fake->entered.wait();
+    ASSERT_TRUE(view.busy());
+    std::string text;
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        text = barFrame(view, &spooler);
+    }
+    EXPECT_TRUE(text.contains("Starting Spooler...")) << text;
+    EXPECT_EQ(view.progressTextBuildsForTesting(), 1U);
+
+    view.cancel();
+    ASSERT_TRUE(waitFinished(view));
+}
+
 TEST_F(ServiceActionsViewRenderTest, CriticalStopConfirmsCentredThenShowsTheResult)
 {
     const auto fake = std::make_shared<FakeServiceActions>();

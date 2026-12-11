@@ -322,6 +322,21 @@ if(NOT WIN32)
     set_tests_properties(AdministratorLauncherTools PROPERTIES TIMEOUT 60)
 endif()
 
+# The AppStream metadata the Linux packages install (#4460) validates: appstreamcli, offline, on the file CMake
+# configured. Reported as skipped where appstreamcli isn't installed (the appstream package); the release's package
+# validation always runs it on the installed file.
+if(UNIX AND NOT APPLE)
+    find_program(TASKSMACK_APPSTREAMCLI NAMES appstreamcli)
+    if(TASKSMACK_APPSTREAMCLI)
+        add_test(NAME MetainfoValidates
+            COMMAND ${TASKSMACK_APPSTREAMCLI} validate --no-net --explain
+                    ${CMAKE_BINARY_DIR}/generated/app.tasksmack.TaskSmack.metainfo.xml)
+    else()
+        add_test(NAME MetainfoValidates COMMAND sh -c "echo 'appstreamcli is not installed'; exit 77")
+    endif()
+    set_tests_properties(MetainfoValidates PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+endif()
+
 # tools/setup-dev.sh stops before rewriting a Windows .venv in a checkout shared with WSL (#2351).
 # Sourced with a stub python3.15, so it installs nothing and runs under Git for Windows' bash too.
 if(TASKSMACK_BASH)
@@ -1776,14 +1791,29 @@ if(WIN32)
     # TaskSmackCiStubRelocated.exe (#4075): the same idle program, linked without ASLR at a preferred base Windows
     # always has taken (0x7FFE0000, the shared user data page), so Windows relocates it and its image isn't at its
     # entry point, as a .NET Framework executable's isn't. test_CiRealSystemImageMatch.cpp binds it by Windows' answer.
-    add_executable(TaskSmackCiStubRelocated WIN32 Support/CiStub.cpp)
-    target_compile_features(TaskSmackCiStubRelocated PRIVATE cxx_std_23)
-    tasksmack_apply_default_warnings(TaskSmackCiStubRelocated)
-    tasksmack_apply_text_encoding(TaskSmackCiStubRelocated)
-    tasksmack_apply_windows_platform(TaskSmackCiStubRelocated)
-    target_link_options(TaskSmackCiStubRelocated PRIVATE "LINKER:/BASE:0x7FFE0000" "LINKER:/DYNAMICBASE:NO" "LINKER:/FIXED:NO")
-    add_dependencies(TaskSmackTests TaskSmackCiStubRelocated)
-    target_compile_definitions(TaskSmackTests PRIVATE TASKSMACK_CI_STUB_RELOCATED_PATH="$<TARGET_FILE:TaskSmackCiStubRelocated>")
+    # x64 only: ARM64 requires ASLR, so the linker refuses /DYNAMICBASE:NO there, and an ASLR image's section is made at
+    # its random base, where its entry point is mapped; the test isn't built for ARM64. Decided from what the compiler
+    # targets, as cmake/Packaging.cmake does, not CMAKE_SYSTEM_PROCESSOR (AMD64 for an emulated x64 CMake on ARM64).
+    block(SCOPE_FOR VARIABLES PROPAGATE TASKSMACK_TESTS_TARGET_ARM64)
+        include(CheckCXXSourceCompiles)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+        check_cxx_source_compiles(
+            "#if !defined(__aarch64__) && !defined(_M_ARM64)
+#error not ARM64
+#endif
+int main() { return 0; }"
+            TASKSMACK_TESTS_TARGET_ARM64)
+    endblock()
+    if(NOT TASKSMACK_TESTS_TARGET_ARM64)
+        add_executable(TaskSmackCiStubRelocated WIN32 Support/CiStub.cpp)
+        target_compile_features(TaskSmackCiStubRelocated PRIVATE cxx_std_23)
+        tasksmack_apply_default_warnings(TaskSmackCiStubRelocated)
+        tasksmack_apply_text_encoding(TaskSmackCiStubRelocated)
+        tasksmack_apply_windows_platform(TaskSmackCiStubRelocated)
+        target_link_options(TaskSmackCiStubRelocated PRIVATE "LINKER:/BASE:0x7FFE0000" "LINKER:/DYNAMICBASE:NO" "LINKER:/FIXED:NO")
+        add_dependencies(TaskSmackTests TaskSmackCiStubRelocated)
+        target_compile_definitions(TaskSmackTests PRIVATE TASKSMACK_CI_STUB_RELOCATED_PATH="$<TARGET_FILE:TaskSmackCiStubRelocated>")
+    endif()
 
     # TaskSmackCiStubDll.dll (#3897): no exports, and a DllMain that refuses to load. test_CiRealSystemWindowsApp.cpp
     # puts it beside a scratch TaskSmack.exe as version.dll, which TaskSmack must never load (/DEPENDENTLOADFLAG).

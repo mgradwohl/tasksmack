@@ -3150,13 +3150,18 @@ installer added, so an upgraded or removed install leaves none behind.
 
 What a package contains, and what it depends on (#1398):
 
-- Only the executable, the runtime assets, the Linux desktop entries, icons and the Administrator launcher's
+- Only the executable, the runtime assets, the Linux desktop entries, icons, the AppStream metainfo
+  (`share/metainfo/app.tasksmack.TaskSmack.metainfo.xml`, #4460) and the Administrator launcher's
   polkit action, Windows' privileged helper described below, and the licences (`LICENSE`, plus the third-party licences under `share/doc/tasksmack/third_party/` on Linux or
   `third_party_licenses/` in the Windows `.zip`). Every library TaskSmack is built from is linked
   statically, so no headers, `.a`/`.lib` files, or CMake/pkg-config files belong in a package.
   Whatever the FetchContent dependencies' own install rules declare goes into a `third_party`
   component (`tests`/`benchmarks` for the test and benchmark dependencies), and CPack packages
   only the default component, TaskSmack's own rules in `cmake/InstallRules.cmake`.
+- The metainfo is configured from `assets/linux/app.tasksmack.TaskSmack.metainfo.xml.in`; a release build
+  (no version suffix) adds its `<release>` entry, and a `-dev` build has none. The `MetainfoValidates` test runs
+  `appstreamcli validate --no-net` on it: install Ubuntu's `appstream` package to run it locally, or it reports as
+  skipped. The release's `validate-linux-package` checks the installed file too (below).
 - Linux Release builds link libc++ and libc++abi statically (`TASKSMACK_STATIC_LIBCXX`, ON by
   default for `CMAKE_BUILD_TYPE=Release`), because the distro's `libc++1` is older than the
   apt.llvm.org clang the release is built with. `readelf -d build/release/bin/TaskSmack` should
@@ -3636,7 +3641,8 @@ still run, emulated, on the ARM64 runner. Linux installs the
 the runtime `Depends` (from `dpkg-shlibdeps` and `cmake/Packaging.cmake`) are there, adds only Mesa's software
 renderer, and launches the installed binary with `SDL_VIDEODRIVER=offscreen` (a real Mesa/llvmpipe GL context,
 no X server needed) (#4450). It also checks that the binary links `libsystemd.so.0` and `libcurl.so.4` and the
-`.deb` depends on their packages (#4458), that `desktop-file-validate` accepts both desktop entries (#4461), and
+`.deb` depends on their packages (#4458), that `desktop-file-validate` accepts both desktop entries (#4461), that
+`appstreamcli validate` accepts the installed metainfo and it names the release's version (#4460), and
 that the user guide's apt line for the `.tar.gz` lists exactly the `.deb`'s `Depends`, less `libc6` and
 `libgcc-s1` (`tools/check-linux-guide-deps.sh`, #4450). `validate-linux-tarball` then gives a second clean
 `ubuntu:24.04` container exactly that apt line, read from the guide, plus Mesa, and launches the extracted

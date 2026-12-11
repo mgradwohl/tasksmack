@@ -176,6 +176,8 @@ void StartupActionsView::run(StartupActionRequest request)
 {
     m_Result = {};
     m_Running = request;
+    m_ProgressText = AutoDetail::progressText(m_Running); // once per run(), not every frame it draws (#4382)
+    ++m_ProgressTextBuilds;
     // The worker owns copies of everything it uses; nothing here is shared with it but its result. An
     // action that throws is a failed result, built on the worker (BackgroundTask, #1685, #1706).
     // A per-user entry, or one whose switch is a per-user file, waits for the account check first (#3671, #3682):
@@ -305,7 +307,7 @@ void StartupActionsView::renderResultLine() const
     const auto& scheme = UI::Theme::get().scheme();
     if (busy())
     {
-        ImGui::TextColored(scheme.textMuted, "%s", AutoDetail::progressText(m_Running).c_str());
+        ImGui::TextColored(scheme.textMuted, "%s", m_ProgressText.c_str());
     }
     else if (!m_Result.text.empty())
     {
