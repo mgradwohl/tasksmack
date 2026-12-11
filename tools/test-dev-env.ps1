@@ -62,21 +62,30 @@ try {
         Assert-True ($output -match '(?m)^PATH=.*fakebin') "[$label] the new PATH entry is missing:`n$output"
     }
 
-    # Dot-sourced, it changes the caller's environment and nothing else: the caller's error preference, and none of
-    # its helpers or variables, are left behind, whether it entered Visual Studio or found none.
+    # Dot-sourced, it changes the caller's environment and nothing else: the caller's own variables (even ones named
+    # like its parameters), functions and error preference survive, and none of the script's are left behind,
+    # whether it entered Visual Studio or found none.
     foreach ($case in @(
             @{ Name = 'entered'; Args = "-InstallPath '$install' -Method VcVars" }
             @{ Name = 'none found'; Args = "-InstallPath '$(Join-Path $root 'nothing-here')'" }
         )) {
-        $script = "`$ErrorActionPreference = 'Continue'; . '$devEnv' $($case.Args) 2>`$null; " +
-        "'EAP=' + `$ErrorActionPreference; 'FN=' + [bool](Get-Command Find-VsInstall -ErrorAction SilentlyContinue); " +
-        "'VARS=' + [bool](Get-Variable devEnvVarPattern, install, newEnv -ErrorAction SilentlyContinue)"
+        $script = "`$ErrorActionPreference = 'Continue'; `$Command = 'mine-c'; `$Arch = 'mine-a'; `$install = 'mine-i'; " +
+        "function Find-VsInstall { 'mine-f' }; . '$devEnv' $($case.Args) 2>`$null; " +
+        "'EAP=' + `$ErrorActionPreference; 'MINE=' + `$Command + ',' + `$Arch + ',' + `$install + ',' + (Find-VsInstall); " +
+        "'LEFT=' + [bool](Get-Variable vsVarPattern, newEnv, json, DevEnvCommand, DevEnvArch -ErrorAction SilentlyContinue) + ',' + " +
+        "[bool](Get-Command Invoke-CleanChild -ErrorAction SilentlyContinue)"
         $output = & $pwsh -NoProfile -Command $script 2>&1 | Out-String
         $label = $case.Name
         Assert-True ($output -match '(?m)^EAP=Continue\s*$') "[$label] the caller's ErrorActionPreference changed:`n$output"
-        Assert-True ($output -match '(?m)^FN=False\s*$') "[$label] a helper function was left in the caller's session:`n$output"
-        Assert-True ($output -match '(?m)^VARS=False\s*$') "[$label] the script's variables were left in the caller's session:`n$output"
+        Assert-True ($output -match '(?m)^MINE=mine-c,mine-a,mine-i,mine-f\s*$') "[$label] the caller's own variables or function changed:`n$output"
+        Assert-True ($output -match '(?m)^LEFT=False,False\s*$') "[$label] the script's variables or helpers were left in the caller's session:`n$output"
     }
+
+    # A variable whose value spans lines (a PEM key, say) comes through unchanged.
+    $script = "`$env:DEVENV_MULTILINE = `"line one`nline two`nline three`"; . '$devEnv' -InstallPath '$install' -Method VcVars; " +
+    "'LINES=' + (`$env:DEVENV_MULTILINE -split '\n').Count"
+    $output = & $pwsh -NoProfile -Command $script 2>&1 | Out-String
+    Assert-True ($output -match '(?m)^LINES=3\s*$') "A multi-line environment variable was cut short:`n$output"
 
     # -Command: the colon-separated gtest filter arrives whole, and the command's exit code is the script's.
     $filter = '--gtest_filter=-*OnDisplay*:UiScenario*:ApplicationTest.*'
