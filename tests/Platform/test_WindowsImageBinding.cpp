@@ -1572,5 +1572,85 @@ TEST_F(WindowsImageBindingRealTest, AnImageSectionFromAFileThatCantBeRunStillRea
     RecordProperty("ReadOnlyImageSectionAllocationProtect", std::format("{:#x}", readOnly));
     std::println("SEC_IMAGE PAGE_READONLY from a GENERIC_READ handle: AllocationProtect {:#x}", readOnly);
 }
+
+// #4986: the image comparison, the hash and the signature check each read the held file again, which is sound only if
+// nothing can write it while it is held. A running image's file can't be opened for writing at all (its image section
+// is in use), and a writable section needs a handle that can write, so none can be made of it now.
+TEST_F(WindowsImageBindingRealTest, ARunningImagesFileRefusesAWriterAndAWritableSection)
+{
+    const std::filesystem::path own = ownExecutable();
+    constexpr DWORD SHARE_ALL = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const Windows::UniqueHandle writer(CreateFileW(own.c_str(), FILE_WRITE_DATA, SHARE_ALL, nullptr, OPEN_EXISTING, 0, nullptr));
+    const DWORD writerError = GetLastError();
+    EXPECT_FALSE(writer);
+    EXPECT_EQ(writerError, static_cast<DWORD>(ERROR_SHARING_VIOLATION));
+
+    const Windows::UniqueHandle reader(CreateFileW(own.c_str(), GENERIC_READ, SHARE_ALL, nullptr, OPEN_EXISTING, 0, nullptr));
+    ASSERT_TRUE(reader) << GetLastError();
+    const Windows::UniqueHandle section(CreateFileMappingW(reader.get(), nullptr, PAGE_READWRITE, 0, 0, nullptr));
+    const DWORD sectionError = GetLastError();
+    EXPECT_FALSE(section);
+    EXPECT_EQ(sectionError, static_cast<DWORD>(ERROR_ACCESS_DENIED));
+}
+
+// #4986: what share modes don't name, a writable mapping, still refuses an open that denies write sharing, as the held
+// file's does (measured on NTFS, Windows 11). A view mapped earlier, its file and section handles closed, refuses it; so
+// does a writable section with no view; once both are gone the open succeeds. The other way round, a file held so can't
+// be opened for writing, so no writable section can be made of it while it is held. So no write can land between the
+// image comparison and the hash or the signature check.
+TEST_F(WindowsImageBindingRealTest, AWritableMappingRefusesTheHeldOpenAndTheHeldOpenRefusesAWriter)
+{
+    const auto* const info = ::testing::UnitTest::GetInstance()->current_test_info();
+    m_Scratch =
+        std::filesystem::temp_directory_path() / std::format("tasksmack-image-binding-{}-{}.bin", GetCurrentProcessId(), info->name());
+    std::ofstream(m_Scratch, std::ios::binary) << std::string(4096, 'x');
+
+    constexpr DWORD SHARE_ALL = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const auto openWriter = [&]
+    {
+        return Windows::UniqueHandle(
+            CreateFileW(m_Scratch.c_str(), GENERIC_READ | GENERIC_WRITE, SHARE_ALL, nullptr, OPEN_EXISTING, 0, nullptr));
+    };
+    /// The held open's outcome: 0 when it succeeds, else its error.
+    const auto heldOpenError = [&] -> DWORD
+    {
+        const Windows::UniqueHandle held = openForRead(m_Scratch);
+        return held ? 0 : GetLastError();
+    };
+
+    std::unique_ptr<void, decltype(&UnmapViewOfFile)> view(nullptr, &UnmapViewOfFile);
+    {
+        const Windows::UniqueHandle writer = openWriter();
+        ASSERT_TRUE(writer) << GetLastError();
+        const Windows::UniqueHandle section(CreateFileMappingW(writer.get(), nullptr, PAGE_READWRITE, 0, 0, nullptr));
+        ASSERT_TRUE(section) << GetLastError();
+        view.reset(MapViewOfFile(section.get(), FILE_MAP_WRITE, 0, 0, 0));
+        ASSERT_NE(view, nullptr) << GetLastError();
+    }
+    EXPECT_EQ(heldOpenError(), static_cast<DWORD>(ERROR_SHARING_VIOLATION)) << "a writable view, its handles closed";
+    view.reset();
+    EXPECT_EQ(heldOpenError(), 0U) << "the view unmapped";
+
+    {
+        Windows::UniqueHandle section;
+        {
+            const Windows::UniqueHandle writer = openWriter();
+            ASSERT_TRUE(writer) << GetLastError();
+            section.reset(CreateFileMappingW(writer.get(), nullptr, PAGE_READWRITE, 0, 0, nullptr));
+            ASSERT_TRUE(section) << GetLastError();
+        }
+        EXPECT_EQ(heldOpenError(), static_cast<DWORD>(ERROR_SHARING_VIOLATION)) << "a writable section with no view";
+    }
+    EXPECT_EQ(heldOpenError(), 0U) << "the section closed";
+
+    const Windows::UniqueHandle held = openForRead(m_Scratch);
+    ASSERT_TRUE(held) << GetLastError();
+    const Windows::UniqueHandle lateWriter = openWriter();
+    const DWORD lateError = GetLastError();
+    EXPECT_FALSE(lateWriter);
+    EXPECT_EQ(lateError, static_cast<DWORD>(ERROR_SHARING_VIOLATION)) << "a writer while the file is held";
+    const Windows::UniqueHandle lateSection(CreateFileMappingW(held.get(), nullptr, PAGE_READWRITE, 0, 0, nullptr));
+    EXPECT_FALSE(lateSection) << "a writable section from the held, read-only handle";
+}
 } // namespace
 } // namespace Platform
