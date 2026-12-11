@@ -55,7 +55,9 @@ main() {
                 exit 0
             fi
         done <"${patterns_file}"
-    done    # An aggregate job's "<job> did not succeed: failure" lines, and nothing else it recognised.
+    done
+
+    # An aggregate job's "<job> did not succeed: failure" lines, and nothing else it recognised.
     if line="$(grep -m1 -E -- 'did not succeed: (failure|cancelled)' <<<"${text}")"; then
         echo "derived: ${line:0:200}"
         exit 3
