@@ -36,15 +36,22 @@
 namespace App
 {
 
+/// An elevated restart's hand-off (#2728): all of it or none (#4415), so the config directory can't be held without the
+/// process it came from.
+struct Handoff
+{
+    std::uint32_t pid = 0;                          ///< --handoff: the Standard TaskSmack this elevated one replaces
+    std::uint64_t startTicks = 0;                   ///< --handoff's second value: that process's creation time
+    std::optional<std::filesystem::path> configDir; ///< --config-dir: the launching user's, exactly
+};
+
 /// What the command line asked for.
 struct LaunchOptions
 {
-    std::vector<std::string> ignored;               ///< Arguments TaskSmack doesn't take, for the log
-    bool minimized = false;                         ///< --minimized: start minimized, without taking the focus
-    bool asTaskManager = false;                     ///< Windows started TaskSmack in place of Task Manager (#3072)
-    std::optional<std::uint32_t> handoffPid;        ///< --handoff: the Standard TaskSmack this elevated one replaces (#2728)
-    std::uint64_t handoffStartTicks = 0;            ///< --handoff's second value: that process's creation time
-    std::optional<std::filesystem::path> configDir; ///< --config-dir, with a hand-off: the launching user's, exactly
+    std::vector<std::string> ignored; ///< Arguments TaskSmack doesn't take, for the log
+    bool minimized = false;           ///< --minimized: start minimized, without taking the focus
+    bool asTaskManager = false;       ///< Windows started TaskSmack in place of Task Manager (#3072)
+    std::optional<Handoff> handoff;   ///< --handoff (and --config-dir), when TaskSmack was restarted as administrator
 };
 
 namespace Detail
@@ -92,8 +99,11 @@ template<typename Number> [[nodiscard]] std::optional<Number> parsePositive(cons
         else if (argument == Platform::HANDOFF_ARGUMENT && rest.size() >= 3 && Detail::parsePositive<std::uint32_t>(rest[1]).has_value() &&
                  Detail::parsePositive<std::uint64_t>(rest[2]).has_value())
         {
-            options.handoffPid = Detail::parsePositive<std::uint32_t>(rest[1]);
-            options.handoffStartTicks = Detail::parsePositive<std::uint64_t>(rest[2]).value_or(0);
+            options.handoff = Handoff{
+                .pid = Detail::parsePositive<std::uint32_t>(rest[1]).value_or(0),
+                .startTicks = Detail::parsePositive<std::uint64_t>(rest[2]).value_or(0),
+                .configDir = std::nullopt,
+            };
             used = 3;
         }
         else if (argument == Platform::CONFIG_DIR_ARGUMENT && rest.size() >= 2 && !rest[1].empty())
@@ -110,9 +120,9 @@ template<typename Number> [[nodiscard]] std::optional<Number> parsePositive(cons
     }
     if (configDir.has_value())
     {
-        if (options.handoffPid.has_value())
+        if (options.handoff.has_value())
         {
-            options.configDir = std::move(configDir);
+            options.handoff->configDir = std::move(configDir);
         }
         else
         {

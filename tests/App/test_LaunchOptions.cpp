@@ -10,7 +10,6 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -119,9 +118,11 @@ TEST(LaunchOptionsTest, AnElevatedRestartReadsTheHandOffAndTheConfigDirectory)
         "--config-dir",
         R"(C:\Users\Pat Smith\AppData\Roaming\TaskSmack)",
     });
-    EXPECT_EQ(options.handoffPid, std::optional<std::uint32_t>{4242});
-    EXPECT_EQ(options.handoffStartTicks, 133'000'000'000'000'000ULL);
-    EXPECT_EQ(options.configDir,
+    ASSERT_TRUE(options.handoff.has_value());
+    const Handoff handoff = options.handoff.value_or(Handoff{});
+    EXPECT_EQ(handoff.pid, 4242U);
+    EXPECT_EQ(handoff.startTicks, 133'000'000'000'000'000ULL);
+    EXPECT_EQ(handoff.configDir,
               std::optional<std::filesystem::path>{std::filesystem::path(u8R"(C:\Users\Pat Smith\AppData\Roaming\TaskSmack)")});
     EXPECT_TRUE(options.ignored.empty());
     EXPECT_FALSE(options.minimized);
@@ -130,8 +131,7 @@ TEST(LaunchOptionsTest, AnElevatedRestartReadsTheHandOffAndTheConfigDirectory)
 TEST(LaunchOptionsTest, AConfigDirectoryWithoutAHandOffIsIgnored)
 {
     const LaunchOptions options = parseLaunchOptions(std::vector<std::string>{"TaskSmack.exe", "--config-dir", R"(C:\elsewhere)"});
-    EXPECT_FALSE(options.configDir.has_value()) << "only an elevated restart hands one over";
-    EXPECT_FALSE(options.handoffPid.has_value());
+    EXPECT_FALSE(options.handoff.has_value()) << "only an elevated restart hands a config directory over";
     EXPECT_EQ(options.ignored, (std::vector<std::string>{"--config-dir"}));
 }
 
@@ -149,11 +149,10 @@ TEST(LaunchOptionsTest, AHandOffWithoutAWholePidAndStartIsIgnored)
     {
         const LaunchOptions options =
             parseLaunchOptions(std::vector<std::string>{"TaskSmack.exe", "--handoff", pid, ticks, "--config-dir", R"(C:\dir)"});
-        EXPECT_FALSE(options.handoffPid.has_value()) << pid << " " << ticks;
-        EXPECT_FALSE(options.configDir.has_value()) << pid << " " << ticks;
+        EXPECT_FALSE(options.handoff.has_value()) << pid << " " << ticks << ": and so no config directory either";
     }
     const LaunchOptions noStart = parseLaunchOptions(std::vector<std::string>{"TaskSmack.exe", "--handoff", "42"});
-    EXPECT_FALSE(noStart.handoffPid.has_value()) << "a PID without its creation time binds to nothing";
+    EXPECT_FALSE(noStart.handoff.has_value()) << "a PID without its creation time binds to nothing";
     EXPECT_EQ(noStart.ignored, (std::vector<std::string>{"--handoff", "42"}));
 }
 
@@ -183,15 +182,18 @@ TEST(LaunchOptionsTest, AHandedOverConfigDirectoryWithALoneSurrogateRoundTripsEx
     LocalFree(static_cast<HLOCAL>(argv));
 
     const LaunchOptions options = parseLaunchOptions(utf8, native);
-    EXPECT_EQ(options.handoffPid, std::optional<std::uint32_t>{4242});
-    ASSERT_TRUE(options.configDir.has_value());
-    EXPECT_EQ(options.configDir.value_or(std::filesystem::path{}).native(), folder) << "the folder handed over, lone surrogate and all";
+    ASSERT_TRUE(options.handoff.has_value());
+    const Handoff handoff = options.handoff.value_or(Handoff{});
+    EXPECT_EQ(handoff.pid, 4242U);
+    ASSERT_TRUE(handoff.configDir.has_value());
+    EXPECT_EQ(handoff.configDir.value_or(std::filesystem::path{}).native(), folder) << "the folder handed over, lone surrogate and all";
     EXPECT_TRUE(options.ignored.empty());
 
     // Its UTF-8 text alone names the U+FFFD twin: what was handed over before.
     const LaunchOptions lossy = parseLaunchOptions(utf8);
-    ASSERT_TRUE(lossy.configDir.has_value());
-    EXPECT_NE(lossy.configDir.value_or(std::filesystem::path{}).native(), folder);
+    const std::optional<std::filesystem::path> lossyDir = lossy.handoff.value_or(Handoff{}).configDir;
+    ASSERT_TRUE(lossyDir.has_value());
+    EXPECT_NE(lossyDir.value_or(std::filesystem::path{}).native(), folder);
 }
 #endif
 
