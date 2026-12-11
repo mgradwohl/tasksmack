@@ -775,9 +775,9 @@ auto runApp(const App::LaunchOptions& launch) -> int
         else
         {
             std::optional<std::pair<int, int>> savedPosition;
-            if (settings.windowPosX.has_value() && settings.windowPosY.has_value())
+            if (settings.windowPosition.has_value())
             {
-                savedPosition = std::pair{*settings.windowPosX, *settings.windowPosY};
+                savedPosition = std::pair{settings.windowPosition->x, settings.windowPosition->y};
             }
             appRef.getWindow().applySavedGeometry(savedPosition, settings.windowMaximized, settings.windowScale);
         }

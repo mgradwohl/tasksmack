@@ -1609,7 +1609,7 @@ TEST_F(UiLayersOnDisplayTest, AFirstRunOpensAtTheDefaultsAndSavesTheGoldenConfig
     spec.Height = std::clamp(settings.windowHeight, Core::WINDOW_MIN_DIMENSION, Core::WINDOW_MAX_DIMENSION);
     spec.VSync = false;
     spec.ForceNativeDecorationsOnWayland = settings.forceNativeWindowDecorationsOnWayland;
-    ASSERT_FALSE(settings.windowPosX.has_value() || settings.windowPosY.has_value());
+    ASSERT_FALSE(settings.windowPosition.has_value());
     FirstRunObserved observed;
     try
     {
