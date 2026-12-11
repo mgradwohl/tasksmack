@@ -118,6 +118,15 @@ struct PendingThreadAction
 class ThreadActionControl
 {
   public:
+    ThreadActionControl() = default;
+    ~ThreadActionControl() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ThreadActionControl(const ThreadActionControl&) = delete;
+    ThreadActionControl& operator=(const ThreadActionControl&) = delete;
+    ThreadActionControl(ThreadActionControl&&) = delete;
+    ThreadActionControl& operator=(ThreadActionControl&&) = delete;
+
     /// A row menu item chose @p request: its confirm opens. Ignored while an action runs.
     void request(PendingThreadAction request)
     {
