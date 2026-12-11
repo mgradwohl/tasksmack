@@ -8,6 +8,7 @@
 #include "Core/Utf8Path.h"
 #include "Domain/PriorityConfig.h"
 #include "Platform/IProcessActions.h"
+#include "Platform/IoPriorityTypes.h"
 #include "Platform/SystemTypes.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsNtQuery.h"
@@ -41,6 +42,7 @@
 #include <format>
 #include <fstream>
 #include <ios>
+#include <iostream>
 #include <istream>
 #include <optional>
 #include <sstream>
@@ -513,13 +515,20 @@ void expectExplorerShowsTheFolder(const std::wstring& folderName)
     ASSERT_FALSE(newWindows.empty()) << "no new Explorer window came up";
     ASSERT_NE(shown, nullptr) << "a new Explorer window came up, but not on the folder; the last new one's title: "
                               << Core::pathToUtf8(std::filesystem::path(lastTitle));
+    // Closing the window is cleanup, not what this checks (#5009): a busy runner's Explorer has taken over 10 s to close
+    // one. It's waited for so the scratch folder isn't held open, and a window still open is noted, not failed; the
+    // next test compares against the windows already open, so one left over can't pass for its own.
     EXPECT_NE(PostMessageW(shown, WM_CLOSE, 0, 0), FALSE) << GetLastError();
-    const auto closeDeadline = std::chrono::steady_clock::now() + 10s;
+    const auto closeDeadline = std::chrono::steady_clock::now() + 30s;
     while (IsWindow(shown) != FALSE && std::chrono::steady_clock::now() < closeDeadline)
     {
         std::this_thread::sleep_for(50ms);
     }
-    EXPECT_EQ(IsWindow(shown), FALSE) << "the Explorer window didn't close";
+    if (IsWindow(shown) != FALSE)
+    {
+        ::testing::Test::RecordProperty("explorerWindowStillOpen", "true");
+        std::cout << "note: the Explorer window was still open 30 s after WM_CLOSE (#5009)\n";
+    }
 }
 
 TEST_F(CiRealSystemFileLocationTest, ExplorerShowsTheExecutablesFolder)
