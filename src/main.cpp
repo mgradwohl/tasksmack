@@ -206,7 +206,7 @@ auto runApp(const App::LaunchOptions& launch) -> int
         Core::ignoreWritingHooks(); // LCOV_EXCL_LINE
     }
 #ifdef _WIN32
-    const bool handoffSession = launch.handoffPid.has_value();
+    const bool handoffSession = launch.handoff.has_value();
     std::optional<Platform::HandoffWait> handoffWait;
     std::string handoffDirRefused;
     // The handed-over folder as checked, held open until runApp() returns (#3787): the one owner of the hold.
@@ -223,14 +223,16 @@ auto runApp(const App::LaunchOptions& launch) -> int
                                                                         std::make_shared<spdlog::sinks::msvc_sink_mt>(),
                                                                         std::make_shared<spdlog::sinks::stdout_color_sink_mt>(),
                                                                     }));
-        const std::uint32_t standardPid = *launch.handoffPid;
+        // Checked above (handoffSession); a copy, so no access below goes through the optional.
+        const App::Handoff handoff = launch.handoff.value_or(App::Handoff{});
+        const std::uint32_t standardPid = handoff.pid;
         spdlog::info("Restarted as administrator: waiting up to {:.0f} s for the Standard TaskSmack (PID {}) to close",
                      inSeconds(Platform::HANDOFF_PATIENCE),
                      standardPid);
         const auto waitStarted = std::chrono::steady_clock::now();
         handoffWait = Platform::waitForHandoff(
             standardPid,
-            launch.handoffStartTicks,
+            handoff.startTicks,
             [standardPid](std::chrono::milliseconds waited)
             {
                 spdlog::info("Still waiting for the Standard TaskSmack (PID {}) to close: {:.1f} s so far", standardPid, inSeconds(waited));
@@ -240,9 +242,9 @@ auto runApp(const App::LaunchOptions& launch) -> int
                      standardPid,
                      inSeconds(handoffWaited),
                      describeHandoffWait(*handoffWait));
-        if (launch.configDir.has_value())
+        if (handoff.configDir.has_value())
         {
-            const std::filesystem::path& handedOver = *launch.configDir; // exactly as the command line gave it (#4310)
+            const std::filesystem::path& handedOver = *handoff.configDir; // exactly as the command line gave it (#4310)
             if (handoffWait == Platform::HandoffWait::NotThatProcess)
             {
                 handoffDirRefused = "the process it names isn't the TaskSmack that restarted this one";
@@ -586,7 +588,7 @@ auto runApp(const App::LaunchOptions& launch) -> int
     if (handoffWait.has_value())
     {
         spdlog::info("Restarted as administrator for TaskSmack PID {}, {}, after {:.1f} s; the instance lock after {:.1f} s more",
-                     launch.handoffPid.value_or(0),
+                     launch.handoff.value_or(App::Handoff{}).pid,
                      describeHandoffWait(*handoffWait),
                      inSeconds(handoffWaited),
                      inSeconds(lockWaited));
@@ -596,7 +598,7 @@ auto runApp(const App::LaunchOptions& launch) -> int
         spdlog::warn("Not using the handed-over settings folder ({}); using this account's own", handoffDirRefused);
     }
 #else
-    if (launch.handoffPid.has_value())
+    if (launch.handoff.has_value())
     {
         spdlog::info("Ignoring {}: nothing restarts a Linux session (#3580)", Platform::HANDOFF_ARGUMENT);
     }
