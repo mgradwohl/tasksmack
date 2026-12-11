@@ -158,6 +158,15 @@ LocalFileFunctions systemLocalFileFunctions() noexcept
     };
 }
 
+namespace
+{
+
+/// The open both openLocalNtFile() and openLocalNtFileAt() make: @p ntName alone, or relative to the folder @p root.
+[[nodiscard]] std::expected<UniqueHandle, LocalFileError>
+openNt(HANDLE root, std::wstring_view ntName, const LocalFileAccess& access, const LocalFileFunctions& fns);
+
+} // namespace
+
 std::expected<UniqueHandle, LocalFileError>
 openLocalNtFile(std::wstring_view ntName, const LocalFileAccess& access, const LocalFileFunctions& fns)
 {
@@ -170,6 +179,28 @@ openLocalNtFile(std::wstring_view ntName, const LocalFileAccess& access, const L
     {
         return std::unexpected(LocalFileError{.reason = LocalFileRefusal::NotLocal});
     }
+    return openNt(nullptr, ntName, access, fns);
+}
+
+std::expected<UniqueHandle, LocalFileError>
+openLocalNtFileAt(HANDLE folder, std::wstring_view name, const LocalFileAccess& access, const LocalFileFunctions& fns)
+{
+    // One name in the folder: no separator (no path to walk), no stream, no "." or "..".
+    if (fns.ntCreateFile == nullptr || fns.ntQueryVolumeInformationFile == nullptr || fns.getFileInformationByHandleEx == nullptr ||
+        folder == nullptr || folder == INVALID_HANDLE_VALUE || name.empty() || name.size() * sizeof(wchar_t) > 0xFFFEU ||
+        name.find_first_of(L"\\/:") != std::wstring_view::npos || name == L"." || name == L"..")
+    {
+        return std::unexpected(LocalFileError{.reason = LocalFileRefusal::Unavailable});
+    }
+    return openNt(folder, name, access, fns);
+}
+
+namespace
+{
+
+std::expected<UniqueHandle, LocalFileError>
+openNt(HANDLE root, std::wstring_view ntName, const LocalFileAccess& access, const LocalFileFunctions& fns)
+{
     // The kernel's NT name itself, never through \\?\GLOBALROOT (a symbolic link) or a drive letter. OBJ_DONT_REPARSE: a
     // junction or symlink anywhere on the way fails the open instead of being followed, so a link the process put there
     // since the name was read can't send the open to a share. FILE_OPEN_REPARSE_POINT: a link at the name itself is
@@ -187,15 +218,16 @@ openLocalNtFile(std::wstring_view ntName, const LocalFileAccess& access, const L
     qos.EffectiveOnly = TRUE;
     OBJECT_ATTRIBUTES attributes{};
     attributes.Length = sizeof(attributes);
+    attributes.RootDirectory = root;
     attributes.ObjectName = &name;
     attributes.Attributes = OBJ_CASE_INSENSITIVE | DONT_REPARSE;
     attributes.SecurityQualityOfService = &qos;
     IO_STATUS_BLOCK status{};
     HANDLE opened = nullptr;
-    const ULONG options =
-        FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | (access.sequential ? SEQUENTIAL_ONLY : 0UL);
+    const ULONG options = FILE_OPEN_REPARSE_POINT | (access.directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE) |
+                          (access.probe ? 0UL : FILE_SYNCHRONOUS_IO_NONALERT) | (access.sequential ? SEQUENTIAL_ONLY : 0UL);
     const NTSTATUS result = fns.ntCreateFile(&opened,
-                                             access.access | SYNCHRONIZE,
+                                             access.probe ? access.access : (access.access | SYNCHRONIZE),
                                              &attributes,
                                              &status,
                                              nullptr,
@@ -215,12 +247,18 @@ openLocalNtFile(std::wstring_view ntName, const LocalFileAccess& access, const L
     {
         return std::unexpected(LocalFileError{.reason = LocalFileRefusal::Unavailable});
     }
+    if (access.probe)
+    {
+        return file; // only whether it opened: the handle has no access to check it with
+    }
     if (const std::expected<void, LocalFileRefusal> kept = checkHeld(file.get(), fns); !kept.has_value())
     {
         return std::unexpected(LocalFileError{.reason = kept.error()});
     }
     return file;
 }
+
+} // namespace
 
 std::expected<UniqueHandle, LocalFileError> openLocalNtFile(std::wstring_view ntName, const LocalFileAccess& access)
 {

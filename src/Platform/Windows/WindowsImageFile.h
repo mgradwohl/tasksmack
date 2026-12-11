@@ -22,16 +22,46 @@
 // write). A mismatch refuses the image as changed after the process started; a comparison that can't be made refuses
 // it as unconfirmed. What that can't rule out: a file that keeps the code and changes only data, a file changed only in
 // the bytes its dynamic relocations say Windows may patch (a few at each patched call or ARM64X fixup), and a process
-// that rewrites its own code pages to match the new file. Nor a process that maps another image where its own would be.
+// that rewrites its own code pages to match the new file.
 //
-// Nor can it confirm an image that isn't mapped at its entry point (a .NET Framework executable, or a native one
-// relocated off a preferred base that was taken), so such an image is refused, never looked for elsewhere (#4021,
-// #4057). It used to be looked for by the name the process started with, but a process can put any file under that
-// name: rename its own exe away, copy a signed one (notepad.exe) to the old name, map that decoy with
-// LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE), and pad its own exe to the decoy's size beforehand so the size
-// check passes. Nothing in the process's own headers or its PEB (ImageBaseAddress) can tell the two apart, because
-// the process writes both. So Look up on VirusTotal doesn't hash such an image, and the Signature and Publisher
-// columns don't check it.
+// What the mapping alone can't rule out is a process that maps another image where its own would be: it unmaps its
+// image (or its parent does, while it is suspended), maps a signed decoy's image section at the same address, and pads
+// its own exe to the decoy's size beforehand. The entry point then lies in the decoy's mapping, under the decoy's
+// name, and the decoy's memory matches the decoy's file (#4075, measured). So once the file is held, Windows is asked
+// whether it is the file the process's image section was made from (askWhetherImageFile(): ProcessImageFileMapping).
+// The kernel answers from the section it created the process from and keeps for its life, which no mapping, PEB or
+// name can change; a decoy is refused as another file. Windows can't always be asked: the question needs
+// PROCESS_QUERY_INFORMATION on the process and FILE_EXECUTE on the file. For an image at its entry point, a refusal
+// that Windows made (a process of another account or with more privilege, which TaskSmack can't ask unelevated; a
+// packaged app, whose file under WindowsApps the user may read but not run) leaves the binding as it was, with a note,
+// but only when the held file is also the file at the name the kernel recorded when it created the process
+// (ProcessImageFileName, which a rename doesn't change) and TaskSmack's user couldn't have put it there: the file and
+// every folder from the volume's root down are owned by TrustedInstaller or LocalSystem, none is the user's to change,
+// and each folder is opened relative to the one above it, the file relative to its folder (a folder the user may not
+// open at all, WindowsApps, passes only when every change to it is refused when tried). A same-user process can hide
+// its token in another session, lock a file of its own, or rename its exe away and put another file at its name, but
+// can't do that with a file in System32, Program Files or WindowsApps. The process's own DACL refuses the image.
+// Without the calls to ask at all, every image is refused.
+//
+// The mapping taken as the image, at the entry point or the PEB's hint, must also be mapped as Windows maps a program
+// (AllocationProtect PAGE_EXECUTE_WRITECOPY, as every executable image on a measured machine was): a decoy mapped as
+// a resource (LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE), SEC_IMAGE_NO_EXECUTE) isn't taken. This doesn't prove the
+// mapping's file may be run: a SEC_IMAGE section with PAGE_READONLY can be made from a file opened for reading only,
+// and its view reads PAGE_EXECUTE_WRITECOPY too (measured, #4075), which is why a kept binding needs the checks above.
+//
+// An image that isn't mapped at its entry point (a .NET Framework executable, or a native one relocated off a
+// preferred base that was taken) is bound only by that answer (#4075). Its mapping is found from the PEB's
+// ImageBaseAddress, which the process writes, so it is only a hint: the file under the mapping there is held and must
+// be the process's image file by Windows' answer, or the image is refused, and the comparison with the image in memory
+// is made at that mapping. A difference there refuses the image as unconfirmed, not as changed: .NET's loader rewrites
+// the headers of a 32-bit IL-only (Any CPU) executable it runs as 64-bit, and the import slot in a 32-bit one's code
+// can't be compared, so most 32-bit and Any CPU .NET Framework executables stay refused. A process can still point the hint at a mapping it
+// made of its own file, which is the same file, and rewrite its pages there as anywhere (above). Without the answer (any refusal, Windows'
+// included) such an image is refused, never looked for elsewhere (#4021, #4057): the name the process started with can hold any file (it
+// renames its own exe away, copies a signed one to the old name and maps that decoy with
+// LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE)), and the PEB and the process's own headers can't tell the two apart,
+// because the process writes both. Then Look up on VirusTotal doesn't hash it, and the Signature and Publisher columns
+// don't check it.
 
 #ifdef _WIN32
 // clang-format off
@@ -44,6 +74,7 @@
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
 // clang-format on
 
+#include "Platform/ImageReadRefusal.h"
 #include "WindowsHandles.h"
 #include "WindowsLocalNtFile.h"
 #include "WindowsNtQuery.h"
@@ -90,7 +121,70 @@ struct ImageFileFunctions
     /// The calls the image's file is opened by its NT name with (Windows::openLocalNtFile(), #4482): the held file and
     /// the file under the image's name again. Without them nothing is opened, and the image reads as unreadable.
     LocalFileFunctions localFile{};
+    /// ReOpenFile(): the held file again, for FILE_EXECUTE, which Windows' answer to whether it is the process's image
+    /// file needs (#4075, askWhetherImageFile()). Null: Windows can't be asked, and the image is refused.
+    HANDLE(WINAPI* reOpenFile)(HANDLE file, DWORD access, DWORD share, DWORD flags) = nullptr;
+    /// Whether TaskSmack's account could have changed a file or folder on the way to the name a process was started
+    /// from, so put another file there (#4075, userCouldHaveChanged()): an image whose binding is kept without Windows'
+    /// answer must be at a name it couldn't have. Null: taken as one it could have.
+    bool (*userCouldHaveChanged)(HANDLE object, PlacedObject kind) = nullptr;
+    /// GetPackageFullName(): whether the process is a packaged app (#4075), which only words why Windows couldn't be
+    /// asked. Null: taken as not packaged.
+    LONG(WINAPI* getPackageFullName)(HANDLE process, UINT32* length, PWSTR name) = nullptr;
+    /// What TaskSmack can learn about a process that refused it access (Platform/ImageReadRefusal.h): its token and
+    /// session against TaskSmack's. Null: read from the process (tests' fakes replace it).
+    ReadRefusalEvidence (*refusalEvidence)(HANDLE process, std::int32_t pid) = nullptr;
 };
+
+/// Whether @p owner (a file's or folder's) is one TaskSmack's user can't have set or be: LocalSystem or NT SERVICE\
+/// TrustedInstaller, which own what Windows and its installers put in System32, Program Files and WindowsApps (#4075).
+/// Any other owner, Administrators included (what an elevated process of the user's creates is theirs), isn't.
+[[nodiscard]] bool ownerKeepsBinding(PSID owner) noexcept;
+
+/// Whether TaskSmack's account could have changed @p object (a handle with READ_CONTROL), as @p kind, so put another file
+/// where an image's file is (#4075): its owner fails ownerKeepsBinding(), or an AccessCheck of its security descriptor
+/// (integrity label included) with TaskSmack's token grants a file WRITE_DAC, WRITE_OWNER, FILE_WRITE_DATA or DELETE; a
+/// folder FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER or DELETE; or a volume's root
+/// FILE_ADD_FILE, FILE_DELETE_CHILD, WRITE_DAC or WRITE_OWNER (FILE_ADD_SUBDIRECTORY there is every user's on a system
+/// drive, and adds a name without replacing one). Anything that can't be read answers true. ImageFileFunctions'
+/// userCouldHaveChanged for the system's calls.
+[[nodiscard]] bool userCouldHaveChanged(HANDLE object, PlacedObject kind);
+
+/// The rights userCouldHaveChanged() refuses @p kind for, any one of them granted to TaskSmack's token.
+[[nodiscard]] std::span<const DWORD> changeRights(PlacedObject kind) noexcept;
+/// Whether @p process (PROCESS_QUERY_LIMITED_INFORMATION) runs with a package identity, by fns.getPackageFullName.
+/// No call, or no package, answers false.
+[[nodiscard]] bool isPackagedProcess(const ImageFileFunctions& fns, HANDLE process);
+
+/// Windows' answer to whether a held file is the one a process's image section was made from (#4075).
+enum class ImageFileAnswer : std::uint8_t
+{
+    IsItsImage,   ///< It is: the kernel compared it with the process's own image section
+    IsntItsImage, ///< It isn't: another file, whatever its name, content or mapping
+    NotAsked,     ///< Windows couldn't be asked (KernelImageAnswer::why)
+};
+
+struct KernelImageAnswer
+{
+    ImageFileAnswer answer = ImageFileAnswer::NotAsked;
+    /// Why Windows wasn't asked, in words to follow "couldn't be confirmed (", or empty when it was.
+    std::string why;
+    /// Whether it wasn't asked for a reason the process can't give itself from inside: it runs as another account or
+    /// with more privilege (by its token, or, when the token is hidden too, by its session), its file may be read but
+    /// not run (a packaged app's), or this Windows can't be asked. Each can still be arranged by a process of
+    /// TaskSmack's user (a hidden token in a session-0 task, a file it locked, a decoy mapped from another's file), so
+    /// openProcessImageFile() keeps an image's binding only when the file at the name the kernel recorded when the
+    /// process was created is the held file and one TaskSmack's user couldn't have put there (userCouldHaveChanged()).
+    bool windowsRefused = false;
+};
+
+/// Asks Windows whether @p file (open with GENERIC_READ) is the file @p process (PID @p pid, a handle with
+/// PROCESS_QUERY_LIMITED_INFORMATION, already verified) was started from: NtQueryInformationProcess's
+/// ProcessImageFileMapping (class 44), given the file reopened for FILE_EXECUTE, on a second handle to the process
+/// with PROCESS_QUERY_INFORMATION. The kernel compares the file with the image section the process was created from
+/// and keeps for its life, which nothing in the process (its PEB, its memory, its mappings) and no name can change:
+/// the answer is the same wherever the image is mapped, or whether it is mapped at all.
+[[nodiscard]] KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, HANDLE file);
 
 /// The system's calls.
 [[nodiscard]] ImageFileFunctions systemImageFileFunctions() noexcept;
@@ -116,17 +210,20 @@ struct FileIdentity
 struct HeldImageFile
 {
     UniqueHandle file;
-    /// Empty when its image in memory was compared with it (#4022); else why it wasn't: Windows refused TaskSmack the
-    /// read access the comparison needs (a process of another user or an elevated one, when TaskSmack isn't elevated).
-    /// The file is still the one the image was mapped from, checked by name and identity, and is used as before.
+    /// Empty when its image in memory was compared with it (#4022) and Windows confirmed it as the process's image
+    /// file (#4075); else what wasn't done, beginning "its": Windows refused TaskSmack the read access the comparison
+    /// needs, or the question (a process of another user or an elevated one, when TaskSmack isn't elevated; a file
+    /// another account owns). The file is still the one the image is mapped from at its entry point, checked by name
+    /// and identity, and is used as before.
     std::string notCompared;
 };
 
 /// The file @p process's image was mapped from (see the top of this file), open for GENERIC_READ and shared for read
 /// only, or why not. @p process is a handle with PROCESS_QUERY_LIMITED_INFORMATION, already checked to be the
 /// process meant (Windows::openProcessVerified()); @p pid names it in the messages. An image that isn't at its entry
-/// point is refused (see the top of this file), and so is a protected process's, saying so. @p notDone (may be empty)
-/// ends a refusal that says what wasn't done with the file ("it wasn't hashed").
+/// point is bound only when Windows confirms its file (see the top of this file), and a protected process's is
+/// refused, saying so. @p notDone (may be empty) ends a refusal that says what wasn't done with the file ("it wasn't
+/// hashed").
 [[nodiscard]] std::expected<HeldImageFile, std::string>
 openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone);
 

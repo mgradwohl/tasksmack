@@ -9,6 +9,7 @@
 #include "Platform/IProcessActions.h"
 #include "Platform/Sha256.h"
 #include "Platform/Windows/WinString.h"
+#include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsImageFile.h"
 #include "Platform/Windows/WindowsLocalNtFile.h"
 #include "Platform/Windows/WindowsProcessActions.h"
@@ -70,6 +71,7 @@ struct FakeSectionImageInformation
 static_assert(sizeof(void*) != 8 || sizeof(FakeSectionImageInformation) == 64);
 
 constexpr ULONG PROCESS_IMAGE_INFORMATION_CLASS = 37;
+constexpr ULONG PROCESS_IMAGE_FILE_MAPPING_CLASS = 44;
 constexpr LONG STATUS_INVALID_INFO_CLASS_VALUE = static_cast<LONG>(0xC0000003UL);
 constexpr LONG STATUS_ACCESS_DENIED_VALUE = static_cast<LONG>(0xC0000022UL);
 
@@ -168,9 +170,13 @@ struct FakeImage
         exitChecks = 0;
     }
 
-    static HANDLE WINAPI openProcess(DWORD /*access*/, BOOL /*inherit*/, DWORD /*pid*/)
+    static HANDLE WINAPI openProcess(DWORD access, BOOL /*inherit*/, DWORD /*pid*/)
     {
-        ++opens;
+        // The handle Windows is asked through (#4075) isn't counted: only the verified open is.
+        if (access != PROCESS_QUERY_INFORMATION)
+        {
+            ++opens;
+        }
         if (openError != ERROR_SUCCESS)
         {
             SetLastError(openError);
@@ -201,6 +207,10 @@ struct FakeImage
     }
     static LONG NTAPI ntQueryInformationProcess(HANDLE /*process*/, ULONG infoClass, PVOID info, ULONG length, PULONG written)
     {
+        if (infoClass == PROCESS_IMAGE_FILE_MAPPING_CLASS && length == sizeof(HANDLE))
+        {
+            return 0; // Windows says the file held is the process's image file (#4075)
+        }
         if (infoClass != PROCESS_IMAGE_INFORMATION_CLASS || length < sizeof(FakeSectionImageInformation))
         {
             return STATUS_INVALID_INFO_CLASS_VALUE;
@@ -277,6 +287,7 @@ struct FakeImage
         info->BaseAddress = fakeAddress(base);
         info->AllocationBase = type == MEM_IMAGE ? fakeAddress(base) : nullptr;
         info->RegionSize = end - base;
+        info->AllocationProtect = type == MEM_IMAGE ? PAGE_EXECUTE_WRITECOPY : 0;
         info->State = type == MEM_IMAGE ? MEM_COMMIT : MEM_FREE;
         info->Type = type;
         return sizeof(MEMORY_BASIC_INFORMATION);
@@ -311,6 +322,7 @@ struct FakeImage
         fns.ntQueryInformationProcess = &ntQueryInformationProcess;
         fns.getProcessInformation = &getProcessInformation;
         fns.localFile = Windows::systemLocalFileFunctions();
+        fns.reOpenFile = &ReOpenFile;
         return fns;
     }
 };
@@ -535,7 +547,9 @@ TEST_F(WindowsImageSha256Test, WithoutASuffixARefusalEndsAtItsReason)
         .virtualQueryEx = process.virtualQueryEx,
         .getExitCodeProcess = process.getExitCodeProcess,
         .getProcessInformation = process.getProcessInformation,
+        .openProcess = process.openProcess,
         .localFile = process.localFile,
+        .reOpenFile = process.reOpenFile,
     };
     FakeImage::relocated = true;
     const auto refused = Windows::openProcessImageFile(fns, GetCurrentProcess(), TARGET.pid, {});
@@ -572,7 +586,9 @@ TEST_F(WindowsImageSha256Test, WithoutASuffixARefusalEndsAtItsReason)
         .virtualQueryEx = process.virtualQueryEx,
         .getExitCodeProcess = process.getExitCodeProcess,
         .getProcessInformation = process.getProcessInformation,
+        .openProcess = process.openProcess,
         .localFile = localFile,
+        .reOpenFile = process.reOpenFile,
     };
 }
 

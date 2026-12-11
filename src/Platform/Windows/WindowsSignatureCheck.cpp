@@ -417,8 +417,8 @@ openProcessImageForCheck(const WindowsSignature::ImageProcess& process)
     {
         return std::unexpected(BindFailure{.why = identityRefusal(opened.error()), .protectedProcess = false});
     }
-    // Only an image at its entry point binds (WindowsImageFile.h): one found by the name it started with could be any
-    // file mapped under it.
+    // Only an image at its entry point, or one Windows confirms as the process's image file, binds (WindowsImageFile.h):
+    // one found by the name it started with could be any file mapped under it.
     const ImageFileFunctions fns = systemImageFileFunctions();
     std::expected<HeldImageFile, std::string> file = openProcessImageFile(fns, opened->get(), process.pid, {});
     if (!file.has_value())

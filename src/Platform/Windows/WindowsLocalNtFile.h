@@ -69,6 +69,14 @@ struct LocalFileFunctions
 /// always answers) and GetFileInformationByHandleEx.
 [[nodiscard]] LocalFileFunctions systemLocalFileFunctions() noexcept;
 
+/// Where a local file or folder is on the way to an image's name, as Windows::userCouldHaveChanged()
+/// (WindowsImageFile.h) is asked about it (#4075): the file itself, a folder above it, or its volume's root.
+enum class PlacedObject : std::uint8_t
+{
+    File,
+    Folder,
+    VolumeRoot,
+};
 /// What openLocalNtFile() is asked to open the file for.
 struct LocalFileAccess
 {
@@ -78,6 +86,11 @@ struct LocalFileAccess
     ULONG share = FILE_SHARE_READ;
     /// FILE_SEQUENTIAL_ONLY, CreateFileW's FILE_FLAG_SEQUENTIAL_SCAN: the file is read once from start to end (a hash).
     bool sequential = false;
+    /// A folder, not a file (#4075: the folder an image's file is in, for its permissions).
+    bool directory = false;
+    /// Only to learn whether @p access alone would be granted (#4075): no SYNCHRONIZE added, no synchronous I/O, and the
+    /// handle isn't checked (it may have no access to check it with). Never read through such a handle.
+    bool probe = false;
 };
 
 /// Why openLocalNtFile() gave no handle.
@@ -102,6 +115,12 @@ struct LocalFileError
 /// network share's name and a handle off a local disk are all refused, never followed or read.
 [[nodiscard]] std::expected<UniqueHandle, LocalFileError>
 openLocalNtFile(std::wstring_view ntName, const LocalFileAccess& access, const LocalFileFunctions& fns);
+
+/// The file (or folder) @p name in the folder @p folder is open on, opened as openLocalNtFile() opens a name but relative
+/// to that handle (OBJECT_ATTRIBUTES.RootDirectory), so it is in that folder even if another was put at the folder's
+/// name since (#4075). @p name is one name: a separator, a stream (':'), "." or ".." is refused as Unavailable.
+[[nodiscard]] std::expected<UniqueHandle, LocalFileError>
+openLocalNtFileAt(HANDLE folder, std::wstring_view name, const LocalFileAccess& access, const LocalFileFunctions& fns);
 
 /// openLocalNtFile() through the system's calls.
 [[nodiscard]] std::expected<UniqueHandle, LocalFileError> openLocalNtFile(std::wstring_view ntName, const LocalFileAccess& access);
