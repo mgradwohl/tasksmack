@@ -130,6 +130,9 @@ elseif(UNIX)
         list(APPEND CPACK_GENERATOR "RPM")
     endif()
     set(CPACK_RPM_PACKAGE_LICENSE "MIT")
+    # CPackRPM, unlike CPackDeb, doesn't fall back to CPACK_PACKAGE_DESCRIPTION: without this %description is CPack's
+    # "This is an installer created using CPack" placeholder.
+    set(CPACK_RPM_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
     set(CPACK_RPM_PACKAGE_URL "${CPACK_PACKAGE_HOMEPAGE_URL}")
     set(CPACK_RPM_PACKAGE_RELEASE "1")
     # Group is deprecated on Fedora, and CPack would write "unknown" without one.
@@ -141,14 +144,17 @@ elseif(UNIX)
     set(CPACK_RPM_PACKAGE_AUTOREQ ON)
     set(CPACK_RPM_PACKAGE_REQUIRES
         "libX11.so.6()(64bit), libXext.so.6()(64bit), libGL.so.1()(64bit), libEGL.so.1()(64bit)")
-    # The weak dependencies, as the .deb's Recommends and Suggests: the libraries SDL3 uses when present, pkexec (the
-    # polkit package everywhere) for the Administrator launcher and xdg-open for Open folder (#4463); strace and gdb
-    # suggested. Written as spec lines below, not CPACK_RPM_PACKAGE_RECOMMENDS/SUGGESTS: CPack drops those whenever
+    # The weak dependencies, as the .deb's Recommends and Suggests: the libraries SDL3 uses when present, Mesa's GL
+    # drivers and EGL vendor library (the .deb's libgl1-mesa-dri and libegl-mesa0: libglvnd alone has no driver, so a
+    # minimal install couldn't make a GL context), named by Fedora's or openSUSE's package in a rich dependency since
+    # the drivers have no soname, pkexec (the polkit package everywhere) for the Administrator launcher and xdg-open
+    # for Open folder (#4463); strace and gdb suggested. Written as spec lines below, not CPACK_RPM_PACKAGE_RECOMMENDS/SUGGESTS: CPack drops those whenever
     # `rpm --suggests`, run with no package, fails, which it does on Ubuntu 24.04's rpm, though rpmbuild supports them.
     set(_ts_rpm_recommends
         "libXcursor.so.1()(64bit)" "libXi.so.6()(64bit)" "libXrandr.so.2()(64bit)" "libXfixes.so.3()(64bit)"
         "libxkbcommon.so.0()(64bit)" "libwayland-client.so.0()(64bit)" "libwayland-cursor.so.0()(64bit)"
-        "libwayland-egl.so.1()(64bit)" "libdecor-0.so.0()(64bit)" "/usr/bin/pkexec" "/usr/bin/xdg-open")
+        "libwayland-egl.so.1()(64bit)" "libdecor-0.so.0()(64bit)" "(mesa-dri-drivers or Mesa-dri)"
+        "(mesa-libEGL or Mesa-libEGL1)" "/usr/bin/pkexec" "/usr/bin/xdg-open")
     set(_ts_rpm_suggests strace gdb)
     # Directories the system's filesystem and hicolor-icon-theme packages own: listing them too would make the
     # install conflict with those packages.

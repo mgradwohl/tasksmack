@@ -381,9 +381,14 @@ jobs:
                      'libsystemd.so.0()(64bit)' 'libcurl.so.4()(64bit)'; do
             grep -qxF "$lib" <<<"$requires" || { echo "::error::the .rpm doesn't require $lib"; fail=1; }
           done
-          for tool in /usr/bin/xdg-open /usr/bin/pkexec; do
+          for tool in /usr/bin/xdg-open /usr/bin/pkexec '(mesa-dri-drivers or Mesa-dri)' '(mesa-libEGL or Mesa-libEGL1)'; do
             grep -qxF "$tool" <<<"$recommends" || { echo "::error::the .rpm doesn't recommend $tool"; fail=1; }
           done
+          # CPackRPM's placeholder, when CPACK_RPM_PACKAGE_DESCRIPTION isn't set.
+          if [[ "$(field DESCRIPTION)" == *"created using CPack"* ]]; then
+            echo "::error::Description is CPack's placeholder"
+            fail=1
+          fi
           for tool in strace gdb; do
             grep -qxF "$tool" <<<"$suggests" || { echo "::error::the .rpm doesn't suggest $tool"; fail=1; }
           done
@@ -440,15 +445,25 @@ jobs:
           bash repo/tools/release-smoke-check.sh "rpm" "$BIN" /tmp/rpm-run "$V080_CONFIG" "$VERSION"
 
       - name: Uninstall the .rpm
-        # dnf removes every file it installed: a file left behind is one the package didn't own.
+        # dnf removes every file it installed, and nothing of TaskSmack's is left: not a file rpm listed, and not one of
+        # the app's own locations, so an unowned file or directory there (one the package stopped listing) fails too.
         run: |
           set -euo pipefail
           files=$(rpm -ql tasksmack | grep -v '/$' || true)
           dnf remove -y tasksmack
           # `if`, not `&&`: a false test as the loop's last command would fail the substitution under set -e.
           left=$(while IFS= read -r f; do if [[ -e "$f" && ! -d "$f" ]]; then echo "$f"; fi; done <<<"$files")
+          for path in /usr/bin/TaskSmack /usr/share/tasksmack /usr/share/doc/tasksmack \
+                      /usr/share/applications/app.tasksmack.TaskSmack.desktop \
+                      /usr/share/applications/app.tasksmack.TaskSmack.Administrator.desktop \
+                      /usr/share/metainfo/app.tasksmack.TaskSmack.metainfo.xml \
+                      /usr/share/polkit-1/actions/app.tasksmack.TaskSmack.Administrator.policy; do
+            if [[ -e "$path" ]]; then
+              left+="${left:+$'\n'}$path"
+            fi
+          done
           if [[ -n "$left" ]]; then
-            echo "Files left after dnf remove:" >&2
+            echo "Left after dnf remove:" >&2
             echo "$left" >&2
             exit 1
           fi

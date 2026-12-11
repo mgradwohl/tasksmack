@@ -260,7 +260,7 @@ jobs:
   # ccache unless a run off main has saved one.
   build-linux:
     name: Build Linux Packages
-    # release-linux-build.yml (#3832): both architectures' .debs and .tar.gzs.
+    # release-linux-build.yml (#3832): both architectures' .debs, .rpms (#4449) and .tar.gzs.
     needs: [validate]
     permissions:
       contents: read
