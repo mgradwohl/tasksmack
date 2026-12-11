@@ -5,6 +5,7 @@
 #if defined(__linux__) && __has_include(<dirent.h>) && __has_include(<pwd.h>) && __has_include(<unistd.h>)
 
 #include "Domain/SamplingConfig.h"
+#include "Domain/ThreadSafety.h"
 #include "LinuxProcessProbe.h"
 #include "NetlinkSocketStats.h"
 #include "Platform/IUdpTrafficCollector.h"
@@ -98,7 +99,7 @@ SocketTrafficReading LinuxProcessProbe::readSocketTraffic() const
         // The rebuild may land on a cached socket query (same sampledAt): the reading then differs
         // from the last only in ownership, which Domain still applies (SocketTrafficAccumulator).
         unownedSinceBuild = std::ranges::any_of(sockets,
-                                                [&](const SocketStats& socket)
+                                                [&](const SocketStats& socket) TS_REQUIRES(m_UnownedSocketsMutex)
                                                 {
                                                     if (ownerOf(snapshot.map.get(), socket.inode).pid != 0)
                                                     {

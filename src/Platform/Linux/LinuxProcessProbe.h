@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Domain/ThreadSafety.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessProbe.h"
 #include "Platform/IUdpTrafficCollector.h"
@@ -61,8 +62,9 @@ class LinuxProcessProbe : public IProcessProbe
     LinuxProcessProbe(LinuxProcessProbe&&) = delete;
     LinuxProcessProbe& operator=(LinuxProcessProbe&&) = delete;
 
-    [[nodiscard]] std::vector<ProcessCounters> enumerate() override;
-    [[nodiscard]] ProcessCapabilities capabilities() const override;
+    [[nodiscard]] std::vector<ProcessCounters> enumerate() override
+        TS_EXCLUDES(m_CmdlineCacheMutex, m_ArchitectureCacheMutex, m_InodePidCacheMutex);
+    [[nodiscard]] ProcessCapabilities capabilities() const override TS_EXCLUDES(m_UdpCollectorMutex);
     [[nodiscard]] uint64_t totalCpuTime() const override;
     [[nodiscard]] long ticksPerSecond() const override;
     [[nodiscard]] uint64_t systemTotalMemory() const override;
@@ -77,12 +79,13 @@ class LinuxProcessProbe : public IProcessProbe
     /// The opt-in UDP collector (#3366): root's in-process eBPF counter (LinuxUdpTrafficCollector, #3580). While it delivers, a
     /// complete readSocketTraffic() also carries each process's UDP bytes as one synthetic connection
     /// (UdpTraffic::appendSamples()), and capabilities() reports hasUdpNetworkCounters. May be null.
-    void setUdpTrafficCollector(const std::shared_ptr<IUdpTrafficCollector>& collector) override;
+    void setUdpTrafficCollector(const std::shared_ptr<IUdpTrafficCollector>& collector) override TS_EXCLUDES(m_UdpCollectorMutex);
 
     /// Every TCP socket's cumulative byte counters from Netlink INET_DIAG, each attributed to the
     /// process holding it via the inode-to-PID map. Raw readings only: Domain accumulates them into
     /// per-process totals (#1099).
-    [[nodiscard]] SocketTrafficReading readSocketTraffic() const override;
+    [[nodiscard]] SocketTrafficReading readSocketTraffic() const override
+        TS_EXCLUDES(m_UnownedSocketsMutex, m_InodePidCacheMutex, m_UdpCollectorMutex);
 
     /// Test seam: attribute network traffic from `socketStats` (e.g. one over a scripted netlink
     /// transport) instead of the real socket. Not thread-safe; call before sampling starts.
@@ -191,12 +194,13 @@ class LinuxProcessProbe : public IProcessProbe
     };
     std::vector<OtherPackageCounter> m_OtherPackages;
 
-    mutable std::mutex m_UdpCollectorMutex;               // guards the three below (#3366)
-    std::shared_ptr<IUdpTrafficCollector> m_UdpCollector; // root's UDP counter (#3580); null without root
+    mutable std::mutex m_UdpCollectorMutex; // #3366
+    std::shared_ptr<IUdpTrafficCollector>
+        m_UdpCollector TS_GUARDED_BY(m_UdpCollectorMutex); // root's UDP counter (#3580); null without root
     // The UDP rows added to the last socket reading, and its time: a cached reading (the same time) gets the same rows,
     // so each UDP sample goes with exactly one reading Domain folds in (it skips a reading it has seen).
-    mutable std::uint64_t m_UdpReadingTimeNs = 0;
-    mutable std::vector<UdpProcessTraffic> m_UdpRows;
+    mutable std::uint64_t m_UdpReadingTimeNs TS_GUARDED_BY(m_UdpCollectorMutex) = 0;
+    mutable std::vector<UdpProcessTraffic> m_UdpRows TS_GUARDED_BY(m_UdpCollectorMutex);
     // Per-process network monitoring via Netlink INET_DIAG: one instance for the probe's life (#4392), set in the
     // constructor (or by setSocketStatsForTesting() before any reading); a new TTL is set on it, under its own lock.
     std::shared_ptr<NetlinkSocketStats> m_SocketStats;
@@ -211,20 +215,20 @@ class LinuxProcessProbe : public IProcessProbe
     // m_InodePidCacheMutex guards publication of both cache members; necessary
     // because enumerate() may be called concurrently from multiple threads.
     mutable std::mutex m_InodePidCacheMutex;
-    mutable std::shared_ptr<const std::unordered_map<std::uint64_t, SocketOwner>> m_InodeToPidCache;
-    mutable std::chrono::steady_clock::time_point m_InodeToPidCacheTime;
+    mutable std::shared_ptr<const std::unordered_map<std::uint64_t, SocketOwner>> m_InodeToPidCache TS_GUARDED_BY(m_InodePidCacheMutex);
+    mutable std::chrono::steady_clock::time_point m_InodeToPidCacheTime TS_GUARDED_BY(m_InodePidCacheMutex);
     // When the last completed scan started, whether it replaced m_InodeToPidCache or came back empty:
     // a socket first seen unowned after this may have been opened since, so readSocketTraffic()
     // rebuilds the map early to attribute it (#1259).
-    mutable std::chrono::steady_clock::time_point m_InodeToPidBuiltAt;
+    mutable std::chrono::steady_clock::time_point m_InodeToPidBuiltAt TS_GUARDED_BY(m_InodePidCacheMutex);
     // When the last rebuild was claimed, successful or not. No rebuild -- TTL, early, or the quick
     // retry after an empty scan -- starts within m_InodeMapEarlyRebuildInterval of it, so a /proc
     // whose scans keep coming back empty (every socket held by a process we can't read) is still
     // scanned at most once per interval.
-    mutable std::chrono::steady_clock::time_point m_InodeToPidLastAttempt;
+    mutable std::chrono::steady_clock::time_point m_InodeToPidLastAttempt TS_GUARDED_BY(m_InodePidCacheMutex);
     std::function<void()> m_InodeMapScanHook; // See setInodeMapScanHookForTesting()
     // Defaults to Domain::Sampling::INODE_PID_CACHE_EARLY_REBUILD_MS, set in the constructor so this
-    // Platform header doesn't include a Domain one.
+    // header doesn't include Domain/SamplingConfig.h.
     std::chrono::milliseconds m_InodeMapEarlyRebuildInterval{};
     // Defaults to Domain::Sampling::INODE_PID_CACHE_TTL_MS, likewise. See setInodeMapTtlForTesting().
     std::chrono::milliseconds m_InodeMapTtl{};
@@ -232,7 +236,8 @@ class LinuxProcessProbe : public IProcessProbe
     // Sockets the last reading couldn't attribute, each with the sampledAt of the reading it was
     // first seen unowned in. Guarded by m_UnownedSocketsMutex.
     mutable std::mutex m_UnownedSocketsMutex;
-    mutable std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point> m_UnownedSocketsFirstSeen;
+    mutable std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point>
+        m_UnownedSocketsFirstSeen TS_GUARDED_BY(m_UnownedSocketsMutex);
 
     // Command lines by PID (#1425). A command line is set at exec, so it is read once and reused by
     // the samples after it, until its entry expires (at most m_CmdlineCacheTtl): a process that
@@ -253,7 +258,7 @@ class LinuxProcessProbe : public IProcessProbe
     // most one entry per live process. A concurrent enumerate() finds it empty and reads every command
     // line, as before the cache. Guarded by m_CmdlineCacheMutex, held only to take and put it back.
     std::mutex m_CmdlineCacheMutex;
-    CmdlineCache m_CmdlineCache;
+    CmdlineCache m_CmdlineCache TS_GUARDED_BY(m_CmdlineCacheMutex);
     // Defaults to Domain::Sampling::PROCESS_CMDLINE_CACHE_TTL_MS. See setCmdlineCacheTtlForTesting().
     std::chrono::milliseconds m_CmdlineCacheTtl{};
 
@@ -272,7 +277,7 @@ class LinuxProcessProbe : public IProcessProbe
     };
     using ArchitectureCache = std::unordered_map<std::int32_t, ArchitectureCacheEntry>;
     std::mutex m_ArchitectureCacheMutex;
-    ArchitectureCache m_ArchitectureCache;
+    ArchitectureCache m_ArchitectureCache TS_GUARDED_BY(m_ArchitectureCacheMutex);
 
     /// Set the architecture from previous's entry for this process, else from its executable (through
     /// pidDirFd); the process's entry moves to seen. Call before the command line renames the process.
@@ -416,28 +421,30 @@ class LinuxProcessProbe : public IProcessProbe
 
     /// The inode-to-PID map, rebuilt from /proc/[pid]/fd when the last rebuild is at least `maxAge` old
     /// (see m_InodeToPidCache): the TTL normally, m_InodeMapEarlyRebuildInterval for an early rebuild.
-    [[nodiscard]] InodeToPidSnapshot currentInodeToPidMap(std::chrono::milliseconds maxAge) const;
+    [[nodiscard]] InodeToPidSnapshot currentInodeToPidMap(std::chrono::milliseconds maxAge) const TS_EXCLUDES(m_InodePidCacheMutex);
 
     /// Claim the next rebuild of the inode-to-PID map if the last is at least `maxAge` old and none
     /// was attempted within m_InodeMapEarlyRebuildInterval; the caller then builds and publishes it.
     /// Returns the current (possibly stale) snapshot, and whether the rebuild is the caller's.
-    [[nodiscard]] std::pair<InodeToPidSnapshot, bool> claimInodeMapRebuild(std::chrono::milliseconds maxAge) const;
+    [[nodiscard]] std::pair<InodeToPidSnapshot, bool> claimInodeMapRebuild(std::chrono::milliseconds maxAge) const
+        TS_EXCLUDES(m_InodePidCacheMutex);
 
     /// Publish a rebuilt inode-to-PID map whose scan started at `scanStart`, and return the snapshot
     /// now current. An empty map keeps the previous one, with a quick retry.
-    InodeToPidSnapshot publishInodeToPidMap(InodeToPidMap rebuilt, std::chrono::steady_clock::time_point scanStart) const;
+    InodeToPidSnapshot publishInodeToPidMap(InodeToPidMap rebuilt, std::chrono::steady_clock::time_point scanStart) const
+        TS_EXCLUDES(m_InodePidCacheMutex);
 
     /// enumerate()'s rebuild pass (#1426): count every process's FDs, reading every link, and publish
     /// the inode-to-PID map of the sockets among them. `procDirFd` is open on the proc root (-1 if it
     /// couldn't be listed: the map is then published empty, which keeps the last one).
-    void rebuildInodeMapWithFdCounts(int procDirFd, std::vector<ProcessCounters>& processes) const;
+    void rebuildInodeMapWithFdCounts(int procDirFd, std::vector<ProcessCounters>& processes) const TS_EXCLUDES(m_InodePidCacheMutex);
 
     /// The NetlinkSocketStats instance (see m_SocketStats); null without one.
     [[nodiscard]] NetlinkSocketStats* socketStats() const noexcept;
     /// The UDP collector, if one is set (#3366).
-    [[nodiscard]] std::shared_ptr<IUdpTrafficCollector> udpCollector() const;
+    [[nodiscard]] std::shared_ptr<IUdpTrafficCollector> udpCollector() const TS_EXCLUDES(m_UdpCollectorMutex);
     /// Adds the UDP collector's counters to a complete @p reading, while it delivers (#3366).
-    void appendUdpTraffic(SocketTrafficReading& reading) const;
+    void appendUdpTraffic(SocketTrafficReading& reading) const TS_EXCLUDES(m_UdpCollectorMutex);
 };
 
 } // namespace Platform
