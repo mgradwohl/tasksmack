@@ -1,0 +1,172 @@
+/// @file test_CiRealSystemImageMatch.cpp
+/// @brief #4022 on a CI runner: Process Herpaderping is refused, and no real image is refused as changed.
+///
+/// openProcessImageFile() compares a process's image in memory with its file (Platform/PeImageMatch.h). Here, on the
+/// runner's real processes: a process made the Herpaderping way (an image section from a file, then the file
+/// overwritten through the handle it was made from) is refused as changed; and no process the runner can open is
+/// refused as changed when nothing was done to it, which would be a false refusal in the Signature column.
+
+#include "Platform/Windows/WindowsImageFile.h"
+#include "Platform/Windows/WindowsNtQuery.h"
+#include "Support/CiRealSystem.h"
+
+#include <gtest/gtest.h>
+
+// clang-format off
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h> // EnumProcesses
+// clang-format on
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace
+{
+
+using Platform::Windows::openProcessImageFile;
+using Platform::Windows::systemImageFileFunctions;
+using Platform::Windows::UniqueHandle;
+
+constexpr std::string_view CHANGED = "image in memory doesn't match its executable";
+
+class CiRealSystemImageMatchTest : public ::TestSupport::CiRealSystemTest
+{};
+
+using NtCreateSectionFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, void*, PLARGE_INTEGER, ULONG, ULONG, HANDLE);
+using NtCreateProcessExFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, void*, HANDLE, ULONG, HANDLE, HANDLE, HANDLE, ULONG);
+
+/// The processes made here, ended however the test leaves, and the scratch folder removed.
+struct Scratch
+{
+    std::filesystem::path folder;
+    HANDLE process = nullptr;
+
+    Scratch() = default;
+    Scratch(const Scratch&) = delete;
+    Scratch& operator=(const Scratch&) = delete;
+    Scratch(Scratch&&) = delete;
+    Scratch& operator=(Scratch&&) = delete;
+    ~Scratch()
+    {
+        if (process != nullptr)
+        {
+            TerminateProcess(process, 1);
+            CloseHandle(process);
+        }
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+    }
+};
+
+} // namespace
+
+// Herpaderping itself: the section is made from a file opened for writing, the process from the section, and then the
+// file's code is overwritten through the same handle. The process has no thread, so nothing of it runs.
+TEST_F(CiRealSystemImageMatchTest, AnImageWhoseFileWasOverwrittenAfterwardsIsRefused)
+{
+    const auto ntCreateSection = Platform::Windows::ntdllProc<NtCreateSectionFn>("NtCreateSection");
+    const auto ntCreateProcessEx = Platform::Windows::ntdllProc<NtCreateProcessExFn>("NtCreateProcessEx");
+    ASSERT_NE(ntCreateSection, nullptr);
+    ASSERT_NE(ntCreateProcessEx, nullptr);
+
+    Scratch scratch;
+    scratch.folder = std::filesystem::temp_directory_path() / std::format(L"tasksmack-4022-{}", GetCurrentProcessId());
+    std::filesystem::create_directories(scratch.folder);
+    std::array<wchar_t, MAX_PATH> system{};
+    ASSERT_GT(GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size())), 0U);
+    const std::filesystem::path image = scratch.folder / L"herpaderped.exe";
+    ASSERT_TRUE(std::filesystem::copy_file(std::filesystem::path(system.data()) / L"notepad.exe", image));
+
+    {
+        const UniqueHandle file(CreateFileW(image.c_str(),
+                                            GENERIC_READ | GENERIC_WRITE,
+                                            FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                            nullptr,
+                                            OPEN_EXISTING,
+                                            FILE_ATTRIBUTE_NORMAL,
+                                            nullptr));
+        ASSERT_TRUE(file) << GetLastError();
+        HANDLE section = nullptr;
+        constexpr ULONG SEC_IMAGE_ATTRIBUTE = 0x1000000;
+        LONG status = ntCreateSection(&section, SECTION_ALL_ACCESS, nullptr, nullptr, PAGE_READONLY, SEC_IMAGE_ATTRIBUTE, file.get());
+        ASSERT_GE(status, 0) << std::format("NtCreateSection: 0x{:08X}", static_cast<ULONG>(status));
+        const UniqueHandle sectionHandle(section);
+        status = ntCreateProcessEx(&scratch.process, PROCESS_ALL_ACCESS, nullptr, GetCurrentProcess(), 0, section, nullptr, nullptr, 0);
+        ASSERT_GE(status, 0) << std::format("NtCreateProcessEx: 0x{:08X}", static_cast<ULONG>(status));
+
+        // The code, overwritten in place: same file, same name, same size, other bytes. The headers (the first page)
+        // are left, so only the code comparison can catch it.
+        LARGE_INTEGER size{};
+        ASSERT_NE(GetFileSizeEx(file.get(), &size), 0);
+        std::vector<char> junk(static_cast<std::size_t>(size.QuadPart) - 0x1000, '\xCC');
+        LARGE_INTEGER at{};
+        at.QuadPart = 0x1000;
+        ASSERT_NE(SetFilePointerEx(file.get(), at, nullptr, FILE_BEGIN), 0);
+        DWORD written = 0;
+        ASSERT_NE(WriteFile(file.get(), junk.data(), static_cast<DWORD>(junk.size()), &written, nullptr), 0) << GetLastError();
+        ASSERT_EQ(written, junk.size());
+    }
+
+    const auto opened =
+        openProcessImageFile(systemImageFileFunctions(), scratch.process, static_cast<std::int32_t>(GetProcessId(scratch.process)), {});
+    ASSERT_FALSE(opened.has_value()) << "the overwritten file was accepted as the image it runs";
+    EXPECT_NE(opened.error().find(CHANGED), std::string::npos) << opened.error();
+}
+
+// No false refusal: every process the runner can open is its file's image, so none may read as changed. The ones that
+// can't be compared at all are listed, so a kind that can't be is seen.
+TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
+{
+    std::vector<DWORD> pids(4096);
+    DWORD bytes = 0;
+    ASSERT_NE(EnumProcesses(pids.data(), static_cast<DWORD>(pids.size() * sizeof(DWORD)), &bytes), 0);
+    pids.resize(bytes / sizeof(DWORD));
+    int matched = 0;
+    int notCompared = 0;
+    int unconfirmedCount = 0;
+    std::string unconfirmed;
+    for (const DWORD pid : pids)
+    {
+        // The access the Signature column and Look up on VirusTotal open with: the comparison opens its own reader.
+        const UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+        if (!process)
+        {
+            continue;
+        }
+        const auto opened = openProcessImageFile(systemImageFileFunctions(), process.get(), static_cast<std::int32_t>(pid), {});
+        if (opened.has_value())
+        {
+            if (opened->notCompared.empty())
+            {
+                ++matched;
+            }
+            else
+            {
+                ++notCompared;
+            }
+            continue;
+        }
+        EXPECT_EQ(opened.error().find(CHANGED), std::string::npos) << "PID " << pid << ": " << opened.error();
+        if (opened.error().find("couldn't be confirmed") != std::string::npos)
+        {
+            unconfirmed += std::format("\n  PID {}: {}", pid, opened.error());
+            ++unconfirmedCount;
+        }
+    }
+    EXPECT_GE(matched, 10) << "too few processes were compared to mean anything";
+    // A comparison that refuses ordinary programs isn't one: most of what the runner can read must compare and match.
+    EXPECT_LT(unconfirmedCount, matched) << "more processes couldn't be confirmed than matched:" << unconfirmed;
+    std::cout << "compared and matched: " << matched << "; not compared (no read access): " << notCompared
+              << "; unconfirmed:" << (unconfirmed.empty() ? " none" : unconfirmed) << '\n';
+}

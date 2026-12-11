@@ -34,7 +34,7 @@ enum class ImageSignature : std::uint8_t
 struct SignatureCheck
 {
     ImageSignature signature = ImageSignature::NotChecked;
-    std::string note;   ///< Untrusted or Unknown: the failing result's text
+    std::string note;   ///< Untrusted or Unknown: the failing result's text; otherwise what wasn't done beside it (#4022)
     std::string signer; ///< Embedded or Catalog: the signing certificate's name ("Microsoft Windows")
 
     friend bool operator==(const SignatureCheck&, const SignatureCheck&) = default;
@@ -106,6 +106,13 @@ inline constexpr const char* SIGNATURE_NOT_CHECKED_NOTE =
     return {};
 }
 
+/// A verified or unsigned check's note on its own line ("\n<note>."), or nothing: a note there says what wasn't done
+/// beside the check, such as its image in memory not being compared with the file (#4022).
+[[nodiscard]] inline std::string withNote(const SignatureCheck& check)
+{
+    return check.note.empty() ? std::string{} : std::format("\n{}.", check.note);
+}
+
 /// What hovering the Signature cell or Process Details' row says: how the image is signed and by whom, or
 /// why it isn't verified. Revocation isn't checked (the check never goes to the network), so it says so.
 [[nodiscard]] inline std::string signatureTooltip(const SignatureCheck& check)
@@ -115,11 +122,11 @@ inline constexpr const char* SIGNATURE_NOT_CHECKED_NOTE =
     switch (check.signature)
     {
     case ImageSignature::Embedded:
-        return std::format("Verified: the file carries an Authenticode signature by {}.\n{}", signer, OFFLINE);
+        return std::format("Verified: the file carries an Authenticode signature by {}.\n{}{}", signer, OFFLINE, withNote(check));
     case ImageSignature::Catalog:
-        return std::format("Verified: the file's hash is in a Windows catalog signed by {}.\n{}", signer, OFFLINE);
+        return std::format("Verified: the file's hash is in a Windows catalog signed by {}.\n{}{}", signer, OFFLINE, withNote(check));
     case ImageSignature::Unsigned:
-        return "Not signed: the file carries no signature, and no Windows catalog holds its hash.";
+        return std::format("Not signed: the file carries no signature, and no Windows catalog holds its hash.{}", withNote(check));
     case ImageSignature::Untrusted:
         return check.note.empty() ? std::string("Invalid or untrusted signature.")
                                   : std::format("Invalid or untrusted signature: {}.", check.note);

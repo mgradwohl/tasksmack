@@ -2196,6 +2196,7 @@ WindowsSignature::SignatureFunctions bindingSignatureFunctions()
         return WindowsSignature::BoundImage{
             .image = {.file = nullptr, .stamp = {.fileId = id, .changeTime = 1, .size = 2, .usn = 3}},
             .path = "C:\\fake\\renamed.exe",
+            .notCompared = {},
         };
     };
     functions.verifyEmbeddedSignature = [](const std::string& path, void* /*file*/)

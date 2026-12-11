@@ -918,6 +918,7 @@ set(COMMON_TEST_SOURCES
     Platform/test_DnsMessage.cpp
     Platform/test_PublicIpLookup.cpp  # what either OS's public IP lookup does with a reply (#3117)
     Platform/test_Sha256.cpp  # SHA-256 for Look up on VirusTotal (#3094)
+    Platform/test_PeImageMatch.cpp  # a running image compared with its file: Herpaderping (#4022)
     Platform/test_PlatformInterfaceDefaults.cpp  # the Platform interfaces' default methods (#3374)
     Platform/test_HttpsRequestRules.cpp  # what every platform's HTTPS client refuses to send (#3870)
     Platform/test_LinuxDiskSmart.cpp
@@ -1138,6 +1139,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_WindowsProcessActionsSeams.cpp
     Platform/test_WindowsFileLocation.cpp  # Open file location: SHOpenFolderAndSelectItems, then explorer.exe /select, through fakes (#3426)
     Platform/test_WindowsImageSha256.cpp  # Look up on VirusTotal: the image's SHA-256 through fakes and on this test process (#3646)
+    Platform/test_CiRealSystemImageMatch.cpp  # Herpaderping refused, and no real image refused as changed, on a CI runner (#4022)
     Platform/test_WindowsRunProgram.cpp  # Run new task: ShellExecuteExW open/runas and a cancelled UAC prompt, through fakes (#3427)
     Platform/test_WindowsWaitChain.cpp  # Analyze wait chain: the WCT session through fakes, and one real child (#3084)
     Platform/test_WindowsSignatureCheck.cpp  # WinVerifyTrust, embedded and catalog, through fakes and on notepad.exe (#3070)
@@ -1544,6 +1546,7 @@ add_executable(TaskSmackTests
     ${CMAKE_SOURCE_DIR}/src/Platform/CurrentProcess.cpp
     ${CMAKE_SOURCE_DIR}/src/Platform/PublicIpLookup.cpp
     ${CMAKE_SOURCE_DIR}/src/Platform/Sha256.cpp
+    ${CMAKE_SOURCE_DIR}/src/Platform/PeImageMatch.cpp
     ${CMAKE_SOURCE_DIR}/src/Platform/Synthetic/SyntheticProbes.cpp
     ${CMAKE_SOURCE_DIR}/src/Platform/Synthetic/SyntheticWorkload.cpp
     # UI source files under test (Note: Theme.cpp excluded - requires ImGui/ImPlot runtime context)

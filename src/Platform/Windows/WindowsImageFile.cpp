@@ -1,10 +1,13 @@
 #include "WindowsImageFile.h"
 
+#include "Platform/ImageReadRefusal.h"
+#include "Platform/PeImageMatch.h"
 #include "WinString.h"
 #include "WindowsHandles.h"
 #include "WindowsHeldFileVersion.h"
 #include "WindowsLocalNtFile.h"
 #include "WindowsNtQuery.h"
+#include "WindowsProcAddress.h"
 
 // clang-format off
 #ifndef WIN32_LEAN_AND_MEAN
@@ -30,11 +33,19 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace Platform::Windows
 {
 
 // NOLINTBEGIN(misc-include-cleaner) - Windows APIs; Win32 types come from windows.h sub-headers
+
+CompareObjectHandlesFn compareObjectHandlesFunction() noexcept
+{
+    // kernelbase.dll is in every process from Windows 7 on, so it's never loaded here, only found.
+    static const auto compare = getProcAddress<CompareObjectHandlesFn>(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles");
+    return compare;
+}
 namespace
 {
 
@@ -125,6 +136,28 @@ struct ImageLocation
     std::wstring name;
 };
 
+#if defined(_M_X64) || defined(__x86_64__)
+/// The end of the image mapping that starts at @p base, in this process: past @p imageEnd (its SizeOfImage) while
+/// VirtualQuery's regions still belong to the same allocation and are image pages. @p imageEnd when it can't tell.
+[[nodiscard]] std::uintptr_t imageAllocationEnd(std::uintptr_t base, std::uintptr_t imageEnd) noexcept
+{
+    constexpr int MAX_REGIONS = 16; // a few stub pages at most; bounded so a strange layout can't loop
+    std::uintptr_t end = imageEnd;
+    for (int region = 0; region < MAX_REGIONS; ++region)
+    {
+        MEMORY_BASIC_INFORMATION info{};
+        // NOLINTNEXTLINE(performance-no-int-to-ptr) - an address in this process, only queried
+        if (VirtualQuery(reinterpret_cast<const void*>(end), &info, sizeof(info)) != sizeof(info) ||
+            reinterpret_cast<std::uintptr_t>(info.AllocationBase) != base || info.Type != MEM_IMAGE || info.State != MEM_COMMIT)
+        {
+            break;
+        }
+        end = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+    }
+    return end;
+}
+#endif
+
 /// Whether @p address in @p process is in an image mapping (VirtualQueryEx's MEM_IMAGE), or the call's Win32 error when
 /// it fails: a failed query isn't an answer that the image is elsewhere. Without the call, assumed so.
 [[nodiscard]] std::expected<bool, DWORD> isImageAt(const ImageFileFunctions& fns, HANDLE process, const void* address)
@@ -195,6 +228,9 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .virtualQueryEx = &VirtualQueryEx,
         .getExitCodeProcess = &GetExitCodeProcess,
         .getProcessInformation = &GetProcessInformation,
+        .readProcessMemory = &ReadProcessMemory,
+        .openProcess = &OpenProcess,
+        .compareObjectHandles = compareObjectHandlesFunction(),
         .localFile = systemLocalFileFunctions(),
     };
 }
@@ -236,7 +272,188 @@ std::optional<FileIdentity> fileIdentity(HANDLE file)
     return identity;
 }
 
-std::expected<UniqueHandle, std::string>
+namespace
+{
+
+/// What TaskSmack can learn about why @p process (PID @p pid) refused it a reader handle (Platform/ImageReadRefusal.h):
+/// whether its token, if TaskSmack may read it, shows another account or more privilege, and both processes' sessions.
+[[nodiscard]] ReadRefusalEvidence readRefusalEvidence(HANDLE process, std::int32_t pid)
+{
+    ReadRefusalEvidence evidence;
+    if (DWORD session = 0; ProcessIdToSessionId(static_cast<DWORD>(pid), &session) != 0)
+    {
+        evidence.theirSession = session;
+    }
+    if (DWORD session = 0; ProcessIdToSessionId(GetCurrentProcessId(), &session) != 0)
+    {
+        evidence.ourSession = session;
+    }
+    const auto openToken = [](HANDLE of) -> UniqueHandle
+    {
+        HANDLE token = nullptr;
+        return UniqueHandle(OpenProcessToken(of, TOKEN_QUERY, &token) != 0 ? token : nullptr);
+    };
+    const UniqueHandle theirs = openToken(process);
+    const UniqueHandle ours = openToken(GetCurrentProcess());
+    if (!theirs || !ours)
+    {
+        return evidence; // hidden: the sessions decide
+    }
+    const auto information = [](HANDLE token, TOKEN_INFORMATION_CLASS kind) -> std::vector<std::byte>
+    {
+        DWORD size = 0;
+        static_cast<void>(GetTokenInformation(token, kind, nullptr, 0, &size));
+        std::vector<std::byte> buffer(size);
+        if (size == 0 || GetTokenInformation(token, kind, buffer.data(), size, &size) == 0)
+        {
+            buffer.clear();
+        }
+        return buffer;
+    };
+    const std::vector<std::byte> theirUser = information(theirs.get(), TokenUser);
+    const std::vector<std::byte> ourUser = information(ours.get(), TokenUser);
+    const std::vector<std::byte> theirLabel = information(theirs.get(), TokenIntegrityLevel);
+    const std::vector<std::byte> ourLabel = information(ours.get(), TokenIntegrityLevel);
+    if (theirUser.empty() || ourUser.empty() || theirLabel.empty() || ourLabel.empty())
+    {
+        return evidence;
+    }
+    // GetTokenInformation's buffers hold these structures
+    PSID const theirSid = reinterpret_cast<const TOKEN_USER*>(theirUser.data())->User.Sid;
+    PSID const ourSid = reinterpret_cast<const TOKEN_USER*>(ourUser.data())->User.Sid;
+    const auto level = [](const std::vector<std::byte>& label) -> DWORD
+    {
+        PSID const sid = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(label.data())->Label.Sid;
+        const UCHAR count = *GetSidSubAuthorityCount(sid);
+        return count == 0 ? 0 : *GetSidSubAuthority(sid, count - 1U);
+    };
+    evidence.tokenShowsPrivilege = EqualSid(theirSid, ourSid) == 0 || level(theirLabel) > level(ourLabel);
+    return evidence;
+}
+
+/// The held @p file compared with the image @p process (PID @p pid) runs from @p entryPoint (#4022,
+/// Platform/PeImageMatch.h): an empty string when they match, why not when the comparison wasn't allowed
+/// (HeldImageFile::notCompared), or the refusal when they differ or can't be compared. Leaves @p file read from its
+/// start again, as the hash and the signature check read it.
+[[nodiscard]] std::expected<std::string, std::string> compareWithImage(const ImageFileFunctions& fns,
+                                                                       HANDLE process,
+                                                                       std::int32_t pid,
+                                                                       const void* entryPoint,
+                                                                       HANDLE file,
+                                                                       LONGLONG fileSize,
+                                                                       std::string_view notDone)
+{
+    if (fns.virtualQueryEx == nullptr || fns.readProcessMemory == nullptr)
+    {
+        return std::string{};
+    }
+    // The caller's handle has limited query access, which can't read memory: a second one is opened with
+    // PROCESS_VM_READ, and checked to be the same process object, so a PID reused since isn't read.
+    UniqueHandle reader;
+    if (fns.openProcess != nullptr)
+    {
+        reader.reset(fns.openProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid)));
+        if (!reader)
+        {
+            const DWORD error = GetLastError();
+            if (error == ERROR_ACCESS_DENIED && readRefusedByPrivilege(readRefusalEvidence(process, pid)))
+            {
+                return std::string("its image in memory wasn't compared with its file: it runs as another account or "
+                                   "with more privilege, which only an administrator can read");
+            }
+            if (error == ERROR_ACCESS_DENIED)
+            {
+                // Same account at the same or a lower level, or a hidden token in TaskSmack's own session: the process
+                // refuses to be read itself.
+                return std::unexpected(unconfirmed("the process refuses to let its memory be read", notDone));
+            }
+            return std::unexpected(unconfirmed(std::format("its memory can't be opened: {}", describe(error)), notDone));
+        }
+        if (fns.compareObjectHandles != nullptr && fns.compareObjectHandles(process, reader.get()) == 0)
+        {
+            return std::unexpected(unconfirmed("its process ID now names another process", notDone));
+        }
+        process = reader.get();
+    }
+    // The image's base: the allocation the entry point is in, as the kernel keeps it. Not the PEB's ImageBaseAddress,
+    // which the process writes.
+    MEMORY_BASIC_INFORMATION region{};
+    if (fns.virtualQueryEx(process, entryPoint, &region, sizeof(region)) == 0 || region.AllocationBase == nullptr)
+    {
+        return std::unexpected(unconfirmed(std::format("its image's base can't be found: {}", describe(GetLastError())), notDone));
+    }
+    const auto base = reinterpret_cast<std::uintptr_t>(region.AllocationBase);
+    const PeImage::ReadAt fromFile = [file](std::uint64_t offset, std::span<std::byte> out)
+    {
+        while (!out.empty())
+        {
+            OVERLAPPED at{};
+            // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access) - OVERLAPPED's file offset is a union member by design
+            at.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFU);
+            at.OffsetHigh = static_cast<DWORD>(offset >> 32U);
+            // NOLINTEND(cppcoreguidelines-pro-type-union-access)
+            const auto want = static_cast<DWORD>(std::min<std::size_t>(out.size(), 1U << 30U));
+            DWORD got = 0;
+            if (ReadFile(file, out.data(), want, &got, &at) == 0 || got == 0)
+            {
+                return false;
+            }
+            offset += got;
+            out = out.subspan(got);
+        }
+        return true;
+    };
+    const PeImage::ReadAt fromMemory = [&fns, process, base](std::uint64_t rva, std::span<std::byte> out)
+    {
+        SIZE_T got = 0;
+        // NOLINTNEXTLINE(performance-no-int-to-ptr) - an address in the other process, never dereferenced here
+        const auto* address = reinterpret_cast<const void*>(base + rva);
+        return fns.readProcessMemory(process, address, out.data(), out.size(), &got) != 0 && got == out.size();
+    };
+    // ntdll is mapped at one address in every process of a boot, so TaskSmack's own says where the target's is: a 64-bit
+    // image's CFG pointers must point there. Only on x64, where TaskSmack's ntdll is the one a 64-bit image loads. The
+    // span is ntdll's whole image mapping, not its SizeOfImage: Windows maps the CFG and XFG dispatch stubs the loader
+    // points those slots at on a page past SizeOfImage, in the same allocation (#4917's CI: every CFG pointer read as
+    // outside ntdll).
+    PeImage::AddressSpan loaderModule{};
+#if defined(_M_X64) || defined(__x86_64__)
+    if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"); ntdll != nullptr)
+    {
+        if (MODULEINFO info{}; GetModuleInformation(GetCurrentProcess(), ntdll, &info, sizeof(info)) != 0)
+        {
+            const auto start = reinterpret_cast<std::uintptr_t>(info.lpBaseOfDll);
+            loaderModule = {.begin = start, .end = imageAllocationEnd(start, start + info.SizeOfImage)};
+        }
+    }
+#endif
+    const PeImage::Result result =
+        PeImage::compareMappedImage(fromFile, static_cast<std::uint64_t>(fileSize), fromMemory, base, loaderModule);
+    const LARGE_INTEGER start{};
+    if (SetFilePointerEx(file, start, nullptr, FILE_BEGIN) == 0)
+    {
+        return std::unexpected(
+            unconfirmed(std::format("its file can't be read from the start again: {}", describe(GetLastError())), notDone));
+    }
+    switch (result.verdict)
+    {
+    case PeImage::Verdict::Matches:
+        return std::string{};
+    case PeImage::Verdict::Differs:
+        // Not "the file was changed": a debugger's breakpoint or a packer's decrypted code differ too (PeImageMatch.h).
+        return std::unexpected(
+            std::format("Its image in memory doesn't match its executable ({}), so the file there isn't the code it runs{}{}",
+                        result.why,
+                        notDone.empty() ? "" : "; ",
+                        notDone));
+    case PeImage::Verdict::Unreadable:
+        break;
+    }
+    return std::unexpected(unconfirmed(result.why, notDone));
+}
+
+} // namespace
+
+std::expected<HeldImageFile, std::string>
 openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone)
 {
     if (fns.ntQueryInformationProcess == nullptr || fns.getMappedFileName == nullptr)
@@ -319,7 +536,13 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     {
         return std::unexpected(imageReplaced(notDone));
     }
-    return file;
+    std::expected<std::string, std::string> compared =
+        compareWithImage(fns, process, pid, image->address, file.get(), size.QuadPart, notDone);
+    if (!compared.has_value())
+    {
+        return std::unexpected(std::move(compared.error()));
+    }
+    return HeldImageFile{.file = std::move(file), .notCompared = std::move(*compared)};
 }
 
 std::wstring heldFileName(HANDLE file)
