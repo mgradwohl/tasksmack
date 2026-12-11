@@ -394,15 +394,17 @@ jobs:
         # own (/usr/share/applications and the like): listing one makes dnf report a conflict.
         run: |
           set -euo pipefail
-          rpm -qpl dist/*.rpm
+          # Read once: `grep -q` stops reading at its first match, and pipefail would take rpm's SIGPIPE as a failure.
+          files=$(rpm -qpl dist/*.rpm)
+          echo "$files"
           allowed='^/usr/(bin/[^/]*|share/(tasksmack|applications|icons|doc|metainfo|pixmaps|man|polkit-1)(/.*)?)$'
-          unexpected=$(rpm -qpl dist/*.rpm | grep -Ev "$allowed" || true)
+          unexpected=$(grep -Ev "$allowed" <<<"$files" || true)
           if [[ -n "$unexpected" ]]; then
             echo "The .rpm ships files outside /usr/bin and /usr/share/{tasksmack,applications,icons,doc,metainfo,pixmaps,man,polkit-1}:" >&2
             echo "$unexpected" >&2
             exit 1
           fi
-          shared=$(rpm -qpl dist/*.rpm | grep -Ex '/usr/share/(applications|icons|icons/hicolor(/[^/]+(/apps)?)?|metainfo|polkit-1|polkit-1/actions)' || true)
+          shared=$(grep -Ex '/usr/share/(applications|icons|icons/hicolor(/[^/]+(/apps)?)?|metainfo|polkit-1|polkit-1/actions)' <<<"$files" || true)
           if [[ -n "$shared" ]]; then
             echo "The .rpm owns directories other packages own:" >&2
             echo "$shared" >&2
@@ -411,7 +413,7 @@ jobs:
           for file in /usr/bin/TaskSmack /usr/share/applications/app.tasksmack.TaskSmack.desktop \
                       /usr/share/applications/app.tasksmack.TaskSmack.Administrator.desktop \
                       /usr/share/polkit-1/actions/app.tasksmack.TaskSmack.Administrator.policy; do
-            rpm -qpl dist/*.rpm | grep -qxF "$file" || { echo "The .rpm doesn't ship $file" >&2; exit 1; }
+            grep -qxF "$file" <<<"$files" || { echo "The .rpm doesn't ship $file" >&2; exit 1; }
           done
           echo "The .rpm contains only the expected locations, with the launchers and the polkit action."
 
