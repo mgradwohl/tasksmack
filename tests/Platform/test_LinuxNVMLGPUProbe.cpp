@@ -1,5 +1,6 @@
 #if defined(__linux__) && __has_include(<unistd.h>)
 
+#include "Domain/AllocationFailureHook.h"
 #include "Platform/GPUTypes.h"
 #include "Platform/GpuMockLibraryTestUtils.h"
 #include "Platform/Linux/NVMLGPUProbe.h"
@@ -279,11 +280,20 @@ TEST(NVMLProcessUtilizationTest, ASuccessfulCountOfZeroIsAnAnswerWithNoSamples)
 TEST(NVMLProcessUtilizationTest, AnImplausibleCountIsRejectedBeforeAnythingIsAllocated)
 {
     const ScriptedUtilization fn{.countReply = NVMLProcessUtilization::MAX_PLAUSIBLE_SAMPLE_COUNT + 1};
+    fn.calls.reserve(4); // so logging a call allocates nothing during the query
+#ifndef TASKSMACK_NO_ALLOCATOR_HOOK
+    const std::uint64_t before = ::TestSupport::allocationsOnThisThread();
+#endif
     const NVMLProcessUtilization::Query result = NVMLProcessUtilization::query(fn, 42);
+#ifndef TASKSMACK_NO_ALLOCATOR_HOOK
+    // Counted by the test binary's operator new: the query allocated nothing, so no sample vector, whatever order
+    // the check and the allocation were in (#4297 review). Where the hook is compiled out, the call count below is
+    // what's left: the sized call is the only one with a buffer.
+    EXPECT_EQ(::TestSupport::allocationsOnThisThread() - before, 0U);
+#endif
     EXPECT_FALSE(result.ok);
     EXPECT_TRUE(result.byPid.empty());
     EXPECT_EQ(result.newestTimeStamp, 42ULL);
-    // The sized call is the only one with a buffer: with one call made, no sample vector was allocated.
     ASSERT_EQ(fn.calls.size(), 1U);
     EXPECT_FALSE(fn.calls.front().sized);
 }
