@@ -192,8 +192,8 @@ openLocalNtFile(std::wstring_view ntName, const LocalFileAccess& access, const L
     attributes.SecurityQualityOfService = &qos;
     IO_STATUS_BLOCK status{};
     HANDLE opened = nullptr;
-    const ULONG options =
-        FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | (access.sequential ? SEQUENTIAL_ONLY : 0UL);
+    const ULONG options = FILE_OPEN_REPARSE_POINT | (access.directory ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE) |
+                          FILE_SYNCHRONOUS_IO_NONALERT | (access.sequential ? SEQUENTIAL_ONLY : 0UL);
     const NTSTATUS result = fns.ntCreateFile(&opened,
                                              access.access | SYNCHRONIZE,
                                              &attributes,

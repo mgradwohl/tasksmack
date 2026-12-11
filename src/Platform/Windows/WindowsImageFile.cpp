@@ -205,7 +205,8 @@ enum class MappedAt : std::uint8_t
 /// A region's mapping, by VirtualQueryEx's Type and AllocationProtect. Every executable image's whole allocation is
 /// mapped PAGE_EXECUTE_WRITECOPY (#4075: measured on all 152 processes this machine showed, .NET, WOW64, relocated and
 /// packaged ones included), and an image mapped as data or a resource (LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE))
-/// isn't, so a decoy mapped that way is never taken as the image.
+/// isn't, so a decoy mapped that way is never taken as the image. A SEC_IMAGE view of a file TaskSmack's user may only
+/// read still reads PAGE_EXECUTE_WRITECOPY, so this says nothing about whether the file may be run.
 [[nodiscard]] MappedAt mappedAt(const MEMORY_BASIC_INFORMATION& region) noexcept
 {
     if (region.Type != MEM_IMAGE)
@@ -338,47 +339,67 @@ locateImage(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, voi
 
 } // namespace
 
-bool userCanChangeFile(HANDLE file)
+namespace
 {
-    // The file's whole security descriptor, its label included, so AccessCheck applies integrity as Windows does.
+
+using HeldDescriptor = std::unique_ptr<void, decltype(&LocalFree)>;
+
+/// @p object's whole security descriptor (owner, group, DACL and integrity label, so AccessCheck applies integrity as
+/// Windows does) and its owner, or nullopt when it can't be read.
+struct ObjectSecurity
+{
+    HeldDescriptor descriptor{nullptr, &LocalFree};
+    PSID owner = nullptr;
+};
+[[nodiscard]] std::optional<ObjectSecurity> objectSecurity(HANDLE object)
+{
     constexpr SECURITY_INFORMATION WHAT =
         OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (GetSecurityInfo(file, SE_FILE_OBJECT, WHAT, nullptr, nullptr, nullptr, nullptr, &descriptor) != ERROR_SUCCESS)
+    PSID owner = nullptr;
+    if (GetSecurityInfo(object, SE_FILE_OBJECT, WHAT, &owner, nullptr, nullptr, nullptr, &descriptor) != ERROR_SUCCESS)
     {
-        return true;
+        return std::nullopt;
     }
-    const std::unique_ptr<void, decltype(&LocalFree)> held(descriptor, &LocalFree);
+    return ObjectSecurity{.descriptor = HeldDescriptor(descriptor, &LocalFree), .owner = owner};
+}
+
+/// TaskSmack's own token, duplicated at identification level for AccessCheck, or a null handle.
+[[nodiscard]] UniqueHandle identificationToken()
+{
     HANDLE processToken = nullptr;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &processToken) == 0)
     {
-        return true;
+        return UniqueHandle(nullptr);
     }
     const UniqueHandle ownToken(processToken);
     HANDLE impersonation = nullptr;
     if (DuplicateToken(ownToken.get(), SecurityIdentification, &impersonation) == 0)
     {
-        return true;
+        return UniqueHandle(nullptr);
     }
-    const UniqueHandle token(impersonation);
-    // Any one of these lets the user rewrite the file, replace it, or give itself FILE_EXECUTE back.
-    constexpr std::array<DWORD, 4> CHANGES{WRITE_DAC, WRITE_OWNER, FILE_WRITE_DATA, DELETE};
+    return UniqueHandle(impersonation);
+}
+
+/// Whether @p token is granted any one of @p rights by @p security; a check that fails answers true.
+[[nodiscard]] bool grantsAny(const ObjectSecurity& security, HANDLE token, std::span<const DWORD> rights)
+{
     GENERIC_MAPPING mapping{
         .GenericRead = FILE_GENERIC_READ,
         .GenericWrite = FILE_GENERIC_WRITE,
         .GenericExecute = FILE_GENERIC_EXECUTE,
         .GenericAll = FILE_ALL_ACCESS,
     };
-    for (const DWORD change : CHANGES)
+    for (const DWORD right : rights)
     {
-        DWORD wanted = change;
+        DWORD wanted = right;
         MapGenericMask(&wanted, &mapping);
         std::array<std::byte, 256> privileges{};
         auto privilegesSize = static_cast<DWORD>(privileges.size());
         DWORD granted = 0;
         BOOL allowed = FALSE;
-        if (AccessCheck(descriptor,
-                        token.get(),
+        if (AccessCheck(security.descriptor.get(),
+                        token,
                         wanted,
                         &mapping,
                         reinterpret_cast<PPRIVILEGE_SET>(privileges.data()), // the buffer AccessCheck fills
@@ -387,12 +408,73 @@ bool userCanChangeFile(HANDLE file)
                         &allowed) == 0 ||
             allowed != FALSE)
         {
-            return true; // granted, or not known: the user's to change
+            return true;
         }
     }
     return false;
 }
 
+/// A token's TOKEN_USER or TOKEN_GROUPS, in a buffer of its own size, or empty when it can't be read.
+[[nodiscard]] std::vector<std::byte> tokenInformation(HANDLE token, TOKEN_INFORMATION_CLASS what)
+{
+    DWORD size = 0;
+    static_cast<void>(GetTokenInformation(token, what, nullptr, 0, &size));
+    std::vector<std::byte> buffer(size);
+    if (size == 0 || GetTokenInformation(token, what, buffer.data(), size, &size) == 0)
+    {
+        return {};
+    }
+    return buffer;
+}
+
+/// Whether @p owner is @p token's user, or a group in it that may own what it creates (SE_GROUP_OWNER: Administrators
+/// when elevated). Not readable answers true.
+[[nodiscard]] bool ownedByToken(PSID owner, HANDLE token)
+{
+    const std::vector<std::byte> user = tokenInformation(token, TokenUser);
+    const std::vector<std::byte> groups = tokenInformation(token, TokenGroups);
+    if (owner == nullptr || user.empty() || groups.empty())
+    {
+        return true;
+    }
+    // GetTokenInformation's buffers hold a TOKEN_USER and a TOKEN_GROUPS
+    if (EqualSid(owner, reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid) != 0)
+    {
+        return true;
+    }
+    const auto* const list = reinterpret_cast<const TOKEN_GROUPS*>(groups.data());
+    const std::span<const SID_AND_ATTRIBUTES> each(static_cast<const SID_AND_ATTRIBUTES*>(list->Groups), list->GroupCount);
+    return std::ranges::any_of(each,
+                               [owner](const SID_AND_ATTRIBUTES& group)
+                               { return (group.Attributes & SE_GROUP_OWNER) != 0 && EqualSid(owner, group.Sid) != 0; });
+}
+
+// Any one of these on the file lets the user rewrite it, replace it, or give itself FILE_EXECUTE back.
+constexpr std::array<DWORD, 4> FILE_CHANGES{WRITE_DAC, WRITE_OWNER, FILE_WRITE_DATA, DELETE};
+// Any one of these on its folder lets the user put a file in it, take one out, rename the folder, or give itself either.
+constexpr std::array<DWORD, 5> FOLDER_CHANGES{FILE_ADD_FILE, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, DELETE};
+
+} // namespace
+
+bool userCanChangeFile(HANDLE file)
+{
+    const std::optional<ObjectSecurity> security = objectSecurity(file);
+    const UniqueHandle token = identificationToken();
+    return !security.has_value() || !token || grantsAny(*security, token.get(), FILE_CHANGES);
+}
+
+bool userCouldHavePlacedFile(HANDLE file, HANDLE folder)
+{
+    const std::optional<ObjectSecurity> fileSecurity = objectSecurity(file);
+    const std::optional<ObjectSecurity> folderSecurity = objectSecurity(folder);
+    const UniqueHandle token = identificationToken();
+    if (!fileSecurity.has_value() || !folderSecurity.has_value() || !token)
+    {
+        return true;
+    }
+    return ownedByToken(fileSecurity->owner, token.get()) || grantsAny(*fileSecurity, token.get(), FILE_CHANGES) ||
+           grantsAny(*folderSecurity, token.get(), FOLDER_CHANGES);
+}
 bool isPackagedProcess(const ImageFileFunctions& fns, HANDLE process)
 {
     if (fns.getPackageFullName == nullptr)
@@ -416,7 +498,7 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .compareObjectHandles = compareObjectHandlesFunction(),
         .localFile = systemLocalFileFunctions(),
         .reOpenFile = &ReOpenFile,
-        .fileUserCanChange = &userCanChangeFile,
+        .userCouldHavePlaced = &userCouldHavePlacedFile,
         .getPackageFullName = &GetPackageFullName,
     };
 }
@@ -678,10 +760,9 @@ namespace
         return std::string("the name it was started from can't be read");
     }
     const std::wstring_view started(name.Buffer, name.Length / sizeof(wchar_t));
+    constexpr ULONG SHARE_ALL = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     const std::expected<UniqueHandle, std::string> there =
-        openNtName(fns,
-                   started,
-                   {.access = FILE_READ_ATTRIBUTES, .share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, .sequential = false});
+        openNtName(fns, started, {.access = FILE_READ_ATTRIBUTES | READ_CONTROL, .share = SHARE_ALL, .sequential = false});
     if (!there.has_value())
     {
         return std::format("the file at the name it was started from can't be opened: {}", there.error());
@@ -690,6 +771,26 @@ namespace
     if (!identity.has_value() || *identity != held)
     {
         return std::string("the file at the name it was started from isn't this one");
+    }
+    // The name proves only which file is there now: a process can rename its own exe away and put another file there
+    // (#4075). So the file must be one TaskSmack's user couldn't have put there: not theirs, not theirs to change, in a
+    // folder they can't add files to or remove them from.
+    const std::size_t slash = started.rfind(L'\\');
+    if (slash == std::wstring_view::npos || slash == 0)
+    {
+        return std::string("the folder it was started from can't be read");
+    }
+    const std::expected<UniqueHandle, std::string> folder =
+        openNtName(fns,
+                   started.substr(0, slash),
+                   {.access = FILE_READ_ATTRIBUTES | READ_CONTROL, .share = SHARE_ALL, .sequential = false, .directory = true});
+    if (!folder.has_value())
+    {
+        return std::format("the folder it was started from can't be opened: {}", folder.error());
+    }
+    if (fns.userCouldHavePlaced == nullptr || fns.userCouldHavePlaced(there->get(), folder->get()))
+    {
+        return std::string("TaskSmack's account could have put the file at the name it was started from");
     }
     return std::nullopt;
 }
@@ -739,29 +840,15 @@ KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE proc
     if (!executable)
     {
         const DWORD error = GetLastError();
-        // Only a packaged app's own executable is legitimately one its user may read but not run (WindowsApps' files),
-        // and only one the user can't change or re-permit is Windows' refusal: any other was arranged by the user.
+        // A file the user may read but not run, a packaged app's under WindowsApps: Windows' refusal only if TaskSmack's
+        // account couldn't have arranged it, which openProcessImageFile() checks at the name the process was started
+        // from before it keeps the binding.
         if (error == ERROR_ACCESS_DENIED)
         {
-            if (fns.fileUserCanChange == nullptr || fns.fileUserCanChange(file))
-            {
-                return {
-                    .answer = ImageFileAnswer::NotAsked,
-                    .why = "its file's permissions don't let TaskSmack ask, and TaskSmack's account can change them",
-                    .windowsRefused = false,
-                };
-            }
-            if (!isPackagedProcess(fns, process))
-            {
-                return {
-                    .answer = ImageFileAnswer::NotAsked,
-                    .why = "its file's permissions don't let TaskSmack ask, and it isn't a packaged app",
-                    .windowsRefused = false,
-                };
-            }
             return {
                 .answer = ImageFileAnswer::NotAsked,
-                .why = "it is a packaged app, whose file TaskSmack may read but not ask about",
+                .why = isPackagedProcess(fns, process) ? "it is a packaged app, whose file TaskSmack may read but not ask about"
+                                                       : "its file's permissions don't let TaskSmack ask",
                 .windowsRefused = true,
             };
         }

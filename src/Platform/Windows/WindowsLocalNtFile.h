@@ -78,6 +78,8 @@ struct LocalFileAccess
     ULONG share = FILE_SHARE_READ;
     /// FILE_SEQUENTIAL_ONLY, CreateFileW's FILE_FLAG_SEQUENTIAL_SCAN: the file is read once from start to end (a hash).
     bool sequential = false;
+    /// A folder, not a file (#4075: the folder an image's file is in, for its permissions).
+    bool directory = false;
 };
 
 /// Why openLocalNtFile() gave no handle.
