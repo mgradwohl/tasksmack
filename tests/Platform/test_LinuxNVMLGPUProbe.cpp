@@ -290,8 +290,10 @@ TEST(NVMLProcessUtilizationTest, AnImplausibleCountIsRejectedBeforeAnythingIsAll
 
 TEST(NVMLProcessUtilizationTest, TheLargestPlausibleCountIsStillFetched)
 {
-    const ScriptedUtilization fn{.countReply = NVMLProcessUtilization::MAX_PLAUSIBLE_SAMPLE_COUNT,
-                                 .sizedSamples = {utilizationSample(5U, 60ULL, 12U)}};
+    const ScriptedUtilization fn{
+        .countReply = NVMLProcessUtilization::MAX_PLAUSIBLE_SAMPLE_COUNT,
+        .sizedSamples = {utilizationSample(5U, 60ULL, 12U)},
+    };
     const NVMLProcessUtilization::Query result = NVMLProcessUtilization::query(fn, 0);
     ASSERT_EQ(fn.calls.size(), 2U);
     EXPECT_TRUE(fn.calls.back().sized);
