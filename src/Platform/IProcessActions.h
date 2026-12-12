@@ -115,10 +115,12 @@ struct ProcessTarget
     [[nodiscard]] friend constexpr bool operator==(const ProcessTarget&, const ProcessTarget&) noexcept = default;
 };
 
-/// Whether @p captured (taken when a confirm or a dialog opened) may still be @p live: the same PID and, when
-/// both know it, the same start time, so a reused PID is not taken for it (#973). A start time of 0 on either
-/// side matches any: that is safe only because every IProcessActions refuses a target whose start time is 0, so
-/// a match on an unknown identity can show a confirm but never act (#4385). Use == where identity must be exact.
+/// Whether a dialog or confirm opened for @p captured may stay open while @p live is shown: the same PID and,
+/// when both know it, the same start time, so a reused PID is not taken for it (#973). A start time of 0 on either
+/// side matches any. This decides only whether the dialog stays; it never authorizes an action. The action goes
+/// to @p captured, and the platform checks that identity against the process it is about to act on: every
+/// IProcessActions refuses a captured start time of 0, and checks a known one (#4385). Use == where identity
+/// must be exact.
 [[nodiscard]] constexpr bool mayStillBe(const ProcessTarget& captured, const ProcessTarget& live) noexcept
 {
     if (captured.pid != live.pid)
