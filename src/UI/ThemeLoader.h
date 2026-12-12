@@ -2,6 +2,7 @@
 
 #include "Theme.h"
 
+#include <expected>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -12,14 +13,9 @@
 namespace UI
 {
 
-/// Information about a discovered theme file
-struct ThemeInfo
-{
-    std::string id;             ///< Theme identifier (filename without extension)
-    std::string name;           ///< Display name from [meta] section
-    std::string description;    ///< Description from [meta] section
-    std::filesystem::path path; ///< Full path to the TOML file
-};
+/// Information about a discovered theme file: the same fields as Theme's DiscoveredTheme, which it was copied
+/// into field by field (#4429).
+using ThemeInfo = DiscoveredTheme;
 
 /**
  * @brief Loads themes from TOML files
@@ -39,6 +35,21 @@ class ThemeLoader
      * @return Vector of ThemeInfo for each valid theme file
      */
     static auto discoverThemes(const std::filesystem::path& themesDir) -> std::vector<ThemeInfo>;
+
+    /**
+     * @brief Load every theme in a directory, each file read and parsed once (#4429)
+     * @param themesDir Path to the themes directory
+     * @return Each valid theme's metadata and colours, sorted by name, as discoverThemes() sorts
+     */
+    static auto loadDirectory(const std::filesystem::path& themesDir) -> std::vector<LoadedTheme>;
+
+    /**
+     * @brief Load a theme's metadata and colours from TOML text, with one parse and no file I/O (#4429)
+     * @param tomlText Contents of a theme file
+     * @param path The file it came from: the theme's id is its stem, and it names the theme in log messages
+     * @return The theme, or why it couldn't be loaded, naming the file. It logs nothing: the callers do.
+     */
+    static auto loadFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, std::string>;
 
     /**
      * @brief Load a theme from a TOML file
