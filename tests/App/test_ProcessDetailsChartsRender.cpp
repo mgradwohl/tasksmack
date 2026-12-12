@@ -131,14 +131,16 @@ struct ChartInputs
         snapshot.peakMemoryBytes = 80'000'000;
         snapshot.gpuMemoryBytes = 1'000'000;
         snapshot.gpuUtilPercent = 12.0;
-        const Detail::SampleRateReadings readings{.io = true,
-                                                  .network = true,
-                                                  .gpuPerProcess = gpuSupported,
-                                                  .gpuUtilization = gpuSupported,
-                                                  .gpuSupported = gpuSupported,
-                                                  .npuPerProcess = gpuSupported,
-                                                  .npuUtilization = gpuSupported,
-                                                  .npuSupported = gpuSupported};
+        const Detail::SampleRateReadings readings{
+            .io = true,
+            .network = true,
+            .gpuPerProcess = gpuSupported,
+            .gpuUtilization = gpuSupported,
+            .gpuSupported = gpuSupported,
+            .npuPerProcess = gpuSupported,
+            .npuUtilization = gpuSupported,
+            .npuSupported = gpuSupported,
+        };
         smoothed.update(snapshot, readings, 0.0F, std::chrono::milliseconds(1000));
         ctx = ProcessChartContext{
             .history = &history,
@@ -870,22 +872,26 @@ TEST_F(ProcessDetailsChartsRenderTest, GpuTabBreaksDownAProcessOnTwoGpus)
 {
     ChartInputs inputs(busyPoint);
     inputs.snapshot.perGpuUsage = {
-        {.gpuId = "0",
-         .gpuName = "Discrete GPU 4090",
-         .isIntegrated = false,
-         .utilPercent = 60.0,
-         .memoryBytes = 2'000'000'000,
-         .dedicatedMemoryBytes = 2'000'000'000,
-         .sharedMemoryBytes = 0,
-         .engines = {"3D", "Copy"}},
-        {.gpuId = "1",
-         .gpuName = "Integrated GPU 770",
-         .isIntegrated = true,
-         .utilPercent = 5.0,
-         .memoryBytes = 300'000'000,
-         .dedicatedMemoryBytes = 0,
-         .sharedMemoryBytes = 300'000'000,
-         .engines = {"Video"}},
+        {
+            .gpuId = "0",
+            .gpuName = "Discrete GPU 4090",
+            .isIntegrated = false,
+            .utilPercent = 60.0,
+            .memoryBytes = 2'000'000'000,
+            .dedicatedMemoryBytes = 2'000'000'000,
+            .sharedMemoryBytes = 0,
+            .engines = {"3D", "Copy"},
+        },
+        {
+            .gpuId = "1",
+            .gpuName = "Integrated GPU 770",
+            .isIntegrated = true,
+            .utilPercent = 5.0,
+            .memoryBytes = 300'000'000,
+            .dedicatedMemoryBytes = 0,
+            .sharedMemoryBytes = 300'000'000,
+            .engines = {"Video"},
+        },
     };
     ProcessDetailsCharts charts;
     static_cast<void>(gpuTabText(charts, inputs.ctx));
@@ -939,6 +945,119 @@ TEST_F(ProcessDetailsChartsRenderTest, TwoGpusOfOneModelCollapseSeparately)
     EXPECT_TRUE(text.contains("EngineOfTheSecond")) << text;
 }
 
+// #5002: the per-GPU breakdown's text is built when something it says changes, not every frame. Each input that can
+// change on its own is changed alone here: it rebuilds the text once, however many frames follow, and the new text is
+// what is drawn.
+TEST_F(ProcessDetailsChartsRenderTest, TheGpuBreakdownTextIsBuiltWhenAnInputChangesNotEveryFrame)
+{
+    ChartInputs inputs(busyPoint);
+    auto& gpus = inputs.snapshot.perGpuUsage;
+    gpus = {
+        {
+            .gpuId = "0",
+            .gpuName = "First GPU",
+            .isIntegrated = false,
+            .utilPercent = 61.5,
+            .memoryBytes = 3U << 20U,
+            .dedicatedMemoryBytes = 3U << 20U,
+            .sharedMemoryBytes = 0,
+            .engines = {"EngineA", "EngineB"},
+        },
+        {
+            .gpuId = "1",
+            .gpuName = "Second GPU",
+            .isIntegrated = true,
+            .utilPercent = 7.5,
+            .memoryBytes = 5U << 20U,
+            .dedicatedMemoryBytes = 0,
+            .sharedMemoryBytes = 5U << 20U,
+            .engines = {},
+        },
+    };
+    ProcessDetailsCharts charts;
+    EXPECT_EQ(charts.gpuBreakdownTextBuildsForTesting(), 0U);
+    std::size_t expectedBuilds = 0;
+    // Draws @p frames frames and checks that they built the text @p builds times in all; the last frame's text.
+    const auto draw = [&](int frames, std::size_t builds, const char* why)
+    {
+        std::string text;
+        for (int frame = 0; frame < frames; ++frame)
+        {
+            text = gpuTabText(charts, inputs.ctx);
+        }
+        expectedBuilds += builds;
+        EXPECT_EQ(charts.gpuBreakdownTextBuildsForTesting(), expectedBuilds) << why;
+        // The breakdown alone: the table above it has rows of the same names.
+        const std::size_t start = text.find("Per-GPU Breakdown:");
+        return start == std::string::npos ? std::string{} : text.substr(start);
+    };
+    const auto newSample = [&inputs]
+    {
+        inputs.ctx.historyGeneration = UI::Widgets::nextChartDataGeneration();
+    };
+
+    std::string text = draw(2, 1, "the first draw");
+    for (const char* expected : {"First GPU [Discrete]", "61.5%", "3.0 MiB", "EngineA, EngineB", "Second GPU [Shared Memory]", "7.5%"})
+    {
+        EXPECT_TRUE(text.contains(expected)) << "missing \"" << expected << "\" in:\n" << text;
+    }
+    EXPECT_EQ(draw(100, 0, "a hundred frames of one sample"), text);
+
+    // Each value, in a new sample of its own.
+    const auto expectNewText = [&](std::string_view gone, std::string_view shown)
+    {
+        EXPECT_TRUE(text.contains(gone)) << text;
+        newSample();
+        text = draw(5, 1, "a new sample");
+        EXPECT_TRUE(text.contains(shown)) << text;
+        EXPECT_FALSE(text.contains(gone)) << "stale: " << text;
+    };
+    gpus[0].gpuName = "Renamed GPU";
+    expectNewText("First GPU", "Renamed GPU [Discrete]");
+    gpus[0].isIntegrated = true;
+    expectNewText("Renamed GPU [Discrete]", "Renamed GPU [Shared Memory]");
+    gpus[0].utilPercent = 42.5;
+    expectNewText("61.5%", "42.5%");
+    gpus[0].engines = {"EngineC"};
+    expectNewText("EngineA, EngineB", "EngineC");
+    gpus[0].memoryBytes = 9U << 20U;
+    gpus[0].dedicatedMemoryBytes = 9U << 20U;
+    expectNewText("3.0 MiB", "9.0 MiB");
+    gpus[1].sharedMemoryBytes = 6U << 20U; // the Shared row alone: the total stays
+    newSample();
+    text = draw(5, 1, "a new sample");
+    EXPECT_TRUE(text.contains("5.0 MiB") && text.contains("6.0 MiB")) << text;
+    gpus[1].dedicatedMemoryBytes = 1U << 20U; // and the Dedicated one
+    newSample();
+    text = draw(5, 1, "a new sample");
+    EXPECT_TRUE(text.contains("1.0 MiB")) << text;
+    gpus[0].engines.clear();
+    newSample();
+    EXPECT_FALSE(draw(5, 1, "a new sample").contains("Engines:")) << "no GPU has an active engine";
+
+    // The sample's readings, alone: this one's utilization isn't one.
+    EXPECT_TRUE(text.contains("42.5%")) << text;
+    inputs.ctx.rateReadings.gpuUtilization = false;
+    text = draw(5, 1, "the utilization isn't a reading");
+    EXPECT_FALSE(text.contains("42.5%")) << "stale: " << text;
+    EXPECT_TRUE(text.contains("N/A")) << text;
+    inputs.ctx.rateReadings.gpuUtilization = true;
+    text = draw(5, 1, "it is again");
+    EXPECT_TRUE(text.contains("42.5%")) << text;
+
+    // The number of GPUs, alone: there is a text for each GPU drawn.
+    gpus.push_back(gpus.front());
+    gpus.back().gpuId = "2";
+    gpus.back().gpuName = "Third GPU";
+    EXPECT_TRUE(draw(5, 1, "another GPU").contains("Third GPU [Shared Memory]"));
+    gpus.pop_back();
+    EXPECT_FALSE(draw(5, 1, "one GPU fewer").contains("Third GPU"));
+
+    // No generation (0): the caller tracks nothing, so nothing is kept.
+    inputs.ctx.historyGeneration = 0;
+    static_cast<void>(draw(3, 3, "untracked data is never cached"));
+}
+
 TEST_F(ProcessDetailsChartsRenderTest, TheNetworkChartsShowTooltips)
 {
     ChartInputs inputs(busyPoint);
@@ -965,22 +1084,26 @@ TEST_F(ProcessDetailsChartsRenderTest, TheGpuUsageCardListsEveryReadingAndEachGp
     proc.gpuDedicatedMemoryBytes = 600'000;
     proc.gpuSharedMemoryBytes = 400'000;
     proc.perGpuUsage = {
-        Domain::ProcessSnapshot::PerGPUUsage{.gpuId = "0",
-                                             .gpuName = "Test Discrete GPU",
-                                             .isIntegrated = false,
-                                             .utilPercent = 10.0,
-                                             .memoryBytes = 600'000,
-                                             .dedicatedMemoryBytes = 600'000,
-                                             .sharedMemoryBytes = 0,
-                                             .engines = {"3D"}},
-        Domain::ProcessSnapshot::PerGPUUsage{.gpuId = "1",
-                                             .gpuName = "Test Integrated GPU",
-                                             .isIntegrated = true,
-                                             .utilPercent = 2.0,
-                                             .memoryBytes = 400'000,
-                                             .dedicatedMemoryBytes = 0,
-                                             .sharedMemoryBytes = 400'000,
-                                             .engines = {"Video Decode"}},
+        Domain::ProcessSnapshot::PerGPUUsage{
+            .gpuId = "0",
+            .gpuName = "Test Discrete GPU",
+            .isIntegrated = false,
+            .utilPercent = 10.0,
+            .memoryBytes = 600'000,
+            .dedicatedMemoryBytes = 600'000,
+            .sharedMemoryBytes = 0,
+            .engines = {"3D"},
+        },
+        Domain::ProcessSnapshot::PerGPUUsage{
+            .gpuId = "1",
+            .gpuName = "Test Integrated GPU",
+            .isIntegrated = true,
+            .utilPercent = 2.0,
+            .memoryBytes = 400'000,
+            .dedicatedMemoryBytes = 0,
+            .sharedMemoryBytes = 400'000,
+            .engines = {"Video Decode"},
+        },
     };
     ProcessDetailsCharts charts;
     std::string text;
@@ -996,20 +1119,22 @@ TEST_F(ProcessDetailsChartsRenderTest, TheGpuUsageCardListsEveryReadingAndEachGp
             });
     }
 
-    for (const char* expected : {"GPU Device(s):",
-                                 "0,1",
-                                 "Active Engines:",
-                                 "3D, Video Decode",
-                                 "Video Encoder:",
-                                 "5.0%",
-                                 "Video Decoder:",
-                                 "7.5%",
-                                 "Dedicated:",
-                                 "Shared:",
-                                 "Per-GPU Breakdown:",
-                                 "Test Discrete GPU [Discrete]",
-                                 "Test Integrated GPU [Shared Memory]",
-                                 "Engines:"})
+    for (const char* expected : {
+             "GPU Device(s):",
+             "0,1",
+             "Active Engines:",
+             "3D, Video Decode",
+             "Video Encoder:",
+             "5.0%",
+             "Video Decoder:",
+             "7.5%",
+             "Dedicated:",
+             "Shared:",
+             "Per-GPU Breakdown:",
+             "Test Discrete GPU [Discrete]",
+             "Test Integrated GPU [Shared Memory]",
+             "Engines:",
+         })
     {
         EXPECT_TRUE(text.contains(expected)) << "missing \"" << expected << "\" in:\n" << text;
     }
@@ -1117,19 +1242,21 @@ TEST_F(ProcessDetailsChartsRenderTest, TheNpuTabShowsItsUsageCardAndCharts)
         }
         ++frame;
     }
-    for (const char* expected : {"NPU Usage",
-                                 "NPU Utilization:",
-                                 "42.0%",
-                                 "NPU Memory:",
-                                 "8.0 MiB",
-                                 "Dedicated:",
-                                 "Shared:",
-                                 "NPU Device(s):",
-                                 "Intel(R) AI Boost",
-                                 "Active Engines:",
-                                 "Compute",
-                                 "NPU Utilization History",
-                                 "NPU Memory History"})
+    for (const char* expected : {
+             "NPU Usage",
+             "NPU Utilization:",
+             "42.0%",
+             "NPU Memory:",
+             "8.0 MiB",
+             "Dedicated:",
+             "Shared:",
+             "NPU Device(s):",
+             "Intel(R) AI Boost",
+             "Active Engines:",
+             "Compute",
+             "NPU Utilization History",
+             "NPU Memory History",
+         })
     {
         EXPECT_TRUE(text.contains(expected)) << "missing \"" << expected << "\" in:\n" << text;
     }
@@ -1246,14 +1373,18 @@ TEST_F(ProcessDetailsChartsRenderTest, OneGpuHasNoBreakdownAndNoEncoderRows)
 {
     ChartInputs inputs(busyPoint);
     inputs.snapshot.gpuDedicatedMemoryBytes = inputs.snapshot.gpuMemoryBytes; // all of it dedicated
-    inputs.snapshot.perGpuUsage = {Domain::ProcessSnapshot::PerGPUUsage{.gpuId = "0",
-                                                                        .gpuName = "Only GPU",
-                                                                        .isIntegrated = false,
-                                                                        .utilPercent = 12.0,
-                                                                        .memoryBytes = 1'000'000,
-                                                                        .dedicatedMemoryBytes = 1'000'000,
-                                                                        .sharedMemoryBytes = 0,
-                                                                        .engines = {}}};
+    inputs.snapshot.perGpuUsage = {
+        Domain::ProcessSnapshot::PerGPUUsage{
+            .gpuId = "0",
+            .gpuName = "Only GPU",
+            .isIntegrated = false,
+            .utilPercent = 12.0,
+            .memoryBytes = 1'000'000,
+            .dedicatedMemoryBytes = 1'000'000,
+            .sharedMemoryBytes = 0,
+            .engines = {},
+        },
+    };
     ProcessDetailsCharts charts;
     std::string text;
     for (int frame = 0; frame < 2; ++frame)
@@ -1700,7 +1831,12 @@ TEST_F(ProcessDetailsChartsRenderTest, AGpuBarWithNoReadingIsDrawnUnavailable)
         runFrame([&] { charts.renderGpuTab(inputs.ctx); });
     };
     constexpr Detail::SampleRateReadings READ{
-        .io = true, .network = true, .gpuPerProcess = true, .gpuUtilization = true, .gpuSupported = true};
+        .io = true,
+        .network = true,
+        .gpuPerProcess = true,
+        .gpuUtilization = true,
+        .gpuSupported = true,
+    };
     {
         ChartInputs inputs(busyPoint);
         draw(inputs, READ);
@@ -1864,30 +2000,36 @@ TEST_F(ProcessDetailsChartsRenderTest, ACollapsedGpuInTheBreakdownHidesItsRows)
 {
     ChartInputs inputs(busyPoint);
     inputs.snapshot.perGpuUsage = {
-        {.gpuId = "0",
-         .gpuName = "Discrete GPU 4090",
-         .isIntegrated = false,
-         .utilPercent = 60.0,
-         .memoryBytes = 2'000'000'000,
-         .dedicatedMemoryBytes = 2'000'000'000,
-         .sharedMemoryBytes = 0,
-         .engines = {"3D"}},
-        {.gpuId = "1",
-         .gpuName = "Integrated GPU 770",
-         .isIntegrated = true,
-         .utilPercent = 5.0,
-         .memoryBytes = 300'000'000,
-         .dedicatedMemoryBytes = 0,
-         .sharedMemoryBytes = 300'000'000,
-         .engines = {"VideoDecode"}},
-        {.gpuId = "2",
-         .gpuName = "Idle GPU 310",
-         .isIntegrated = false,
-         .utilPercent = 0.0,
-         .memoryBytes = 0,
-         .dedicatedMemoryBytes = 0,
-         .sharedMemoryBytes = 0,
-         .engines = {}},
+        {
+            .gpuId = "0",
+            .gpuName = "Discrete GPU 4090",
+            .isIntegrated = false,
+            .utilPercent = 60.0,
+            .memoryBytes = 2'000'000'000,
+            .dedicatedMemoryBytes = 2'000'000'000,
+            .sharedMemoryBytes = 0,
+            .engines = {"3D"},
+        },
+        {
+            .gpuId = "1",
+            .gpuName = "Integrated GPU 770",
+            .isIntegrated = true,
+            .utilPercent = 5.0,
+            .memoryBytes = 300'000'000,
+            .dedicatedMemoryBytes = 0,
+            .sharedMemoryBytes = 300'000'000,
+            .engines = {"VideoDecode"},
+        },
+        {
+            .gpuId = "2",
+            .gpuName = "Idle GPU 310",
+            .isIntegrated = false,
+            .utilPercent = 0.0,
+            .memoryBytes = 0,
+            .dedicatedMemoryBytes = 0,
+            .sharedMemoryBytes = 0,
+            .engines = {},
+        },
     };
     ProcessDetailsCharts charts;
     const std::string open = tabText([&] { charts.renderGpuTab(inputs.ctx); });

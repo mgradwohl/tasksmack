@@ -177,9 +177,15 @@ void ProcessesPanel::renderSessionRow(std::size_t groupIndex, std::size_t sessio
             }
             else
             {
-                std::string withStatus = rowName; // " · " and the status, with the Status column hidden
-                withStatus += " \xC2\xB7 ";
-                withStatus += status;
+                // " · " and the status, with the Status column hidden: built when either changes, not every frame (#5002).
+                std::string& withStatus = texts.sessionNameStatus[sessionIndex];
+                if (withStatus.empty())
+                {
+                    withStatus = rowName;
+                    withStatus += " \xC2\xB7 ";
+                    withStatus += status;
+                    ++m_SessionNameStatusBuilds;
+                }
                 UI::Widgets::cellText(withStatus);
             }
             ImGui::PopStyleColor();
