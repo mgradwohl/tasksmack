@@ -42,12 +42,12 @@
 // everything else exactly; its loader neither relocates it nor fills its import slots, so nothing in it is skipped.
 // A PE32 image whose headers read as PE32+ in memory without all of that still differs.
 //
-// Not compared, so refused as unreadable: a low-alignment image and a 32-bit one without NX_COMPAT, whose data can
-// run. An image Windows may patch at places nothing here locates (hot patches, ARM64X metadata's slots, or dynamic
-// relocations this can't read: a kind it can't size, or a damaged table) is compared, but a mismatch there is reported
-// as unreadable, not as a changed file. Not caught: writable data, and a process that rewrites its own pages
-// to match the new file. A debugger's breakpoints, or a packer that decrypts its code, read as a mismatch: the result
-// says the image in memory isn't its file's, never that the file was changed.
+// Not compared, so refused as unreadable: a low-alignment image, and a 32-bit one without NX_COMPAT unless it was
+// converted as above (a 64-bit process always has DEP, #5023), whose data can run. An image Windows may patch at places nothing here
+// locates (hot patches, ARM64X metadata's slots, or dynamic relocations this can't read: a kind it can't size, or a damaged table) is
+// compared, but a mismatch there is reported as unreadable, not as a changed file. Not caught: writable data, and a process that rewrites
+// its own pages to match the new file. A debugger's breakpoints, or a packer that decrypts its code, read as a mismatch: the result says
+// the image in memory isn't its file's, never that the file was changed.
 //
 // Portable and with no Windows types, so it is tested on both platforms; the Windows image check supplies the two
 // readers (WindowsImageFile.cpp).

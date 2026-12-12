@@ -988,15 +988,6 @@ TEST(PeImageMatchTest, DamagedHeadersAreRefusedWithTheirReason)
             "its image is mapped executable throughout (section alignment below a page), so it can't be compared",
         },
         {
-            "32-bit without DEP",
-            [](Bytes& f)
-            {
-                put16(f, OPTIONAL, 0x10B);
-                put32(f, OPTIONAL + 28, 0x400000);
-            },
-            "it is a 32-bit program without DEP, whose data could run, so it can't be compared",
-        },
-        {
             "section past the image",
             [](Bytes& f) { put32(f, SECTION_TABLE + 12, 0xFFFFF000U); },
             "a section runs past the end of its image or its file",
@@ -2071,6 +2062,36 @@ TEST(PeImageMatchTest, APe32ImageConvertedWithoutBeingIlOnlyDiffers)
     put32(withTlsDirectory, OPTIONAL + 96 + (9 * 8), RDATA_RVA + 0xC0);
     put32(withTlsDirectory, OPTIONAL + 96 + (9 * 8) + 4, 24);
     refused(withTlsDirectory);
+}
+
+// #5023: an old Any CPU build has no NX_COMPAT. Run as 64-bit it has DEP all the same; run as 32-bit, it doesn't.
+TEST(PeImageMatchTest, APe32ImageWithoutNxCompatIsComparedOnlyWhenConverted)
+{
+    constexpr std::uint16_t WITHOUT_NX_COMPAT = 0x8460;
+    const std::string withoutDep = "it is a 32-bit program without DEP, whose data could run, so it can't be compared";
+    Bytes file = makeIlOnlyFile();
+    put16(file, OPTIONAL + 70, WITHOUT_NX_COMPAT);
+    Bytes converted = mapAsPe32Plus(file);
+    put16(converted, OPTIONAL + 70, WITHOUT_NX_COMPAT);
+    const auto result = compare(file, converted, IL_MAPPED_AT);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+
+    // Converted, but with its NX_COMPAT not the file's: its headers differ.
+    EXPECT_EQ(compare(file, mapAsPe32Plus(file), IL_MAPPED_AT).verdict, Verdict::Differs);
+
+    // The same file unconverted, as a 32-bit process maps it.
+    Bytes unconverted = converted;
+    std::copy_n(file.begin(), TEXT_RAW, unconverted.begin());
+    const auto as32Bit = compare(file, unconverted, IL_BASE);
+    EXPECT_EQ(as32Bit.verdict, Verdict::Unreadable);
+    EXPECT_EQ(as32Bit.why, withoutDep);
+
+    // Headers that read as converted, over a file that isn't IL-only: Windows wouldn't have converted it.
+    Bytes native = makeIlOnlyFile(0);
+    put16(native, OPTIONAL + 70, WITHOUT_NX_COMPAT);
+    const auto notIlOnly = compare(native, converted, IL_MAPPED_AT);
+    EXPECT_EQ(notIlOnly.verdict, Verdict::Unreadable);
+    EXPECT_EQ(notIlOnly.why, withoutDep);
 }
 
 TEST(PeImageMatchTest, AConvertedHeaderChangedAnywhereElseDiffers)

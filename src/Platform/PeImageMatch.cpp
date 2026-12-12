@@ -167,6 +167,7 @@ struct Directory
 struct Layout
 {
     bool pe32Plus = false;
+    bool nxCompat = false; ///< NX_COMPAT: without it, a 32-bit process runs the image without DEP
     unsigned pointerSize = 4;
     std::uint64_t headersSize = 0;
     std::uint64_t optionalAt = 0;   ///< The optional header, in the headers
@@ -238,16 +239,14 @@ struct Layout
     {
         return damaged("its file's image size or base is implausible");
     }
-    // A low-alignment image is mapped executable throughout, and a 32-bit one without NX_COMPAT runs without DEP: in
-    // either, data the process writes can run, and that can't be compared.
+    // A low-alignment image is mapped executable throughout: data the process writes can run, and that can't be
+    // compared. (Nor can a 32-bit one that runs without DEP, which compareMappedImage() refuses: not here, as whether
+    // an Any CPU .NET image runs as 32-bit shows only in memory.)
     if (sectionAlignment < PAGE)
     {
         return damaged("its image is mapped executable throughout (section alignment below a page), so it can't be compared");
     }
-    if (!layout.pe32Plus && (dllCharacteristics & DLL_NX_COMPAT) == 0)
-    {
-        return damaged("it is a 32-bit program without DEP, whose data could run, so it can't be compared");
-    }
+    layout.nxCompat = (dllCharacteristics & DLL_NX_COMPAT) != 0;
     layout.machine = u16(headers, nt + 4);
     // What the fields read here and below sit in: e_lfanew, the signature, NumberOfSections, SizeOfOptionalHeader, the
     // magic, SectionAlignment, SizeOfImage and SizeOfHeaders, DllCharacteristics, NumberOfRvaAndSizes, the directories
@@ -1487,6 +1486,12 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
             fileHeaders = std::move(*converted);
             asPe32Plus = true;
         }
+    }
+    // Without NX_COMPAT, a 32-bit process has no DEP: data it writes can run, and that can't be compared. A converted
+    // image runs in a 64-bit process, which always has DEP, whatever its file says (#5023).
+    if (!layout->pe32Plus && !layout->nxCompat && !asPe32Plus)
+    {
+        return unreadable("it is a 32-bit program without DEP, whose data could run, so it can't be compared");
     }
     // A converted image isn't relocated, so its ImageBase is still the file's and is compared with the rest.
     if (!asPe32Plus)
