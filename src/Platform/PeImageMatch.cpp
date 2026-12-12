@@ -1191,13 +1191,13 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             {
                 return std::unexpected(std::move(*notCompared));
             }
-            // Nor may Windows patch it, or the file could change it there unseen: then nothing is skipped for them, and
-            // a mismatch is unreadable, as before they were read. The load configuration's fields that place them are
-            // held to that in dynamicRelocations(); an ARM64X image's EC view patches others.
+            // Nor may Windows patch it, or the file could change it there unseen: a patch over it is dropped, so its bytes
+            // are compared, the others still hold, and a mismatch is unreadable. An ARM64X image's EC view has patches
+            // there that its native view never gets (#4927). The load configuration's fields that place them are held
+            // to the same in dynamicRelocations(); the EC view patches others.
             if (!source.patchable &&
-                std::ranges::any_of(layout.patches, [&source](const Range& patch) { return overlaps(patch, source.range); }))
+                std::erase_if(layout.patches, [&source](const Range& patch) { return overlaps(patch, source.range); }) != 0)
             {
-                layout.patches.clear();
                 layout.patchedBy = "dynamic relocations: they patch its import tables";
             }
         }

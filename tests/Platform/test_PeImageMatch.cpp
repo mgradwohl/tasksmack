@@ -1560,11 +1560,25 @@ TEST(PeImageMatchTest, TheBytesAFunctionOverrideAndASwitchTablePatchAreSkipped)
 
 TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheImportTablesAreNotTrusted)
 {
-    // Import control at the start of .rdata, over the import descriptors: nothing is skipped, and a mismatch is
-    // unreadable, not a change.
-    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0})))));
+    // Import control at the start of .rdata, over the import descriptors, and over a call in .text: only the call is
+    // skipped (#4927), and a mismatch elsewhere is unreadable, not a change.
+    const auto file = withTable(makeFile(),
+                                tableOf(1,
+                                        concat({
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0}))),
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                                        })));
     auto image = mapImage(file, PREFERRED_BASE);
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto call = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(call.verdict, Verdict::Matches) << call.why;
+
+    // The descriptors' own bytes aren't skipped.
+    auto otherTables = image;
+    otherTables[RDATA_RVA + 4] ^= std::byte{0xFF};
+    EXPECT_NE(compare(file, otherTables, PREFERRED_BASE).verdict, Verdict::Matches);
+
     image[TEXT_RVA + 0x80] ^= std::byte{0xFF};
     const auto result = compare(file, image, PREFERRED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
