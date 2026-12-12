@@ -11,6 +11,7 @@
 
 #include "App/Panels/ProcessBatchAction.h"
 #include "Platform/IoPriorityTypes.h"
+#include "UI/ModalPopupState.h"
 
 #include <imgui.h>
 
@@ -47,7 +48,7 @@ class ProcessBatchIoPriorityDialog
     /// Whether the dialog has been asked for or is open: the panel asks for no other row action meanwhile.
     [[nodiscard]] bool isPending() const noexcept
     {
-        return m_ShowRequested || m_Open;
+        return m_Popup.pending();
     }
 
     /// Draws the dialog while it is open; call it every frame, outside any table, from the window the
@@ -108,8 +109,7 @@ class ProcessBatchIoPriorityDialog
     ImVec2 m_LastWorkSize; // For UI::Widgets::centerNextDialog()
     bool m_RealtimeSettable = false;
     bool m_WindowsHints = false;
-    bool m_ShowRequested = false;
-    bool m_Open = false; // As of the last render()
+    UI::Widgets::ModalPopupState m_Popup; // Requested, open (#4384)
 };
 
 } // namespace App

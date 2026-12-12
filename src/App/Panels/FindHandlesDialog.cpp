@@ -501,14 +501,11 @@ std::optional<FindHandlesAction> FindHandlesDialog::render(const ProcessList& pr
 {
     // Before every early return: a search that finishes while the dialog is closed still frees its thread (#3893).
     retireIdleWorker();
-    if (m_ShowRequested)
+    if (m_Popup.openRequested())
     {
-        ImGui::OpenPopup(FIND_HANDLES_POPUP_ID);
-        m_ShowRequested = false;
         m_FocusQuery = true;
     }
-    m_Open = ImGui::IsPopupOpen(FIND_HANDLES_POPUP_ID);
-    if (!m_Open)
+    if (!m_Popup.beginFrame(FIND_HANDLES_POPUP_ID))
     {
         return std::nullopt;
     }
@@ -588,8 +585,7 @@ std::optional<FindHandlesAction> FindHandlesDialog::render(const ProcessList& pr
     if (pressed == UI::Widgets::DialogFooterAction::Primary || escaped || (action.has_value() && action->showDetails))
     {
         // A search still running keeps going: its results are there when the dialog opens again.
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
     }
     ImGui::EndPopup();
     return action;

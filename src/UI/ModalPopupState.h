@@ -39,6 +39,13 @@ class ModalPopupState
         return m_ShowRequested || m_Open;
     }
 
+    /// Asked for and not opened yet: the next beginFrame() opens it. A dialog that focuses a field on opening
+    /// reads this before beginFrame().
+    [[nodiscard]] bool openRequested() const noexcept
+    {
+        return m_ShowRequested;
+    }
+
     /// Open as of the last beginFrame(), and not closed since.
     [[nodiscard]] bool isOpen() const noexcept
     {

@@ -10,6 +10,7 @@
 #include "Platform/IProcessActions.h"
 #include "Platform/IProcessModules.h"
 #include "Platform/IProcessOpenFiles.h"
+#include "UI/ModalPopupState.h"
 
 #include <imgui.h>
 
@@ -128,12 +129,12 @@ class FindHandlesDialog
     /// Opens the dialog on the next render(), keeping the last query and results.
     void open() noexcept
     {
-        m_ShowRequested = true;
+        m_Popup.request();
     }
 
     [[nodiscard]] bool isOpen() const noexcept
     {
-        return m_ShowRequested || m_Open;
+        return m_Popup.pending();
     }
 
     /// How often the status line has been built (#4382): once per publication, not once per frame.
@@ -214,13 +215,12 @@ class FindHandlesDialog
     bool m_SortAscending = true;
     std::vector<std::size_t> m_Order;
     std::optional<Platform::ProcessTarget> m_Selected;
-    bool m_ShowRequested = false;
     std::shared_ptr<const Domain::HandleSearch::SearchPublication> m_StatusFor; // what m_StatusText was built for (#4382)
     std::string m_StatusText;
     bool m_StatusWorkerReturned = false;
     bool m_StatusBuilt = false;
     std::size_t m_StatusBuilds = 0;
-    bool m_Open = false;
+    UI::Widgets::ModalPopupState m_Popup; // Requested, open (#4384)
     bool m_FocusQuery = false;
     ImVec2 m_LastWorkSize; // For UI::Widgets::centerNextDialog()
     /// Last: stopped and joined first, before the readers its job uses go. Made with the first search, and again

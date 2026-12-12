@@ -24,12 +24,10 @@
 
 using TestSupport::FailAllocationAfter;
 
-// Outside the anonymous namespace: it's made with std::make_unique (.github/copilot-instructions.md, Testing).
-namespace ConnectionsModelAllocationFailureFakes
+namespace
 {
 
 /// The sockets the test sets, read as they are.
-// NOLINTNEXTLINE(misc-use-internal-linkage) - outside the anonymous namespace on purpose, as said above
 class ListedSockets final : public Platform::ISystemConnectionsReader
 {
   public:
@@ -47,11 +45,6 @@ class ListedSockets final : public Platform::ISystemConnectionsReader
   private:
     std::shared_ptr<std::vector<Platform::SystemConnection>> m_Sockets;
 };
-
-} // namespace ConnectionsModelAllocationFailureFakes
-
-namespace
-{
 
 using namespace std::chrono_literals;
 
@@ -93,8 +86,7 @@ TEST(ConnectionsModelAllocationFailureTest, AFailedSampleLeavesTheNextRatesRight
         SCOPED_TRACE("failing allocation " + std::to_string(failAt));
         const auto now = std::make_shared<Domain::ConnectionsModel::Clock::time_point>(std::chrono::hours(1));
         const auto listed = std::make_shared<std::vector<Platform::SystemConnection>>(sockets(0));
-        Domain::ConnectionsModel model(std::make_unique<ConnectionsModelAllocationFailureFakes::ListedSockets>(listed),
-                                       [now] { return *now; });
+        Domain::ConnectionsModel model(std::make_unique<ListedSockets>(listed), [now] { return *now; });
         model.sample();
         const auto before = model.publication();
 

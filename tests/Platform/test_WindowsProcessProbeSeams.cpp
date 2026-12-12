@@ -66,10 +66,11 @@
 // exact Win32 signatures.
 namespace Platform
 {
+namespace
+{
 
-/// A UDP collector whose delivery and counters the test sets (#1492). Outside the anonymous
-/// namespace: it is made with std::make_shared.
-class FakeUdpCollector final : public IUdpTrafficCollector // NOLINT(misc-use-internal-linkage) - see above
+/// A UDP collector whose delivery and counters the test sets (#1492).
+class FakeUdpCollector final : public IUdpTrafficCollector
 {
   public:
     UdpCollectorStartResult start() override
@@ -92,9 +93,6 @@ class FakeUdpCollector final : public IUdpTrafficCollector // NOLINT(misc-use-in
     std::vector<UdpProcessTraffic> traffic;
     int samples = 0;
 };
-
-namespace
-{
 
 constexpr DWORD PID = 1234;
 constexpr LONG STATUS_ACCESS_DENIED_NT = static_cast<LONG>(0xC0000022L);

@@ -117,18 +117,12 @@ void ProcessBatchPriorityDialog::open(std::vector<ProcessBatch::BatchTarget> tar
     m_Warnings.erase(0, firstText == std::string::npos ? m_Warnings.size() : firstText);
     m_ApplyLabel = std::format("Apply to {}", ProcessBatch::processCountText(m_Targets.size()));
     m_Nice = Domain::Priority::NORMAL_NICE;
-    m_ShowRequested = true;
+    m_Popup.request();
 }
 
 std::optional<std::int32_t> ProcessBatchPriorityDialog::render()
 {
-    if (m_ShowRequested)
-    {
-        ImGui::OpenPopup(BATCH_PRIORITY_POPUP_ID);
-        m_ShowRequested = false;
-    }
-    m_Open = ImGui::IsPopupOpen(BATCH_PRIORITY_POPUP_ID);
-    if (!m_Open)
+    if (!m_Popup.beginFrame(BATCH_PRIORITY_POPUP_ID))
     {
         return std::nullopt; // Nothing to draw; skip building the title every frame
     }
@@ -198,12 +192,10 @@ std::optional<std::int32_t> ProcessBatchPriorityDialog::render()
     {
     case UI::Widgets::DialogFooterAction::Primary:
         chosen = m_Nice;
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
         break;
     case UI::Widgets::DialogFooterAction::Secondary:
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
         break;
     case UI::Widgets::DialogFooterAction::None:
     case UI::Widgets::DialogFooterAction::Leading:
