@@ -326,6 +326,9 @@ class ProcessDetailsPanel : public Panel
     /// The Overview's Modules section, for tests: hasRead() once it was drawn open and its read taken in.
     [[nodiscard]] const ProcessModulesView& modulesViewForTesting() const noexcept;
 
+    /// The chart tabs, for a test counting the per-GPU breakdown's text builds through the panel (#5002).
+    [[nodiscard]] const ProcessDetailsCharts& chartsForTesting() const noexcept;
+
     /// The Overview's Memory map section, for tests: hasRead() once it was drawn open and its read taken in.
     [[nodiscard]] const ProcessMemoryMapView& memoryMapViewForTesting() const noexcept;
 

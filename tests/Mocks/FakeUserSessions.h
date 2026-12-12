@@ -37,7 +37,14 @@ class FakeUserSessions final : public Platform::IUserSessions
         {
             return {.status = Platform::UserSessionsStatus::Failed, .sessions = {}, .detail = m_Failure};
         }
+        const std::scoped_lock lock(m_Mutex);
         return {.status = Platform::UserSessionsStatus::Ok, .sessions = m_Sessions, .detail = {}};
+    }
+    /// What the next read() lists, whichever thread it runs on.
+    void setSessions(std::vector<Platform::UserSession> sessions)
+    {
+        const std::scoped_lock lock(m_Mutex);
+        m_Sessions = std::move(sessions);
     }
     [[nodiscard]] bool canAct(Platform::SessionAction action) const override
     {

@@ -1668,6 +1668,42 @@ void ProcessDetailsCharts::renderGpuCurrentMetricsTable(const ProcessChartContex
     ImGui::EndTable();
 }
 
+// Builds the per-GPU breakdown's text when anything it says has changed (#5002), not every frame.
+void ProcessDetailsCharts::rebuildGpuBreakdownTextIfStale(const ProcessChartContext& ctx)
+{
+    const auto& perGpuUsage = ctx.snapshot->perGpuUsage;
+    const GpuBreakdownKey key{
+        .historyGeneration = ctx.historyGeneration,
+        .gpuCount = perGpuUsage.size(),
+        .utilizationIsReading = ctx.rateReadings.gpuUtilization,
+    };
+    if (key.historyGeneration != 0 && m_GpuBreakdownTextsFor == key)
+    {
+        return;
+    }
+    ++m_GpuBreakdownTextBuilds;
+    m_GpuBreakdownTextsFor.reset(); // until every text below is built: one that throws leaves nothing taken as current
+    m_GpuBreakdownTexts.clear();
+    m_GpuBreakdownTexts.reserve(perGpuUsage.size());
+    for (const auto& gpuUsage : perGpuUsage)
+    {
+        // As in renderGpuCurrentMetricsTable(): both kinds whenever the total doesn't show them (#1164).
+        const bool showsKinds =
+            Detail::showsGpuMemoryKinds(gpuUsage.memoryBytes, gpuUsage.dedicatedMemoryBytes, gpuUsage.sharedMemoryBytes);
+        m_GpuBreakdownTexts.push_back({
+            // Same words as the system GPU tab (GpuSection.cpp), so one adapter is not described two ways
+            // depending on which tab is open (#963).
+            .label = std::format("{} {} [{}]", ICON_FA_MICROCHIP, gpuUsage.gpuName, gpuUsage.isIntegrated ? "Shared Memory" : "Discrete"),
+            .utilization = Detail::gpuUtilizationText(key.utilizationIsReading, gpuUsage.utilPercent),
+            .memory = UI::Format::formatBytes(Domain::Numeric::toDouble(gpuUsage.memoryBytes)),
+            .dedicated = showsKinds ? UI::Format::formatBytes(Domain::Numeric::toDouble(gpuUsage.dedicatedMemoryBytes)) : std::string{},
+            .shared = showsKinds ? UI::Format::formatBytes(Domain::Numeric::toDouble(gpuUsage.sharedMemoryBytes)) : std::string{},
+            .engines = Detail::joinWithCommas(gpuUsage.engines),
+        });
+    }
+    m_GpuBreakdownTextsFor = key;
+}
+
 // Renders a collapsible per-GPU breakdown (utilization, memory, engines) for each entry in
 // proc.perGpuUsage. No-op if that list is empty, regardless of how many GPUs the system has; the caller
 // skips it for a single GPU (#1207).
@@ -1698,16 +1734,15 @@ void ProcessDetailsCharts::renderPerGpuBreakdown(const ProcessChartContext& ctx)
 
     const auto row = labelValueRow;
 
-    for (const auto& gpuUsage : proc.perGpuUsage)
+    rebuildGpuBreakdownTextIfStale(ctx); // one text per GPU below: the key holds their count
+    for (std::size_t i = 0; i < proc.perGpuUsage.size(); ++i)
     {
-        // Same words as the system GPU tab (GpuSection.cpp), so one adapter is not described two ways
-        // depending on which tab is open (#963).
-        const std::string gpuLabel =
-            std::format("{} {} [{}]", ICON_FA_MICROCHIP, gpuUsage.gpuName, gpuUsage.isIntegrated ? "Shared Memory" : "Discrete");
+        const std::string& gpuId = proc.perGpuUsage[i].gpuId;
+        const GpuBreakdownText& text = m_GpuBreakdownTexts[i];
         // The header and table under the GPU's own id, not its label: two cards of one model share the
         // label, and so shared one open state (#4381), as the system GPU tab's ScopedGpuId keys them (#1163).
-        ImGui::PushID(gpuUsage.gpuId.data(), gpuUsage.gpuId.data() + gpuUsage.gpuId.size());
-        if (!ImGui::CollapsingHeader(gpuLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+        ImGui::PushID(gpuId.data(), gpuId.data() + gpuId.size());
+        if (!ImGui::CollapsingHeader(text.label.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
         {
             ImGui::PopID();
             continue;
@@ -1719,17 +1754,16 @@ void ProcessDetailsCharts::renderPerGpuBreakdown(const ProcessChartContext& ctx)
             ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, labelColumnWidth);
             ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.0F); // As above: no first-frame NaN
 
-            row(LABEL_UTILIZATION, Detail::gpuUtilizationText(ctx.rateReadings.gpuUtilization, gpuUsage.utilPercent), &gpuUtilColor);
-            row(LABEL_MEMORY, UI::Format::formatBytes(static_cast<double>(gpuUsage.memoryBytes)), &gpuMemColor);
-            // As in renderGpuCurrentMetricsTable(): both kinds whenever the total doesn't show them (#1164).
-            if (Detail::showsGpuMemoryKinds(gpuUsage.memoryBytes, gpuUsage.dedicatedMemoryBytes, gpuUsage.sharedMemoryBytes))
+            row(LABEL_UTILIZATION, text.utilization, &gpuUtilColor);
+            row(LABEL_MEMORY, text.memory, &gpuMemColor);
+            if (!text.dedicated.empty())
             {
-                row(LABEL_DEDICATED, UI::Format::formatBytes(Domain::Numeric::toDouble(gpuUsage.dedicatedMemoryBytes)), &gpuMemColor);
-                row(LABEL_SHARED, UI::Format::formatBytes(Domain::Numeric::toDouble(gpuUsage.sharedMemoryBytes)), &gpuMemColor);
+                row(LABEL_DEDICATED, text.dedicated, &gpuMemColor);
+                row(LABEL_SHARED, text.shared, &gpuMemColor);
             }
-            if (!gpuUsage.engines.empty())
+            if (!text.engines.empty())
             {
-                row(LABEL_ENGINES, Detail::joinWithCommas(gpuUsage.engines), nullptr);
+                row(LABEL_ENGINES, text.engines, nullptr);
             }
 
             ImGui::EndTable();

@@ -191,7 +191,6 @@ void TitleBarLayer::loadIconTexture(const int pixelSize)
     }
 }
 
-// LCOV_EXCL_START - runs only after a GPU reset, which no test can cause (#3484)
 void TitleBarLayer::onGraphicsContextLost()
 {
     // The icon's texture was in the lost context: drop it while that context is still current. The
@@ -200,7 +199,6 @@ void TitleBarLayer::onGraphicsContextLost()
     m_IconTexture = UI::Texture{};
     spdlog::info("Title bar icon dropped with the lost OpenGL context");
 }
-// LCOV_EXCL_STOP
 
 void TitleBarLayer::onDetach()
 {

@@ -142,6 +142,8 @@ class Application
     // NVMLGPUProbeTestAccessor in Platform/Windows/NVMLGPUProbe.h. Production code never
     // touches this -- only test_Application.cpp uses it. It also reads the idle-wait seam
     // (m_IdleWaits; #1446, #1450) and the publication wakes taken (m_PublicationWakesTaken; #3156).
+    // And it drives the GPU reset recovery (#4355), as tests/App/test_GraphicsRecoveryOnDisplay.cpp's own
+    // copy does with the real UI layers (another test binary).
     friend struct ApplicationTestAccessor;
 
     /// What run()'s loop phases (FrameLoopState, #3791) call out to; defined in Application.cpp.
@@ -195,6 +197,9 @@ class Application
     /// Read the context's GPU reset status: a reset reported pauses drawing at once (Settling), and
     /// once it is over the context is replaced and the layers rebuild (#3484, GraphicsReset.h).
     void checkGraphicsReset();
+    /// What checkGraphicsReset() does with the @p status it read: its own function so that a test can
+    /// report a reset, which no test can cause (#4355).
+    void handleGraphicsResetStatus(std::uint32_t status);
     /// The replacement's steps, bound to the layer stack and the window.
     [[nodiscard]] GraphicsContextRecoverySteps graphicsRecoverySteps();
     /// Logs what an attempt did (nothing when @p outcome made none); after the last failed one, stops the app.
