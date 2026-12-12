@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <map>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -204,6 +205,16 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
     int notCompared = 0;
     int unconfirmedCount = 0;
     std::string unconfirmed;
+    std::map<std::string, int> matchedPrograms; // by file name, so the log shows that a program was compared, not just absent
+    // The path the log names a process by (#4927).
+    const auto pathOf = [](HANDLE process)
+    {
+        std::array<wchar_t, 1024> path{};
+        auto length = static_cast<DWORD>(path.size());
+        return QueryFullProcessImageNameW(process, 0, path.data(), &length) != 0
+                 ? std::filesystem::path(std::wstring_view(path.data(), length))
+                 : std::filesystem::path("(path unreadable)");
+    };
     for (const DWORD pid : pids)
     {
         // The access the Signature column and Look up on VirusTotal open with: the comparison opens its own reader.
@@ -218,6 +229,7 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
             if (opened->notCompared.empty())
             {
                 ++matched;
+                ++matchedPrograms[Core::pathToUtf8(pathOf(process.get()).filename())];
             }
             else
             {
@@ -230,12 +242,7 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
         if (opened.error().contains("couldn't be confirmed"))
         {
             // Its path, so the log says which program it is (#4927): a kind of image that can't be confirmed is seen.
-            std::array<wchar_t, 1024> path{};
-            auto length = static_cast<DWORD>(path.size());
-            const std::string name = QueryFullProcessImageNameW(process.get(), 0, path.data(), &length) != 0
-                                       ? Core::pathToUtf8(std::filesystem::path(std::wstring_view(path.data(), length)))
-                                       : std::string("(path unreadable)");
-            unconfirmed += std::format("\n  PID {} ({}): {}", pid, name, opened.error());
+            unconfirmed += std::format("\n  PID {} ({}): {}", pid, Core::pathToUtf8(pathOf(process.get())), opened.error());
             ++unconfirmedCount;
         }
     }
@@ -244,4 +251,10 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
     EXPECT_LT(unconfirmedCount, matched) << "more processes couldn't be confirmed than matched:" << unconfirmed;
     std::cout << "compared and matched: " << matched << "; not compared (no read access): " << notCompared
               << "; unconfirmed:" << (unconfirmed.empty() ? " none" : unconfirmed) << '\n';
+    std::cout << "matched programs:";
+    for (const auto& [program, count] : matchedPrograms)
+    {
+        std::cout << std::format(" {} x{};", program, count);
+    }
+    std::cout << '\n';
 }
