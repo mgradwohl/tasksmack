@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -388,6 +389,15 @@ Bytes withTable(Bytes file, const Bytes& table)
     put16(file, config + 0xE4, 4);
     directory(file, 10, DVRT_CONFIG_RVA, DVRT_CONFIG_SIZE);
     std::ranges::copy(table, file.begin() + static_cast<std::ptrdiff_t>(rawOf(DVRT_RVA)));
+    return file;
+}
+
+/// @p file with section @p index's VirtualSize and characteristics set.
+Bytes withSection(Bytes file, std::uint32_t index, std::uint32_t virtualSize, std::uint32_t characteristics)
+{
+    const std::size_t at = SECTION_TABLE + (static_cast<std::size_t>(index) * 40);
+    put32(file, at + 8, virtualSize);
+    put32(file, at + 36, characteristics);
     return file;
 }
 
@@ -883,6 +893,60 @@ TEST(PeImageMatchTest, X64ImportControlSkipsTheCallAndItsPadding)
     EXPECT_EQ(inside.verdict, Verdict::Matches) << inside.why;
     image[TEXT_RVA + 0x10C] ^= std::byte{0xFF};
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+// #5041: Windows maps a section's last page whole, so code can run past its VirtualSize: the file's bytes there, and
+// zeros past its raw data.
+TEST(PeImageMatchTest, TheRestOfASectionsLastPageIsCompared)
+{
+    for (const auto& [index, rva, flags] : {std::tuple{0U, TEXT_RVA, TEXT_FLAGS}, std::tuple{1U, RDATA_RVA, RDATA_FLAGS}})
+    {
+        SCOPED_TRACE(index);
+        const Bytes file = withSection(makeFile(), index, SECTION_SIZE - 0x20, flags);
+        const Bytes image = mapImage(file, RELOCATED_BASE);
+        const auto same = compare(file, image, RELOCATED_BASE);
+        EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+
+        for (const std::uint32_t at : {SECTION_SIZE - 0x20, SECTION_SIZE - 1, SECTION_SIZE, 0xFFFU})
+        {
+            SCOPED_TRACE(at);
+            Bytes changed = image;
+            changed[rva + at] ^= std::byte{0xFF};
+            EXPECT_EQ(compare(file, changed, RELOCATED_BASE).verdict, Verdict::Differs);
+        }
+    }
+}
+
+// A program may use the zeros after the raw data of a section it can write, but not the file's bytes before them.
+TEST(PeImageMatchTest, TheZerosAfterAWritableCodeSectionsDataAreNotCompared)
+{
+    constexpr std::uint32_t WRITABLE = 0x80000000U;
+    const Bytes file = withSection(makeFile(), 0, SECTION_SIZE - 0x20, TEXT_FLAGS | WRITABLE);
+    Bytes image = mapImage(file, PREFERRED_BASE);
+    image[TEXT_RVA + SECTION_SIZE] = std::byte{0xCC};
+    const auto used = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(used.verdict, Verdict::Matches) << used.why;
+    image[TEXT_RVA + SECTION_SIZE - 1] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+// A slot past a section's data isn't checked for where it points, so it can't be skipped there.
+TEST(PeImageMatchTest, ALoaderSlotPastItsSectionsDataIsUnreadable)
+{
+    Bytes file = makeFile();
+    put32(file, rawOf(IMPORTS_RVA) + 16, RDATA_RVA + SECTION_SIZE); // FirstThunk
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a slot its loader writes lies past its section's data");
+}
+
+TEST(PeImageMatchTest, ASectionThatDoesntStartOnAPageIsUnreadable)
+{
+    Bytes file = makeFile();
+    put32(file, SECTION_TABLE + (3 * 40) + 12, RELOC_RVA + 0x10);
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("a section doesn't start on a page"), std::string::npos) << result.why;
 }
 
 TEST(PeImageMatchTest, AnArm64xFixupOfTheMachineFieldIsSkippedInTheHeaders)
@@ -1701,8 +1765,8 @@ TEST(PeImageMatchTest, RelocationsOutsideTheComparedSectionsAreLeftAlone)
     auto file = makeFile();
     setRelocations(file,
                    {
-                       {TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x300), 0, 0}}, // the second is past .text's raw data
-                       {DATA_RVA, {relocEntry(10, 0x10), 0}},                           // in writable data
+                       {TEXT_RVA, {relocEntry(10, 0x10), 0}},
+                       {DATA_RVA, {relocEntry(10, 0x10), 0}}, // in writable data
                    });
     const auto result = compare(file, mapImage(file, RELOCATED_BASE), RELOCATED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
@@ -1713,6 +1777,13 @@ TEST(PeImageMatchTest, ARelocationThatCrossesASectionOrHitsItsOwnTableIsRefused)
     auto crossing = makeFile();
     setRelocations(crossing, {{TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x1FC)}}});
     auto result = compare(crossing, mapImage(crossing, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a relocation crosses the end of a section");
+
+    // Past .text's raw data, in its last page, which is compared (#5041).
+    auto past = makeFile();
+    setRelocations(past, {{TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x300)}}});
+    result = compare(past, mapImage(past, RELOCATED_BASE), RELOCATED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_EQ(result.why, "a relocation crosses the end of a section");
 
