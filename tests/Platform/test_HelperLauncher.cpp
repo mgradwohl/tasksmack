@@ -22,11 +22,13 @@
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsProcessIdentity.h"
+#include "Support/BrokerUser.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +36,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <memory>
 #include <optional>
 #include <span>
@@ -565,28 +568,6 @@ TEST(HelperLauncherTest, AHelperThatRefusedItsParentSaysSo)
     return sid.value_or(BrokerPipe::Sid{});
 }
 
-/// Why the broker won't serve this test's own user, or nothing when it will: it serves only user
-/// accounts (BrokerPipe::checkUserSid), which Windows Sandbox's WDAGUtilityAccount isn't (#2618).
-[[nodiscard]] std::optional<std::string> brokerRefusesThisUser()
-{
-    UniqueHandle token;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put()) == FALSE)
-    {
-        return std::nullopt;
-    }
-    const auto sid = BrokerPipe::userSidOfToken(token.get());
-    if (!sid.has_value())
-    {
-        return std::nullopt;
-    }
-    const auto checked = BrokerPipe::checkUserSid(*sid);
-    if (checked.has_value())
-    {
-        return std::nullopt;
-    }
-    return checked.error();
-}
-
 /// An administrator's account that isn't this test's user: what the helper runs as after a credentials
 /// prompt answered with another account, or under Administrator Protection.
 [[nodiscard]] BrokerPipe::Sid anotherAccount()
@@ -722,7 +703,7 @@ class InProcessSession
 // is kept for that helper, so "Read as administrator" isn't offered again while it runs.
 TEST(HelperLauncherTest, AHelperApprovedForAnotherAccountTakesReadAsAdministratorBack)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -787,7 +768,7 @@ TEST(HelperLauncherTest, AHelperApprovedForAnotherAccountTakesReadAsAdministrato
 // takes "Read as administrator" back again when it was another's.
 TEST(HelperLauncherTest, ANewHelperIsExpectedToReadOtherUsersAgain)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -840,7 +821,7 @@ TEST(HelperLauncherTest, ANewHelperIsExpectedToReadOtherUsersAgain)
 // and nothing the helper answers takes "Read as administrator" away.
 TEST(HelperLauncherTest, AHelperRunningAsTaskSmacksUserKeepsReadAsAdministrator)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1080,6 +1061,49 @@ TEST(HelperLauncherTest, AStandardUsersBrokerNeverOffersReads)
     ASSERT_TRUE(broker.connect({}).has_value());
     EXPECT_EQ(broker.sessionsStarted(), 1U);
     EXPECT_FALSE(broker.readsOtherUsers());
+}
+
+// #4185: begin() returns while the check still runs, on another thread; and however often it is begun or asked, it runs once.
+TEST(HelperAvailabilityCheckTest, TheCheckRunsOnceOnAWorkerAndOnlyTheAnswerIsWaitedFor)
+{
+    constexpr auto BOUND = std::chrono::seconds(30);
+    std::atomic<int> runs = 0;
+    std::promise<std::thread::id> entered;
+    std::promise<void> release;
+    HelperLauncher::AvailabilityCheck check(
+        [&runs, &entered, held = release.get_future().share(), BOUND] -> std::expected<void, std::string>
+        {
+            ++runs;
+            entered.set_value(std::this_thread::get_id());
+            const bool released = held.wait_for(BOUND) == std::future_status::ready;
+            return std::unexpected(std::string(released ? "not this copy" : "begin() waited for the check"));
+        });
+
+    check.begin();
+    check.begin();
+    std::future<std::thread::id> worker = entered.get_future();
+    ASSERT_EQ(worker.wait_for(BOUND), std::future_status::ready) << "begin() started nothing";
+    EXPECT_NE(worker.get(), std::this_thread::get_id());
+    release.set_value();
+
+    const auto& answer = check.result();
+    EXPECT_EQ(answer.error_or(""), "not this copy");
+    EXPECT_EQ(&check.result(), &answer);
+    EXPECT_EQ(runs, 1);
+}
+
+TEST(HelperAvailabilityCheckTest, TheAnswerStartsACheckNobodyBegan)
+{
+    int runs = 0;
+    HelperLauncher::AvailabilityCheck check(
+        [&runs] -> std::expected<void, std::string>
+        {
+            ++runs;
+            return {};
+        });
+    EXPECT_TRUE(check.result().has_value());
+    EXPECT_TRUE(check.result().has_value());
+    EXPECT_EQ(runs, 1);
 }
 
 } // namespace

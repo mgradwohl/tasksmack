@@ -411,6 +411,24 @@ try {
         Assert-Code $r 6
         Assert-True (-not (Test-Called 'pr merge')) 'merged'
     }
+    Invoke-Test 'a pull request auto-merge lands while the gate waits ends the gate' {
+        # GitHub works out mergeable for an open pull request only, so a merged one reads UNKNOWN for good (#5035).
+        foreach ($bucket in 'pending', 'pass') {
+            $rules = Get-GateRules @(Get-Checks @(, @($bucket, 'build')))
+            $rules = Set-Rule $rules @('pr view') @((Get-PrView), (Get-PrView), (Get-PrView @{ state = 'MERGED'; mergeable = 'UNKNOWN' }))
+            $r = Invoke-Gate $rules '4900'
+            Assert-Code $r 0
+            Assert-Contains $r.Out 'merged'
+            Assert-True (-not (Test-Called 'pr merge')) 'queued a merge for a merged pull request'
+        }
+    }
+    Invoke-Test 'a pull request closed while the gate waits stops the gate' {
+        $rules = Get-GateRules @(Get-Checks @(, @('pending', 'build')))
+        $rules = Set-Rule $rules @('pr view') @((Get-PrView), (Get-PrView), (Get-PrView @{ state = 'CLOSED' }))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 2
+        Assert-Contains $r.Err 'closed before it merged'
+    }
     Invoke-Test 'a push after the checks passed is gated again' {
         $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build')))
         $rules = Set-Rule $rules @('pr view') @((Get-PrView), (Get-PrView), (Get-PrView), (Get-PrView @{ headRefOid = $OTHER }))

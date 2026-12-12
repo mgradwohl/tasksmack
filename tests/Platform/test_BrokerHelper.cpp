@@ -22,6 +22,7 @@
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsProcessActions.h"
+#include "Support/BrokerUser.h"
 
 #include <gtest/gtest.h>
 
@@ -73,30 +74,6 @@ constexpr std::chrono::milliseconds WAIT{10'000};
 /// How long a test gives a freshly started TaskSmackHelper.exe to make its pipe: a cold runner's
 /// antivirus may scan the new image first. ACCEPT_TIMEOUT, as the helper gives TaskSmack.
 constexpr std::chrono::milliseconds STARTUP_WAIT{BrokerPipeServer::ACCEPT_TIMEOUT};
-
-/// Why the broker won't serve this test's own user, or nothing when it will. It serves only user
-/// accounts (BrokerPipe::checkUserSid). Windows Sandbox's only user, the built-in WDAGUtilityAccount
-/// (RID 504), isn't one, and the sandbox's folder rights aren't a standard install's either, so the
-/// tests that need a pipe for this user, or those rights, skip there instead of failing (#2618).
-[[nodiscard]] std::optional<std::string> brokerRefusesThisUser()
-{
-    UniqueHandle token;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put()) == FALSE)
-    {
-        return std::nullopt;
-    }
-    const auto sid = BrokerPipe::userSidOfToken(token.get());
-    if (!sid.has_value())
-    {
-        return std::nullopt;
-    }
-    const auto checked = BrokerPipe::checkUserSid(*sid);
-    if (checked.has_value())
-    {
-        return std::nullopt;
-    }
-    return checked.error();
-}
 
 [[nodiscard]] std::wstring freshName()
 {
@@ -657,7 +634,7 @@ TEST(BrokerHelperTest, ChangeRightsAreNamedInWords)
 
 TEST(BrokerHelperTest, AnInstallInAFolderOnlyAdministratorsChangePasses)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -731,7 +708,7 @@ constexpr std::string_view MOVED = " moved while it was checked";
 
 TEST(BrokerHelperTest, AnInstallWhoseFinalPathsAreAsNamedPassesWithTheInjectedFinalPath)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -748,7 +725,7 @@ TEST(BrokerHelperTest, AnInstallWhoseFinalPathsAreAsNamedPassesWithTheInjectedFi
 
 TEST(BrokerHelperTest, AnInstallWhoseFolderMovedWhileItWasCheckedIsRefused)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -767,7 +744,7 @@ TEST(BrokerHelperTest, AnInstallWhoseFolderMovedWhileItWasCheckedIsRefused)
 
 TEST(BrokerHelperTest, AnInstallWhoseFileMovedOnTheSecondReadIsRefused)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1229,7 +1206,7 @@ TEST_F(ProcessWatchWorkerTest, AWatchThatThrowsAnythingStopsTheSession)
 
 TEST(BrokerHelperTest, AClientThatIsntTheParentsProcessIsRefused)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1258,7 +1235,7 @@ TEST(BrokerHelperTest, AClientThatIsntTheParentsProcessIsRefused)
 
 TEST(BrokerHelperTest, AcceptGivesUpWhenTheParentExits)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1282,7 +1259,7 @@ TEST(BrokerHelperTest, AcceptGivesUpWhenTheParentExits)
 
 TEST(BrokerHelperTest, AcceptRefusesAParentAlreadyGone)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1331,7 +1308,7 @@ TEST(BrokerHelperTest, AcceptRefusesAParentAlreadyGone)
 
 TEST(BrokerHelperTest, ASessionServesTheParentAndEndsWhenItClosesThePipe)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1380,7 +1357,7 @@ TEST(BrokerHelperTest, ASessionForAParentOfAnotherStartTimeNeverMakesItsPipe)
 
 TEST(BrokerHelperTest, ASessionWhoseParentExitsBeforeConnectingEnds)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1408,7 +1385,7 @@ TEST(BrokerHelperTest, ASessionWhoseParentExitsBeforeConnectingEnds)
 
 TEST(BrokerHelperTest, ASessionRefusesAClientThatIsntTheParent)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1466,7 +1443,7 @@ TEST(BrokerHelperTest, AParentRunningAsAServiceOrSystemIsRefusedAsAParent)
 // pipe's client end stays open (a handle duplicated elsewhere, a pipe that outlives its opener).
 TEST(BrokerHelperTest, AServedSessionEndsWhenTheParentDiesWithThePipeStillOpen)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1503,7 +1480,7 @@ TEST(BrokerHelperTest, AServedSessionEndsWhenTheParentDiesWithThePipeStillOpen)
 
 TEST(BrokerHelperTest, AStoppedSessionEnds)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1525,7 +1502,7 @@ TEST(BrokerHelperTest, AStoppedSessionEnds)
 // #3676: a pipe name another server already holds is never shared: the session makes no pipe, and serves no one.
 TEST(BrokerHelperTest, ASessionWhosePipeNameIsTakenServesNoOne)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1627,7 +1604,7 @@ class ServedSession
 // not as one served; the readers never see it.
 TEST(BrokerHelperTest, ASessionThatStartsWithGarbageEndsAsAFailure)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1647,7 +1624,7 @@ TEST(BrokerHelperTest, ASessionThatStartsWithGarbageEndsAsAFailure)
 // #3676: a length larger than the protocol allows is refused before anything is allocated for it, and ends the session.
 TEST(BrokerHelperTest, ASessionSentAnOversizedFrameEndsAsAFailure)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1966,7 +1943,7 @@ TEST(BrokerHelperTest, AnOverTheShoulderBatchCutShortStopsAtTheFirstOwnTargetNot
 
 TEST(BrokerHelperTest, AnOverTheShoulderSessionEndsOnceItsOneActionIsAnswered)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -2010,7 +1987,7 @@ TEST(BrokerHelperTest, AnOverTheShoulderSessionEndsOnceItsOneActionIsAnswered)
 // kill is.
 TEST(BrokerHelperTest, AnOverTheShoulderSessionsOneActionCanBeASuspend)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
