@@ -1488,10 +1488,13 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
             asPe32Plus = true;
         }
     }
-    const auto imageBase = static_cast<std::ptrdiff_t>(asPe32Plus ? layout->optionalAt + 24 : layout->imageBaseAt);
-    const unsigned imageBaseWidth = asPe32Plus ? 8U : layout->pointerSize;
-    std::fill_n(fileHeaders.begin() + imageBase, imageBaseWidth, std::byte{0});
-    std::fill_n(mappedHeaders.begin() + imageBase, imageBaseWidth, std::byte{0});
+    // A converted image isn't relocated, so its ImageBase is still the file's and is compared with the rest.
+    if (!asPe32Plus)
+    {
+        const auto imageBase = static_cast<std::ptrdiff_t>(layout->imageBaseAt);
+        std::fill_n(fileHeaders.begin() + imageBase, layout->pointerSize, std::byte{0});
+        std::fill_n(mappedHeaders.begin() + imageBase, layout->pointerSize, std::byte{0});
+    }
     for (const Range& patch : layout->patches)
     {
         for (std::uint64_t byte = patch.begin; byte < std::min(patch.end, layout->headersSize); ++byte)

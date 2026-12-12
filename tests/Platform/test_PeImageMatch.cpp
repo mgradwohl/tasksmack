@@ -2093,6 +2093,8 @@ TEST(PeImageMatchTest, AConvertedHeaderChangedAnywhereElseDiffers)
     };
     changed(OPTIONAL + 16, IL_ENTRY_RVA + 0x10, 4);           // AddressOfEntryPoint
     changed(NT + 4, 0x8664, 2);                               // Machine: not seen changed, so not accepted
+    changed(OPTIONAL + 24, IL_MAPPED_AT, 4);                  // ImageBase: the file's wherever it is mapped
+    changed(OPTIONAL + 28, 1, 4);                             // ImageBase's high half
     changed(OPTIONAL + 76, 1, 4);                             // SizeOfStackReserve's high half
     changed(OPTIONAL + 112 + (14 * 8) + 4, 0x50, 4);          // the CLI header's size
     changed(SECTION_TABLE + 36, TEXT_FLAGS | 0x80000000U, 4); // .text made writable
