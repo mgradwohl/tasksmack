@@ -26,8 +26,10 @@ TEST(ModalPopupStateTest, ARequestOpensAndADismissClosesUnapplied)
 
     state.request();
     EXPECT_TRUE(state.pending()) << "asked for";
+    EXPECT_TRUE(state.openRequested());
     EXPECT_FALSE(state.isOpen());
     frame(state, imguiOpen);
+    EXPECT_FALSE(state.openRequested()) << "taken by the frame";
     EXPECT_TRUE(state.isOpen());
     EXPECT_FALSE(state.takeDismiss()) << "nothing to dismiss yet";
 
