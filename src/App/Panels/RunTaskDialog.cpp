@@ -151,7 +151,7 @@ void RunTaskDialog::open(std::vector<std::string> recent, bool canRunAsAdministr
     {
         m_Command = m_Recent.front(); // the last one run, ready to run again
     }
-    m_ShowRequested = true;
+    m_Popup.request();
     m_FocusCommand = true;
 }
 
@@ -234,13 +234,7 @@ bool RunTaskDialog::renderCommandRow()
 
 std::optional<Platform::RunProgramRequest> RunTaskDialog::render()
 {
-    if (m_ShowRequested)
-    {
-        ImGui::OpenPopup(RUN_TASK_POPUP_ID);
-        m_ShowRequested = false;
-    }
-    m_Open = ImGui::IsPopupOpen(RUN_TASK_POPUP_ID);
-    if (!m_Open)
+    if (!m_Popup.beginFrame(RUN_TASK_POPUP_ID))
     {
         return std::nullopt;
     }
@@ -304,13 +298,11 @@ std::optional<Platform::RunProgramRequest> RunTaskDialog::render()
         if (typed)
         {
             run = Platform::RunProgramRequest{.commandLine = m_Command, .asAdministrator = m_AsAdministrator};
-            m_Open = false;
-            ImGui::CloseCurrentPopup();
+            m_Popup.close();
         }
         break;
     case UI::Widgets::DialogFooterAction::Secondary:
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
         break;
     case UI::Widgets::DialogFooterAction::None:
     case UI::Widgets::DialogFooterAction::Leading:

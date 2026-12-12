@@ -94,7 +94,7 @@ void ProcessBatchIoPriorityDialog::open(std::vector<ProcessBatch::BatchTarget> t
     m_RealtimeSettable = realtimeSettable;
     m_WindowsHints = windowsHints;
     m_Priority = defaultValue(windowsHints);
-    m_ShowRequested = true;
+    m_Popup.request();
 }
 
 void ProcessBatchIoPriorityDialog::pick(const Platform::IoPriority& priority) noexcept
@@ -104,13 +104,7 @@ void ProcessBatchIoPriorityDialog::pick(const Platform::IoPriority& priority) no
 
 std::optional<Platform::IoPriority> ProcessBatchIoPriorityDialog::render()
 {
-    if (m_ShowRequested)
-    {
-        ImGui::OpenPopup(BATCH_IO_PRIORITY_POPUP_ID);
-        m_ShowRequested = false;
-    }
-    m_Open = ImGui::IsPopupOpen(BATCH_IO_PRIORITY_POPUP_ID);
-    if (!m_Open)
+    if (!m_Popup.beginFrame(BATCH_IO_PRIORITY_POPUP_ID))
     {
         return std::nullopt; // Nothing to draw; skip building the title every frame
     }
@@ -197,12 +191,10 @@ std::optional<Platform::IoPriority> ProcessBatchIoPriorityDialog::render()
     {
     case UI::Widgets::DialogFooterAction::Primary:
         chosen = m_Priority;
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
         break;
     case UI::Widgets::DialogFooterAction::Secondary:
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
         break;
     case UI::Widgets::DialogFooterAction::None:
     case UI::Widgets::DialogFooterAction::Leading:

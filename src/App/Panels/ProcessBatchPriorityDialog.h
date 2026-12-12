@@ -10,6 +10,7 @@
 
 #include "App/Panels/ProcessBatchAction.h"
 #include "Domain/PriorityConfig.h"
+#include "UI/ModalPopupState.h"
 
 #include <imgui.h>
 
@@ -55,7 +56,7 @@ class ProcessBatchPriorityDialog
     /// Whether the dialog has been asked for or is open: the panel asks for no other row action meanwhile.
     [[nodiscard]] bool isPending() const noexcept
     {
-        return m_ShowRequested || m_Open;
+        return m_Popup.pending();
     }
 
     /// Draws the dialog while it is open; call it every frame, outside any table, from the window the
@@ -106,9 +107,8 @@ class ProcessBatchPriorityDialog
     std::string m_Warnings;               // TaskSmack itself / PID 1 paragraphs, built by open()
     std::string m_ApplyLabel;
     std::int32_t m_Nice = Domain::Priority::NORMAL_NICE;
-    ImVec2 m_LastWorkSize; // For UI::Widgets::centerNextDialog()
-    bool m_ShowRequested = false;
-    bool m_Open = false; // As of the last render()
+    ImVec2 m_LastWorkSize;                // For UI::Widgets::centerNextDialog()
+    UI::Widgets::ModalPopupState m_Popup; // Requested, open (#4384)
 };
 
 } // namespace App

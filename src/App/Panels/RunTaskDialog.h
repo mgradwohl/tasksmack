@@ -7,6 +7,7 @@
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "Domain/ThreadSafety.h"
 #include "Platform/IProcessActions.h"
+#include "UI/ModalPopupState.h"
 
 #include <imgui.h>
 
@@ -52,7 +53,7 @@ class RunTaskDialog
 
     [[nodiscard]] bool isOpen() const noexcept
     {
-        return m_ShowRequested || m_Open;
+        return m_Popup.pending();
     }
 
     /// Draws the dialog while it is open. Returns the program to run on the frame Run (or Enter in the
@@ -79,8 +80,7 @@ class RunTaskDialog
     bool m_CanRunAsAdministrator = false;
     bool m_AlreadyAdministrator = false;
     bool m_AsksCredentials = false;
-    bool m_ShowRequested = false;
-    bool m_Open = false;
+    UI::Widgets::ModalPopupState m_Popup; // Requested, open (#4384)
     bool m_FocusCommand = false;
     ImVec2 m_LastWorkSize; // For UI::Widgets::centerNextDialog()
 };
