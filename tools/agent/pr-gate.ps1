@@ -47,8 +47,8 @@
 # $env:LOCALAPPDATA\tasksmack-agent), created atomically, refuses a second one while the first runs. The rerun
 # counts are kept there too. $env:GH overrides the gh executable (tests use a stub).
 #
-# Exit codes: 0 ready (and queued to merge, unless -NoMerge), 1 a real check failure (or failed Heavy Checks
-# benchmarks on a performance pull request), 2 usage error or a pull
+# Exit codes: 0 ready (and queued to merge, unless -NoMerge) or already merged while it waited, 1 a real check
+# failure (or failed Heavy Checks benchmarks on a performance pull request), 2 usage error or a pull
 # request the gate refuses, 3 a gate is already running for it, 4 unresolved review threads, 5 a merge conflict,
 # 6 timed out waiting, 7 GitHub couldn't be reached.
 #
@@ -416,7 +416,15 @@ function Invoke-PrGate {
         $lockSince = $null
         $checkFailures = 0
         while ($true) {
-            $nowHead = [string](ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'view', $pr, '--repo', $repo, '--json', 'headRefOid'))).headRefOid
+            $now = ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'view', $pr, '--repo', $repo, '--json', 'headRefOid,state'))
+            # Auto-merge turned on before the gate may land it first (#5035): GitHub then never says whether it merges
+            # cleanly, so nothing below would end the wait.
+            if ($now.state -eq 'MERGED') {
+                Write-GateLog 'merged'
+                return 0
+            }
+            if ($now.state -eq 'CLOSED') { Stop-Gate 2 "#$pr was closed before it merged" }
+            $nowHead = [string]$now.headRefOid
             if ($nowHead -ne $headSha) {
                 Write-GateLog "the head moved to $(Get-ShortSha $nowHead); gating that"
                 $headSha = $nowHead

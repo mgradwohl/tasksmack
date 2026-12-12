@@ -47,8 +47,8 @@
 # $XDG_STATE_HOME/tasksmack-agent or ~/.local/state/tasksmack-agent), created atomically, refuses a second one
 # while the first runs. The rerun counts are kept there too. GH overrides the gh executable (tests use a stub).
 #
-# Exit codes: 0 ready (and queued to merge, unless --no-merge), 1 a real check failure (or failed Heavy Checks
-# benchmarks on a performance pull request), 2 usage error or a pull
+# Exit codes: 0 ready (and queued to merge, unless --no-merge) or already merged while it waited, 1 a real check
+# failure (or failed Heavy Checks benchmarks on a performance pull request), 2 usage error or a pull
 # request the gate refuses, 3 a gate is already running for it, 4 unresolved review threads, 5 a merge conflict,
 # 6 timed out waiting, 7 GitHub couldn't be reached.
 #
@@ -292,8 +292,16 @@ main() {
     HEAVY_RECORD="${state}/heavy-${key}"
     local reruns_file="${state}/reruns-${key}" green_polls=0 lock_since="" check_failures=0 checks_err="${state}/checks-err-${key}"
     while true; do
-        local now_head
-        now_head="$(gh_retry pr view "${PR}" --repo "${repo}" --json headRefOid --jq .headRefOid)"
+        local now now_head now_state
+        now="$(gh_retry pr view "${PR}" --repo "${repo}" --json headRefOid,state --jq '[.headRefOid, .state] | join("\u001f")')"
+        IFS="${SEP}" read -r now_head now_state <<<"${now}"
+        # Auto-merge turned on before the gate may land it first (#5035): GitHub then never says whether it merges
+        # cleanly, so nothing below would end the wait.
+        if [[ "${now_state}" == "MERGED" ]]; then
+            log "merged"
+            return 0
+        fi
+        [[ "${now_state}" != "CLOSED" ]] || die 2 "#${PR} was closed before it merged"
         if [[ "${now_head}" != "${head_sha}" ]]; then
             log "the head moved to ${now_head:0:8}; gating that"
             head_sha="${now_head}"
@@ -466,7 +474,7 @@ main() {
     LOCKED=1
     gh_retry pr merge "${PR}" --repo "${repo}" --auto --squash --match-head-commit "${head_sha}" >/dev/null
     log "ready; auto-merge is on (squash, head ${head_sha:0:8})"
-    local lock_deadline=$((SECONDS + LOCK_MINUTES * 60)) now_state
+    local lock_deadline=$((SECONDS + LOCK_MINUTES * 60))
     while ((SECONDS < lock_deadline)); do
         now_state="$(gh_try pr view "${PR}" --repo "${repo}" --json state --jq .state || true)"
         if [[ "${now_state}" == "MERGED" ]]; then
