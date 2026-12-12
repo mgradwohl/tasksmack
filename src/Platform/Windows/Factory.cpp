@@ -89,6 +89,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -97,6 +98,23 @@
 
 namespace Platform
 {
+
+namespace
+{
+
+/// HelperLauncher::availability(), worked out once, on a worker from the first call on (#4185): it opens TaskSmack's
+/// and the helper's files and every folder above them and checks each one's security, which a slow disk, a network
+/// share or an antivirus draws out. None of what it answers for is asked again while TaskSmack runs: the broker is
+/// made, or not, once.
+[[nodiscard]] const std::shared_future<std::expected<void, std::string>>& helperAvailabilityCheck()
+{
+    // "async | deferred": with no thread to be had, whoever needs the answer works it out.
+    static const std::shared_future<std::expected<void, std::string>> check =
+        std::async(std::launch::async | std::launch::deferred, [] { return Windows::HelperLauncher::availability(); }).share();
+    return check;
+}
+
+} // namespace
 
 std::unique_ptr<IProcessProbe> makeProcessProbe()
 {
@@ -113,12 +131,17 @@ std::unique_ptr<IProcessActions> makeProcessActions()
     return std::make_unique<WindowsProcessActions>();
 }
 
+void beginPrivilegedBrokerCheck()
+{
+    static_cast<void>(helperAvailabilityCheck());
+}
+
 std::shared_ptr<IPrivilegedBroker> makePrivilegedBroker(void* ownerWindow)
 {
     // As on Linux, nothing is offered that can't work (#2550): an elevated TaskSmack needs no helper, a
     // build without TaskSmackHelper.exe has none, and the helper refuses a TaskSmack its user can change
     // (#2572), which a portable or per-user copy is. That is asked now, before any UAC prompt.
-    if (const auto available = Windows::HelperLauncher::availability(); !available.has_value())
+    if (const auto& available = helperAvailabilityCheck().get(); !available.has_value())
     {
         spdlog::info("Acting as an administrator isn't offered: {}", available.error());
         return nullptr;
@@ -362,7 +385,7 @@ std::shared_ptr<ITaskManagerReplacement> makeTaskManagerReplacement(const std::s
     }
     else
     {
-        const auto available = Windows::HelperLauncher::availability();
+        const auto& available = helperAvailabilityCheck().get();
         setup.unavailableReason = "Replacing Task Manager needs TaskSmack's administrator helper, which this copy can't use" +
                                   (available.has_value() ? std::string() : ": " + available.error());
     }

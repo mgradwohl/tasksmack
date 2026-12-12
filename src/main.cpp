@@ -687,6 +687,15 @@ auto runApp(const App::LaunchOptions& launch) -> int
     // every panel sees the same one. Unset, this is the only trace of it.
     static_cast<void>(App::Synthetic::activeScenario());
 
+#ifdef _WIN32
+    // Whether the administrator helper can serve this copy is file and security reads, which a slow disk or an
+    // antivirus draws out: have a worker do them while the window is made (#4185). A synthetic run uses no helper.
+    if (App::Synthetic::activeScenario() == nullptr) // LCOV_EXCL_LINE - TaskSmack.exe only (#2039)
+    {
+        Platform::beginPrivilegedBrokerCheck(); // LCOV_EXCL_LINE - TaskSmack.exe only (#2039)
+    }
+#endif
+
     // TASKSMACK_WINDOW (#1453), likewise read and logged once: a fixed geometry for measurement runs
     // that replaces the saved one here and is not saved on exit (ShellLayer::onDetach).
     const std::optional<App::WindowOverride::Geometry>& windowOverride = App::WindowOverride::active();
