@@ -86,9 +86,11 @@ jobs:
         run: cmake --build --preset release
 
       - name: Package
+        # The same packages as build-linux, the .rpm with the same rpmbuild (#4449).
         run: |
+          sudo apt-get install -y --no-install-recommends rpm
           cd build/release
-          cpack -G "TGZ;DEB"
+          cpack -G "TGZ;DEB;RPM"
 
       - name: Download build-linux's packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

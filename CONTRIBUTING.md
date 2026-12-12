@@ -3593,9 +3593,10 @@ That single push runs two independent workflows:
 
 Each GitHub release (triggered by a `v*.*.*` tag) includes:
 
-- Linux x64 packages: `TaskSmack-<version>-Linux.tar.gz` and `TaskSmack-<version>-Linux.deb`
-- Linux aarch64 packages: `TaskSmack-<version>-linux-aarch64.tar.gz` and
-  `TaskSmack-<version>-linux-aarch64.deb` (from v0.9.0)
+- Linux x64 packages: `TaskSmack-<version>-Linux.tar.gz`, `TaskSmack-<version>-Linux.deb` and
+  `TaskSmack-<version>-Linux.rpm` (the `.rpm` from v0.12.0, #4449)
+- Linux aarch64 packages: `TaskSmack-<version>-linux-aarch64.tar.gz`,
+  `TaskSmack-<version>-linux-aarch64.deb` (from v0.9.0) and `TaskSmack-<version>-linux-aarch64.rpm` (from v0.12.0)
 - Windows x64 package: `TaskSmack-<version>-win64.zip`. From v0.9.1 it also carries
   `TaskSmackHelper.exe`, and both executables are Authenticode-signed by Matt Gradwohl (see
   [Windows code signing](#windows-code-signing)); v0.9.0 and earlier are unsigned and have no helper.

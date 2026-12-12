@@ -123,11 +123,79 @@ elseif(UNIX)
         # TaskSmack, since few people use them and both are unavailable, saying why, without (#4463).
         set(CPACK_DEBIAN_PACKAGE_SUGGESTS "strace, gdb")
     endif()
-    # Check for rpmbuild (Red Hat/Fedora)
+    # The .rpm (#4449), for Fedora, RHEL and openSUSE: the same files, dependencies and metadata as the .deb. In the
+    # default generators when rpmbuild is installed; set either way, so `cpack -G RPM` after installing it gets them.
     find_program(RPMBUILD_PROGRAM rpmbuild)
     if(RPMBUILD_PROGRAM)
         list(APPEND CPACK_GENERATOR "RPM")
     endif()
+    set(CPACK_RPM_PACKAGE_LICENSE "MIT")
+    # CPackRPM, unlike CPackDeb, doesn't fall back to CPACK_PACKAGE_DESCRIPTION: without this %description is CPack's
+    # "This is an installer created using CPack" placeholder.
+    set(CPACK_RPM_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
+    set(CPACK_RPM_PACKAGE_URL "${CPACK_PACKAGE_HOMEPAGE_URL}")
+    set(CPACK_RPM_PACKAGE_RELEASE "1")
+    # Group is deprecated on Fedora, and CPack would write "unknown" without one.
+    set(CPACK_RPM_PACKAGE_GROUP "Applications/System")
+    # The libraries the binary links come from rpmbuild's automatic Requires (soname()(64bit) names, the same on
+    # every rpm distribution); libc++ is static, as in the .deb. What SDL3 dlopen()s it can't see, so those are
+    # named here the same way, rather than by Fedora's or openSUSE's package names: X11 and libXext, and GLX or
+    # EGL for the GL context, are required; the rest SDL3 uses when present.
+    set(CPACK_RPM_PACKAGE_AUTOREQ ON)
+    set(CPACK_RPM_PACKAGE_REQUIRES
+        "libX11.so.6()(64bit), libXext.so.6()(64bit), libGL.so.1()(64bit), libEGL.so.1()(64bit)")
+    # The weak dependencies, as the .deb's Recommends and Suggests: the libraries SDL3 uses when present, Mesa's GL
+    # drivers and EGL vendor library (the .deb's libgl1-mesa-dri and libegl-mesa0: libglvnd alone has no driver, so a
+    # minimal install couldn't make a GL context), named by Fedora's or openSUSE's package in a rich dependency since
+    # the drivers have no soname, pkexec (the polkit package everywhere) for the Administrator launcher and xdg-open
+    # for Open folder (#4463); strace and gdb suggested. Written as spec lines below, not CPACK_RPM_PACKAGE_RECOMMENDS/SUGGESTS: CPack drops those whenever
+    # `rpm --suggests`, run with no package, fails, which it does on Ubuntu 24.04's rpm, though rpmbuild supports them.
+    set(_ts_rpm_recommends
+        "libXcursor.so.1()(64bit)" "libXi.so.6()(64bit)" "libXrandr.so.2()(64bit)" "libXfixes.so.3()(64bit)"
+        "libxkbcommon.so.0()(64bit)" "libwayland-client.so.0()(64bit)" "libwayland-cursor.so.0()(64bit)"
+        "libwayland-egl.so.1()(64bit)" "libdecor-0.so.0()(64bit)" "(mesa-dri-drivers or Mesa-dri)"
+        "(mesa-libEGL or Mesa-libEGL1)" "/usr/bin/pkexec" "/usr/bin/xdg-open")
+    set(_ts_rpm_suggests strace gdb)
+    # Directories the system's filesystem and hicolor-icon-theme packages own: listing them too would make the
+    # install conflict with those packages.
+    set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+        /usr/share/applications
+        /usr/share/icons
+        /usr/share/icons/hicolor
+        /usr/share/metainfo
+        /usr/share/polkit-1
+        /usr/share/polkit-1/actions)
+    foreach(_ts_icon_size 16 24 32 48 128 256)
+        list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+            /usr/share/icons/hicolor/${_ts_icon_size}x${_ts_icon_size}
+            /usr/share/icons/hicolor/${_ts_icon_size}x${_ts_icon_size}/apps)
+    endforeach()
+    list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+        /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps)
+    # Reproducible (#2636): with SOURCE_DATE_EPOCH set, as release builds do, rpmbuild uses it as the build time
+    # and clamps every file's time to it, and the build host is a fixed name. These lines land in the spec's
+    # preamble, before %description, so the weak dependency tags work here too.
+    set(CPACK_RPM_SPEC_MORE_DEFINE
+        "%define use_source_date_epoch_as_buildtime 1"
+        "%define clamp_mtime_to_source_date_epoch 1"
+        "%define _buildhost tasksmack"
+        # No /usr/lib/.build-id links: they're for a -debuginfo package, which TaskSmack doesn't publish, and the
+        # .rpm keeps to /usr/bin and /usr/share as the .deb does.
+        "%define _build_id_links none"
+        # Ubuntu's libcurl versions its symbols CURL_OPENSSL_4 and Fedora's doesn't version them, so rpmbuild's
+        # libcurl.so.4(CURL_OPENSSL_4)(64bit) requirement can't be met there. The loader takes an unversioned library
+        # for versioned references, so the .rpm requires libcurl.so.4()(64bit) alone, which rpmbuild also writes.
+        "%global __requires_exclude ^libcurl[.]so[.]4[(]CURL_OPENSSL_[0-9]+[)]")
+    foreach(_ts_dep IN LISTS _ts_rpm_recommends)
+        list(APPEND CPACK_RPM_SPEC_MORE_DEFINE "Recommends: ${_ts_dep}")
+    endforeach()
+    foreach(_ts_dep IN LISTS _ts_rpm_suggests)
+        list(APPEND CPACK_RPM_SPEC_MORE_DEFINE "Suggests: ${_ts_dep}")
+    endforeach()
+    # One line each: CPack 3.31 writes a list here as one line with ';' between the entries, which rpmbuild reads as
+    # the first %define's value, so neither the defines nor the dependencies take effect. Newer CPack joins a list
+    # itself, and a single string is left as it is.
+    list(JOIN CPACK_RPM_SPEC_MORE_DEFINE "\n" CPACK_RPM_SPEC_MORE_DEFINE)
 endif()
 
 include(CPack)

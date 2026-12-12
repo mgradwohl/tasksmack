@@ -2,7 +2,7 @@
 # check-glibc-floor.sh -- Fail a Linux package whose binaries need a newer glibc than the docs promise.
 #
 # Usage:
-#   check-glibc-floor.sh <file>...      each a .deb, a .tar.gz or an ELF binary
+#   check-glibc-floor.sh <file>...      each a .deb, an .rpm, a .tar.gz or an ELF binary
 #   check-glibc-floor.sh --print-floor  print GLIBC_FLOOR and exit
 #
 # The Linux packages are built on Ubuntu 24.04 (glibc 2.39), but the user guide and the release's
@@ -14,7 +14,9 @@
 #
 # For each ELF file in a package's bin/ directory (or each ELF named directly), the highest
 # GLIBC_x.y version `objdump -T` lists must be at most GLIBC_FLOOR. A .deb's Depends must also hold
-# `libc6 (>= V)` with V at most GLIBC_FLOOR: a missing one means dpkg-shlibdeps didn't run.
+# `libc6 (>= V)` with V at most GLIBC_FLOOR: a missing one means dpkg-shlibdeps didn't run. An .rpm's
+# automatic Requires (#4449) must name libc.so.6(GLIBC_V) with every V at most GLIBC_FLOOR, and at least
+# one: none means rpmbuild's dependency generator didn't run. An .rpm needs rpm2cpio and cpio.
 #
 # GLIBC_FLOOR is the one place the floor lives: tests/tools/test_check_glibc_floor_sh.py checks
 # that the user guide and the download guide state this value. Raise it only together with them,
@@ -25,7 +27,7 @@ set -euo pipefail
 GLIBC_FLOOR="2.38"
 
 usage() {
-  echo "Usage: $0 <.deb | .tar.gz | ELF binary>... | --print-floor" >&2
+  echo "Usage: $0 <.deb | .rpm | .tar.gz | ELF binary>... | --print-floor" >&2
   exit 2
 }
 
@@ -117,6 +119,33 @@ check_deb() {
   check_tree "$deb" "$tmp_dir"
 }
 
+check_rpm() {
+  local rpm="$1" requires highest path
+  if ! requires="$(rpm -qp --requires "$rpm" 2>&1)"; then
+    echo "$rpm: rpm -qp --requires failed: $requires" >&2
+    failed=1
+    return
+  fi
+  highest="$({ grep -E '^libc\.so\.6\(GLIBC_' || true; } <<<"$requires" | max_glibc_version)"
+  if [[ -z "$highest" ]]; then
+    echo "$rpm: Requires names no libc.so.6(GLIBC_...): rpmbuild's dependency generator didn't run." >&2
+    failed=1
+  elif version_le "$highest" "$GLIBC_FLOOR"; then
+    echo "$rpm: Requires libc.so.6(GLIBC_$highest), within the $GLIBC_FLOOR floor."
+  else
+    echo "$rpm: Requires libc.so.6(GLIBC_$highest), above the $GLIBC_FLOOR floor the docs promise." >&2
+    failed=1
+  fi
+  new_tmp_dir
+  path="$(realpath "$rpm")"
+  if ! (cd "$tmp_dir" && set -o pipefail && rpm2cpio "$path" | cpio -idm --quiet); then
+    echo "$rpm: couldn't be extracted." >&2
+    failed=1
+    return
+  fi
+  check_tree "$rpm" "$tmp_dir"
+}
+
 check_tgz() {
   local tgz="$1"
   new_tmp_dir
@@ -138,12 +167,14 @@ main() {
       failed=1
     elif [[ "$file" == *.deb ]]; then
       check_deb "$file"
+    elif [[ "$file" == *.rpm ]]; then
+      check_rpm "$file"
     elif [[ "$file" == *.tar.gz ]]; then
       check_tgz "$file"
     elif is_elf "$file"; then
       check_elf "$file" "$file"
     else
-      echo "$file: not a .deb, a .tar.gz or an ELF binary." >&2
+      echo "$file: not a .deb, an .rpm, a .tar.gz or an ELF binary." >&2
       failed=1
     fi
   done

@@ -3,7 +3,10 @@
 
 objdump is a stub that prints the `objdump -T` text kept beside each fake binary (<binary>.dynsym),
 so the version extraction and the floor comparison are tested without a real binary built against
-a particular glibc. The .deb cases build a package with dpkg-deb and skip where it isn't installed.
+a particular glibc. The .deb cases build a package with dpkg-deb and skip where it isn't installed. The
+.rpm cases (#4449) need no rpmbuild: a stub rpm prints the Requires kept beside the package
+(<package>.requires) and a stub rpm2cpio prints the package, which is a cpio archive made with the
+real cpio; they skip where cpio isn't installed.
 The docs cases read the floor from the script and check the user guide and the download guide state
 it. Needs bash; registered in CTest on Linux only, where release.yml runs the script.
 """
@@ -25,12 +28,25 @@ USER_GUIDE = REPO_ROOT / "docs" / "guide" / "user-guide.md"
 DOWNLOAD_GUIDE = REPO_ROOT / ".github" / "release-notes" / "download-guide.md"
 BASH = os.environ.get("TASKSMACK_TEST_BASH") or shutil.which("bash") or "bash"
 DPKG_DEB = shutil.which("dpkg-deb")
+CPIO = shutil.which("cpio")
 
 # objdump -T lines as binutils prints them, one per version under test
 SYMBOL = "0000000000000000      DF *UND*\t0000000000000000 ({version}) {name}\n"
 STUB_OBJDUMP = """#!/usr/bin/env bash
 # Prints the dynamic symbols kept beside the binary named last
 cat "${@: -1}.dynsym"
+"""
+# rpm -qp --requires <package>: the Requires kept beside it, or rpm's failure when there are none
+STUB_RPM = """#!/usr/bin/env bash
+if [[ ! -f "${@: -1}.requires" ]]; then
+  echo "error: open of ${@: -1} failed" >&2
+  exit 1
+fi
+cat "${@: -1}.requires"
+"""
+# rpm2cpio <package>: the stub package is already the cpio archive
+STUB_RPM2CPIO = """#!/usr/bin/env bash
+cat "$1"
 """
 
 
@@ -51,9 +67,10 @@ class Sandbox:
         test.addCleanup(shutil.rmtree, self.dir, True)
         stub_dir = self.dir / "stub"
         stub_dir.mkdir()
-        objdump = stub_dir / "objdump"
-        objdump.write_text(STUB_OBJDUMP, encoding="utf-8")
-        objdump.chmod(objdump.stat().st_mode | stat.S_IEXEC)
+        for name, text in [("objdump", STUB_OBJDUMP), ("rpm", STUB_RPM), ("rpm2cpio", STUB_RPM2CPIO)]:
+            stub = stub_dir / name
+            stub.write_text(text, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
         self.env = dict(os.environ, PATH=f"{stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
     def binary(self, path, symbols, elf=True):
@@ -83,6 +100,18 @@ class Sandbox:
         self.binary(Path(f"{name}-root") / "usr" / "bin" / "TaskSmack", symbols)
         path = self.dir / f"{name}.deb"
         subprocess.run([DPKG_DEB, "--root-owner-group", "-b", str(root), str(path)], capture_output=True, check=True)
+        return path
+
+    def rpm(self, name, requires, symbols):
+        root = self.dir / f"{name}-rpmroot"
+        self.binary(Path(f"{name}-rpmroot") / "usr" / "bin" / "TaskSmack", symbols)
+        members = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+        archive = subprocess.run([CPIO, "-o", "-H", "newc", "--quiet"], input="\n".join(["."] + [f"./{m}" for m in members]).encode(),
+                                 cwd=root, capture_output=True, check=True).stdout
+        path = self.dir / f"{name}.rpm"
+        path.write_bytes(archive)
+        if requires is not None:
+            path.with_name(path.name + ".requires").write_text("".join(f"{r}\n" for r in requires), encoding="utf-8")
         return path
 
     def run(self, *args):
@@ -150,7 +179,7 @@ class BinaryTest(unittest.TestCase):
         script = self.box.binary("TaskSmack", dynsym("GLIBC_2.34"), elf=False)
         result = self.box.run(script)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("not a .deb, a .tar.gz or an ELF binary", result.stderr)
+        self.assertIn("not a .deb, an .rpm, a .tar.gz or an ELF binary", result.stderr)
 
     def test_a_missing_file_fails(self):
         result = self.box.run(self.box.dir / "absent")
@@ -253,6 +282,61 @@ class DebTest(unittest.TestCase):
         result = self.box.run(deb)
         self.assertEqual(result.returncode, 1)
         self.assertIn("needs GLIBC_2.39, above", result.stderr)
+
+
+@unittest.skipUnless(CPIO, "cpio is not installed")
+class RpmTest(unittest.TestCase):
+    """An .rpm (#4449): its automatic libc.so.6(GLIBC_...) Requires, then its binaries."""
+
+    def setUp(self):
+        self.box = Sandbox(self)
+
+    def test_an_rpm_within_the_floor_passes(self):
+        rpm = self.box.rpm("ok", ["libGL.so.1()(64bit)", "libc.so.6()(64bit)", "libc.so.6(GLIBC_2.34)(64bit)",
+                                  "libc.so.6(GLIBC_2.38)(64bit)"], dynsym("GLIBC_2.38"))
+        result = self.box.run(rpm)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Requires libc.so.6(GLIBC_2.38), within", result.stdout)
+        self.assertIn("usr/bin/TaskSmack: needs GLIBC_2.38, within", result.stdout)
+
+    def test_a_relative_path_is_extracted(self):
+        rpm = self.box.rpm("rel", ["libc.so.6(GLIBC_2.38)(64bit)"], dynsym("GLIBC_2.38"))
+        result = subprocess.run([BASH, str(SCRIPT), rpm.name], capture_output=True, text=True, env=self.box.env,
+                                cwd=rpm.parent, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("needs GLIBC_2.38, within", result.stdout)
+
+    def test_a_requires_above_the_floor_fails(self):
+        rpm = self.box.rpm("high", ["libc.so.6(GLIBC_2.39)(64bit)"], dynsym("GLIBC_2.38"))
+        result = self.box.run(rpm)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Requires libc.so.6(GLIBC_2.39), above the 2.38 floor", result.stderr)
+
+    def test_an_rpm_without_a_versioned_libc_requires_fails(self):
+        rpm = self.box.rpm("none", ["libc.so.6()(64bit)", "libX11.so.6()(64bit)"], dynsym("GLIBC_2.38"))
+        result = self.box.run(rpm)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("names no libc.so.6(GLIBC_...)", result.stderr)
+
+    def test_an_rpm_whose_binary_is_above_the_floor_fails(self):
+        rpm = self.box.rpm("sym", ["libc.so.6(GLIBC_2.38)(64bit)"], dynsym("GLIBC_2.39"))
+        result = self.box.run(rpm)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("needs GLIBC_2.39, above", result.stderr)
+
+    def test_an_rpm_rpm_cannot_read_fails(self):
+        rpm = self.box.rpm("bad", None, dynsym("GLIBC_2.38"))
+        result = self.box.run(rpm)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("rpm -qp --requires failed", result.stderr)
+
+    def test_an_rpm_that_will_not_extract_fails(self):
+        rpm = self.box.dir / "corrupt.rpm"
+        rpm.write_bytes(b"not a cpio archive")
+        rpm.with_name("corrupt.rpm.requires").write_text("libc.so.6(GLIBC_2.38)(64bit)\n", encoding="utf-8")
+        result = self.box.run(rpm)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("couldn't be extracted", result.stderr)
 
 
 class DocsTest(unittest.TestCase):

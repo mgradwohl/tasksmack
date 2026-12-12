@@ -1189,14 +1189,17 @@ class CodeqlSourceFilterTests(unittest.TestCase):
 
 
 class ReleasePackageSetTests(unittest.TestCase):
-    """release.yml create-release "Verify the package set": the NSIS installers are part of the exact set (#2302)."""
+    """release.yml create-release "Verify the package set": the NSIS installers (#2302) and the .rpms (#4449) are
+    part of the exact set."""
 
     PACKAGES = (
         "Linux.deb",
+        "Linux.rpm",
         "Linux.tar.gz",
         "win64.zip",
         "win64.exe",
         "linux-aarch64.deb",
+        "linux-aarch64.rpm",
         "linux-aarch64.tar.gz",
         "windows-arm64.zip",
         "windows-arm64.exe",
@@ -1224,8 +1227,8 @@ class ReleasePackageSetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("TaskSmack-1.2.3-windows-arm64.exe", result.stdout)
 
-    def test_a_missing_installer_fails(self):
-        for missing in ("win64.exe", "windows-arm64.exe"):
+    def test_a_missing_installer_or_rpm_fails(self):
+        for missing in ("win64.exe", "windows-arm64.exe", "Linux.rpm", "linux-aarch64.rpm"):
             with self.subTest(missing=missing):
                 for leftover in (self.tmp / "dist").iterdir():
                     leftover.unlink()

@@ -260,7 +260,7 @@ jobs:
   # ccache unless a run off main has saved one.
   build-linux:
     name: Build Linux Packages
-    # release-linux-build.yml (#3832): both architectures' .debs and .tar.gzs.
+    # release-linux-build.yml (#3832): both architectures' .debs, .rpms (#4449) and .tar.gzs.
     needs: [validate]
     permissions:
       contents: read
@@ -963,10 +963,10 @@ jobs:
 
   validate-linux:
     name: Validate Linux Packages
-    # release-linux-validate.yml (#3832): validate-linux-package, -tarball, -upgrade, -upgrade-previous and
-    # -administrator. They run once build-linux succeeded, whatever fetch-previous-linux-release did;
-    # validate-linux-upgrade-previous only when it found a previous release (#4459), and is skipped otherwise,
-    # which leaves this job a success.
+    # release-linux-validate.yml (#3832): validate-linux-package, -rpm (#4449), -tarball, -upgrade,
+    # -upgrade-previous and -administrator. They run once build-linux succeeded, whatever
+    # fetch-previous-linux-release did; validate-linux-upgrade-previous only when it found a previous
+    # release (#4459), and is skipped otherwise, which leaves this job a success.
     needs: [validate, build-linux, fetch-previous-linux-release]
     if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     permissions:
@@ -1233,9 +1233,9 @@ jobs:
             exit 1
           fi
           expected=$(printf 'TaskSmack-%s-%s\n' \
-            "$version" Linux.deb "$version" Linux.tar.gz "$version" win64.zip "$version" win64.exe \
-            "$version" linux-aarch64.deb "$version" linux-aarch64.tar.gz "$version" windows-arm64.zip \
-            "$version" windows-arm64.exe \
+            "$version" Linux.deb "$version" Linux.rpm "$version" Linux.tar.gz \
+            "$version" linux-aarch64.deb "$version" linux-aarch64.rpm "$version" linux-aarch64.tar.gz \
+            "$version" win64.zip "$version" win64.exe "$version" windows-arm64.zip "$version" windows-arm64.exe \
             "$version" win64-build-inputs.json "$version" windows-arm64-build-inputs.json |
             LC_ALL=C sort)
           actual=$(find dist -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
