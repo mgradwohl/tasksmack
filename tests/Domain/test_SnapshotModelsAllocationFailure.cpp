@@ -30,12 +30,10 @@
 
 using TestSupport::FailAllocationAfter;
 
-// Outside the anonymous namespace: it's made with std::make_shared (.github/copilot-instructions.md, Testing).
-namespace SnapshotModelsAllocationFailureFakes
+namespace
 {
 
 /// logind's sessions, read from a list the test changes.
-// NOLINTNEXTLINE(misc-use-internal-linkage) - kept out of the anonymous namespace for std::make_shared (see above)
 class ListedSessions final : public Platform::IUserSessions
 {
   public:
@@ -50,11 +48,6 @@ class ListedSessions final : public Platform::IUserSessions
         return {.status = Platform::UserSessionsStatus::Ok, .sessions = sessions, .detail = {}};
     }
 };
-
-} // namespace SnapshotModelsAllocationFailureFakes
-
-namespace
-{
 
 constexpr std::int64_t SNAPSHOT_MAX_ALLOCATIONS = 100'000; // a bound on each sweep, far above one sample's
 
@@ -220,7 +213,7 @@ TEST(SnapshotModelsAllocationFailureTest, AFailedUsersSampleKeepsTheLastWholeLis
     sweep(
         []
         {
-            auto const sessions = std::make_shared<SnapshotModelsAllocationFailureFakes::ListedSessions>();
+            auto const sessions = std::make_shared<ListedSessions>();
             sessions->sessions = {session("3", "zoe"), session("2", "alex")};
             auto model = std::make_unique<Domain::UsersModel>(sessions);
             model->sample();
