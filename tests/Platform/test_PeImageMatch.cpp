@@ -942,6 +942,55 @@ TEST(PeImageMatchTest, APatchOverASteeringFieldLeavesTheOtherPatchesSkipped)
     EXPECT_NE(changed.why.find(overDirectory), std::string::npos) << changed.why;
 }
 
+// A table that patches itself would hide that the file's record isn't the one that runs, and so a change to the code
+// the file's record names.
+TEST(PeImageMatchTest, APatchOverTheDynamicRelocationTableCantHideAChangedRecord)
+{
+    constexpr std::uint32_t RECORD_RVA = DVRT_RVA + 28; // the first entry's one record
+    const auto build = [](std::uint32_t call)
+    {
+        return withTable(makeFile(),
+                         tableOf(1,
+                                 concat({
+                                     entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({call}))),
+                                     entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RELOC_RVA, dwords({RECORD_RVA - RELOC_RVA}))),
+                                 })));
+    };
+    const Bytes running = build(0x100);
+    EXPECT_EQ(compare(running, mapImage(running, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Matches);
+
+    Bytes file = build(0x180);
+    file[rawOf(TEXT_RVA + 0x180)] ^= std::byte{0xFF};
+    const auto result = compare(file, mapImage(running, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_NE(result.why.find("a dynamic relocation patches what says what is compared"), std::string::npos) << result.why;
+}
+
+// The same for the load configuration's field that places the table: the image holds two, and the file names the other.
+TEST(PeImageMatchTest, APatchOverTheFieldThatPlacesTheTableCantHideAnotherTable)
+{
+    constexpr std::uint32_t PLACE_RVA = DVRT_CONFIG_RVA + 0xE0;
+    constexpr std::uint32_t OTHER_TABLE = 0x140; // in .reloc
+    const auto table = [](std::uint32_t call)
+    {
+        return tableOf(1,
+                       concat({
+                           entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({call}))),
+                           entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({PLACE_RVA - RDATA_RVA}))),
+                       }));
+    };
+    Bytes running = withTable(makeFile(), table(0x100));
+    std::ranges::copy(table(0x180), running.begin() + static_cast<std::ptrdiff_t>(rawOf(RELOC_RVA + OTHER_TABLE)));
+    EXPECT_EQ(compare(running, mapImage(running, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Matches);
+
+    Bytes file = running;
+    put32(file, rawOf(PLACE_RVA), OTHER_TABLE);
+    file[rawOf(TEXT_RVA + 0x180)] ^= std::byte{0xFF};
+    const auto result = compare(file, mapImage(running, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_NE(result.why.find("a dynamic relocation patches what says what is compared"), std::string::npos) << result.why;
+}
+
 TEST(PeImageMatchTest, ADynamicRelocationOfAnUnknownKindIsUnreadableAsBefore)
 {
     // Return Flow Guard's prologue fixups (1), and a Symbol nothing defines: what they patch can't be sized.

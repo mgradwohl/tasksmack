@@ -634,8 +634,9 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
 /// @p layout's patches. The table follows winnt.h's IMAGE_DYNAMIC_RELOCATION_TABLE (Version 1 or 2, Size), then its
 /// entries: version 1's IMAGE_DYNAMIC_RELOCATION32/64 (Symbol, BaseRelocSize, then the fixups), version 2's
 /// IMAGE_DYNAMIC_RELOCATION32/64_V2 (HeaderSize, FixupInfoSize, Symbol, ..., the fixups at HeaderSize), the Symbol a
-/// pointer wide. The load configuration and the table must be compared, so the file can't steer what is skipped; no
-/// patch may lie on them or on a header field this reads. Unreadable when any of that fails, or a kind can't be sized.
+/// pointer wide. The load configuration and the table must be compared, so the file can't steer what is skipped; a
+/// patch over them, or over a header field this reads, is dropped, with layout.patchedBy saying so. Unreadable when they
+/// aren't compared or are damaged, or a kind can't be sized.
 [[nodiscard]] std::expected<void, Unreadable> dynamicRelocations(Layout& layout, const ReadAt& file)
 {
     const auto malformed = [](std::string why)
@@ -752,7 +753,8 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     // What says where the table is, or what is compared, is never skipped: a patch over it is dropped, so its bytes are
     // compared with the rest, and the others still hold. An ARM64X image's EC view has another load configuration, so
     // its table patches that directory, and the native view, where Windows applies none of it, reads as its file there
-    // (dllhost.exe, WWAHost.exe: #4927). Where the bytes do differ, a mismatch is unreadable, not a change.
+    // (dllhost.exe, WWAHost.exe: #4927). A mismatch in a section is then unreadable, not a change; one in the headers,
+    // under a dropped patch too, is still a change.
     std::vector<Range> fixed = layout.steering;
     fixed.push_back(table);
     fixed.push_back({.begin = config.rva, .end = config.rva + 4});

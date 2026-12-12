@@ -25,9 +25,10 @@
 //
 // Also skipped: what an image's dynamic value relocation table (ARM64X fixups, x64 and ARM64 import control, x64
 // indirect-branch and switch-table fixups, function overrides) says Windows may patch, byte range by byte range, in the
-// headers and the code alike. The table and the load-configuration fields that place it must be compared, and none may
-// patch them, the header fields read here, or the import and relocation tables. Not caught: a file changed only within
-// those ranges (a few bytes at each patched call or fixup).
+// headers and the code alike. The table and the load-configuration fields that place it must be compared. A patch over
+// them, the header fields read here or the import tables is dropped: its bytes are compared, the other patches still hold, and a mismatch
+// in a section is unreadable (#4927). One over the relocation table makes a relocated image unreadable. Not caught: a file changed only
+// within those ranges (a few bytes at each patched call or fixup).
 //
 // And in an image that imports Cygwin's or MSYS2's runtime (cygwin1.dll, msys-2.0.dll), the bytes its pseudo-relocations
 // name (#4988): the runtime rewrites references to imported data after loading, read-only data included. The list is
