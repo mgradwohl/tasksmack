@@ -12,6 +12,7 @@
 #include "Core/GraphicsReset.h"
 #include "Core/HeadlessVideoDriverTestUtils.h"
 #include "Core/Window.h"
+#include "LogWarningGuard.h"
 #include "ScratchConfigDir.h"
 #include "UI/Theme.h"
 #include "UI/UILayer.h"
@@ -122,6 +123,8 @@ DrawnFrame drawUntilImages(Core::Application& app, const std::size_t images)
 /// The GPU reset a driver would report: seen once, over on the next check.
 void reportReset(Core::Application& app)
 {
+    TestSupport::expectLogWarning("GPU reset reported");
+    TestSupport::expectLogWarning("Replacing the OpenGL context after GPU reset");
     Accessor::handleGraphicsResetStatus(app, Core::GL_RESET_STATUS_GUILTY);
     EXPECT_FALSE(Accessor::renderFrame(app)) << "no frame may draw on a lost context";
     Accessor::handleGraphicsResetStatus(app, Core::GL_RESET_STATUS_NO_ERROR);
