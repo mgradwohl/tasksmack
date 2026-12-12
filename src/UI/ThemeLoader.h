@@ -47,7 +47,8 @@ class ThemeLoader
      * @brief Load a theme's metadata and colours from TOML text, with one parse and no file I/O (#4429)
      * @param tomlText Contents of a theme file
      * @param path The file it came from: the theme's id is its stem, and it names the theme in log messages
-     * @return The theme, or why it couldn't be loaded, naming the file. It logs nothing: the callers do.
+     * @return The theme, or why it couldn't be loaded, naming the file. That reason is the caller's to log; a
+     *         missing or invalid colour is still logged here as a warning, and the theme loads with its default.
      */
     static auto loadFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, std::string>;
 
