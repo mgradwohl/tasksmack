@@ -28,12 +28,15 @@
 #include <atomic>
 #include <cfloat>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -1077,6 +1080,190 @@ TEST(ConnectionCloseTest, RestartAsAdministratorIsntOfferedWithAHelperOrWhereTas
     control.update(0.0F, true);
     EXPECT_TRUE(control.offersAuthenticateAndRetry());
     EXPECT_FALSE(control.offersRestartAsAdministrator()) << "the helper's Retry as administrator instead";
+}
+
+/// What one attach's Close connection actions were asked (#4417), kept by the test after the panel lets them go.
+struct AttachCalls
+{
+    std::atomic<int> closes{0};
+    std::atomic<int> authorized{0};
+    std::atomic<bool> authorizedStopped{false}; ///< A held retry ended because its stop token was stopped
+};
+
+/// Actions that refuse every close for want of permission, with a helper to retry it. With @p holdRetry, the retry waits
+/// for its stop token, as a UAC prompt's wait does, so it is still running when the panel detaches.
+class AttachActions final : public MockProcessActions
+{
+  public:
+    AttachActions(std::shared_ptr<AttachCalls> calls, bool holdRetry) : m_Calls(std::move(calls)), m_HoldRetry(holdRetry)
+    {
+        setCapabilities(closingCapabilities(true));
+    }
+
+    [[nodiscard]] Platform::ProcessActionResult closeConnection(const Platform::ProcessTarget& /*target*/,
+                                                                std::uint64_t /*socketInode*/) override
+    {
+        ++m_Calls->closes;
+        return Platform::ProcessActionResult::denied("Closing a connection needs administrator rights");
+    }
+
+    [[nodiscard]] Platform::ProcessActionResult runAuthorized(const Platform::AuthorizedAction& /*action*/,
+                                                              const std::stop_token& stopToken) override
+    {
+        ++m_Calls->authorized;
+        if (!m_HoldRetry)
+        {
+            return Platform::ProcessActionResult::ok();
+        }
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::unique_lock lock(mutex);
+        static_cast<void>(wake.wait(lock, stopToken, [] { return false; }));
+        m_Calls->authorizedStopped = true;
+        return Platform::ProcessActionResult::error("The prompt was given up on");
+    }
+
+  private:
+    std::shared_ptr<AttachCalls> m_Calls;
+    bool m_HoldRetry = false;
+};
+
+// #4417: a panel attached again closes through the actions that attach made, and nothing holds the old ones. Its detach
+// stops a close still running on the old actions (a retry waiting on its prompt) and waits for it, and drops the result
+// line's Retry as administrator, which would redo the close through them.
+TEST_F(ConnectionsPanelRenderTest, AReattachedPanelClosesThroughItsNewActionsOnly)
+{
+    const auto reads = std::make_shared<std::atomic<int>>(0);
+    const auto first = std::make_shared<AttachCalls>();
+    const auto second = std::make_shared<AttachCalls>();
+    int made = 0;
+    ConnectionsPanel panel([reads] { return std::make_unique<FakeReader>(reads); },
+                           [](Core::Event&) {},
+                           [&made, first, second] -> std::unique_ptr<Platform::IProcessActions>
+                           {
+                               ++made;
+                               return std::make_unique<AttachActions>(made == 1 ? first : second, made == 1);
+                           });
+    // The firefox row's Close connection..., confirmed in the modal, which closes through the panel's own actions; then
+    // the close is waited for and taken in.
+    const auto closeFirefox = [&panel]
+    {
+        static_cast<void>(frameUntil(panel, "firefox"));
+        ImVec2 row(-1.0F, -1.0F);
+        static_cast<void>(frame(panel, &row));
+        ASSERT_GT(row.y, 0.0F);
+        closeFirefoxFromTheMenu(row, [&panel] { return frame(panel); });
+        ASSERT_TRUE(panel.closeControl().pending().has_value());
+        static_cast<void>(frame(panel)); // the confirm opens
+        const ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+        ASSERT_NE(modal, nullptr) << "the confirm didn't open";
+        // Its danger-filled confirm button, labelled "Close Connection" (the title is "Close connection").
+        ImGui::ActivateItemByID(ImHashStr("##filled", 0, ImHashStr("Close Connection", 0, modal->ID)));
+        static_cast<void>(frame(panel));
+        static_cast<void>(frame(panel));
+        ASSERT_FALSE(panel.closeControl().pending().has_value()) << "the confirm's Close Connection wasn't pressed";
+        panel.closeControl().update(0.0F, true);
+    };
+
+    panel.onAttach();
+    show(panel, App::MainTab::Connections);
+    closeFirefox();
+    EXPECT_EQ(first->closes.load(), 1);
+    ASSERT_TRUE(panel.closeControl().offersAuthenticateAndRetry());
+    panel.closeControl().retryAuthorized();
+    ASSERT_TRUE(panel.closeControl().busy());
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (first->authorized.load() == 0 && std::chrono::steady_clock::now() < giveUp)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_EQ(first->authorized.load(), 1) << "the retry didn't start";
+
+    panel.onDetach();
+    EXPECT_FALSE(panel.closeControl().busy()) << "the detach left a close running on the old actions";
+    EXPECT_TRUE(first->authorizedStopped.load()) << "the retry's prompt wasn't given up on";
+    EXPECT_FALSE(panel.closeControl().offersAuthenticateAndRetry()) << "a retry through the old actions is still offered";
+    EXPECT_TRUE(panel.closeControl().result().empty());
+
+    panel.onAttach();
+    EXPECT_EQ(made, 2);
+    show(panel, App::MainTab::Connections);
+    closeFirefox();
+    EXPECT_EQ(second->closes.load(), 1) << "the close didn't go through the new attach's actions";
+    ASSERT_TRUE(panel.closeControl().offersAuthenticateAndRetry());
+    panel.closeControl().retryAuthorized();
+    panel.closeControl().update(0.0F, true);
+    EXPECT_EQ(second->authorized.load(), 1);
+    EXPECT_TRUE(panel.closeControl().result().ok);
+    EXPECT_EQ(first->closes.load(), 1) << "the old actions were called after the detach";
+    EXPECT_EQ(first->authorized.load(), 1) << "the old actions were called after the detach";
+    panel.onDetach();
+}
+
+// #4417: a panel attached again shows its new reader's connections. The new model's first generation has the number
+// the old model's last one had, so rows kept from the old one would match it and stay. The user's sort stays: the
+// table keeps its sort indicator and reads the sort only when it changes, so the rows must keep following it.
+TEST_F(ConnectionsPanelRenderTest, AReattachedPanelShowsTheNewReadersRows)
+{
+    const auto reads = std::make_shared<std::atomic<int>>(0);
+    int made = 0;
+    ConnectionsPanel panel(
+        [reads, &made] -> std::unique_ptr<Platform::ISystemConnectionsReader>
+        {
+            ++made;
+            if (made == 1)
+            {
+                return std::make_unique<FakeReader>(reads);
+            }
+            return std::make_unique<ListReader>(std::vector<SystemConnection>{
+                socket(400, "sshd", ConnectionProtocol::Tcp, {10, 0, 0, 5}, 22, {10, 0, 0, 9}, 50022, ConnectionState::Established),
+                socket(500, "nginx", ConnectionProtocol::Tcp, {0, 0, 0, 0}, 80, {0, 0, 0, 0}, 0, ConnectionState::Listen),
+            });
+        },
+        [](Core::Event&) {});
+    // One read per model: the next waits a whole interval.
+    Core::RefreshRateChangedEvent slow(3'600'000);
+    panel.onEvent(slow);
+
+    panel.onAttach();
+    show(panel, App::MainTab::Connections);
+    const std::string before = frameUntil(panel, "firefox");
+    EXPECT_TRUE(before.contains("firefox")) << before;
+    EXPECT_EQ(panel.publishedVersion(), 1U);
+    // Process descending: a click on its header, the default sort, turns it around.
+    ImVec2 firstRow(-1.0F, -1.0F);
+    static_cast<void>(frame(panel, &firstRow));
+    ASSERT_GT(firstRow.y, 0.0F);
+    const float rowHeight = ImGui::GetTextLineHeight() + (ImGui::GetStyle().CellPadding.y * 2.0F);
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(firstRow.x, firstRow.y - rowHeight);
+    static_cast<void>(frame(panel));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    static_cast<void>(frame(panel));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    static_cast<void>(frame(panel));
+    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    const std::string sorted = frame(panel);
+    ASSERT_TRUE(sorted.contains("firefox") && sorted.contains("cupsd")) << sorted;
+    ASSERT_LT(sorted.find("firefox"), sorted.find("cupsd")) << "the header click didn't sort by Process descending: " << sorted;
+    panel.onDetach();
+
+    panel.onAttach();
+    show(panel, App::MainTab::Connections);
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (panel.publishedVersion() == 0 && std::chrono::steady_clock::now() < giveUp)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_EQ(panel.publishedVersion(), 1U) << "the new model's first read, numbered as the old model's was";
+    const std::string after = frame(panel);
+    EXPECT_TRUE(after.contains("sshd")) << after;
+    EXPECT_TRUE(after.contains("nginx")) << after;
+    EXPECT_FALSE(after.contains("firefox")) << "the old model's rows were kept: " << after;
+    EXPECT_LT(after.find("sshd"), after.find("nginx")) << "the rows lost the user's sort (Process descending), which the header "
+                                                          "still shows: "
+                                                       << after;
+    panel.onDetach();
 }
 
 } // namespace

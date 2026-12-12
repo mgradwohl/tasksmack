@@ -158,6 +158,26 @@ class ShellLayer : public Core::Layer
     static constexpr const char* UPDATE_WITHHELD_WINDOW = "##UpdateWithheld";
     static constexpr const char* UPDATE_WITHHELD_CLOSE_LABEL = ICON_FA_XMARK " Close##UpdateWithheld";
 
+    /// onAttach()'s tab label step alone (#4417), for tests: a whole onAttach() attaches every panel on the real
+    /// platform, which the tests don't.
+    void buildTabLabelsForTesting()
+    {
+        buildTabLabels();
+    }
+
+    /// The labels the tab bar's minimum width is measured with each frame (#1939), for tests: each points into a tab's
+    /// own label, or the Process Details tab's no-selection one (detailsTabNoSelectionLabelForTesting()).
+    [[nodiscard]] const std::vector<const char*>& tabBarMinimumLabelsForTesting() const noexcept
+    {
+        return m_TabBarMinimumLabels;
+    }
+
+    /// The Process Details tab's label as it reads with no process selected, which the minimum labels point into.
+    [[nodiscard]] const std::string& detailsTabNoSelectionLabelForTesting() const noexcept
+    {
+        return m_DetailsTabNoSelectionLabel;
+    }
+
     /// Whether the Render Metrics overlay is shown: by the chord, TASKSMACK_RENDER_METRICS or a metrics= step.
     [[nodiscard]] bool renderMetricsShown() const noexcept
     {
@@ -275,6 +295,9 @@ class ShellLayer : public Core::Layer
     /// Rebuilds m_CachedSystemTabLabel and m_TabBarMinimumLabels when the hostname differs from the one
     /// the label shows; otherwise one string compare.
     void updateSystemTabLabel();
+    /// onAttach()'s tab labels: the Process Details tab's two, then the system tab's and the minimum labels, always
+    /// rebuilt, since they point into the strings this assigns (#4417).
+    void buildTabLabels();
     TabLabel::CachedLabel m_DetailsTabLabel; // ICON + process name: rebuilt when the name changes
     // The Process Details tab with the program's own icon (#1800): spaces the icon is drawn over, then
     // the name. Rebuilt when the name, or the number of spaces the icon takes, changes.

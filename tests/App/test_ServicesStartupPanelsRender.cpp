@@ -235,6 +235,24 @@ class ServicesStartupPanelsRenderTest : public ::testing::Test
         static_cast<void>(renderFrame(panel));
     }
 
+    /// Left-clicks the header of @p panel's table @p tableId's first column (Name), sorting by it.
+    static void clickFirstHeader(Panel& panel, const char* tableId)
+    {
+        ImVec2 row(-1.0F, -1.0F);
+        static_cast<void>(renderFrame(panel, tableId, &row));
+        ASSERT_GT(row.y, 0.0F) << "no table drawn";
+        const float rowHeight = ImGui::GetTextLineHeight() + (ImGui::GetStyle().CellPadding.y * 2.0F);
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(row.x, row.y - rowHeight);
+        static_cast<void>(renderFrame(panel));
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        static_cast<void>(renderFrame(panel));
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        static_cast<void>(renderFrame(panel));
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        static_cast<void>(renderFrame(panel));
+    }
+
     /// Clicks the action bar's button labelled @p label (a disabled one does nothing).
     static void clickBarButton(Panel& panel, const char* label)
     {
@@ -438,6 +456,37 @@ TEST_F(ServicesStartupPanelsRenderTest, ServicesDefaultSortPutsRunningFirst)
     EXPECT_LT(alpha, charlie);
 }
 
+// #4417: a panel attached again keeps the user's sort. The table keeps its sort indicator and reads the sort only when
+// it changes, so the rows of the new model's list must follow the sort the header still shows.
+TEST_F(ServicesStartupPanelsRenderTest, ServicesReattachKeepsTheUsersSort)
+{
+    ServiceFakes fakes;
+    const auto panel = attachedServices(fakes,
+                                        Platform::ServiceEnumeration::succeeded({
+                                            service("svcAlpha", ServiceState::Stopped),
+                                            service("svcBravo", ServiceState::Running),
+                                            service("svcCharlie", ServiceState::Stopped),
+                                        }));
+    showTab(*panel, App::MainTab::Services);
+    ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
+    static_cast<void>(renderUntil(*panel, "svcCharlie"));
+    clickFirstHeader(*panel, "##ServicesTable"); // by Name: A to Z
+    const std::string sorted = renderFrame(*panel);
+    ASSERT_LT(sorted.find("svcAlpha"), sorted.find("svcBravo")) << "the header click didn't sort by Name: " << sorted;
+    panel->onDetach();
+
+    panel->onAttach();
+    showTab(*panel, App::MainTab::Services);
+    ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
+    static_cast<void>(renderUntil(*panel, "svcCharlie"));
+    const std::string text = renderFrame(*panel);
+    const auto alpha = text.find("svcAlpha");
+    const auto bravo = text.find("svcBravo");
+    ASSERT_NE(alpha, std::string::npos) << text;
+    EXPECT_LT(alpha, bravo) << "the rows went back to the default sort, while the header shows Name: " << text;
+    panel->onDetach();
+}
+
 TEST_F(ServicesStartupPanelsRenderTest, ServicesSelectedRowStartsThroughTheFakeAndRereadsTheConfig)
 {
     ServiceFakes fakes;
@@ -563,6 +612,32 @@ TEST_F(ServicesStartupPanelsRenderTest, StartupDefaultSortPutsEnabledFirst)
     ASSERT_NE(bravo, std::string::npos);
     EXPECT_LT(bravo, alpha);
     EXPECT_LT(alpha, charlie);
+}
+
+// #4417: as ServicesReattachKeepsTheUsersSort, for the Startup table.
+TEST_F(ServicesStartupPanelsRenderTest, StartupReattachKeepsTheUsersSort)
+{
+    StartupFakes fakes;
+    const auto panel =
+        attachedStartup(fakes, {startupEntry("appAlpha", false), startupEntry("appBravo", true), startupEntry("appCharlie", false)});
+    showTab(*panel, App::MainTab::Startup);
+    ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
+    static_cast<void>(renderUntil(*panel, "appCharlie"));
+    clickFirstHeader(*panel, "##StartupTable"); // by Name: A to Z
+    const std::string sorted = renderFrame(*panel);
+    ASSERT_LT(sorted.find("appAlpha"), sorted.find("appBravo")) << "the header click didn't sort by Name: " << sorted;
+    panel->onDetach();
+
+    panel->onAttach();
+    showTab(*panel, App::MainTab::Startup);
+    ASSERT_TRUE(fakes.probe->enumerations.waitFor(1));
+    static_cast<void>(renderUntil(*panel, "appCharlie"));
+    const std::string text = renderFrame(*panel);
+    const auto alpha = text.find("appAlpha");
+    const auto bravo = text.find("appBravo");
+    ASSERT_NE(alpha, std::string::npos) << text;
+    EXPECT_LT(alpha, bravo) << "the rows went back to the default sort, while the header shows Name: " << text;
+    panel->onDetach();
 }
 
 TEST_F(ServicesStartupPanelsRenderTest, StartupSelectedRowEnablesThroughTheFakeAndRefreshes)

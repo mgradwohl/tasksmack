@@ -178,6 +178,21 @@ class ConnectionCloseControl
             [this](const Platform::ProcessActionResult& result) { finish(m_RunRow, result); }));
     }
 
+    /// The panel is detaching (#4417): it lets its IProcessActions go next, and a later attach brings new ones. So the
+    /// confirm closes, a close still running is asked to stop (a UAC prompt's wait gives up) and waited for, and its
+    /// result line goes with the "Retry as administrator" that would redo it through the old actions. Afterwards
+    /// nothing here holds them, and the control is as it was before its first close.
+    void shutdown()
+    {
+        cancel();
+        m_Run.requestStop();
+        static_cast<void>(m_Run.update(/*wait=*/true)); // its finish may offer a retry: dropped just below
+        m_Offer = {};
+        m_RunRow = {};
+        m_Result = {};
+        m_Closed = false;
+    }
+
     /// Each frame: a finished close's result goes to the line, and the line goes after a while. @p wait
     /// blocks until a running close finishes (the tests' way to take it in).
     void update(float deltaSeconds, bool wait = false)

@@ -69,6 +69,15 @@ void StartupPanel::onDetach()
     m_Gate.reset();
     m_Publication.reset();
     m_Model.reset();
+    // The rows are keyed on the old model's versions, and a new model counts from 1 again (#4417): they start over. The
+    // user's sort, filter and "Show Windows tasks" stay, since the table keeps its sort indicator and reads the sort
+    // only when it changes.
+    StartupViewState fresh;
+    fresh.filter = std::move(m_ViewState.filter);
+    fresh.sortColumn = m_ViewState.sortColumn;
+    fresh.ascending = m_ViewState.ascending;
+    fresh.showOsComponents = m_ViewState.showOsComponents;
+    m_ViewState = std::move(fresh);
 }
 
 void StartupPanel::onEvent(Core::Event& event)

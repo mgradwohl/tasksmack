@@ -1419,6 +1419,44 @@ void ProcessesPanel::onDetach()
     }
     m_UdpCollector.reset();
     m_ProcessModel.reset();
+    forgetAdoptedGenerations();
+}
+
+void ProcessesPanel::forgetAdoptedGenerations()
+{
+    // A later onAttach() makes a new model, whose versions count from 0 again (#4417). Anything kept here keyed on the old
+    // model's versions would match the new one's by number: the first generation of the new model would read as adopted
+    // already (firstSnapshotAdopted() true at once, with the old capabilities), the generation numbered as the last one
+    // adopted would be skipped, and the cell texts, meters and app memberships stamped with it would be shown as current.
+    // So the panel goes back to how it was before its first attach, and the next attach adopts from the seed on.
+    m_CachedRenderSnapshots = std::make_shared<const std::vector<Domain::ProcessSnapshot>>();
+    m_CachedSnapshotVersion = std::numeric_limits<std::uint64_t>::max();
+    m_CachedCapabilities = {};
+    m_CachedGpuSupport = {};
+    m_CachedRowHistory.reset();
+    m_PlatformFailure.clear(); // the last start hook's failure isn't the next one's
+    m_AppGeneration.reset();
+    m_AppGenerationVersion = std::numeric_limits<std::uint64_t>::max();
+    m_AppMembership = {};
+    m_AppMembershipVersion = std::numeric_limits<std::uint64_t>::max();
+    m_AppMembershipPid = -1;
+    m_AppMembershipStartTicks = 0;
+    // The exited and stuck rows were worked out between the old model's generations.
+    m_PreviousGeneration.reset();
+    m_PreviousGenerationAdoptedAt = 0.0;
+    static_cast<void>(m_ExitingRows.clear());
+    m_StuckProcesses = {};
+    m_DisplaySnapshots = m_CachedRenderSnapshots;
+    m_LiveRowCount = 0;
+    m_DisplayBuiltForVersion = std::numeric_limits<std::uint64_t>::max(); // m_DisplayVersion keeps counting: never reused
+    // The rows shown changed (to none), so the filter, sort and tree caches keyed on the display rebuild: the frames
+    // drawn before the new seed would otherwise index the empty list through the old one's order.
+    ++m_DisplayVersion;
+    m_MeterMaximaVersion = std::numeric_limits<std::uint64_t>::max();
+    m_RowFormatCache.clear();
+    m_RowFormatCachePrunedVersion = std::numeric_limits<std::uint64_t>::max();
+    m_SharedUserNames.clear();
+    m_DisplayFreeze.reset();
 }
 
 void ProcessesPanel::applyUdpEventTrace(bool enabled)
@@ -1653,9 +1691,14 @@ void ProcessesPanel::adoptNewerSnapshots()
     }
     // Detect and copy new data in a single lock acquisition. tryCopySnapshotsIfNewer() checks the
     // published version lock-free first, so a call with nothing new costs one atomic load.
+    // Before anything is adopted, the model's version 0 counts as seen: it is the empty list a model starts with, not a
+    // sample, and adopting it would make firstSnapshotAdopted() true with the default capabilities before the seed
+    // arrives, at the first attach and at a later one alike (#4417). The seed is version 1.
+    const bool adoptedAny = m_CachedSnapshotVersion != std::numeric_limits<std::uint64_t>::max();
+    const std::uint64_t lastSeenVersion = adoptedAny ? m_CachedSnapshotVersion : 0;
     std::uint64_t newVersion = m_CachedSnapshotVersion;
     if (m_ProcessModel->tryCopySnapshotsIfNewer(
-            m_CachedSnapshotVersion, m_CachedRenderSnapshots, newVersion, &m_CachedCapabilities, &m_CachedGpuSupport, &m_CachedRowHistory))
+            lastSeenVersion, m_CachedRenderSnapshots, newVersion, &m_CachedCapabilities, &m_CachedGpuSupport, &m_CachedRowHistory))
     {
         m_CachedSnapshotVersion = newVersion;
         // Which processes exited since the generation before, kept as dimmed rows for a moment (#3060): only
