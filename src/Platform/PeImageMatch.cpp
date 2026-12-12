@@ -749,24 +749,31 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
 
     // Sorted and merged: the generous widths above may overlap.
     std::vector<Range> merged = sortedAndMerged(std::move(patches));
-    // Nothing that says where the table is, or what is compared, may be patched.
+    // What says where the table is, or what is compared, is never skipped: a patch over it is dropped, so its bytes are
+    // compared with the rest, and the others still hold. An ARM64X image's EC view has another load configuration, so
+    // its table patches that directory, and the native view, where Windows applies none of it, reads as its file there
+    // (dllhost.exe, WWAHost.exe: #4927). Where the bytes do differ, a mismatch is unreadable, not a change.
     std::vector<Range> fixed = layout.steering;
     fixed.push_back(table);
     fixed.push_back({.begin = config.rva, .end = config.rva + 4});
     fixed.push_back({.begin = config.rva + vaAt, .end = config.rva + vaAt + p});
     fixed.push_back({.begin = config.rva + offsetAt, .end = config.rva + offsetAt + 6});
-    for (const Range& patch : merged)
-    {
-        const auto field = std::ranges::find_if(fixed, [&patch](const Range& range) { return overlaps(patch, range); });
-        if (field != fixed.end())
-        {
-            // Which one, for whoever reads the refusal (#4927): its RVA, and in the optional header its offset there.
-            const bool inOptional = field->begin >= layout.optionalAt && field->end <= layout.optionalAt + layout.optionalSize;
-            return malformed(std::format("a dynamic relocation patches what says what is compared, at RVA 0x{:X}{}",
-                                         field->begin,
-                                         inOptional ? std::format(" (optional header + 0x{:X})", field->begin - layout.optionalAt) : ""));
-        }
-    }
+    std::erase_if(merged,
+                  [&fixed, &layout](const Range& patch)
+                  {
+                      const auto field = std::ranges::find_if(fixed, [&patch](const Range& range) { return overlaps(patch, range); });
+                      if (field == fixed.end())
+                      {
+                          return false;
+                      }
+                      // Which one, for whoever reads the refusal: its RVA, and in the optional header its offset there.
+                      const bool inOptional = field->begin >= layout.optionalAt && field->end <= layout.optionalAt + layout.optionalSize;
+                      layout.patchedBy =
+                          std::format("dynamic relocations: a dynamic relocation patches what says what is compared, at RVA 0x{:X}{}",
+                                      field->begin,
+                                      inOptional ? std::format(" (optional header + 0x{:X})", field->begin - layout.optionalAt) : "");
+                      return true;
+                  });
     layout.patches = std::move(merged);
     return {};
 }
@@ -1111,7 +1118,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         const bool wide = layout.pe32Plus;
         if (!layout.patchedBy.empty())
         {
-            // Already: dynamic relocations this couldn't read.
+            // Already: dynamic relocations this couldn't read, or that patch what says what is compared.
         }
         else if (field32(wide ? 0xF0 : 0x94) != 0)
         {

@@ -897,21 +897,49 @@ TEST(PeImageMatchTest, AnArm64xFixupOfTheMachineFieldIsSkippedInTheHeaders)
 
 TEST(PeImageMatchTest, ADynamicFixupOverWhatSteersTheComparisonIsntSkipped)
 {
-    // A zero fill over NumberOfSections: the table is refused, so the headers' mismatch there is a change.
+    // A zero fill over NumberOfSections: those bytes are compared all the same, so the headers' mismatch is a change.
     const auto file = withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 6)), 0x0000}, 0);
     const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
-    EXPECT_EQ(summary.error_or(""), std::format("a dynamic relocation patches what says what is compared, at RVA 0x{:X}", NT + 6));
+    ASSERT_TRUE(summary.has_value()) << summary.error();
+    EXPECT_EQ(summary->skippedBytes, 0U);
     auto image = mapImage(file, PREFERRED_BASE);
     put16(image, NT + 6, 0);
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
 
-    // Over the load configuration's directory, the reason says where in the optional header that is (#4927).
+// #4927: dllhost.exe and WWAHost.exe on ARM64. Their EC view's patches take in the load configuration's directory, and
+// the native view, which has none of them applied, still has its import calls patched.
+TEST(PeImageMatchTest, APatchOverASteeringFieldLeavesTheOtherPatchesSkipped)
+{
     constexpr std::uint32_t LOAD_CONFIG_DIRECTORY = OPTIONAL + 112 + (10 * 8);
-    const auto overDirectory =
-        withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | LOAD_CONFIG_DIRECTORY), 0x0000}, 0);
-    EXPECT_EQ(Platform::PeImage::readDynamicRelocations(reader(overDirectory), overDirectory.size()).error_or(""),
-              std::format("a dynamic relocation patches what says what is compared, at RVA 0x{:X} (optional header + 0xC0)",
-                          LOAD_CONFIG_DIRECTORY));
+    const std::string overDirectory = std::format(
+        "a dynamic relocation patches what says what is compared, at RVA 0x{:X} (optional header + 0xC0)", LOAD_CONFIG_DIRECTORY);
+    const auto file = withTable(
+        makeFile(),
+        tableOf(1,
+                concat({
+                    entryV1(SYMBOL_ARM64X, relocBlock(0, words({static_cast<std::uint16_t>(0x4000 | LOAD_CONFIG_DIRECTORY), 0x0000}))),
+                    entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                })));
+    const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+    ASSERT_TRUE(summary.has_value()) << summary.error();
+    EXPECT_EQ(summary->skippedBytes, 12U) << "the import call alone";
+
+    auto image = mapImage(file, PREFERRED_BASE);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto native = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(native.verdict, Verdict::Matches) << native.why;
+
+    // The directory itself isn't skipped.
+    auto otherDirectory = image;
+    put32(otherDirectory, LOAD_CONFIG_DIRECTORY, 0);
+    EXPECT_EQ(compare(file, otherDirectory, PREFERRED_BASE).verdict, Verdict::Differs);
+
+    // Nor is code outside the import call, where a mismatch stays unreadable: the table said more than could be used.
+    image[TEXT_RVA + 0x80] ^= std::byte{0xFF};
+    const auto changed = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(changed.verdict, Verdict::Unreadable);
+    EXPECT_NE(changed.why.find(overDirectory), std::string::npos) << changed.why;
 }
 
 TEST(PeImageMatchTest, ADynamicRelocationOfAnUnknownKindIsUnreadableAsBefore)
