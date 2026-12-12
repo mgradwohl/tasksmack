@@ -4,7 +4,8 @@
 #include "Domain/Numeric.h"
 #include "Domain/SamplingConfig.h"
 #include "UI/CellText.h"
-#include "UI/ChartSmoothing.h" // IWYU pragma: export
+#include "UI/ChartAntiAliasing.h" // IWYU pragma: export
+#include "UI/ChartSmoothing.h"    // IWYU pragma: export
 #include "UI/Clipboard.h"
 #include "UI/ColorContrast.h"
 #include "UI/Format.h"
@@ -52,15 +53,6 @@ namespace UI::Widgets
 
 namespace Detail
 {
-// Single global toggle, mirrors the pattern of other small UI-owned render state (e.g.
-// RenderMetrics' enabled flag). Must be a named-namespace `inline` variable (external linkage,
-// one instance program-wide), not an anonymous-namespace one -- this header is included from
-// multiple translation units, and an anonymous-namespace variable would give each TU its own
-// separate copy, silently breaking the "one shared toggle" contract
-// setChartAntiAliasingEnabled()/chartAntiAliasingEnabled() below are meant to provide.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-inline bool g_ChartAntiAliasingEnabled = true;
-
 // The frame on which an eased Y axis last asked for frames (easedChartUpperBound()), or -1, and how
 // fast the fastest axis eased that frame, in chart heights per second (axisEaseHeightsPerSecond()).
 // The axis is eased before its chart is drawn, so the request is held here and made by the next
@@ -194,26 +186,6 @@ inline void assertWithinImGuiFrame() noexcept
         return std::numeric_limits<double>::infinity();
     }
     return std::abs(after - before) / after / deltaSeconds;
-}
-
-/// Whether history chart plots render anti-aliased lines (see CHART_ANTI_ALIASING_FLAGS_MASK's
-/// doc comment for why "lines", not "lines/fills": ImPlot's shaded-fill path doesn't currently
-/// consult the fill AA bit at all). Mirrors App::UserConfig::Settings::chartAntiAliasing, but UI
-/// must not depend on App (see tasksmack.md's Dependency Rules), so the App composition root
-/// pushes this value in via setChartAntiAliasingEnabled() once at startup and again whenever the
-/// setting changes, instead of ChartWidgets reading UserConfig directly. Defaults to true
-/// (current visual behavior preserved) until the composition root sets it. Disabling trades
-/// chart-edge smoothness for lower CPU/GPU cost -- profiling showed Dear ImGui's AddPolyline/
-/// PathArcToFastEx as a real, non-trivial share of both idle and interactive frame time
-/// (perf-plan #843 phase 1).
-inline void setChartAntiAliasingEnabled(bool enabled) noexcept
-{
-    Detail::g_ChartAntiAliasingEnabled = enabled;
-}
-
-[[nodiscard]] inline bool chartAntiAliasingEnabled() noexcept
-{
-    return Detail::g_ChartAntiAliasingEnabled;
 }
 
 /// The ImDrawList AA bits HistoryChart overrides for the lifetime of one chart. Correction vs.
@@ -1321,7 +1293,7 @@ struct ChartDataScope
 namespace Detail
 {
 // UI thread only, like everything else in ImGui. Named-namespace inline: one instance program-wide
-// (see g_ChartAntiAliasingEnabled above).
+// (see g_ChartAntiAliasingEnabled in UI/ChartAntiAliasing.h).
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 inline ChartDataScope g_ActiveChartDataScope;
 } // namespace Detail
