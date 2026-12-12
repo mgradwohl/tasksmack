@@ -942,6 +942,32 @@ TEST(PeImageMatchTest, APatchOverASteeringFieldLeavesTheOtherPatchesSkipped)
     EXPECT_NE(changed.why.find(overDirectory), std::string::npos) << changed.why;
 }
 
+// A patch dropped for lying over what must be compared leaves one that only touches it: neighbouring fixups aren't
+// merged until then.
+TEST(PeImageMatchTest, ADroppedPatchLeavesTheOneNextToItSkipped)
+{
+    // Zero fills over Machine, which is skipped, and NumberOfSections right after it, which is compared.
+    const auto headers = withDynamicRelocations(
+        makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 4)), static_cast<std::uint16_t>(0x4000 | (NT + 6))}, 0);
+    auto machine = mapImage(headers, PREFERRED_BASE);
+    put16(machine, NT + 4, 0xAA64);
+    const auto skipped = compare(headers, machine, PREFERRED_BASE);
+    EXPECT_EQ(skipped.verdict, Verdict::Matches) << skipped.why;
+    put16(machine, NT + 6, 0);
+    EXPECT_EQ(compare(headers, machine, PREFERRED_BASE).verdict, Verdict::Differs);
+
+    // The end of the import descriptors, and the 12 bytes after them, which no table holds.
+    constexpr std::uint32_t DESCRIPTORS_SIZE = 40;
+    const auto imports = withTable(
+        makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({DESCRIPTORS_SIZE - 12, DESCRIPTORS_SIZE})))));
+    auto after = mapImage(imports, PREFERRED_BASE);
+    after[RDATA_RVA + DESCRIPTORS_SIZE] ^= std::byte{0xFF};
+    const auto kept = compare(imports, after, PREFERRED_BASE);
+    EXPECT_EQ(kept.verdict, Verdict::Matches) << kept.why;
+    after[RDATA_RVA + DESCRIPTORS_SIZE - 1] ^= std::byte{0xFF};
+    EXPECT_NE(compare(imports, after, PREFERRED_BASE).verdict, Verdict::Matches);
+}
+
 // A table that patches itself would hide that the file's record isn't the one that runs, and so a change to the code
 // the file's record names.
 TEST(PeImageMatchTest, APatchOverTheDynamicRelocationTableCantHideAChangedRecord)

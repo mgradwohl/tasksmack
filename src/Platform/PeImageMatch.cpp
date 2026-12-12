@@ -180,7 +180,9 @@ struct Layout
     std::uint16_t machine = 0;
     std::vector<Range> steering; ///< Header fields this reads to decide what is compared: never patched
     std::string patchedBy;       ///< Set when Windows may patch its code in memory: then a mismatch isn't evidence
-    std::vector<Range> patches;  ///< What its dynamic relocations say Windows may patch: sorted, merged, never compared
+    /// What its dynamic relocations say Windows may patch, never compared. One range per fixup while any may still be
+    /// dropped for lying over what must be compared, so that a neighbour it touches stays; then mergePatches().
+    std::vector<Range> patches;
     std::vector<std::pair<std::uint64_t, std::size_t>> patchKinds; ///< Each dynamic relocation's Symbol, and its fixups
     bool dynamicRelocations = false;                               ///< Its load configuration locates a table of them
     std::optional<Range> dynamicTable;                             ///< Where that table is, once it is placed
@@ -629,6 +631,12 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     return merged;
 }
 
+/// Merges @p layout's patches once none of them can be dropped any more: the generous widths above may overlap.
+void mergePatches(Layout& layout)
+{
+    layout.patches = sortedAndMerged(std::move(layout.patches));
+}
+
 /// What Windows may patch in the image itself, from the dynamic value relocation table its load configuration locates
 /// (DynamicValueRelocTable, a VA, or DynamicValueRelocTableOffset into the 1-based DynamicValueRelocTableSection), into
 /// @p layout's patches. The table follows winnt.h's IMAGE_DYNAMIC_RELOCATION_TABLE (Version 1 or 2, Size), then its
@@ -748,8 +756,6 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
         entry += headerSize + fixupSize;
     }
 
-    // Sorted and merged: the generous widths above may overlap.
-    std::vector<Range> merged = sortedAndMerged(std::move(patches));
     // What says where the table is, or what is compared, is never skipped: a patch over it is dropped, so its bytes are
     // compared with the rest, and the others still hold. An ARM64X image's EC view has another load configuration, so
     // its table patches that directory, and the native view, where Windows applies none of it, reads as its file there
@@ -760,7 +766,7 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     fixed.push_back({.begin = config.rva, .end = config.rva + 4});
     fixed.push_back({.begin = config.rva + vaAt, .end = config.rva + vaAt + p});
     fixed.push_back({.begin = config.rva + offsetAt, .end = config.rva + offsetAt + 6});
-    std::erase_if(merged,
+    std::erase_if(patches,
                   [&fixed, &layout](const Range& patch)
                   {
                       const auto field = std::ranges::find_if(fixed, [&patch](const Range& range) { return overlaps(patch, range); });
@@ -776,7 +782,7 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
                                       inOptional ? std::format(" (optional header + 0x{:X})", field->begin - layout.optionalAt) : "");
                       return true;
                   });
-    layout.patches = std::move(merged);
+    layout.patches = std::move(patches);
     return {};
 }
 
@@ -1541,6 +1547,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         }
         return unreadable(std::move(writes.error().why));
     }
+    mergePatches(*layout);                                          // the last that could be dropped have been
     const std::uint64_t delta = mappedBase - layout->preferredBase; // modulo 2^64, as the loader adds it
     std::vector<Fixup> fixups;
     if (delta != 0 && !asPe32Plus)
@@ -1706,6 +1713,7 @@ std::expected<DynamicRelocationSummary, std::string> readDynamicRelocations(cons
         return std::unexpected(std::move(dynamic.error().why));
     }
     DynamicRelocationSummary summary{.declared = layout->dynamicRelocations, .fixupsBySymbol = std::move(layout->patchKinds)};
+    mergePatches(*layout);
     for (const Range& patch : layout->patches)
     {
         summary.skippedBytes += patch.end - patch.begin;
