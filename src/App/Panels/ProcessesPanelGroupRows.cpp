@@ -169,7 +169,7 @@ ProcessesPanel::GroupRowTexts& ProcessesPanel::groupRowTexts(std::size_t groupIn
     GroupRowTexts& texts = m_GroupRowTexts[groupIndex];
     const ProcessGrouping::Group& group = m_Groups[groupIndex];
     // Idle times are told in minutes: their text changes at most once a minute.
-    const std::uint64_t now = UserGrouping::nowUsec();
+    const std::uint64_t now = m_NowUsecForTesting ? m_NowUsecForTesting() : UserGrouping::nowUsec();
     const std::uint64_t minute = now / 60'000'000U;
     if (texts.statusMinute != minute)
     {
@@ -181,6 +181,7 @@ ProcessesPanel::GroupRowTexts& ProcessesPanel::groupRowTexts(std::size_t groupIn
         {
             texts.sessionStatus.push_back(UserGrouping::sessionStatus(session, now));
         }
+        texts.sessionNameStatus.assign(group.sessions.size(), {}); // made of the statuses just rebuilt (#5002)
     }
     return texts;
 }

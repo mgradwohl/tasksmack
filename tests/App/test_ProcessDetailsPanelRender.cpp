@@ -11,6 +11,7 @@
 #include "App/MainTabId.h"
 #include "App/Panels/PriorityChangesInFlight.h"
 #include "App/Panels/ProcessActionsView.h"
+#include "App/Panels/ProcessDetailsCharts.h"
 #include "App/Panels/ProcessDetailsPanel.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/ProcessDumpView.h"
@@ -1491,6 +1492,99 @@ TEST_F(ProcessDetailsPanelRenderTest, TheNpuTabAppearsOnlyWithAnAccelerator)
     static_cast<void>(renderAndCapture(*panel));
     text = renderAndCapture(*panel);
     EXPECT_FALSE(text.contains("NPU Usage")) << text;
+}
+
+/// A sample of a process on two GPUs (so the GPU tab breaks it down), the first one named @p gpuName.
+[[nodiscard]] Domain::ProcessSample gpuSampleAt(double seconds, std::string gpuName)
+{
+    Domain::ProcessSample sample = sampleAt(seconds, 10.0);
+    auto snapshot = std::make_shared<Domain::ProcessSnapshot>(*sample.snapshot);
+    snapshot->gpuUtilPercent = 37.5;
+    snapshot->gpuMemoryBytes = 3U << 20U;
+    snapshot->perGpuUsage.resize(2);
+    snapshot->perGpuUsage[0].gpuId = "0";
+    snapshot->perGpuUsage[0].gpuName = std::move(gpuName);
+    snapshot->perGpuUsage[0].utilPercent = 37.5;
+    snapshot->perGpuUsage[1].gpuId = "1";
+    snapshot->perGpuUsage[1].gpuName = "Other GPU";
+    sample.snapshot = std::move(snapshot);
+    return sample;
+}
+
+// #5002: through the panel, the per-GPU breakdown's text is built once for each sample taken and each process shown, and
+// never again for the same one; whatever the panel showed before, the text drawn is the current sample's. The last
+// part is a new model's, after a re-attach: its versions start over, so its first sample is numbered as the old one's.
+TEST_F(ProcessDetailsPanelRenderTest, TheGpuBreakdownTextFollowsTheSampleAndTheSelection)
+{
+    const auto panel = activePanel();
+    const auto take = [&panel](const Domain::ProcessSample& sample)
+    {
+        const std::vector samples{sample};
+        panel->updateWithSamples(samples, 1.0F);
+    };
+    const auto draw = [&panel](int frames)
+    {
+        std::string text;
+        for (int frame = 0; frame < frames; ++frame)
+        {
+            panel->updateWithSamples({}, 1.0F / 60.0F);
+            text = renderAndCapture(*panel);
+        }
+        return text;
+    };
+    const auto builds = [&panel]
+    {
+        return panel->chartsForTesting().gpuBreakdownTextBuildsForTesting();
+    };
+
+    panel->setSelectedPid(PID, START_TICKS);
+    take(gpuSampleAt(0.0, "GPU of the first sample"));
+    panel->requestTab(SelectOverride::DetailsTab::Gpu);
+    std::string text = draw(2);
+    EXPECT_TRUE(text.contains("GPU of the first sample")) << text;
+    ASSERT_EQ(builds(), 1U);
+    static_cast<void>(draw(100));
+    EXPECT_EQ(builds(), 1U) << "a hundred frames, no new sample";
+
+    take(gpuSampleAt(1.0, "GPU of the second sample"));
+    text = draw(10);
+    EXPECT_EQ(builds(), 2U) << "one new sample";
+    EXPECT_TRUE(text.contains("GPU of the second sample")) << text;
+    EXPECT_FALSE(text.contains("GPU of the first sample")) << "stale: " << text;
+
+    // The same figures, from a generation whose probe gives no utilization: N/A, not the last percentage.
+    Domain::ProcessSample unread = gpuSampleAt(2.0, "GPU of the second sample");
+    unread.gpuUtilizationSupported = false;
+    take(unread);
+    text = draw(10);
+    EXPECT_EQ(builds(), 3U);
+    const std::size_t breakdown = text.find("Per-GPU Breakdown:");
+    ASSERT_NE(breakdown, std::string::npos) << text;
+    EXPECT_FALSE(text.substr(breakdown).contains("37.5%")) << "stale: " << text;
+
+    // Another process: nothing of the first one's until its own sample, and then that sample's text.
+    panel->setSelectedPid(PID + 1, START_TICKS);
+    EXPECT_FALSE(draw(2).contains("GPU of the second sample"));
+    EXPECT_EQ(builds(), 3U) << "nothing to say yet";
+    Domain::ProcessSample other = gpuSampleAt(2.0, "GPU of another process");
+    const auto otherSnapshot = std::make_shared<Domain::ProcessSnapshot>(*other.snapshot);
+    otherSnapshot->pid = PID + 1;
+    other.snapshot = otherSnapshot;
+    take(other);
+    text = draw(10);
+    EXPECT_EQ(builds(), 4U);
+    EXPECT_TRUE(text.contains("GPU of another process")) << text;
+
+    // Detached and attached again: the first process selected afresh, sampled by a model that counts from the start.
+    panel->onDetach();
+    panel->setSelectedPid(-1, 0);
+    panel->onAttach();
+    panel->setSelectedPid(PID, START_TICKS);
+    take(gpuSampleAt(0.0, "GPU of the new model"));
+    text = draw(10);
+    EXPECT_EQ(builds(), 5U) << "a version seen before isn't the same sample";
+    EXPECT_TRUE(text.contains("GPU of the new model")) << text;
+    EXPECT_FALSE(text.contains("GPU of another process") || text.contains("GPU of the first sample")) << "stale: " << text;
 }
 
 TEST_F(ProcessDetailsPanelRenderTest, ARequestedGpuTabIsSelected)
