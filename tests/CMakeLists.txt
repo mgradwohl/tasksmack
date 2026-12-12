@@ -888,6 +888,7 @@ set(COMMON_TEST_SOURCES
     UI/test_ColorDifference.cpp
     UI/test_StyleScale.cpp
     UI/test_DialogMetrics.cpp
+    UI/test_ModalPopupState.cpp # one popup open/dismiss state for the row-action dialogs (#4384)
     UI/test_ChromeLayout.cpp
     UI/test_ChromeWidgets.cpp
     UI/test_VerticalBar.cpp  # drawVerticalBarWithValue's text and tooltip (#1891)
