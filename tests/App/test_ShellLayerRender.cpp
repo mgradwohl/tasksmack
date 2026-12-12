@@ -7,10 +7,14 @@
 
 #include "App/BackgroundOpen.h"
 #include "App/MainTabId.h"
+#include "App/PanelPlatformTypes.h"
+#include "App/Panels/ProcessDetailsPanel.h"
+#include "App/Panels/ProcessesPanel.h"
 #include "App/PlatformOpen.h"
 #include "App/SelectOverride.h"
 #include "App/ShellHost.h"
 #include "App/ShellLayer.h"
+#include "App/ShellPanels.h"
 #include "App/StatusBarView.h"
 #include "App/UserConfig.h"
 #include "App/WindowOverride.h"
@@ -18,7 +22,9 @@
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
 #include "Core/WindowGeometry.h"
+#include "Domain/ProcessSnapshot.h"
 #include "Mocks/FakeClipboard.h"
+#include "Mocks/MockProbes.h"
 #include "Platform/IHttpsClient.h"
 
 #include <SDL3/SDL_video.h>
@@ -27,8 +33,10 @@
 #include <imgui_internal.h> // FindWindowByName(), ImHashStr(), ActivateItemByID()
 #include <implot.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -685,6 +693,48 @@ TEST_F(ShellLayerDetachTest, WithoutAClientNoUpdateNoticeShows)
     EXPECT_FALSE(m_Shell->updateCheckerForTesting().offered());
     EXPECT_FALSE(updateAndCapture(*m_Shell).contains("is available"));
     EXPECT_FALSE(m_Shell->updateButtonForTesting().shown); // no title-bar button either (#3373)
+}
+
+// #5015: the process selected before a detach keeps updating after the next attach. The new process model counts its
+// generations from 1 again and has been told to watch nothing: ShellPanels must tell it to watch the unchanged
+// selection, and Process Details must take in its first sample though that is numbered as the old model's last was.
+TEST_F(ShellLayerDetachTest, AReattachedShellWatchesTheSelectionAndTakesTheNewModelsSamples)
+{
+    constexpr std::int32_t PID = 1234;
+    constexpr std::uint64_t START_TICKS = 1000;
+    const auto attaches = std::make_shared<std::atomic<int>>(0);
+    ShellPanels panels(
+        [attaches]
+        {
+            const int attach = ++*attaches;
+            auto probe = std::make_unique<TestMocks::MockProcessProbe>();
+            probe->withProcess(TestMocks::makeProcessCounters(PID, attach == 1 ? "first-model" : "second-model", 'S', 10, 5, START_TICKS));
+            return ProcessesPanelPlatform{
+                .probe = std::move(probe),
+                .actions = std::make_unique<TestMocks::MockProcessActions>(),
+                .icons = nullptr,
+            };
+        });
+    // One generation per model, the seed: the sampler's first sample waits a whole interval after it.
+    panels.processes().setSamplingInterval(std::chrono::hours(1), false);
+    panels.processDetails().setSelectedPid(PID, START_TICKS);
+
+    for (int attach = 1; attach <= 2; ++attach)
+    {
+        SCOPED_TRACE(attach);
+        panels.processes().onAttach();
+        panels.connectModels();
+        ASSERT_TRUE(panels.processes().waitForFirstSample()) << "the sampler thread did not seed the model in time";
+        panels.update(1.0F / 60.0F);
+
+        std::vector<Domain::ProcessSample> watched;
+        EXPECT_TRUE(panels.processes().watchedSamplesSince(0, watched)) << "the model was not told to watch the selection";
+        const Domain::ProcessSnapshot* shown = panels.processDetails().displayedSnapshot();
+        ASSERT_NE(shown, nullptr) << "Process Details took in none of the model's samples";
+        EXPECT_EQ(shown->name, attach == 1 ? "first-model" : "second-model");
+        EXPECT_EQ(panels.processDetails().lastSampleVersion(), 1U);
+        panels.processes().onDetach();
+    }
 }
 
 } // namespace

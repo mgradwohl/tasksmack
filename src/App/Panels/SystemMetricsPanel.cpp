@@ -475,6 +475,19 @@ void SystemMetricsPanel::onDetach()
     m_GPUModel.reset();
     m_StorageModel.reset();
     m_Model.reset();
+    // What was worked out from the old models' versions and publications (#5015). A later attach's new models count
+    // from 1 again, so each would match the old number once, and a new publication allocated where an old one was
+    // matches the frame caches' pointer: the new data would show as the old. The samplers are joined and the
+    // publications let go above, so nothing is still being adopted. (The caches only compare the pointer, never read
+    // through it, so it never dangled.)
+    m_ProcessHistoryVersion = 0;
+    m_CpuDetails = {};
+    m_CpuDetailsMeasured = {};
+    m_BatteryDetails = {};
+    m_BatteryDetailsMeasured = {};
+    m_NetworkFrameCache = {};
+    m_GpuFrameCache = {};
+    m_NpuFrameCache = {};
 }
 
 void SystemMetricsPanel::setSamplingInterval(std::chrono::milliseconds interval, bool forceSample)

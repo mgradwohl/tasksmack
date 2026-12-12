@@ -1706,5 +1706,49 @@ TEST_F(SystemMetricsPanelRenderTest, TheFirstFrameDrawsWithoutASnapshot)
     panel->onDetach();
 }
 
+// #5015: a panel attached again adopts its new process model even when that model's history version is the number
+// the old one's was at detach: the remembered version would skip it, and the Resources chart would keep the old
+// model's capabilities. The first model reads threads, page faults and handles; the second can't count threads, which
+// shows as the hatched N/A bar, and takes the same number of refreshes.
+TEST_F(SystemMetricsPanelRenderTest, AReattachedPanelAdoptsTheNewProcessModelAtTheSameVersion)
+{
+    const auto panel = std::make_unique<SystemMetricsPanel>(
+        [] { return SystemMetricsProbes{.system = mockSystem(), .power = nullptr, .disk = nullptr, .gpu = nullptr}; });
+    const auto drawFor = [&panel](const std::shared_ptr<Domain::ProcessModel>& processes, bool wantHatch)
+    {
+        for (int refresh = 0; refresh < 3; ++refresh)
+        {
+            processes->refresh();
+        }
+        panel->setProcessModel(processes);
+        panel->setSamplingInterval(std::chrono::milliseconds(100));
+        int hatch = -1;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (int frames = 0; std::chrono::steady_clock::now() < deadline; ++frames)
+        {
+            panel->onUpdate(1.0F / 60.0F);
+            const std::string text = renderAndCapture(*panel);
+            hatch = hatchVertices();
+            if (frames > 30 && text.contains("Threads, Page Faults") && (hatch > 0) == wantHatch)
+            {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return hatch;
+    };
+
+    attachAndSeed(*panel);
+    EXPECT_EQ(drawFor(mockProcessModel(), /*wantHatch=*/false), 0);
+    panel->onDetach();
+
+    attachAndSeed(*panel);
+    Platform::ProcessCapabilities noThreads = countingCapabilities();
+    noThreads.hasThreadCount = false;
+    EXPECT_GT(drawFor(mockProcessModel(40, noThreads), /*wantHatch=*/true), 0)
+        << "the new model's capabilities weren't adopted: its history version equalled the old one's";
+    panel->onDetach();
+}
+
 } // namespace
 } // namespace App

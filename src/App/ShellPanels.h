@@ -35,6 +35,7 @@ namespace NiceStep
 enum class Direction : std::uint8_t; // NiceStep.h
 }
 class ProcessIconView;
+struct ProcessesPanelPlatform; // PanelPlatformTypes.h
 
 class ConnectionsPanel;
 class Panel;
@@ -52,6 +53,9 @@ class ShellPanels
   public:
     /// The panels, with one icon cache for every tab's program icons (#1800): the Processes panel's.
     ShellPanels();
+    /// Test seam (#5015): the Processes panel takes its probe and actions from @p makeProcessesPlatform at each attach
+    /// (ProcessesPanel's own seam), where an empty one is the real platform's.
+    explicit ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPlatform);
     ~ShellPanels();
 
     ShellPanels(const ShellPanels&) = delete;
