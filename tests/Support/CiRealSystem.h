@@ -68,6 +68,12 @@ inline constexpr std::string_view CI_REAL_SYSTEM_VARIABLE = "TASKSMACK_CI_REAL_S
 #endif
 }
 
+/// Whether this runs on a disposable GitHub-hosted runner: a self-hosted one or a developer's machine doesn't say so.
+[[nodiscard]] inline bool onGitHubHostedRunner()
+{
+    return environmentValue("GITHUB_ACTIONS") == "true" && environmentValue("RUNNER_ENVIRONMENT") == "github-hosted";
+}
+
 /// Why the real-system tests must not run here, or nullopt on a disposable CI runner that asked for them.
 [[nodiscard]] inline std::optional<std::string> ciRealSystemSkipReason()
 {
@@ -76,7 +82,7 @@ inline constexpr std::string_view CI_REAL_SYSTEM_VARIABLE = "TASKSMACK_CI_REAL_S
         return std::string("a CI real-system test: it changes this machine, so it runs only on a disposable "
                            "GitHub-hosted runner with TASKSMACK_CI_REAL_SYSTEM=1 (#3489)");
     }
-    if (environmentValue("GITHUB_ACTIONS") != "true" || environmentValue("RUNNER_ENVIRONMENT") != "github-hosted")
+    if (!onGitHubHostedRunner())
     {
         return std::string("a CI real-system test: TASKSMACK_CI_REAL_SYSTEM is set, but this isn't a disposable "
                            "GitHub-hosted runner (GITHUB_ACTIONS=true, RUNNER_ENVIRONMENT=github-hosted), so it "
