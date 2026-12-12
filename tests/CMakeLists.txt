@@ -558,9 +558,11 @@ add_test(NAME DocsSiteSmokeServerScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_docs_site_smoke.py)
 
 # tools/check-no-reverts.py, the revert guard (#3986, after #3972): a change whose diff undoes a recent merge is
-# found, on scratch git repositories.
+# found, on scratch git repositories. Like TidyChangedFilesScript's below, each git process is far slower on a loaded
+# Windows runner: main's ARM64 runs took 20 s, then 30 s, then hit ctest's 60 s default (#5026). 600 s keeps it clear.
 add_test(NAME CheckNoRevertsScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_no_reverts.py)
+set_tests_properties(CheckNoRevertsScript PROPERTIES TIMEOUT 600)
 
 # tools/tidy-changed-files.py picks the PR clang-tidy jobs' translation units (#1406, #1626). The tests
 # build throwaway git repositories (about 10 s idle). On a loaded Windows machine each git process is
