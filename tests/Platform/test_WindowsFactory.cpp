@@ -237,6 +237,9 @@ TEST(WindowsFactoryTest, TheElevationProductsAreOfferedOnlyWhereTheyCanWork)
         EXPECT_EQ(restart->prompt(), Windows::ElevatedRestart::promptFor(ownElevationType()));
     }
 
+    // Started ahead, as main does (#4185), and again: the check runs once, and its answer is availability()'s.
+    beginPrivilegedBrokerCheck();
+    beginPrivilegedBrokerCheck();
     // Made, never connected: no prompt. Offered exactly when availability() says the helper can serve this copy.
     const auto broker = makePrivilegedBroker(nullptr);
     const auto available = Windows::HelperLauncher::availability();
@@ -253,7 +256,13 @@ TEST(WindowsFactoryTest, TheElevationProductsAreOfferedOnlyWhereTheyCanWork)
     }
 
     // Replace Task Manager, made with no broker: the service, whichever way this copy can or can't change the key.
-    EXPECT_TRUE(is<TaskManagerReplacementService>(makeTaskManagerReplacement(nullptr)));
+    const auto replacement = makeTaskManagerReplacement(nullptr);
+    ASSERT_TRUE(is<TaskManagerReplacementService>(replacement));
+    if (!elevated && !available.has_value())
+    {
+        // With the reason the broker wasn't offered for (#4185).
+        EXPECT_TRUE(replacement->read().unavailableReason.ends_with(available.error())) << available.error();
+    }
 }
 
 TEST(WindowsFactoryTest, TheHandOffWaitAndFolderCheckAreTheWindowsOnes)

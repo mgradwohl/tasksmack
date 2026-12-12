@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <memory>
 #include <optional>
 #include <span>
@@ -1059,6 +1061,49 @@ TEST(HelperLauncherTest, AStandardUsersBrokerNeverOffersReads)
     ASSERT_TRUE(broker.connect({}).has_value());
     EXPECT_EQ(broker.sessionsStarted(), 1U);
     EXPECT_FALSE(broker.readsOtherUsers());
+}
+
+// #4185: begin() returns while the check still runs, on another thread; and however often it is begun or asked, it runs once.
+TEST(HelperAvailabilityCheckTest, TheCheckRunsOnceOnAWorkerAndOnlyTheAnswerIsWaitedFor)
+{
+    constexpr auto BOUND = std::chrono::seconds(30);
+    std::atomic<int> runs = 0;
+    std::promise<std::thread::id> entered;
+    std::promise<void> release;
+    HelperLauncher::AvailabilityCheck check(
+        [&runs, &entered, held = release.get_future().share(), BOUND] -> std::expected<void, std::string>
+        {
+            ++runs;
+            entered.set_value(std::this_thread::get_id());
+            const bool released = held.wait_for(BOUND) == std::future_status::ready;
+            return std::unexpected(std::string(released ? "not this copy" : "begin() waited for the check"));
+        });
+
+    check.begin();
+    check.begin();
+    std::future<std::thread::id> worker = entered.get_future();
+    ASSERT_EQ(worker.wait_for(BOUND), std::future_status::ready) << "begin() started nothing";
+    EXPECT_NE(worker.get(), std::this_thread::get_id());
+    release.set_value();
+
+    const auto& answer = check.result();
+    EXPECT_EQ(answer.error_or(""), "not this copy");
+    EXPECT_EQ(&check.result(), &answer);
+    EXPECT_EQ(runs, 1);
+}
+
+TEST(HelperAvailabilityCheckTest, TheAnswerStartsACheckNobodyBegan)
+{
+    int runs = 0;
+    HelperLauncher::AvailabilityCheck check(
+        [&runs] -> std::expected<void, std::string>
+        {
+            ++runs;
+            return {};
+        });
+    EXPECT_TRUE(check.result().has_value());
+    EXPECT_TRUE(check.result().has_value());
+    EXPECT_EQ(runs, 1);
 }
 
 } // namespace
