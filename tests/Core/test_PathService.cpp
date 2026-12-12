@@ -229,8 +229,12 @@ TEST(ResolveAbsolutePathTest, BothPrimitivesFailingWithEmptyRawDoesNotThrow)
 
 // =============================================================================
 // Injection constructor (testability)
-// FakePathProvider is outside the anonymous namespace so std::make_unique works.
 // =============================================================================
+
+namespace Core
+{
+namespace
+{
 
 /// Minimal fake provider: returns caller-specified paths.
 class FakePathProvider final : public Platform::IPathProvider
@@ -253,11 +257,6 @@ class FakePathProvider final : public Platform::IPathProvider
     std::filesystem::path m_ExecDir;
     std::filesystem::path m_ConfigDir;
 };
-
-namespace Core
-{
-namespace
-{
 
 TEST(PathServiceTest, InjectionConstructorReturnsProvidedPaths)
 {
