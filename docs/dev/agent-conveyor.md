@@ -136,7 +136,7 @@ without reading the log:
 
 | Exit | Meaning | What to do |
 |---|---|---|
-| 0 | ready, and queued to merge (or ready, with `--no-merge`) | nothing |
+| 0 | ready, and queued to merge (or ready, with `--no-merge`), or merged by auto-merge while the gate waited | nothing |
 | 1 | a real check failure, a flake still failing after 3 reruns, or a `performance` pull request's failed Heavy Checks benchmarks | fix it, push, gate again |
 | 2 | a usage error, or a pull request the gate refuses | read the message |
 | 3 | a gate is already running for it | leave it to that one |

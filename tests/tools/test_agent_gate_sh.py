@@ -347,6 +347,24 @@ class PrGateTests(FakeGhCase):
         self.assertEqual(result.returncode, 6)
         self.assertFalse(self.called("pr merge"))
 
+    def test_a_pull_request_auto_merge_lands_while_the_gate_waits_ends_it(self):
+        # GitHub works out mergeable for an open pull request only, so a merged one reads UNKNOWN for good (#5035).
+        for bucket in ("pending", "pass"):
+            with self.subTest(bucket):
+                rules = self.rules([checks((bucket, "build"))])
+                self.set_rule(rules, ["pr view"], [pr(), pr(), pr(state="MERGED", mergeable="UNKNOWN")])
+                result = self.gate(rules, "4900")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("merged", result.stdout)
+                self.assertFalse(self.called("pr merge"))
+
+    def test_a_pull_request_closed_while_the_gate_waits_stops_it(self):
+        rules = self.rules([checks(("pending", "build"))])
+        self.set_rule(rules, ["pr view"], [pr(), pr(), pr(state="CLOSED")])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("closed before it merged", result.stderr)
+
     def test_a_push_after_the_checks_passed_is_gated_again(self):
         rules = self.rules([checks(("pass", "build"))])
         moved = [pr(), pr(), pr(), pr(headRefOid=OTHER)]
