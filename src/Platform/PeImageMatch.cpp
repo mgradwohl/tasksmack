@@ -757,9 +757,14 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     fixed.push_back({.begin = config.rva + offsetAt, .end = config.rva + offsetAt + 6});
     for (const Range& patch : merged)
     {
-        if (std::ranges::any_of(fixed, [&patch](const Range& field) { return overlaps(patch, field); }))
+        const auto field = std::ranges::find_if(fixed, [&patch](const Range& range) { return overlaps(patch, range); });
+        if (field != fixed.end())
         {
-            return malformed("a dynamic relocation patches what says what is compared");
+            // Which one, for whoever reads the refusal (#4927): its RVA, and in the optional header its offset there.
+            const bool inOptional = field->begin >= layout.optionalAt && field->end <= layout.optionalAt + layout.optionalSize;
+            return malformed(std::format("a dynamic relocation patches what says what is compared, at RVA 0x{:X}{}",
+                                         field->begin,
+                                         inOptional ? std::format(" (optional header + 0x{:X})", field->begin - layout.optionalAt) : ""));
         }
     }
     layout.patches = std::move(merged);

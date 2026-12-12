@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <initializer_list>
@@ -899,10 +900,18 @@ TEST(PeImageMatchTest, ADynamicFixupOverWhatSteersTheComparisonIsntSkipped)
     // A zero fill over NumberOfSections: the table is refused, so the headers' mismatch there is a change.
     const auto file = withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 6)), 0x0000}, 0);
     const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
-    EXPECT_FALSE(summary.has_value());
+    EXPECT_EQ(summary.error_or(""), std::format("a dynamic relocation patches what says what is compared, at RVA 0x{:X}", NT + 6));
     auto image = mapImage(file, PREFERRED_BASE);
     put16(image, NT + 6, 0);
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+
+    // Over the load configuration's directory, the reason says where in the optional header that is (#4927).
+    constexpr std::uint32_t LOAD_CONFIG_DIRECTORY = OPTIONAL + 112 + (10 * 8);
+    const auto overDirectory =
+        withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | LOAD_CONFIG_DIRECTORY), 0x0000}, 0);
+    EXPECT_EQ(Platform::PeImage::readDynamicRelocations(reader(overDirectory), overDirectory.size()).error_or(""),
+              std::format("a dynamic relocation patches what says what is compared, at RVA 0x{:X} (optional header + 0xC0)",
+                          LOAD_CONFIG_DIRECTORY));
 }
 
 TEST(PeImageMatchTest, ADynamicRelocationOfAnUnknownKindIsUnreadableAsBefore)
