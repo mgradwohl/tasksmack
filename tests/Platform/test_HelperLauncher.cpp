@@ -22,6 +22,7 @@
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsProcessIdentity.h"
+#include "Support/BrokerUser.h"
 
 #include <gtest/gtest.h>
 
@@ -565,28 +566,6 @@ TEST(HelperLauncherTest, AHelperThatRefusedItsParentSaysSo)
     return sid.value_or(BrokerPipe::Sid{});
 }
 
-/// Why the broker won't serve this test's own user, or nothing when it will: it serves only user
-/// accounts (BrokerPipe::checkUserSid), which Windows Sandbox's WDAGUtilityAccount isn't (#2618).
-[[nodiscard]] std::optional<std::string> brokerRefusesThisUser()
-{
-    UniqueHandle token;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put()) == FALSE)
-    {
-        return std::nullopt;
-    }
-    const auto sid = BrokerPipe::userSidOfToken(token.get());
-    if (!sid.has_value())
-    {
-        return std::nullopt;
-    }
-    const auto checked = BrokerPipe::checkUserSid(*sid);
-    if (checked.has_value())
-    {
-        return std::nullopt;
-    }
-    return checked.error();
-}
-
 /// An administrator's account that isn't this test's user: what the helper runs as after a credentials
 /// prompt answered with another account, or under Administrator Protection.
 [[nodiscard]] BrokerPipe::Sid anotherAccount()
@@ -722,7 +701,7 @@ class InProcessSession
 // is kept for that helper, so "Read as administrator" isn't offered again while it runs.
 TEST(HelperLauncherTest, AHelperApprovedForAnotherAccountTakesReadAsAdministratorBack)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -787,7 +766,7 @@ TEST(HelperLauncherTest, AHelperApprovedForAnotherAccountTakesReadAsAdministrato
 // takes "Read as administrator" back again when it was another's.
 TEST(HelperLauncherTest, ANewHelperIsExpectedToReadOtherUsersAgain)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -840,7 +819,7 @@ TEST(HelperLauncherTest, ANewHelperIsExpectedToReadOtherUsersAgain)
 // and nothing the helper answers takes "Read as administrator" away.
 TEST(HelperLauncherTest, AHelperRunningAsTaskSmacksUserKeepsReadAsAdministrator)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
