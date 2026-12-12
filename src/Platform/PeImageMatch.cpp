@@ -1,6 +1,7 @@
 #include "Platform/PeImageMatch.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -46,6 +47,7 @@ constexpr std::uint16_t REL_ABSOLUTE = 0;
 constexpr std::uint16_t REL_HIGHLOW = 3;
 constexpr std::uint16_t REL_DIR64 = 10;
 constexpr std::uint64_t PAGE = 0x1000;
+constexpr std::uint64_t SECTOR = 0x200; ///< The least FileAlignment Windows takes, but for a low-alignment image
 constexpr std::uint16_t MACHINE_AMD64 = 0x8664;
 
 // The dynamic value relocation table's Symbols (winnt.h's IMAGE_DYNAMIC_RELOCATION_*; ARM64X's, 6, isn't in the Windows
@@ -143,9 +145,10 @@ struct Section
     std::uint64_t length = 0; ///< The raw data mapped: the smaller of SizeOfRawData and VirtualSize (when that is set)
     std::uint64_t rawPointer = 0;
     std::uint32_t characteristics = 0;
-    /// How far Windows maps it, past length: whole pages, with the file's bytes to the end of its raw data and zeros
-    /// after that. Code there runs like any other, so it is compared too (#5041), though nothing is looked up there.
-    std::uint64_t fileLength = 0;     ///< The raw data in those pages: at least length
+    /// How far Windows maps it, past length: whole pages, with the file's bytes to the end of its raw data, rounded up
+    /// to FileAlignment, and zeros after that. Code there runs like any other, so it is compared too (#5041), though nothing is looked up
+    /// there.
+    std::uint64_t fileLength = 0;     ///< The file's bytes in those pages: at least length
     std::uint64_t comparedLength = 0; ///< With the zeros, except in a writable section, which may use them: at least fileLength
 
     /// What is compared of it, when it is compared().
@@ -246,6 +249,7 @@ struct Layout
     layout.preferredBase = readLe(headers, layout.imageBaseAt, layout.pointerSize);
     layout.sizeOfImage = u32(headers, optional + 56);
     const std::uint64_t sectionAlignment = u32(headers, optional + 32);
+    const std::uint64_t fileAlignment = u32(headers, optional + 36);
     const std::uint16_t dllCharacteristics = u16(headers, optional + 70);
     if (layout.sizeOfImage == 0 || layout.sizeOfImage > MAX_IMAGE || layout.preferredBase % BASE_ALIGNMENT != 0)
     {
@@ -258,10 +262,14 @@ struct Layout
     {
         return damaged("its image is mapped executable throughout (section alignment below a page), so it can't be compared");
     }
+    if (fileAlignment < SECTOR || !std::has_single_bit(fileAlignment))
+    {
+        return damaged("its file alignment is implausible");
+    }
     layout.nxCompat = (dllCharacteristics & DLL_NX_COMPAT) != 0;
     layout.machine = u16(headers, nt + 4);
     // What the fields read here and below sit in: e_lfanew, the signature, NumberOfSections, SizeOfOptionalHeader, the
-    // magic, SectionAlignment, SizeOfImage and SizeOfHeaders, DllCharacteristics, NumberOfRvaAndSizes, the directories
+    // magic, SectionAlignment and FileAlignment, SizeOfImage and SizeOfHeaders, DllCharacteristics, NumberOfRvaAndSizes, the directories
     // that say what is skipped, and the section table.
     layout.steering = {
         {.begin = DOS_LFANEW, .end = DOS_LFANEW + 4},
@@ -269,7 +277,7 @@ struct Layout
         {.begin = nt + 4 + 2, .end = nt + 4 + 4},
         {.begin = nt + 4 + 16, .end = nt + 4 + 18},
         {.begin = optional, .end = optional + 2},
-        {.begin = optional + 32, .end = optional + 36},
+        {.begin = optional + 32, .end = optional + 40},
         {.begin = optional + 56, .end = optional + 64},
         {.begin = optional + 70, .end = optional + 72},
         {.begin = directoryCountAt, .end = directoryCountAt + 4},
@@ -304,7 +312,8 @@ struct Layout
             return damaged("a section runs past the end of its image or its file");
         }
         const std::uint64_t mappedLength = (section.length + PAGE - 1) / PAGE * PAGE;
-        section.fileLength = std::min({rawSize, mappedLength, fileSize - section.rawPointer});
+        const std::uint64_t rawEnd = (section.rawPointer + rawSize + fileAlignment - 1) / fileAlignment * fileAlignment;
+        section.fileLength = std::min({rawEnd - section.rawPointer, mappedLength, fileSize - section.rawPointer});
         section.comparedLength = (section.characteristics & SCN_MEM_WRITE) != 0 ? section.fileLength : mappedLength;
         if (!layout.sections.empty() && section.virtualAddress < layout.sections.back().comparedRange().end)
         {
@@ -1670,7 +1679,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
             const auto size = static_cast<std::size_t>(end - rva);
             fromFile.assign(size, std::byte{0});
             fromMemory.resize(size);
-            // Past the raw data, Windows fills the last page with zeros.
+            // Past the file's bytes, Windows fills the last page with zeros.
             const std::uint64_t offset = rva - section.virtualAddress;
             const std::uint64_t inFile = offset < section.fileLength ? std::min<std::uint64_t>(size, section.fileLength - offset) : 0;
             if (inFile != 0 && !file(section.rawPointer + offset, std::span(fromFile).first(static_cast<std::size_t>(inFile))))

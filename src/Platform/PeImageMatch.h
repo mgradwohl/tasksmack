@@ -11,7 +11,7 @@
 // - every section the process can't write without changing its protection: each one that is executable, writable or
 //   not, and each read-only one (read-only data holds import names, TLS callbacks and the manifest, any of which
 //   changes what runs). Over its raw data and on to the end of its last page, which Windows maps too (#5041): the
-//   file's bytes past VirtualSize, then zeros, though not the zeros of a writable section. Where the image was
+//   file's bytes (its raw data, rounded up to FileAlignment), then zeros, though not the zeros of a writable section. Where the image was
 //   relocated, the file's bytes get the base relocations the loader applied (HIGHLOW and DIR64) first; the
 //   relocation table must lie in a compared section, and duplicate, overlapping or section-crossing ones are refused.
 //

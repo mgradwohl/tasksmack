@@ -130,6 +130,7 @@ std::vector<std::byte> makeFile(std::uint16_t relocationType = 10)
     put16(file, OPTIONAL, 0x20B);    // PE32+
     put64(file, OPTIONAL + 24, PREFERRED_BASE);
     put32(file, OPTIONAL + 32, 0x1000); // SectionAlignment
+    put32(file, OPTIONAL + 36, 0x200);  // FileAlignment
     put32(file, OPTIONAL + 56, IMAGE_SIZE);
     put32(file, OPTIONAL + 60, HEADERS);
     put32(file, OPTIONAL + 108, 16); // NumberOfRvaAndSizes
@@ -930,6 +931,43 @@ TEST(PeImageMatchTest, TheZerosAfterAWritableCodeSectionsDataAreNotCompared)
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
 }
 
+// Windows maps the file's bytes on to the next FileAlignment boundary, past SizeOfRawData.
+TEST(PeImageMatchTest, TheFilesBytesUpToItsAlignmentAreCompared)
+{
+    constexpr std::uint32_t WRITABLE = 0x80000000U;
+    struct Case
+    {
+        std::uint32_t alignment;
+        std::uint32_t rawSize;
+        std::uint32_t past; ///< Offset in .text of a byte past its raw data that Windows takes from the file
+    };
+    for (const Case& test :
+         {Case{.alignment = 0x200, .rawSize = 0x1F0, .past = 0x1F8}, Case{.alignment = 0x1000, .rawSize = 0x200, .past = 0x300}})
+    {
+        for (const std::uint32_t flags : {TEXT_FLAGS, TEXT_FLAGS | WRITABLE})
+        {
+            SCOPED_TRACE(test.alignment);
+            SCOPED_TRACE(flags);
+            Bytes file = withSection(makeFile(), 0, SECTION_SIZE, flags);
+            put32(file, OPTIONAL + 36, test.alignment);
+            put32(file, SECTION_TABLE + 16, test.rawSize);
+            Bytes image = mapImage(file, PREFERRED_BASE);
+            if (test.alignment > SECTION_SIZE)
+            {
+                for (const auto& [rva, raw] :
+                     {std::pair{TEXT_RVA, TEXT_RAW}, {RDATA_RVA, RDATA_RAW}, {DATA_RVA, DATA_RAW}, {RELOC_RVA, RELOC_RAW}})
+                {
+                    std::copy(file.begin() + raw + SECTION_SIZE, file.end(), image.begin() + rva + SECTION_SIZE);
+                }
+            }
+            const auto same = compare(file, image, PREFERRED_BASE);
+            EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+            image[TEXT_RVA + test.past] ^= std::byte{0xFF};
+            EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+        }
+    }
+}
+
 // A slot past a section's data isn't checked for where it points, so it can't be skipped there.
 TEST(PeImageMatchTest, ALoaderSlotPastItsSectionsDataIsUnreadable)
 {
@@ -1173,6 +1211,8 @@ TEST(PeImageMatchTest, DamagedHeadersAreRefusedWithTheirReason)
             [](Bytes& f) { put32(f, SECTION_TABLE + 20, 0xFFFFFF00U); },
             "a section runs past the end of its image or its file",
         },
+        {"no file alignment", [](Bytes& f) { put32(f, OPTIONAL + 36, 0); }, "its file alignment is implausible"},
+        {"odd file alignment", [](Bytes& f) { put32(f, OPTIONAL + 36, 0x300); }, "its file alignment is implausible"},
         {"sections overlap", [](Bytes& f) { put32(f, SECTION_TABLE + 40 + 12, TEXT_RVA + 0x100); }, "its file's sections overlap"},
         {"section over the headers", [](Bytes& f) { put32(f, SECTION_TABLE + 12, 0x100); }, "a section overlaps its file's headers"},
     };
