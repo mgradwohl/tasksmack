@@ -30,7 +30,7 @@ static_assert(Domain::Sampling::CHART_TAU_MS_MIN_MAX <= Domain::Sampling::CHART_
 
 namespace Detail
 {
-// One instance program-wide, like g_ChartAntiAliasingEnabled in ChartWidgets.h. Read and written on
+// One instance program-wide, like g_ChartAntiAliasingEnabled in ChartAntiAliasing.h. Read and written on
 // the UI thread only.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 inline ChartSmoothing g_ChartSmoothing;
