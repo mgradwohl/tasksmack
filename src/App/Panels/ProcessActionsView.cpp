@@ -261,7 +261,7 @@ void ProcessActionsView::renderSetAffinityButton(const Platform::IProcessActions
 
 void ProcessActionsView::renderAffinityDialog(Platform::IProcessActions* actions, const Platform::ProcessTarget& liveTarget)
 {
-    if (m_AffinityDialog.isPending() && !Detail::isSameProcessTarget(m_AffinityDialog.target(), liveTarget))
+    if (m_AffinityDialog.isPending() && !Platform::mayStillBe(m_AffinityDialog.target(), liveTarget))
     {
         m_AffinityDialog.dismiss(); // another process is shown now: never act on the old one
     }
@@ -312,7 +312,7 @@ void ProcessActionsView::renderSetSchedPolicyButton(const Platform::ProcessActio
 
 void ProcessActionsView::renderSchedPolicyDialog(Platform::IProcessActions* actions, const Platform::ProcessTarget& liveTarget)
 {
-    if (m_SchedPolicyDialog.isPending() && !Detail::isSameProcessTarget(m_SchedPolicyDialog.target(), liveTarget))
+    if (m_SchedPolicyDialog.isPending() && !Platform::mayStillBe(m_SchedPolicyDialog.target(), liveTarget))
     {
         m_SchedPolicyDialog.dismiss(); // another process is shown now: never act on the old one
     }

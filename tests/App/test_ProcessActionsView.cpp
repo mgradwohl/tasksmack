@@ -625,26 +625,41 @@ TEST(ProcessActionsViewTest, ANewRequestAfterASelectionChangeTargetsTheNewProces
     EXPECT_EQ(mock.lastTarget().pid, TARGET_B.pid);
 }
 
-TEST(ProcessActionsViewTest, SameProcessTargetComparesPidAndKnownStartTime)
+// The two rules over Platform::ProcessTarget (#4385): == is the exact identity, and mayStillBe() lets an unknown
+// start time (0) on either side match, as a confirm's target does before the first snapshot knows it.
+TEST(ProcessActionsViewTest, ProcessTargetRulesCompareThePidAndTheKnownStartTime)
 {
+    constexpr Platform::ProcessTarget UNKNOWN_A{.pid = TARGET_A.pid, .startTimeTicks = 0};
     struct Case
     {
         const char* name = "";
         Platform::ProcessTarget captured;
         Platform::ProcessTarget live;
-        bool same = false;
+        bool exact = false;
+        bool mayStillBe = false;
     };
-    const std::array<Case, 5> cases{{
-        {.name = "identical", .captured = TARGET_A, .live = TARGET_A, .same = true},
-        {.name = "other pid", .captured = TARGET_A, .live = TARGET_B, .same = false},
-        {.name = "reused pid", .captured = TARGET_A, .live = {.pid = TARGET_A.pid, .startTimeTicks = 9999}, .same = false},
-        {.name = "captured start unknown", .captured = {.pid = TARGET_A.pid, .startTimeTicks = 0}, .live = TARGET_A, .same = true},
-        {.name = "live start unknown", .captured = TARGET_A, .live = {.pid = TARGET_A.pid, .startTimeTicks = 0}, .same = true},
+    const std::array<Case, 7> cases{{
+        {.name = "identical", .captured = TARGET_A, .live = TARGET_A, .exact = true, .mayStillBe = true},
+        {.name = "other pid", .captured = TARGET_A, .live = TARGET_B, .exact = false, .mayStillBe = false},
+        {.name = "reused pid",
+         .captured = TARGET_A,
+         .live = {.pid = TARGET_A.pid, .startTimeTicks = 9999},
+         .exact = false,
+         .mayStillBe = false},
+        {.name = "captured start unknown", .captured = UNKNOWN_A, .live = TARGET_A, .exact = false, .mayStillBe = true},
+        {.name = "live start unknown", .captured = TARGET_A, .live = UNKNOWN_A, .exact = false, .mayStillBe = true},
+        {.name = "both unknown", .captured = UNKNOWN_A, .live = UNKNOWN_A, .exact = true, .mayStillBe = true},
+        {.name = "other pid, both unknown",
+         .captured = UNKNOWN_A,
+         .live = {.pid = TARGET_B.pid, .startTimeTicks = 0},
+         .exact = false,
+         .mayStillBe = false},
     }};
     for (const Case& c : cases)
     {
         SCOPED_TRACE(c.name);
-        EXPECT_EQ(Detail::isSameProcessTarget(c.captured, c.live), c.same);
+        EXPECT_EQ(c.captured == c.live, c.exact);
+        EXPECT_EQ(Platform::mayStillBe(c.captured, c.live), c.mayStillBe);
     }
 }
 

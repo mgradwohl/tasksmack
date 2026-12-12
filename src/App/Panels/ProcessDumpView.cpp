@@ -13,7 +13,6 @@
 #include "Domain/Utf8Sanitize.h"
 #include "Platform/IProcessActions.h"
 #include "ProcessActionConfirm.h"
-#include "ProcessActionsView.h"
 #include "UI/ChromeWidgets.h"
 #include "UI/DialogMetrics.h"
 #include "UI/Format.h"
@@ -762,7 +761,7 @@ void ProcessDumpView::render(Platform::IProcessActions* actions, const Platform:
     // The confirm: closed unconfirmed after a selection change, or once the selection is another
     // process, so it never starts a dump of a process other than the one it names.
     bool dismiss = std::exchange(m_DismissConfirm, false);
-    if (confirmPending() && liveTarget != nullptr && !Detail::isSameProcessTarget(m_Target, *liveTarget))
+    if (confirmPending() && liveTarget != nullptr && !Platform::mayStillBe(m_Target, *liveTarget))
     {
         cancelConfirm();
         dismiss = true;
