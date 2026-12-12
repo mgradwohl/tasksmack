@@ -774,6 +774,10 @@ void mergePatches(Layout& layout)
                       {
                           return false;
                       }
+                      if (!layout.patchedBy.empty())
+                      {
+                          return true; // told of the first: a table may hold millions
+                      }
                       // Which one, for whoever reads the refusal: its RVA, and in the optional header its offset there.
                       const bool inOptional = field->begin >= layout.optionalAt && field->end <= layout.optionalAt + layout.optionalSize;
                       layout.patchedBy =
