@@ -325,6 +325,35 @@ TEST_F(ProcessAffinityDialogRenderTest, ApplyHandsOnTheTickedCpusOnceAndCloses)
     EXPECT_FALSE(dialog.isPending());
 }
 
+// #4384: a dismiss() no frame consumed doesn't close the dialog opened next, as the scheduling-policy dialog
+// already had it; and the dismiss itself closes it unapplied.
+TEST_F(ProcessAffinityDialogRenderTest, ADismissNoFrameConsumedDoesNotCloseTheNextDialog)
+{
+    ProcessAffinityDialog dialog;
+    dialog.open({.pid = 42, .startTimeTicks = 7}, "server", Platform::CpuAffinity::fromMask(0b11U), 4);
+    static_cast<void>(frame(dialog));
+    static_cast<void>(frame(dialog));
+    ASSERT_TRUE(ImGui::IsPopupOpen(POPUP_ID, ImGuiPopupFlags_AnyPopupId));
+
+    dialog.dismiss();
+    dialog.open({.pid = 43, .startTimeTicks = 8}, "client", Platform::CpuAffinity::fromMask(0b1U), 4);
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_FALSE(frame(dialog).has_value());
+    }
+    EXPECT_TRUE(dialog.isPending());
+    EXPECT_TRUE(ImGui::IsPopupOpen(POPUP_ID, ImGuiPopupFlags_AnyPopupId));
+    EXPECT_EQ(dialog.target().pid, 43);
+
+    dialog.dismiss();
+    for (int i = 0; i < 3; ++i)
+    {
+        EXPECT_FALSE(frame(dialog).has_value());
+    }
+    EXPECT_FALSE(dialog.isPending());
+    EXPECT_FALSE(ImGui::IsPopupOpen(POPUP_ID, ImGuiPopupFlags_AnyPopupId));
+}
+
 // #1891: the dialog's All and None buttons tick and clear every box; Apply then hands on what they left.
 TEST_F(ProcessAffinityDialogRenderTest, AllAndNoneTickAndClearEveryBox)
 {
