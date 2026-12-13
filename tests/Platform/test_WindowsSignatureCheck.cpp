@@ -1019,7 +1019,7 @@ TEST(WindowsHeldFilePublisherTest, AVersionNodeThatClaimsToRunPastItsBlockReadsA
     EXPECT_EQ(heldFilePublisher(file.get()), "");
 }
 
-// #4057 review: versionInfoCompanyName() reads only the block it is given, whatever lengths VerQueryValueW hands back.
+// #4057 review: versionInfoString() reads only the block it is given, whatever lengths VerQueryValueW hands back.
 // The block's room ends at a page that can't be read, so a read past it would fault. GetFileVersionInfoW's by-path
 // block takes the same path.
 TEST(WindowsHeldFilePublisherTest, TheCompanyNameReadStaysInsideTheBlock)
@@ -1041,7 +1041,7 @@ TEST(WindowsHeldFilePublisherTest, TheCompanyNameReadStaysInsideTheBlock)
         {
             return std::string{};
         }
-        return versionInfoCompanyName(std::span<BYTE>(reinterpret_cast<BYTE*>(guarded.data()), block.size()));
+        return versionInfoString(std::span<BYTE>(reinterpret_cast<BYTE*>(guarded.data()), block.size()), L"CompanyName");
     };
     EXPECT_EQ(read(bytes), "TaskSmack Test Co") << "as built";
 
@@ -1055,6 +1055,24 @@ TEST(WindowsHeldFilePublisherTest, TheCompanyNameReadStaysInsideTheBlock)
     const std::string name = read(longName);
     EXPECT_TRUE(name.empty() || name == "TaskSmack Test Co") << name;
 }
+
+// #4376: the Startup page's and the drivers' reads share this one.
+TEST(WindowsHeldFilePublisherTest, AVersionStringIsReadByItsKeyWithoutItsTrailingSpaces)
+{
+    const auto read = [](std::vector<std::byte> block, std::wstring_view key)
+    {
+        block.resize((2 * block.size()) + 16);
+        return versionInfoString(std::span<BYTE>(reinterpret_cast<BYTE*>(block.data()), block.size()), key);
+    };
+    const auto both = ::TestSupport::versionInfoBlock(u"Test Co  ", 0, 0, u"Test Program ");
+    EXPECT_EQ(read(both, L"CompanyName"), "Test Co");
+    EXPECT_EQ(read(both, L"FileDescription"), "Test Program");
+    EXPECT_EQ(read(both, L"ProductName"), "") << "not in the table";
+    EXPECT_EQ(read(::TestSupport::versionInfoBlock(u"   "), L"CompanyName"), "") << "nothing but spaces";
+    // The listed translation (German) has no table here: US English's is read.
+    EXPECT_EQ(read(::TestSupport::versionInfoBlock(u"Test Co", 0, 0, {}, 0x04B00407U), L"CompanyName"), "Test Co");
+}
+
 // #4057: the held file's own bytes, not its name's. While the handle is held the file is renamed away (it was opened
 // sharing delete here, as a held image's file never is, so the rename can happen) and another file put at its name:
 // the publisher is still the held file's.
