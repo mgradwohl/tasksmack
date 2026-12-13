@@ -1051,7 +1051,7 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
         return std::unexpected(Unreadable{.why = "an import's name table isn't in its file"});
     }
     const std::uint64_t inSection = (section->virtualAddress + section->length - table) / layout.pointerSize;
-    const std::uint64_t room = std::min(inSection, slotsLeft);
+    const std::uint64_t room = std::min(inSection, slotsLeft + 1); // the null that ends the table isn't counted
     constexpr std::uint64_t BLOCK = 512;
     std::vector<std::byte> block;
     for (std::uint64_t first = 0; first < room; first += BLOCK)
@@ -1583,13 +1583,15 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
 
 /// Whether the import and delay-import descriptor tables read differently from the file and from memory. Both hold only
 /// RVAs and the loader writes neither, so a difference means the file changed. A table that can't be read from either
-/// side counts as no difference: the caller then reports why it couldn't compare.
+/// side counts as no difference, as does one larger than any the comparison follows, which isn't read (#5051): the
+/// caller then reports why it couldn't compare.
 [[nodiscard]] bool importTablesDiffer(const Layout& layout, const ReadAt& file, const ReadAt& memory)
 {
     for (const std::uint32_t index : {DIRECTORY_IMPORT, DIRECTORY_DELAY_IMPORT})
     {
         const Directory& directory = layout.directories[index];
-        if (directory.rva == 0 || directory.size == 0)
+        constexpr std::uint64_t MAX_IMPORT_TABLE = (MAX_DESCRIPTORS + 1) * 32; // a delay-import descriptor, the larger, is 32 bytes
+        if (directory.rva == 0 || directory.size == 0 || directory.size > MAX_IMPORT_TABLE)
         {
             continue;
         }
@@ -1640,15 +1642,26 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
     {
         return std::unexpected(std::move(bytes.error()));
     }
-    fixups.reserve(bytes->size() / 2); // an entry is 2 bytes: growing into it could hold three times as much
+    // Counted first, padding left out: growing into the list could hold three times as much (#5051).
+    std::size_t entries = 0;
     for (std::uint64_t block = 0; block + 8 <= bytes->size();)
     {
-        const std::uint64_t page = u32(*bytes, block);
         const std::uint64_t blockSize = u32(*bytes, block + 4);
         if (blockSize < 8 || block + blockSize > bytes->size())
         {
             return std::unexpected(Unreadable{.why = "its relocations are damaged"});
         }
+        for (std::uint64_t entry = block + 8; entry + 2 <= block + blockSize; entry += 2)
+        {
+            entries += (u16(*bytes, entry) >> 12U) != REL_ABSOLUTE ? 1U : 0U;
+        }
+        block += blockSize;
+    }
+    fixups.reserve(entries);
+    for (std::uint64_t block = 0; block + 8 <= bytes->size();)
+    {
+        const std::uint64_t page = u32(*bytes, block);
+        const std::uint64_t blockSize = u32(*bytes, block + 4); // checked above
         for (std::uint64_t entry = block + 8; entry + 2 <= block + blockSize; entry += 2)
         {
             const std::uint16_t value = u16(*bytes, entry);

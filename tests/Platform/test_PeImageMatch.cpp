@@ -2842,9 +2842,9 @@ TEST(PeImageMatchTest, AnImplausiblyLargeRelocationTableIsRefused)
 
 TEST(PeImageMatchTest, ManyImportsOfOneLongNameTableAreRefused)
 {
-    // Over a million slots in all, from a table of 1 MB that each import names.
+    // The limit is a million (2^20) slots in all; here a table of 1 MB that each import names. Eight reach it exactly.
     constexpr std::uint32_t SLOTS = 131072;
-    for (const auto& [descriptors, tooMany] : {std::pair{7U, false}, std::pair{9U, true}})
+    for (const auto& [descriptors, tooMany] : {std::pair{7U, false}, std::pair{8U, false}, std::pair{9U, true}})
     {
         SCOPED_TRACE(descriptors);
         const Bytes file = withBigImports(descriptors, SLOTS);
@@ -2852,6 +2852,36 @@ TEST(PeImageMatchTest, ManyImportsOfOneLongNameTableAreRefused)
         EXPECT_EQ(result.verdict, tooMany ? Verdict::Unreadable : Verdict::Matches) << result.why;
         EXPECT_EQ(result.why.contains("too many imports"), tooMany) << result.why;
     }
+}
+
+TEST(PeImageMatchTest, AnImportWithoutSlotsIsFineOnceTheLimitIsReached)
+{
+    constexpr std::uint32_t SLOTS = 131072;
+    Bytes file = withBigImports(9, SLOTS);
+    // The ninth import's name table is the null that ends the others'.
+    const std::size_t ninth = makeFile().size() + (std::size_t{8} * 20);
+    put32(file, ninth, BIG_NAMES_RVA + (SLOTS * 8));
+    const auto result = compare(file, mapBigImports(file, SLOTS), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+TEST(PeImageMatchTest, AnImplausiblyLargeImportTableIsNeverReadWhole)
+{
+    // Too many slots to check, in a file that says its import table is the whole section, over a megabyte.
+    constexpr std::uint32_t SLOTS = 131072;
+    Bytes file = withBigImports(9, SLOTS);
+    directory(file, 1, BIG_RVA, bigIat(SLOTS) - BIG_RVA);
+    const Bytes image = mapBigImports(file, SLOTS);
+    std::size_t largest = 0;
+    const ReadAt memory = [&](std::uint64_t offset, std::span<std::byte> out)
+    {
+        largest = std::max(largest, out.size());
+        return reader(image)(offset, out);
+    };
+    const auto result = compareMappedImage(reader(file), file.size(), memory, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_TRUE(result.why.contains("too many imports")) << result.why;
+    EXPECT_LT(largest, std::size_t{256} * 1024);
 }
 
 TEST(PeImageMatchTest, ImportSlotsAreReadInBlocksAndEachIsChecked)
