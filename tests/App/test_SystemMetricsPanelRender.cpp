@@ -1750,5 +1750,41 @@ TEST_F(SystemMetricsPanelRenderTest, AReattachedPanelAdoptsTheNewProcessModelAtT
     panel->onDetach();
 }
 
+// #5015: before its new process model's first sample, a panel attached again shows none of the old model's data. The
+// old one can't count threads, which its samples draw as the hatched N/A bar; with no samples there is no such bar.
+TEST_F(SystemMetricsPanelRenderTest, AReattachedPanelForgetsTheOldProcessModelBeforeTheNewOnesFirstSample)
+{
+    const auto panel = std::make_unique<SystemMetricsPanel>(
+        [] { return SystemMetricsProbes{.system = mockSystem(), .power = nullptr, .disk = nullptr, .gpu = nullptr}; });
+    const auto hatchWith = [&panel](const std::shared_ptr<Domain::ProcessModel>& processes)
+    {
+        panel->setProcessModel(processes);
+        std::string text;
+        for (int frame = 0; frame < 5; ++frame)
+        {
+            panel->onUpdate(1.0F / 60.0F);
+            text = renderAndCapture(*panel);
+        }
+        EXPECT_TRUE(text.contains("Threads, Page Faults")) << text;
+        return hatchVertices();
+    };
+
+    attachAndSeed(*panel);
+    Platform::ProcessCapabilities noThreads = countingCapabilities();
+    noThreads.hasThreadCount = false;
+    const auto oldModel = mockProcessModel(40, noThreads);
+    for (int refresh = 0; refresh < 3; ++refresh)
+    {
+        oldModel->refresh();
+    }
+    ASSERT_GT(hatchWith(oldModel), 0) << "the old model's data isn't shown, so this test couldn't tell that it stays";
+    panel->onDetach();
+
+    attachAndSeed(*panel);
+    const auto newModel = mockProcessModel(); // not refreshed yet
+    EXPECT_EQ(hatchWith(newModel), 0) << "the old model's data is still shown";
+    panel->onDetach();
+}
+
 } // namespace
 } // namespace App

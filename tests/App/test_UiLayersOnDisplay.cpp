@@ -841,8 +841,9 @@ struct TitleBarReattachObserved
     int pxNextFrame = -1; ///< After the first frame drawn once the bar was attached again
 };
 
-/// Pushed after UILayer and TitleBarLayer, so its onRender() runs after the bar's own in the same frame: detaches and
-/// attaches the bar again in a later frame, and reads which icon size it holds before and after.
+/// Pushed after UILayer and TitleBarLayer, so its onPostRender() runs once UILayer has drawn the frame, whose commands
+/// name the icon's texture: detaches the bar then and attaches it again, and reads which icon size it holds before and
+/// after.
 class TitleBarReattachDriverLayer : public Core::Layer
 {
   public:
@@ -850,7 +851,7 @@ class TitleBarReattachDriverLayer : public Core::Layer
         : Layer("TitleBarReattachDriver"), m_Observed(observed), m_TitleBar(titleBar)
     {}
 
-    void onRender() override
+    void onPostRender() override
     {
         Core::AnimationRequest::request(Core::AnimationRequest::FULL_RATE); // keep frames coming
         const int frame = ++m_Observed.frames;
