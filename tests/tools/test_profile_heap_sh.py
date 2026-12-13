@@ -60,9 +60,19 @@ STUB_HEAPTRACK_RUNNING_THE_APP = textwrap.dedent(
     #!/usr/bin/env bash
     [[ "$1" == -o ]] && : > "$2.1234.gz"
     shift 2
+    [[ -n "${STUB_HEAPTRACK_STARTED:-}" ]] && : > "$STUB_HEAPTRACK_STARTED"
     sleep "${STUB_HEAPTRACK_DELAY:-0}"   # a slow start: TaskSmack isn't there yet
     "$@"
     exit $?
+    """
+)
+# The real mkdir, held up for a second once it has said it's running: a foreground setup command to interrupt.
+STUB_SLOW_MKDIR = textwrap.dedent(
+    """\
+    #!/usr/bin/env bash
+    : > "$STUB_MKDIR_STARTED"
+    sleep 1
+    exec "$REAL_MKDIR" "$@"
     """
 )
 # A TaskSmack stand-in, by STUB_APP_MODE: "clean" logs the main loop and exits 0 on SIGTERM; "early" logs it and
@@ -251,16 +261,48 @@ class ProfileHeapDurationTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("did not exit within 10s of the script's SIGTERM and was killed", result.stderr)
 
-    def test_ctrl_c_before_the_app_starts_leaves_nothing_running(self):
-        # heaptrack takes 2 s to start TaskSmack; Ctrl+C comes after 0.5 s, before the script can find it.
+    def start_and_interrupt(self, started, **env):
+        """Starts a 5 s capture and sends SIGINT to the script alone once the file @p started is there."""
         process = subprocess.Popen(
             [BASH, str(self.root / "tools" / "profile-heap.sh"), "app", "--preset", "profile", "--skip-build",
              "--duration", "5"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env={**self.env, "STUB_APP_MODE": "clean", "STUB_HEAPTRACK_DELAY": "2"}, cwd=self.root,
+            env={**self.env, "STUB_APP_MODE": "clean", **env}, cwd=self.root,
         )
-        time.sleep(0.5)
+        # Not a fixed delay (#5008): a loaded machine can take longer than any guess to get there.
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            if process.poll() is not None or time.monotonic() > deadline:
+                process.kill()
+                self.fail(f"{started.name} never appeared: {process.communicate()}")
+            time.sleep(0.02)
         process.send_signal(signal.SIGINT)
+        return process
+
+    def test_an_interrupt_during_setup_ends_the_run_before_the_capture(self):
+        # #5008: bash dropped a SIGINT that came while a setup command ran, recorded in full and exited 0.
+        bin_dir = self.root / "slow-bin"
+        bin_dir.mkdir()
+        (bin_dir / "mkdir").write_text(STUB_SLOW_MKDIR, encoding="utf-8")
+        (bin_dir / "mkdir").chmod(0o755)
+        started = self.root / "mkdir-started"
+        heaptrack_started = self.root / "heaptrack-started"
+        process = self.start_and_interrupt(
+            started,
+            PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}",
+            REAL_MKDIR=shutil.which("mkdir"),
+            STUB_MKDIR_STARTED=str(started),
+            STUB_HEAPTRACK_STARTED=str(heaptrack_started),
+        )
+        _, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 130, stderr)
+        self.assertIn("interrupted (Ctrl+C) before the capture started", stderr)
+        self.assertFalse(heaptrack_started.exists(), "heaptrack must not have been started")
+
+    def test_ctrl_c_before_the_app_starts_leaves_nothing_running(self):
+        # heaptrack takes 2 s to start TaskSmack; Ctrl+C comes as soon as heaptrack runs, before the script can find it.
+        started = self.root / "heaptrack-started"
+        process = self.start_and_interrupt(started, STUB_HEAPTRACK_STARTED=str(started), STUB_HEAPTRACK_DELAY="2")
         _, stderr = process.communicate(timeout=60)
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("interrupted", stderr)
