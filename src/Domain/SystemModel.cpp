@@ -1076,8 +1076,19 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
     // Charge percentage
     status.chargePercent = percent(counters.chargePercent);
 
-    // Power consumption
+    // The live rate, charge and voltage
     status.powerWatts = counters.powerNowW;
+    status.reportsRate = m_PowerCapabilities.hasPowerRate;
+    status.reportsRemaining = m_PowerCapabilities.hasChargeCapacity;
+    status.reportsVoltage = m_PowerCapabilities.hasVoltage;
+    if (status.reportsRemaining && counters.chargeNowWh > 0.0)
+    {
+        status.remainingWh = counters.chargeNowWh;
+    }
+    if (status.reportsVoltage && counters.voltageNowMv > 0)
+    {
+        status.voltageV = Numeric::toDouble(counters.voltageNowMv) / 1000.0;
+    }
 
     // Health percentage
     status.healthPercent = percent(counters.healthPercent);

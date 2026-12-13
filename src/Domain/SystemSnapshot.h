@@ -47,8 +47,14 @@ struct PowerStatus
     // Charge percentage, 0-100; none when the battery didn't report it
     std::optional<int> chargePercent;
 
-    // Power consumption in watts (positive = consuming, negative = charging)
-    double powerWatts = 0.0;
+    // The battery's live rate, charge and voltage, from one reading (#4054). The reports* flags are the probe's
+    // capabilities, as for the capacities below.
+    double powerWatts = 0.0;           ///< Positive while discharging, negative while charging; 0 when idle or not reported
+    std::optional<double> remainingWh; ///< None when not reported
+    std::optional<double> voltageV;    ///< The first battery's that reports one; none when not reported
+    bool reportsRate = false;          ///< Platform::PowerCapabilities::hasPowerRate
+    bool reportsRemaining = false;     ///< Platform::PowerCapabilities::hasChargeCapacity
+    bool reportsVoltage = false;       ///< Platform::PowerCapabilities::hasVoltage
 
     // Battery health, 0-100; none when it can't be worked out
     std::optional<int> healthPercent;

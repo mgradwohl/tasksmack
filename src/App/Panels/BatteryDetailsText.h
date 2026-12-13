@@ -1,8 +1,9 @@
 #pragma once
 
-// The Overview's battery details rows (#1523): design and full-charge capacity, wear, cycle count,
-// chemistry, manufacturer and model, then the battery's own sensors (#4876). Pure (no ImGui calls), so unit-tested;
-// CpuDetailsBlock::renderRows() draws them beneath the Battery chart. The serial number is an identifier and is never shown.
+// The Overview's battery details rows: the live rate, remaining charge and voltage (#4054), design and full-charge
+// capacity, wear, cycle count, chemistry, manufacturer and model (#1523), then the battery's own sensors (#4876). Pure
+// (no ImGui calls), so unit-tested; CpuDetailsBlock::renderRows() draws them beneath the Battery chart. The serial
+// number is an identifier and is never shown.
 
 #include "App/Panels/CpuDetailsText.h"
 #include "App/Panels/SensorText.h"
@@ -12,6 +13,7 @@
 #include "UI/Format.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <optional>
 #include <span>
@@ -25,6 +27,8 @@ namespace App::BatteryDetailsText
 
 inline constexpr std::string_view NOT_REPORTED_BY_SYSTEM = "Not reported for this battery on this system.";
 inline constexpr std::string_view NOT_REPORTED_BY_BATTERY = "The battery did not report it.";
+inline constexpr std::string_view IDLE_BATTERY = "The battery is neither charging nor discharging.";
+inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
 
 /// Wear: the share of the design capacity the battery can no longer hold, 1 - full / design, as a
 /// percentage. 0 when it holds its design capacity or more; nullopt unless both are known (> 0).
@@ -53,6 +57,18 @@ inline constexpr std::string_view NOT_REPORTED_BY_BATTERY = "The battery did not
     };
 }
 
+/// "Charging at 20.0 W" or "Discharging at 12.5 W" (#4054): the battery's state says which, and powerWatts how fast.
+/// Empty when it does neither, or gave no rate.
+[[nodiscard]] inline std::string rateText(const Domain::PowerStatus& power)
+{
+    const double watts = UI::Format::roundHalfAwayFromZero(std::abs(power.powerWatts), 1);
+    if (!(watts > 0.0) || (!power.isCharging && !power.isDischarging))
+    {
+        return {};
+    }
+    return std::format("{} at {}", power.isCharging ? "Charging" : "Discharging", UI::Format::formatFixedLocalized(watts, 1, " W"));
+}
+
 /// The rows for a battery-equipped machine, in display order. Every row is always present, so the
 /// block keeps its shape whatever the battery reports.
 [[nodiscard]] inline std::vector<CpuDetailsText::Row> buildRows(const Domain::PowerStatus& power)
@@ -64,7 +80,15 @@ inline constexpr std::string_view NOT_REPORTED_BY_BATTERY = "The battery did not
     const std::optional<double> wear = wearPercent(power.fullChargeCapacityWh, power.designCapacityWh);
 
     std::vector<CpuDetailsText::Row> rows;
-    rows.reserve(7);
+    rows.reserve(10);
+    rows.push_back(fact("Rate", power.reportsRate, rateText(power)));
+    if (power.reportsRate && !power.isCharging && !power.isDischarging)
+    {
+        rows.back().tooltip = IDLE_BATTERY;
+    }
+    rows.push_back(fact("Remaining", power.reportsRemaining, wattHours(power.remainingWh.value_or(0.0))));
+    rows.push_back(fact(
+        VOLTAGE_LABEL, power.reportsVoltage, power.voltageV ? UI::Format::formatFixedLocalized(*power.voltageV, 2, " V") : std::string()));
     rows.push_back(fact("Design capacity", power.reportsCapacity, wattHours(power.designCapacityWh)));
     rows.push_back(fact("Full charge", power.reportsCapacity, wattHours(power.fullChargeCapacityWh)));
     rows.push_back(fact("Wear", power.reportsCapacity, wear ? UI::Format::formatPercent(*wear) : std::string()));
@@ -89,7 +113,7 @@ inline constexpr std::string_view NOT_REPORTED_BY_BATTERY = "The battery did not
     case Platform::SensorKind::Fan:
         return "Fan";
     case Platform::SensorKind::Voltage:
-        return "Voltage";
+        return VOLTAGE_LABEL;
     case Platform::SensorKind::Current:
         return "Current";
     case Platform::SensorKind::Power:
@@ -100,9 +124,14 @@ inline constexpr std::string_view NOT_REPORTED_BY_BATTERY = "The battery did not
 
 /// The battery's own sensors (#4876, Domain::SensorHomes::battery) as rows after buildRows()' ("Temperature:
 /// 30.6 °C", "Voltage: 12.97 V", "Current: 0.40 A"), each with its range since TaskSmack started once it moved,
-/// and the driver's name for it as the tooltip.
+/// and the driver's name for it as the tooltip. A voltage sensor replaces buildRows()' Voltage row (#4054): it's the
+/// same figure, with its range, and one for each battery.
 inline void appendSensorRows(std::span<const Domain::HomedSensor> sensors, std::vector<CpuDetailsText::Row>& rows)
 {
+    if (std::ranges::any_of(sensors, [](const auto& sensor) { return sensor.reading.kind == Platform::SensorKind::Voltage; }))
+    {
+        std::erase_if(rows, [](const CpuDetailsText::Row& row) { return row.label == VOLTAGE_LABEL; });
+    }
     for (const Domain::HomedSensor& sensor : sensors)
     {
         std::string value = SensorOverlay::formatValue(sensor.reading);
