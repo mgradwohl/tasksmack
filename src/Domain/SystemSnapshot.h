@@ -49,10 +49,9 @@ struct PowerStatus
 
     // The battery's live rate, charge and voltage, from one reading (#4054). The reports* flags are the probe's
     // capabilities, as for the capacities below.
-    /// Negative while charging, positive while discharging, 0 when idle or not reported. Linux's drivers give only the
-    /// size, so there a positive rate in any other state may be either.
-    double powerWatts = 0.0;
-    std::optional<double> remainingWh; ///< None when not reported
+    std::optional<double> powerWatts;  ///< Negative while charging, positive while discharging; none when this reading gave none
+    bool rateDirectionKnown = false;   ///< Whether powerWatts' sign is the battery's; otherwise only its size is (PowerCounters)
+    std::optional<double> remainingWh; ///< None when this reading gave none; 0 is a flat battery
     std::optional<double> voltageV;    ///< The first battery's that reports one; none when not reported
     bool reportsRate = false;          ///< Platform::PowerCapabilities::hasPowerRate
     bool reportsRemaining = false;     ///< Platform::PowerCapabilities::hasChargeCapacity

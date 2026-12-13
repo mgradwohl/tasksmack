@@ -179,6 +179,9 @@ void WindowsPowerProbe::readBatteryStatus(PowerCounters& counters)
     counters.powerNowW = totals.powerNowW;
     counters.chargeNowWh = totals.chargeNowWh;
     counters.voltageNowMv = totals.voltageMv;
+    counters.gaveRate = totals.hasPowerRate;
+    counters.gaveCharge = totals.hasChargeCapacity;
+    counters.rateDirectionKnown = totals.hasPowerRate;
     m_StatusGaveRate = m_StatusGaveRate || totals.hasPowerRate;
     m_StatusGaveCapacity = m_StatusGaveCapacity || totals.hasChargeCapacity;
     m_StatusGaveVoltage = m_StatusGaveVoltage || totals.hasVoltage;

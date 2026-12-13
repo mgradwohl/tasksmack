@@ -68,7 +68,9 @@ class LinuxPowerProbe : public IPowerProbe
     [[nodiscard]] static std::string readSysfsFile(const std::string& path);
     [[nodiscard]] static std::uint64_t readSysfsUInt64(const std::string& path, std::uint64_t fallback = 0);
     [[nodiscard]] static int readSysfsInt(const std::string& path, int fallback = -1);
-    [[nodiscard]] static std::int64_t readSysfsInt64(const std::string& path, std::int64_t fallback = 0);
+    /// The number in the file, or none when it gives none, where 0 is a reading of its own (#4054)
+    [[nodiscard]] static std::optional<std::uint64_t> findSysfsUInt64(const std::string& path);
+    [[nodiscard]] static std::optional<std::int64_t> findSysfsInt64(const std::string& path);
     /// Whether an AC adapter reports power: true if any is online, false if all report offline,
     /// nullopt when there is none or none can be read. Adapters are listed on every call.
     [[nodiscard]] std::optional<bool> readMainsOnline() const;

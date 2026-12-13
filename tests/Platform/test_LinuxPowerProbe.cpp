@@ -1377,7 +1377,40 @@ TEST_F(LinuxPowerProbeMultiPackTest, TheSharedBatteryReadCasesReadTheSameOnLinux
         EXPECT_NEAR(counters.powerNowW, c.expectedPowerNowW, 1e-6);
         EXPECT_NEAR(counters.chargeNowWh, c.expectedChargeNowWh, 1e-6);
         EXPECT_EQ(counters.voltageNowMv, c.expectedVoltageMv);
+        EXPECT_EQ(counters.gaveRate, c.reportsRate);
+        EXPECT_EQ(counters.gaveCharge, c.reportsCharge);
+        // sysfs gives only the rate's size, so the state has to say which way it goes
+        EXPECT_EQ(counters.rateDirectionKnown,
+                  c.reportsRate && (c.rateW == 0.0 || c.state == BatteryState::Charging || c.state == BatteryState::Discharging));
     }
+}
+
+// #4054: a file that's there but can't be read is no reading, though the platform still offers the value; 0 is one
+TEST_F(LinuxPowerProbeMultiPackTest, AnUnreadableValueIsNotAZero)
+{
+    makePack("BAT0", {.status = "Full", .capacity = "100", .energyNow = "", .energyFull = "50000000", .voltage = "12000000", .power = ""});
+    LinuxPowerProbe probe(m_SysRoot.string());
+    const PowerCounters missing = probe.read();
+    EXPECT_TRUE(probe.capabilities().hasPowerRate);
+    EXPECT_FALSE(missing.gaveRate);
+    EXPECT_FALSE(missing.gaveCharge);
+
+    makePack("BAT0", {.status = "Full", .capacity = "0", .energyNow = "0", .energyFull = "50000000", .voltage = "12000000", .power = "0"});
+    const PowerCounters zero = probe.read();
+    EXPECT_TRUE(zero.gaveRate);
+    EXPECT_TRUE(zero.gaveCharge);
+    EXPECT_DOUBLE_EQ(zero.powerNowW, 0.0);
+
+    // Full, with a rate whose direction nothing gives
+    makePack("BAT0",
+             {.status = "Full",
+              .capacity = "100",
+              .energyNow = "50000000",
+              .energyFull = "50000000",
+              .voltage = "12000000",
+              .power = "8000000"});
+    EXPECT_TRUE(probe.read().gaveRate);
+    EXPECT_FALSE(probe.read().rateDirectionKnown);
 }
 
 // #4054: with two batteries the rate and remaining charge are summed and the voltage is the first battery's (by name),

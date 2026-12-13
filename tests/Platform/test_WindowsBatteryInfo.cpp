@@ -641,6 +641,9 @@ TEST_F(WindowsBatteryInfoTest, TheSharedBatteryReadCasesReadTheSameOnWindows)
         EXPECT_NEAR(counters.powerNowW, c.expectedPowerNowW, 1e-6);
         EXPECT_NEAR(counters.chargeNowWh, c.expectedChargeNowWh, 1e-6);
         EXPECT_EQ(counters.voltageNowMv, c.expectedVoltageMv);
+        EXPECT_EQ(counters.gaveRate, c.reportsRate);
+        EXPECT_EQ(counters.gaveCharge, c.reportsCharge);
+        EXPECT_EQ(counters.rateDirectionKnown, c.reportsRate); // the driver's rate is signed
     }
 }
 

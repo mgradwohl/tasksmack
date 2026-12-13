@@ -61,32 +61,29 @@ inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
     };
 }
 
-/// The rate row (#4054): "Charging at 20.0 W", "Discharging at 12.5 W", or "8.0 W" when the reading doesn't establish
-/// which. The state alone can't say: Windows calls a battery at 100 % full while it drains, and its state and rate come
-/// from two calls. A negative rate is always charging. A positive one is a drain when the battery says it's
-/// discharging, or when its state is known and the machine is unplugged; otherwise Linux, whose drivers give only the
-/// rate's size, may mean either.
+/// The rate row (#4054): "Charging at 20.0 W", "Discharging at 12.5 W", "8.0 W" when only the rate's size is known, or
+/// "0.0 W". The direction is the rate's, not the state's: Windows calls a battery at 100 % full while it drains, and
+/// reads its state and rate in two calls.
 [[nodiscard]] inline CpuDetailsText::Row rateRow(const Domain::PowerStatus& power)
 {
-    const double watts = UI::Format::roundHalfAwayFromZero(std::abs(power.powerWatts), 1);
+    if (!power.powerWatts)
+    {
+        return fact("Rate", power.reportsRate, {});
+    }
+    const double watts = UI::Format::roundHalfAwayFromZero(std::abs(*power.powerWatts), 1);
+    const std::string text = UI::Format::formatFixedLocalized(watts, 1, " W");
     if (!(watts > 0.0))
     {
-        CpuDetailsText::Row row = fact("Rate", power.reportsRate, {});
-        if (power.reportsRate && (power.isFull || power.isNotCharging))
+        CpuDetailsText::Row row = fact("Rate", power.reportsRate, text);
+        if (row.available && (power.isFull || power.isNotCharging))
         {
             row.tooltip = IDLE_BATTERY;
         }
         return row;
     }
-    const std::string text = UI::Format::formatFixedLocalized(watts, 1, " W");
-    if (power.powerWatts < 0.0)
+    if (power.rateDirectionKnown)
     {
-        return fact("Rate", power.reportsRate, std::format("Charging at {}", text));
-    }
-    const bool stateKnown = power.isCharging || power.isFull || power.isNotCharging;
-    if (power.isDischarging || (stateKnown && !power.isOnAc))
-    {
-        return fact("Rate", power.reportsRate, std::format("Discharging at {}", text));
+        return fact("Rate", power.reportsRate, std::format("{} at {}", *power.powerWatts < 0.0 ? "Charging" : "Discharging", text));
     }
     CpuDetailsText::Row row = fact("Rate", power.reportsRate, text);
     if (row.available)
@@ -109,7 +106,11 @@ inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
     std::vector<CpuDetailsText::Row> rows;
     rows.reserve(10);
     rows.push_back(rateRow(power));
-    rows.push_back(fact("Remaining", power.reportsRemaining, wattHours(power.remainingWh.value_or(0.0))));
+    rows.push_back(fact("Remaining",
+                        power.reportsRemaining,
+                        power.remainingWh
+                            ? UI::Format::formatFixedLocalized(UI::Format::roundHalfAwayFromZero(*power.remainingWh, 1), 1, " Wh")
+                            : std::string()));
     if (rows.back().available)
     {
         rows.back().tooltip = REMAINING_COVERS; // The probes' sums cover different packs (#2409)

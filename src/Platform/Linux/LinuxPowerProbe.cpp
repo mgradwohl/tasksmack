@@ -231,13 +231,17 @@ std::optional<LinuxPowerProbe::PackReading> LinuxPowerProbe::readPack(const std:
     if (Fs::exists(batteryPath + "/energy_now"))
     {
         pack.unit = CapacityUnit::WattHours;
-        pack.now = static_cast<double>(readSysfsUInt64(batteryPath + "/energy_now")) / 1000000.0; // µWh to Wh
+        const auto nowUwh = findSysfsUInt64(batteryPath + "/energy_now");
+        counters.gaveCharge = nowUwh.has_value();
+        pack.now = static_cast<double>(nowUwh.value_or(0)) / 1000000.0; // µWh to Wh
         pack.full = static_cast<double>(readSysfsUInt64(batteryPath + "/energy_full")) / 1000000.0;
         pack.design = static_cast<double>(readSysfsUInt64(batteryPath + "/energy_full_design")) / 1000000.0;
     }
     else if (Fs::exists(batteryPath + "/charge_now"))
     {
-        pack.now = static_cast<double>(readSysfsUInt64(batteryPath + "/charge_now"));
+        const auto nowUah = findSysfsUInt64(batteryPath + "/charge_now");
+        counters.gaveCharge = nowUah.has_value();
+        pack.now = static_cast<double>(nowUah.value_or(0));
         pack.full = static_cast<double>(readSysfsUInt64(batteryPath + "/charge_full"));
         pack.design = static_cast<double>(readSysfsUInt64(batteryPath + "/charge_full_design"));
         pack.unit = CapacityUnit::MicroAmpHours;
@@ -271,21 +275,25 @@ std::optional<LinuxPowerProbe::PackReading> LinuxPowerProbe::readPack(const std:
     // drivers report discharge as negative (#1158), so the sign comes from the battery state instead.
     if (Fs::exists(batteryPath + "/power_now"))
     {
-        counters.powerNowW = static_cast<double>(magnitude(readSysfsInt64(batteryPath + "/power_now"))) / 1000000.0; // µW to W
+        const auto powerUw = findSysfsInt64(batteryPath + "/power_now");
+        counters.gaveRate = powerUw.has_value();
+        counters.powerNowW = static_cast<double>(magnitude(powerUw.value_or(0))) / 1000000.0; // µW to W
         pack.hasPowerRate = true;
     }
     else if (Fs::exists(batteryPath + "/current_now") && voltageUv > 0)
     {
         // µA * µV = pW, then to W; doubles so the product can't overflow
-        counters.powerNowW =
-            (static_cast<double>(magnitude(readSysfsInt64(batteryPath + "/current_now"))) * static_cast<double>(voltageUv)) /
-            1000000000000.0;
+        const auto currentUa = findSysfsInt64(batteryPath + "/current_now");
+        counters.gaveRate = currentUa.has_value();
+        counters.powerNowW = (static_cast<double>(magnitude(currentUa.value_or(0))) * static_cast<double>(voltageUv)) / 1000000000000.0;
         pack.hasPowerRate = true;
     }
     if (counters.state == BatteryState::Charging)
     {
         counters.powerNowW = -counters.powerNowW; // Power going in
     }
+    counters.rateDirectionKnown =
+        counters.gaveRate && (counters.state == BatteryState::Charging || counters.state == BatteryState::Discharging);
 
     counters.voltageNowMv = voltageUv / 1000; // µV to mV
     counters.technology = readSysfsFile(batteryPath + "/technology");
@@ -428,7 +436,14 @@ PowerCounters LinuxPowerProbe::combinePacks(const std::vector<PackReading>& pack
     if (wattHours)
     {
         counters.chargeNowWh = now;
+        counters.gaveCharge = std::ranges::all_of(packs, [](const PackReading& p) { return p.counters.gaveCharge; });
     }
+    counters.gaveRate = std::ranges::any_of(packs, [](const PackReading& p) { return p.counters.gaveRate; });
+    // A pack at 0 W has no direction to know
+    counters.rateDirectionKnown =
+        counters.gaveRate &&
+        std::ranges::all_of(packs,
+                            [](const PackReading& p) { return p.counters.rateDirectionKnown || !(std::abs(p.counters.powerNowW) > 0.0); });
 
     // Time remaining from the combined figures (rough)
     if (wattHours && counters.powerNowW > 0.1 && now > 0.0)
@@ -479,30 +494,27 @@ std::string LinuxPowerProbe::readSysfsFile(const std::string& path)
 
 std::uint64_t LinuxPowerProbe::readSysfsUInt64(const std::string& path, std::uint64_t fallback)
 {
+    return findSysfsUInt64(path).value_or(fallback);
+}
+
+std::optional<std::uint64_t> LinuxPowerProbe::findSysfsUInt64(const std::string& path)
+{
     const auto str = readSysfsFile(path);
-    if (str.empty())
-    {
-        return fallback;
-    }
-
     std::uint64_t value = 0;
-    const auto result = std::from_chars(str.data(), str.data() + str.size(), value);
-    if (result.ec != std::errc{})
+    if (std::from_chars(str.data(), str.data() + str.size(), value).ec != std::errc{})
     {
-        return fallback;
+        return std::nullopt; // An empty file too: from_chars fails without a digit
     }
-
     return value;
 }
 
-std::int64_t LinuxPowerProbe::readSysfsInt64(const std::string& path, std::int64_t fallback)
+std::optional<std::int64_t> LinuxPowerProbe::findSysfsInt64(const std::string& path)
 {
     const auto str = readSysfsFile(path);
     std::int64_t value = 0;
-    const auto result = std::from_chars(str.data(), str.data() + str.size(), value);
-    if (str.empty() || result.ec != std::errc{})
+    if (std::from_chars(str.data(), str.data() + str.size(), value).ec != std::errc{})
     {
-        return fallback;
+        return std::nullopt; // An empty file too: from_chars fails without a digit
     }
     return value;
 }

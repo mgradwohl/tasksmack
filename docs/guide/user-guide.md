@@ -458,8 +458,7 @@ On systems with a battery, TaskSmack shows:
 The chart's **Power** line, on a machine whose CPU reports package energy, is the processes' power: an estimate that shares the CPU's power out by each process's CPU use, added up. It isn't the battery's own charge or discharge rate.
 
 The **Rate** row is the battery's own. It says "Charging at" or "Discharging at" when the battery's reading shows
-which, and only the watts when it doesn't. A "—" while the battery is full or held below full means no power is going
-in or out. Linux reads the rate, the remaining charge and the voltage from `/sys/class/power_supply`, and Windows
+which, and only the watts when it doesn't. "0.0 W" means no power is going in or out. Linux reads the rate, the remaining charge and the voltage from `/sys/class/power_supply`, and Windows
 from the battery driver's status. The time to full while charging is worked out from the rate and the remaining
 charge on both. Windows takes the time left on battery from the system's own estimate.
 
