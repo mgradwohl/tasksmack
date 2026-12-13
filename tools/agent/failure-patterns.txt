@@ -34,6 +34,5 @@ infra Failed to download action|Unable to download artifact|Unable to resolve ac
 infra E: Failed to fetch|Hash Sum mismatch|Mirror sync in progress
 infra cache hit, but .* does not exist
 infra fatal: unable to access .*(The requested URL returned error: 5|Could not resolve|timed out)
-# ClusterFuzzLite's "Build fuzzers" step, stopped at its time limit: its lookup of an artifact that doesn't exist
-# stalls in the artifacts API, after the fuzzers built (#4617). Not "Run fuzzers", where a hang can be a parser's.
-infra The action 'Build fuzzers' has timed out
+# No pattern for ClusterFuzzLite's "Build fuzzers" timing out: it can be the artifact lookup paging without end, and a
+# rerun could use up every workflow's API calls for another hour (#5077).
