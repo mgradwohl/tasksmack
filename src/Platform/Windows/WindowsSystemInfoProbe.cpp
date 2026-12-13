@@ -993,7 +993,6 @@ WindowsDrivers::Functions WindowsSystemInfoProbe::driverFunctions()
         // code is often an NTSTATUS, which signatureErrorMessage() names from ntdll's messages.
         .errorMessage = Windows::systemSignatureFunctions().errorMessage,
         .openImage = Windows::systemSignatureFunctions().openImage,
-        .closeImage = Windows::systemSignatureFunctions().closeImage,
         .verifyEmbeddedSignature = Windows::systemSignatureFunctions().verifyEmbeddedSignature,
         .verifyCatalogSignature = Windows::systemSignatureFunctions().verifyCatalogSignature,
     };
