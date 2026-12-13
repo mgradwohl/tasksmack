@@ -393,6 +393,130 @@ tasksmack_run_done:
 ]=])
 endif()
 
+# "Also remove my TaskSmack settings and themes" (#4115): a box on the uninstaller's confirm page, not ticked, or
+# /REMOVESETTINGS on a silent uninstall's command line (with the page, the box decides). TaskSmack.exe removes them itself, started with
+# --remove-settings before it is deleted: the uninstaller is elevated and the folder is the user's, where a delete by path
+# follows any junction planted there, so it deletes only through the folders it holds open
+# (src/Platform/Windows/WindowsSettingsRemoval.h). It is started only when no one but an administrator can change it, as
+# the old Uninstall.exe is (#4660). Once the settings are gone, so is HKCU\Software\TaskSmack (TaskSmack.exe deletes
+# that too: a delete by path from here could be turned on another key by a registry link), and no uninstall mark is
+# written below: there is nothing for a later install to turn back on. If they can't be removed (TaskSmack's answer, in
+# the log, says why) the uninstall goes on and the mark is written. Never on an upgrade or a move. The account is the one
+# the uninstaller runs as. CPack's template has no hook for the confirm page, so the macro that
+# writes the page's functions is replaced by the same one calling the box's two; the box is a plain Windows button made with System::Call, under the page's folder.
+# Checked by tests/tools/test_nsis_remove_settings.py.
+if(CPACK_GENERATOR STREQUAL "NSIS")
+    string(APPEND CPACK_NSIS_DEFINES [=[
+  ; TaskSmack's settings removal (#4115): BEGIN
+  Var TaskSmackSettingsBox
+  Var TaskSmackRemoveSettings
+  Var TaskSmackSettingsRemoved
+  !macroundef MUI_UNFUNCTION_CONFIRMPAGE
+  !macro MUI_UNFUNCTION_CONFIRMPAGE PRE SHOW LEAVE
+    Function "${PRE}"
+      !insertmacro MUI_PAGE_FUNCTION_CUSTOM PRE
+      !insertmacro MUI_HEADER_TEXT_PAGE $(MUI_UNTEXT_CONFIRM_TITLE) $(MUI_UNTEXT_CONFIRM_SUBTITLE)
+    FunctionEnd
+    Function "${SHOW}"
+      Call un.TaskSmackSettingsBoxShow
+    FunctionEnd
+    Function "${LEAVE}"
+      Call un.TaskSmackSettingsBoxLeave
+    FunctionEnd
+  !macroend
+  Function un.TaskSmackSettingsBoxShow
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    Push $5
+    FindWindow $0 "#32770" "" $HWNDPARENT
+    ; Under the page's folder box (1000), as wide as it and the label before it; 24 dialog units high, for two lines.
+    GetDlgItem $1 $0 1000
+    System::Call '*(i, i, i, i) p .r2'
+    System::Call 'user32::GetWindowRect(p r1, p r2)'
+    System::Call 'user32::MapWindowPoints(p 0, p r0, p r2, i 2)'
+    System::Call '*$2(i, i, i .r3, i .r4)'
+    System::Call '*$2(i 0, i 10, i 0, i 24)'
+    System::Call 'user32::MapDialogRect(p r0, p r2)'
+    System::Call '*$2(i, i .r1, i, i .r5)'
+    System::Free $2
+    IntOp $4 $4 + $1
+    ; WS_CHILD, WS_VISIBLE, WS_TABSTOP, BS_MULTILINE, BS_TOP and BS_AUTOCHECKBOX
+    System::Call 'user32::CreateWindowExW(i 0, w "BUTTON", w "Also remove my TaskSmack &settings and themes (only for the Windows account running this uninstaller)", i 0x50012403, i 0, i r4, i r3, i r5, p r0, p 0, p 0, p 0) p .r1'
+    StrCpy $TaskSmackSettingsBox $1
+    SendMessage $0 ${WM_GETFONT} 0 0 $2
+    SendMessage $1 ${WM_SETFONT} $2 1
+    Pop $5
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+  FunctionEnd
+  Function un.TaskSmackSettingsBoxLeave
+    Push $0
+    SendMessage $TaskSmackSettingsBox ${BM_GETCHECK} 0 0 $0
+    StrCpy $TaskSmackRemoveSettings ""
+    StrCmp $0 ${BST_CHECKED} 0 +2
+    StrCpy $TaskSmackRemoveSettings "1"
+    Pop $0
+  FunctionEnd
+  ; TaskSmack's settings removal (#4115): END
+]=])
+    string(APPEND CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS [=[
+  ; TaskSmack's settings, when asked (#4115): BEGIN
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $0 $TaskSmackRemoveSettings
+  StrCpy $TaskSmackSettingsRemoved ""
+  StrCpy $2 0
+tasksmack_settings_scan:
+  StrCpy $1 $CMDLINE 18 $2
+  StrCmp $1 "" tasksmack_settings_scanned
+  StrCmp $1 "/TASKSMACK_UPGRADE" tasksmack_settings_done
+  StrCpy $1 $CMDLINE 15 $2
+  StrCmp $1 "/TASKSMACK_MOVE" tasksmack_settings_done
+  ; The whole argument: after a space, and before one or the end.
+  StrCpy $1 $CMDLINE 17 $2
+  StrCmp $1 " /REMOVESETTINGS" +2
+  StrCmp $1 " /REMOVESETTINGS " 0 tasksmack_settings_next
+  IfSilent 0 tasksmack_settings_next
+  StrCpy $0 "1"
+tasksmack_settings_next:
+  IntOp $2 $2 + 1
+  Goto tasksmack_settings_scan
+tasksmack_settings_scanned:
+  StrCmp $0 "1" 0 tasksmack_settings_done
+  ; TaskSmack.exe runs elevated here: only one that no one but an administrator can change.
+  StrCpy $1 "TaskSmack.exe isn't there, or users who aren't administrators can change it"
+  Push "$INSTDIR\TaskSmack.exe"
+  Push "Uninstaller"
+  Call un.TaskSmackTrustCheck
+  Pop $0
+  StrCmp $0 "1" 0 tasksmack_settings_failed
+  nsExec::ExecToStack /TIMEOUT=60000 '"$INSTDIR\TaskSmack.exe" --remove-settings'
+  Pop $0
+  Pop $1
+  StrCmp $1 "" 0 +2
+  StrCpy $1 "TaskSmack.exe answered $0"
+  StrCmp $0 "0" 0 tasksmack_settings_failed
+  StrCpy $TaskSmackSettingsRemoved "1"
+  DetailPrint "Removed this account's TaskSmack settings and themes."
+  Goto tasksmack_settings_done
+tasksmack_settings_failed:
+  DetailPrint "This account's TaskSmack settings weren't removed: $1"
+  MessageBox MB_OK|MB_ICONEXCLAMATION "TaskSmack's settings couldn't be removed: $1.$\r$\n$\r$\nTaskSmack itself is still being uninstalled. You can delete the settings yourself, in the folder %APPDATA%\TaskSmack." /SD IDOK
+tasksmack_settings_done:
+  Pop $2
+  Pop $1
+  Pop $0
+  ; TaskSmack's settings, when asked (#4115): END
+]=])
+endif()
+
 # The uninstall mark (#3276): a real uninstall, one no installer ran as an upgrade, writes the HKCU DWORD
 # Software\TaskSmack Uninstalled = 1 for the uninstalling user. config.toml (in %APPDATA%) outlives the
 # uninstall and remembers that the user had turned on Start at sign-in and Replace Task Manager; the next
@@ -417,6 +541,8 @@ tasksmack_mark_scan:
   IntOp $2 $2 + 1
   Goto tasksmack_mark_scan
 tasksmack_mark_write:
+  ; The settings are gone (#4115), so there is nothing to forget.
+  StrCmp $TaskSmackSettingsRemoved "1" tasksmack_mark_done
   WriteRegDWORD HKCU "Software\TaskSmack" "Uninstalled" 1
 tasksmack_mark_done:
   Pop $2

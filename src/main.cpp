@@ -46,6 +46,7 @@
 #include "Platform/Windows/SdlEnvironment.h"
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
+#include "Platform/Windows/WindowsSettingsRemoval.h"
 #endif
 #ifdef __linux__
 #include "Domain/ProcessSecurity.h"
@@ -1059,6 +1060,19 @@ auto WINAPI WinMain(HINSTANCE /*hInstance*/, HINSTANCE /*hPrevInstance*/, LPSTR 
         return EXIT_FAILURE;
     }
     const CommandLineArguments arguments = commandLineArguments();
+    // The uninstaller's "also remove my settings" (#4115): no window, no log, no settings read. What went wrong goes to
+    // standard output, which the uninstaller reads into its own log.
+    if (Platform::Windows::SettingsRemoval::isRequested(arguments.utf8))
+    {
+        const auto removed = Platform::Windows::SettingsRemoval::removeThisAccountsSettings();
+        if (!removed.has_value())
+        {
+            DWORD written = 0;
+            WriteFile(
+                GetStdHandle(STD_OUTPUT_HANDLE), removed.error().data(), static_cast<DWORD>(removed.error().size()), &written, nullptr);
+        }
+        return removed.has_value() ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     return runAppGuarded(App::parseLaunchOptions(arguments.utf8, arguments.native));
 }
 // LCOV_EXCL_STOP
