@@ -109,7 +109,7 @@ end {
         }
     }
     # An aggregate job's "<job> did not succeed: failure" lines, and nothing else it recognised.
-    $line = Find-FirstLine -Pattern 'did not succeed: (failure|cancelled)' -IgnoreCase $false
+    $line = Find-FirstLine -Pattern 'did not succeed( or have an intentional skip)?: (failure|cancelled)' -IgnoreCase $false
     if ($null -ne $line) {
         "derived: $(Get-Head $line)"
         exit 3

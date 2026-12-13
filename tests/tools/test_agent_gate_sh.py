@@ -644,6 +644,7 @@ class ClassifyFailureTests(FakeGhCase):
             "Error: cache hit, but C:\\llvm-cache\\LLVM does not exist",
             "write /home/runner/x: No space left on device",
             "gh: API rate limit exceeded for installation",
+            "##[error]Failed to CreateArtifact: Unable to make request: ECONNRESET",
         ):
             with self.subTest(line=line):
                 result = self.classify(f"job\tstep\t2026-12-08T10:00:00.0Z {line}\n")
@@ -675,9 +676,13 @@ class ClassifyFailureTests(FakeGhCase):
         self.assertEqual(self.classify(text).returncode, 0)
 
     def test_an_aggregate_jobs_log_is_derived(self):
-        result = self.classify("s\tCheck\tt ❌ Linux debug build did not succeed: failure\n")
-        self.assertEqual(result.returncode, 3, result.stdout)
-        self.assertTrue(result.stdout.startswith("derived: "))
+        # Both of ci.yml's wordings
+        for said in ("did not succeed", "did not succeed or have an intentional skip"):
+            for outcome in ("failure", "cancelled"):
+                with self.subTest(said=said, outcome=outcome):
+                    result = self.classify(f"s\tCheck\tt ❌ ASan+UBSan {said}: {outcome}\n")
+                    self.assertEqual(result.returncode, 3, result.stdout)
+                    self.assertTrue(result.stdout.startswith("derived: "))
 
     def test_a_real_failure_wins_over_a_flake(self):
         text = "a\tb\tt Could not resolve host: x\na\tb\tt [  FAILED  ] Foo.Bar\n"
