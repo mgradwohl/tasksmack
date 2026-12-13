@@ -22,8 +22,8 @@ class LinuxPowerProbe : public IPowerProbe
 
     LinuxPowerProbe(const LinuxPowerProbe&) = delete;
     LinuxPowerProbe& operator=(const LinuxPowerProbe&) = delete;
-    LinuxPowerProbe(LinuxPowerProbe&&) noexcept = default;
-    LinuxPowerProbe& operator=(LinuxPowerProbe&&) noexcept = default;
+    LinuxPowerProbe(LinuxPowerProbe&&) = delete;
+    LinuxPowerProbe& operator=(LinuxPowerProbe&&) = delete;
 
     [[nodiscard]] PowerCounters read() override;
     [[nodiscard]] PowerCapabilities capabilities() const override;

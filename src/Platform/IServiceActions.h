@@ -124,10 +124,10 @@ class IServiceActions
     virtual ~IServiceActions() = default;
 
     IServiceActions() = default;
-    IServiceActions(const IServiceActions&) = default;
-    IServiceActions& operator=(const IServiceActions&) = default;
-    IServiceActions(IServiceActions&&) = default;
-    IServiceActions& operator=(IServiceActions&&) = default;
+    IServiceActions(const IServiceActions&) = delete;
+    IServiceActions& operator=(const IServiceActions&) = delete;
+    IServiceActions(IServiceActions&&) = delete;
+    IServiceActions& operator=(IServiceActions&&) = delete;
 
     [[nodiscard]] virtual ServiceActionCapabilities capabilities() const = 0;
 
