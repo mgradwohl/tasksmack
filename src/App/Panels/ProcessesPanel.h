@@ -1123,6 +1123,7 @@ class ProcessesPanel : public Panel
     void renderSessionRow(std::size_t groupIndex, std::size_t sessionIndex);
     /// The line under an account whose processes the filter hides all of (#3377).
     static void renderNoMatchesRow();
+    bool m_SessionActionSeen = false; ///< refreshSessions() has seen the running session action start (#4757)
     /// The sessions' newest publication while grouped by User, and the feed told what the table needs (#3377).
     void refreshSessions();
     /// The sessions' read failure above the table, while grouped by User (#3377).

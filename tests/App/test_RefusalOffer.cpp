@@ -197,6 +197,8 @@ TEST(RefusalOfferTest, AFailuresLineStaysWithItsOffer)
     EXPECT_FALSE(offer.tick(3600.0F));
     EXPECT_TRUE(offer.lineShown());
     EXPECT_EQ(offer.kind(), RefusalOfferKind::Retry);
+    offer.holdLine(Offer::HOLD_SECONDS); // nor does Copy's time to use it
+    EXPECT_FALSE(offer.tick(3600.0F));
     offer.showLine(0.0F); // dismissed
     EXPECT_FALSE(offer.lineShown());
     EXPECT_EQ(offer.kind(), RefusalOfferKind::None);

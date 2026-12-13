@@ -1022,6 +1022,28 @@ TEST(ThreadActionControlTest, WithNoHelperARefusalOffersRestartAsAdministrator)
     EXPECT_FALSE(control.offersRestartAsAdministrator());
 }
 
+// #4757: a failure stays for the process it was about, but one that arrives after another was selected goes by itself.
+TEST(ThreadActionControlTest, AFailureForAProcessNoLongerShownGoesByItself)
+{
+    TestMocks::MockProcessActions actions;
+    actions.setCapabilities(threadActionCapabilities(/*canAuthorize=*/false));
+    actions.setThreadActionResult(Platform::ProcessActionResult::error("The thread has exited"));
+    ThreadActionControl control;
+    const PendingThreadAction end{.target = THREADS_VIEW_TARGET,
+                                  .tid = 7,
+                                  .threadCreateTime = 70,
+                                  .threadName = {},
+                                  .processName = "svc",
+                                  .action = Platform::ThreadAction::End};
+    control.request(end);
+    control.confirm(&actions);
+    control.onSelectionChanged(); // before its result is taken in
+    control.update(0.0F, true);
+    EXPECT_FALSE(control.result().empty());
+    control.update(ThreadActionControl::RESULT_SECONDS + 1.0F);
+    EXPECT_TRUE(control.result().empty());
+}
+
 TEST(ThreadActionControlTest, RestartAsAdministratorIsntOfferedWhereTaskSmackCantRestart)
 {
     TestMocks::MockProcessActions actions;

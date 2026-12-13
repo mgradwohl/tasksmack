@@ -331,6 +331,7 @@ void ProcessesPanel::togglePin(const Domain::ProcessSnapshot& proc)
     if (!changed)
     {
         showRowActionResult({.ok = false, .text = std::format("Can't pin more than {} processes", ProcessPins::MAX_PINS)}, false);
+        m_RowOffer.showLine(ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS); // a limit, not a failed action: it goes by itself
         return;
     }
     UserConfig::get().settings().pinnedProcesses = m_Pins.names(); // saved with the other settings

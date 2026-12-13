@@ -65,10 +65,10 @@ template<typename Retry> class RefusalOffer
         m_SecondsLeft = seconds;
     }
 
-    /// Keeps the line up for @p seconds from now, with no offer of its own (Open file location's Copy, #3669).
+    /// Keeps the line up for at least @p seconds from now, with no offer of its own (Open file location's Copy, #3669).
     void holdLine(float seconds) noexcept
     {
-        m_SecondsLeft = seconds;
+        m_SecondsLeft = std::max(m_SecondsLeft, seconds); // a failure's line stays (ResultLine::STAYS)
     }
 
     /// After a result: decides what it offers (decideRefusalOffer(), retryable when @p retry has a value) and

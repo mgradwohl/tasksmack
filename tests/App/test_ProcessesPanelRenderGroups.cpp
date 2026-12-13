@@ -45,6 +45,7 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <future>
 #include <latch>
 #include <map>
 #include <memory>
@@ -628,10 +629,28 @@ TEST_F(ProcessesPanelRenderTest, TheGroupControlOffersOnlyTheModesThisSystemHasD
 
 /// An attached, shown panel reading init (1) as root, server (100) as alice and worker (101) as bob, with the
 /// signed-in sessions from @p feed, already started, which outlives the panel.
-[[nodiscard]] std::unique_ptr<ProcessesPanel> userSessionsPanel(UserSessionsFeed& feed)
+/// Kills nothing until it is let go, so a test can look at the toolbar while a kill runs.
+class GatedKillActions : public TestMocks::MockProcessActions
+{
+  public:
+    explicit GatedKillActions(std::shared_future<void> go) : m_Go(std::move(go))
+    {}
+    Platform::ProcessActionResult kill(const Platform::ProcessTarget& target) override
+    {
+        m_Go.wait_for(std::chrono::seconds(10));
+        return MockProcessActions::kill(target);
+    }
+
+  private:
+    std::shared_future<void> m_Go;
+};
+
+[[nodiscard]] std::unique_ptr<ProcessesPanel>
+userSessionsPanel(UserSessionsFeed& feed,
+                  std::unique_ptr<TestMocks::MockProcessActions> actions = std::make_unique<TestMocks::MockProcessActions>())
 {
     auto panel = std::make_unique<ProcessesPanel>(
-        []
+        [&actions]
         {
             const auto owned = [](Platform::ProcessCounters counters, std::string user)
             {
@@ -644,7 +663,7 @@ TEST_F(ProcessesPanelRenderTest, TheGroupControlOffersOnlyTheModesThisSystemHasD
                 .withProcess(owned(TestMocks::makeProcessCounters(101, "worker", 'S', 30, 10, 1100, std::uint64_t{2} << 20U, 100), "bob"));
             return ProcessesPanelPlatform{
                 .probe = std::move(probe),
-                .actions = std::make_unique<TestMocks::MockProcessActions>(),
+                .actions = std::move(actions),
                 .icons = nullptr,
             };
         },
@@ -1036,6 +1055,79 @@ TEST_F(ProcessesPanelUserGroupsTest, ASessionsMenuSignsOutAfterAskingAndTheHeade
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     EXPECT_GT(fake->m_Reads.load(), readsBefore) << "the done action asks for a fresh read";
+    panel->onDetach();
+    feed.stop();
+}
+
+// #4757: a failed session action's line stays while its grouping shows it, and goes when the table is grouped another way.
+TEST_F(ProcessesPanelUserGroupsTest, AFailedSessionActionsLineStaysOnlyUnderGroupUser)
+{
+    const auto fake =
+        std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice"), signIn("5", "carol")});
+    UserSessionsFeed feed(sessionsFactory(fake));
+    feed.start();
+    UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
+    const auto panel = userSessionsPanel(feed);
+    renderUntilLoaded(*panel);
+    ASSERT_TRUE(renderUntil(*panel, "carol (0)").contains("carol (0)"));
+    ASSERT_NE(feed.actions(), nullptr);
+    feed.actions()->requestSignOut(signIn("5", "carol"));
+    feed.actions()->confirm();
+    ASSERT_TRUE(renderUntilResult(*panel, "Couldn't sign out carol's session: Requires administrator"));
+
+    ImGui::GetIO().DeltaTime = 60.0F;
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    ImGui::GetIO().DeltaTime = 1.0F / 60.0F;
+    EXPECT_TRUE(renderAndCapture(*panel).contains("Couldn't sign out carol's session")) << "a failure stays";
+
+    UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::None;
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    EXPECT_TRUE(feed.actions()->result().empty());
+    EXPECT_FALSE(feed.actions()->offersAuthenticateAndRetry());
+    panel->onDetach();
+    feed.stop();
+}
+
+// #4757: a refused sign-out's line stays, so a Kill started later must never show that line's Retry as administrator
+// beside its own progress: pressing it would sign the user out. Then the Kill's own line takes the place of the old one.
+TEST_F(ProcessesPanelUserGroupsTest, ARunningKillNeverShowsARefusedSignOutsRetry)
+{
+    const auto fake =
+        std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice"), signIn("5", "carol")});
+    UserSessionsFeed feed(sessionsFactory(fake));
+    feed.start();
+    UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
+    std::promise<void> go;
+    auto gated = std::make_unique<GatedKillActions>(go.get_future().share());
+    gated->setCapabilities({.canTerminate = true, .canKill = true});
+    const auto panel = userSessionsPanel(feed, std::move(gated));
+    renderUntilLoaded(*panel);
+    ASSERT_TRUE(renderUntil(*panel, "carol (0)").contains("carol (0)"));
+    ASSERT_NE(feed.actions(), nullptr);
+    feed.actions()->requestSignOut(signIn("5", "carol"));
+    feed.actions()->confirm();
+    ASSERT_TRUE(renderUntilResult(*panel, "Couldn't sign out carol's session: Requires administrator"));
+    ASSERT_TRUE(renderAndCapture(*panel).contains(App::AuthorizeWording::RETRY_TEXT));
+
+    static_cast<void>(rightClickRow(*panel, 2)); // server, after alice's header and session
+    ASSERT_NE(topPopup(), nullptr);
+    pressPopupItem(*panel, std::format("{} Kill...###Kill", ICON_FA_SKULL));
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    pressModalFilledButton(*panel, "Kill");
+    static_cast<void>(renderAndCapture(*panel));
+    const std::string running = renderAndCapture(*panel);
+    EXPECT_TRUE(running.contains("PID 100...")) << running;
+    EXPECT_FALSE(running.contains(App::AuthorizeWording::RETRY_TEXT)) << running;
+
+    go.set_value();
+    panel->waitForRowActionForTesting();
+    const std::string done = renderAndCapture(*panel);
+    EXPECT_TRUE(done.contains("Kill sent to PID 100")) << done;
+    EXPECT_FALSE(done.contains("Couldn't sign out")) << done;
+    EXPECT_EQ(fake->calls(), (std::vector<std::string>{"signout 5"}));
     panel->onDetach();
     feed.stop();
 }

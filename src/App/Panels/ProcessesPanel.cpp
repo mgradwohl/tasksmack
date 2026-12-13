@@ -2012,7 +2012,8 @@ void ProcessesPanel::renderContent()
     SessionActionControl* const sessionActions =
         (m_UserSessions != nullptr && m_GroupBy == ProcessGrouping::GroupBy::User) ? m_UserSessions->actions() : nullptr;
     const bool sessionBusy = sessionActions != nullptr && sessionActions->busy();
-    const bool showSessionResult = sessionActions != nullptr && !sessionBusy && !sessionActions->result().empty();
+    // Not while a row action runs: the line is its progress, and a session's retry beside it would read as its own (#4757).
+    const bool showSessionResult = sessionActions != nullptr && !sessionBusy && !rowActionRunning() && !sessionActions->result().empty();
     // "Authenticate and retry" beside a refused action's line (#2308) takes its room from the status, or, with no
     // helper to retry it, "Restart as administrator..." in its place (#3658): a row action's, or the Group: User
     // session action's (#3669).
