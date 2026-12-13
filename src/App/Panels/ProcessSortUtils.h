@@ -12,11 +12,11 @@
 #include <algorithm>
 #include <compare>
 #include <cstddef>
-#include <iterator>
+#include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <vector>
 
 namespace App::ProcessSortUtils
@@ -245,12 +245,17 @@ compareByColumn(const Domain::ProcessSnapshot& a, const Domain::ProcessSnapshot&
 /// a time. Both give the same bytes for ASCII text: simpleCaseFold() folds A-Z and nothing else below 0x80.
 inline void appendSortKey(std::string& key, std::string_view text)
 {
-    key.reserve(key.size() + text.size());
     if (std::ranges::all_of(text, [](char c) { return static_cast<unsigned char>(c) < 0x80U; }))
     {
-        std::ranges::transform(text, std::back_inserter(key), [](char c) { return Platform::foldAscii(c); });
+        // Copied whole, then lower-cased in place: appending a character at a time was most of a Command sort's
+        // folding (#4643), and kept the loop from being vectorized.
+        const std::size_t start = key.size();
+        key.append(text);
+        const std::span<char> added = std::span(key).subspan(start);
+        std::ranges::transform(added, added.begin(), [](char c) { return Platform::foldAscii(c); });
         return;
     }
+    key.reserve(key.size() + text.size());
     Platform::appendFolded(key, text);
 }
 
