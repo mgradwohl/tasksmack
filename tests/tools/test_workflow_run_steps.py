@@ -1856,9 +1856,26 @@ class ReleaseConfigurationBuiltBeforeTheTagTests(unittest.TestCase):
                 self.assertIn("build_type: release", block)
                 self.assertIn("build_benchmarks: true", block)
 
-    def test_the_windows_arm64_release_leg_builds_without_running_tests(self):
-        self.assertIn("run_tests: false", self.job_block(self.ARM64, "build-windows-arm64-release"))
-        self.assertNotIn("run_tests", self.job_block(self.ARM64, "build-linux-arm64-release"))
+    def test_both_arm64_release_legs_run_the_tests(self):
+        # #5047: clang miscompiled a catch block in optimized ARM64 code only, which the debug leg can't show.
+        for job in ("build-windows-arm64-release", "build-linux-arm64-release"):
+            with self.subTest(job=job):
+                self.assertNotIn("run_tests", self.job_block(self.ARM64, job))
+
+    def test_every_arm64_windows_release_build_has_its_catch_blocks_checked(self):
+        for workflow, condition in (
+            (self.REUSABLE, ("runner.arch == 'ARM64'", "inputs.build_type == 'release'")),
+            (WORKFLOWS / "release-windows-build.yml", ("matrix.arch == 'arm64'",)),
+        ):
+            with self.subTest(workflow=workflow.name):
+                step = find_step(workflow, "Check the catch blocks' generated code (Windows ARM64)")
+                for part in condition:
+                    self.assertIn(part, step.condition)
+                self.assertIn("tools/check-arm64-catch-returns.py", step.run)
+                for program in ("TaskSmack.exe", "TaskSmackHelper.exe"):
+                    self.assertIn(program, step.run)
+
+    def test_a_windows_build_without_tests_skips_every_test_step(self):
         for name in ("Test (Windows)", "Test (Windows ARM64)", "Real-system tests (Windows)", "Software OpenGL for the display tests (Windows)"):
             with self.subTest(step=name):
                 self.assertIn("inputs.run_tests", find_step(self.REUSABLE, name).condition)

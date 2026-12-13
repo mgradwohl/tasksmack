@@ -651,6 +651,10 @@ add_test(NAME CheckCflitePathsScript
 add_test(NAME Arm64PathsScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_arm64_paths.py)
 
+# tools/check-arm64-catch-returns.py finds the catch blocks clang miscompiles for Windows ARM64 (#5047).
+add_test(NAME CheckArm64CatchReturnsScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_arm64_catch_returns.py)
+
 # tools/check-dll-loads.py keeps src/ from loading a DLL by bare name (#2530).
 add_test(NAME CheckDllLoadsScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_dll_loads.py)
@@ -769,7 +773,7 @@ endif()
 # The short Python script tests (under 6 s each, even with every script test running at once) get
 # their own limit too, so a busy runner can't trip the CI steps' 60 s --timeout on them (#2054).
 set_tests_properties(BenchmarkRegressionGateScript TidyCacheScript TidyFindingsScript MergeGtestResultsScript
-    CoverageMismatchesScript LcovExcludeScript CheckCachePruneTriggersScript CheckDllLoadsScript CachePruneStaleScript CheckUtf8Script
+    CoverageMismatchesScript LcovExcludeScript CheckCachePruneTriggersScript CheckDllLoadsScript CheckArm64CatchReturnsScript CachePruneStaleScript CheckUtf8Script
     StartupWiringScript CheckDisabledNolintScript PROPERTIES TIMEOUT 120)
 
 # Test sources. Every list is defined on every platform, so the registration check below can see
