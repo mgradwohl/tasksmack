@@ -14,10 +14,10 @@ class IGPUProbe
     virtual ~IGPUProbe() = default;
 
     IGPUProbe() = default;
-    IGPUProbe(const IGPUProbe&) = default;
-    IGPUProbe& operator=(const IGPUProbe&) = default;
-    IGPUProbe(IGPUProbe&&) = default;
-    IGPUProbe& operator=(IGPUProbe&&) = default;
+    IGPUProbe(const IGPUProbe&) = delete;
+    IGPUProbe& operator=(const IGPUProbe&) = delete;
+    IGPUProbe(IGPUProbe&&) = delete;
+    IGPUProbe& operator=(IGPUProbe&&) = delete;
 
     // Enumerate available GPUs: at startup, and again whenever rescanGPUs() says the result may have
     // changed. Must not wake a runtime-suspended GPU on a repeat call (#1117).

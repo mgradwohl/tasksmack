@@ -63,10 +63,10 @@ class IProcessEnvironmentReader
     virtual ~IProcessEnvironmentReader() = default;
 
     IProcessEnvironmentReader() = default;
-    IProcessEnvironmentReader(const IProcessEnvironmentReader&) = default;
-    IProcessEnvironmentReader& operator=(const IProcessEnvironmentReader&) = default;
-    IProcessEnvironmentReader(IProcessEnvironmentReader&&) = default;
-    IProcessEnvironmentReader& operator=(IProcessEnvironmentReader&&) = default;
+    IProcessEnvironmentReader(const IProcessEnvironmentReader&) = delete;
+    IProcessEnvironmentReader& operator=(const IProcessEnvironmentReader&) = delete;
+    IProcessEnvironmentReader(IProcessEnvironmentReader&&) = delete;
+    IProcessEnvironmentReader& operator=(IProcessEnvironmentReader&&) = delete;
 
     /// Whether this platform can read a process's environment at all. When false the UI hides the
     /// Environment section and readEnvironment() only ever returns Unsupported.

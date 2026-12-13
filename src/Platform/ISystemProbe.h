@@ -14,10 +14,10 @@ class ISystemProbe
     virtual ~ISystemProbe() = default;
 
     ISystemProbe() = default;
-    ISystemProbe(const ISystemProbe&) = default;
-    ISystemProbe& operator=(const ISystemProbe&) = default;
-    ISystemProbe(ISystemProbe&&) = default;
-    ISystemProbe& operator=(ISystemProbe&&) = default;
+    ISystemProbe(const ISystemProbe&) = delete;
+    ISystemProbe& operator=(const ISystemProbe&) = delete;
+    ISystemProbe(ISystemProbe&&) = delete;
+    ISystemProbe& operator=(ISystemProbe&&) = delete;
 
     /// Returns raw system counters (stateless read).
     [[nodiscard]] virtual SystemCounters read() = 0;

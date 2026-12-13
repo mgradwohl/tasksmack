@@ -2,15 +2,31 @@
 /// @brief The Platform interfaces' default methods (#3374): an implementation that overrides only the required
 /// ones gets each optional method's documented default, and the Unsupported implementations refuse.
 
+#include "Domain/ISamplable.h"
+#include "Platform/IDiskProbe.h"
 #include "Platform/IGPUProbe.h"
+#include "Platform/IPathProvider.h"
+#include "Platform/IPowerProbe.h"
 #include "Platform/IPrivilegedBroker.h"
 #include "Platform/IProcessActions.h"
+#include "Platform/IProcessConnections.h"
+#include "Platform/IProcessEnvironment.h"
+#include "Platform/IProcessIconSource.h"
 #include "Platform/IProcessMemoryMap.h"
+#include "Platform/IProcessModules.h"
+#include "Platform/IProcessOpenFiles.h"
 #include "Platform/IProcessProbe.h"
+#include "Platform/IProcessSecurity.h"
 #include "Platform/IProcessThreads.h"
+#include "Platform/IServiceActions.h"
+#include "Platform/IServiceProbe.h"
 #include "Platform/IStartAtLogin.h"
 #include "Platform/IStartupActions.h"
+#include "Platform/IStartupProbe.h"
+#include "Platform/ISystemConnections.h"
 #include "Platform/ISystemInfoProbe.h"
+#include "Platform/ISystemProbe.h"
+#include "Platform/IUserSessions.h"
 
 #include <gtest/gtest.h>
 
@@ -21,7 +37,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <utility>
+#include <type_traits>
 #include <vector>
 
 namespace Platform
@@ -122,16 +138,41 @@ TEST(PlatformInterfaceDefaultsTest, OnlyAnAvailableTraceHasNoReason)
     }
 }
 
-TEST(PlatformInterfaceDefaultsTest, AnImplementationCanBeCopiedAndMoved)
+/// Whether no object of any of @p Interfaces can be assigned to through a reference to it. Assigning `*a = *b` would
+/// copy only the interface's part. Construction isn't asked: an abstract class never counts as copy-constructible.
+template<typename... Interfaces>
+inline constexpr bool NONE_ASSIGNABLE = ((!std::is_copy_assignable_v<Interfaces> && !std::is_move_assignable_v<Interfaces>) && ...);
+
+TEST(PlatformInterfaceDefaultsTest, AnInterfaceCantBeCopiedOrMoved)
 {
-    RequiredOnlyActions original;
-    RequiredOnlyActions copy(original);
-    RequiredOnlyActions moved(std::move(copy));
-    RequiredOnlyActions assigned;
-    assigned = original;
-    assigned = std::move(moved);
-    EXPECT_TRUE(assigned.terminate(DEFAULTS_TARGET).success);
-    EXPECT_FALSE(assigned.sendSignal(DEFAULTS_TARGET, ProcessSignal::Hangup).success);
+    // #4426: a copy or an assignment through a base reference doesn't compile
+    static_assert(NONE_ASSIGNABLE<IDiskProbe,
+                                  IGPUProbe,
+                                  IPathProvider,
+                                  IPowerProbe,
+                                  IProcessActions,
+                                  IProcessConnectionsReader,
+                                  IProcessEnvironmentReader,
+                                  IProcessIconSource,
+                                  IProcessMemoryMapReader,
+                                  IProcessModulesReader,
+                                  IProcessOpenFilesReader,
+                                  IProcessProbe,
+                                  IProcessSecurityReader,
+                                  IProcessThreadsReader,
+                                  Domain::ISamplable,
+                                  IServiceActions,
+                                  IServiceProbe,
+                                  IStartupActions,
+                                  IStartupProbe,
+                                  ISystemConnectionsReader,
+                                  ISystemInfoProbe,
+                                  ISystemProbe,
+                                  IUserSessions>);
+
+    // Nor does copying or moving an implementation that declares nothing of its own
+    static_assert(!std::is_copy_constructible_v<RequiredOnlyActions> && !std::is_move_constructible_v<RequiredOnlyActions>);
+    static_assert(!std::is_copy_assignable_v<RequiredOnlyActions> && !std::is_move_assignable_v<RequiredOnlyActions>);
 }
 
 /// Only the required readers: hasMemoryMap() and readMemoryMap(), which returns a status to recognise.

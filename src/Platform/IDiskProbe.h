@@ -14,10 +14,10 @@ class IDiskProbe
     virtual ~IDiskProbe() = default;
 
     IDiskProbe() = default;
-    IDiskProbe(const IDiskProbe&) = default;
-    IDiskProbe& operator=(const IDiskProbe&) = default;
-    IDiskProbe(IDiskProbe&&) = default;
-    IDiskProbe& operator=(IDiskProbe&&) = default;
+    IDiskProbe(const IDiskProbe&) = delete;
+    IDiskProbe& operator=(const IDiskProbe&) = delete;
+    IDiskProbe(IDiskProbe&&) = delete;
+    IDiskProbe& operator=(IDiskProbe&&) = delete;
 
     /// Returns raw disk I/O counters for all devices (stateless read).
     [[nodiscard]] virtual SystemDiskCounters read() = 0;

@@ -639,8 +639,6 @@ LinuxProcessSyscalls realProcessSyscalls() noexcept
 }
 
 LinuxProcessControl::~LinuxProcessControl() = default;
-LinuxProcessControl::LinuxProcessControl(LinuxProcessControl&&) noexcept = default;
-LinuxProcessControl& LinuxProcessControl::operator=(LinuxProcessControl&&) noexcept = default;
 
 LinuxProcessControl::LinuxProcessControl() : LinuxProcessControl(realProcessSyscalls(), makeEfficiencyMemory())
 {}

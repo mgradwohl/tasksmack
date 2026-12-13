@@ -149,10 +149,10 @@ class IStartupProbe
     virtual ~IStartupProbe() = default;
 
     IStartupProbe() = default;
-    IStartupProbe(const IStartupProbe&) = default;
-    IStartupProbe& operator=(const IStartupProbe&) = default;
-    IStartupProbe(IStartupProbe&&) = default;
-    IStartupProbe& operator=(IStartupProbe&&) = default;
+    IStartupProbe(const IStartupProbe&) = delete;
+    IStartupProbe& operator=(const IStartupProbe&) = delete;
+    IStartupProbe(IStartupProbe&&) = delete;
+    IStartupProbe& operator=(IStartupProbe&&) = delete;
 
     [[nodiscard]] virtual StartupCapabilities capabilities() const = 0;
 

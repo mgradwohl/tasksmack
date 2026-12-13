@@ -119,10 +119,10 @@ class IProcessMemoryMapReader
     virtual ~IProcessMemoryMapReader() = default;
 
     IProcessMemoryMapReader() = default;
-    IProcessMemoryMapReader(const IProcessMemoryMapReader&) = default;
-    IProcessMemoryMapReader& operator=(const IProcessMemoryMapReader&) = default;
-    IProcessMemoryMapReader(IProcessMemoryMapReader&&) = default;
-    IProcessMemoryMapReader& operator=(IProcessMemoryMapReader&&) = default;
+    IProcessMemoryMapReader(const IProcessMemoryMapReader&) = delete;
+    IProcessMemoryMapReader& operator=(const IProcessMemoryMapReader&) = delete;
+    IProcessMemoryMapReader(IProcessMemoryMapReader&&) = delete;
+    IProcessMemoryMapReader& operator=(IProcessMemoryMapReader&&) = delete;
 
     /// Whether this run can read a process's memory map at all. When false the UI hides the Memory map
     /// section and readMemoryMap() only ever returns Unsupported.

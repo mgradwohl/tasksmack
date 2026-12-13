@@ -79,10 +79,10 @@ class IProcessModulesReader
     virtual ~IProcessModulesReader() = default;
 
     IProcessModulesReader() = default;
-    IProcessModulesReader(const IProcessModulesReader&) = default;
-    IProcessModulesReader& operator=(const IProcessModulesReader&) = default;
-    IProcessModulesReader(IProcessModulesReader&&) = default;
-    IProcessModulesReader& operator=(IProcessModulesReader&&) = default;
+    IProcessModulesReader(const IProcessModulesReader&) = delete;
+    IProcessModulesReader& operator=(const IProcessModulesReader&) = delete;
+    IProcessModulesReader(IProcessModulesReader&&) = delete;
+    IProcessModulesReader& operator=(IProcessModulesReader&&) = delete;
 
     /// Whether this run can list a process's modules at all. When false the UI hides the Modules
     /// section and readModules() only ever returns Unsupported.
