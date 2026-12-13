@@ -85,10 +85,9 @@ static_assert(sizeof(void*) != 8 || sizeof(SectionImageInformation) == 64, "ntdl
 constexpr ULONG PROCESS_IMAGE_INFORMATION_CLASS = 37;
 constexpr DWORD IMAGE_NAME_CHARS = 32768; // the longest path Windows allows, with its terminator
 
-/// NtQueryInformationProcess's ProcessBasicInformation (the PEB's address) and ProcessImageFileMapping (#4075): given a
-/// file handle with FILE_EXECUTE, STATUS_SUCCESS when it is the file the process's image section was made from, and
-/// STATUS_UNSUCCESSFUL when it is another file (measured on Windows 11; phnt documents the class as "q: HANDLE (input)").
-constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0;
+/// NtQueryInformationProcess's ProcessImageFileMapping (#4075): given a file handle with FILE_EXECUTE, STATUS_SUCCESS
+/// when it is the file the process's image section was made from, and STATUS_UNSUCCESSFUL when it is another file
+/// (measured on Windows 11; phnt documents the class as "q: HANDLE (input)").
 constexpr ULONG PROCESS_IMAGE_FILE_MAPPING_CLASS = 44;
 constexpr ULONG PROCESS_IMAGE_FILE_NAME_CLASS = 27; // ProcessImageFileName: the NT name at creation, as a UNICODE_STRING
 constexpr LONG STATUS_ACCESS_DENIED_VALUE = static_cast<LONG>(0xC0000022UL);

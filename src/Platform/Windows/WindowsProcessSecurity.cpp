@@ -47,17 +47,11 @@ constexpr DWORD INITIAL_PRIVILEGE_CHARS = 64;
     return {.status = status, .security = {}, .detail = std::move(detail)};
 }
 
-/// The system's message for a Win32 error code.
-[[nodiscard]] std::string errorText(DWORD error)
-{
-    return Platform::WinString::win32ErrorText(error);
-}
-
 /// A failed token query's result: PermissionDenied for ERROR_ACCESS_DENIED, else Failed with the error.
 [[nodiscard]] SecurityReadResult tokenFailure(DWORD error)
 {
     return error == ERROR_ACCESS_DENIED ? failure(SecurityReadStatus::PermissionDenied)
-                                        : failure(SecurityReadStatus::Failed, errorText(error));
+                                        : failure(SecurityReadStatus::Failed, WinString::win32ErrorText(error));
 }
 
 /// Whether a failed GetTokenInformation only wanted a bigger buffer.
@@ -340,7 +334,7 @@ SecurityReadResult WindowsProcessSecurityReader::readSecurity(const ProcessTarge
     const auto tokenUser = readAt<TOKEN_USER>(*user, 0);
     if (!tokenUser.has_value())
     {
-        return failure(SecurityReadStatus::Failed, errorText(ERROR_INVALID_DATA));
+        return failure(SecurityReadStatus::Failed, WinString::win32ErrorText(ERROR_INVALID_DATA));
     }
     security.tokenUser = account(tokenUser->User.Sid); // the SID points into *user, alive here
 

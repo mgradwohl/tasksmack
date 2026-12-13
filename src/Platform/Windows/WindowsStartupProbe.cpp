@@ -38,6 +38,7 @@
 #include "WinString.h"
 #include "WindowsCoTaskMem.h"
 #include "WindowsConversions.h"
+#include "WindowsHandles.h"
 #include "WindowsImageFile.h"
 #include "WindowsNativeIds.h"
 #include "WindowsScheduledTasks.h"
@@ -135,19 +136,6 @@ using ApprovedMap = std::unordered_map<std::wstring, Windows::StartupMath::Appro
     return text;
 }
 
-/// Closes a key through the injected RegCloseKey: advapi32's, or a test's fake for its fake keys.
-struct InjectedKeyCloser
-{
-    Windows::StartupProbeFunctions::RegCloseKeyFn close = &::RegCloseKey;
-
-    void operator()(HKEY key) const noexcept
-    {
-        close(key);
-    }
-};
-
-using InjectableKey = std::unique_ptr<std::remove_pointer_t<HKEY>, InjectedKeyCloser>;
-
 /// Calls `onValue(name, type, bytes)` for every value of `root\subkey`. A key that doesn't exist or
 /// can't be opened has no values.
 template<typename OnValue>
@@ -158,7 +146,7 @@ void forEachValue(const Windows::StartupProbeFunctions& api, HKEY root, const wc
     {
         return;
     }
-    const InjectableKey key(rawKey, InjectedKeyCloser{.close = api.closeKey});
+    const Windows::InjectableRegistryKey key(rawKey, Windows::InjectedRegistryKeyCloser{.close = api.closeKey});
     DWORD valueCount = 0;
     DWORD maxNameChars = 0;
     DWORD maxDataBytes = 0;
@@ -194,7 +182,7 @@ void forEachSubkey(const Windows::StartupProbeFunctions& api, HKEY root, const s
     {
         return;
     }
-    const InjectableKey key(rawKey, InjectedKeyCloser{.close = api.closeKey});
+    const Windows::InjectableRegistryKey key(rawKey, Windows::InjectedRegistryKeyCloser{.close = api.closeKey});
     DWORD subkeyCount = 0;
     DWORD maxNameChars = 0;
     if (api.queryInfoKey(

@@ -1310,6 +1310,11 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_WinString.cpp
     Platform/test_OrdinalCase.cpp # equalsOrdinalIgnoreCase: É and é are one letter, bad UTF-8 compares exactly (#4309)
 )
+# Each in its own unit in a unity build (#5092): nearly every one has a table of fake Win32 calls, named alike
+# (fake(), fakeOpen(), ...), and they clash in a batch.
+if(WIN32)
+    set_source_files_properties(${WINDOWS_PLATFORM_TEST_SOURCES} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+endif()
 set(WINDOWS_INTEGRATION_TEST_SOURCES
     Integration/test_CrossLayer.cpp
     Integration/test_WindowsRealProbes.cpp

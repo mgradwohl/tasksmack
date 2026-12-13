@@ -259,6 +259,19 @@ struct RegistryKeyTraits
 /// An owned, opened registry key.
 using UniqueRegistryKey = UniqueResource<RegistryKeyTraits>;
 
+/// Closes a registry key through an injected RegCloseKey: advapi32's, or a test's fake for its fake keys.
+struct InjectedRegistryKeyCloser
+{
+    LSTATUS(WINAPI* close)(HKEY) = &::RegCloseKey;
+
+    void operator()(HKEY key) const noexcept
+    {
+        close(key);
+    }
+};
+
+using InjectableRegistryKey = std::unique_ptr<std::remove_pointer_t<HKEY>, InjectedRegistryKeyCloser>;
+
 /// Gives memory back through the C function @p Free (#4367). A template parameter, so each owner below
 /// names its own and a test can substitute a counting one; unique_ptr never calls it with null.
 template<auto Free> struct FreeWith
