@@ -49,7 +49,7 @@
 #include "WindowsProcessIdentity.h"
 #include "WindowsProcessMachine.h"
 #include "WindowsProcessMachineMath.h"
-#include "WindowsProcessSnapshotSize.h"
+#include "WindowsProcessSnapshot.h"
 #include "WindowsSignatureCheck.h"
 #include "WindowsSignatureWorker.h"
 #include "WindowsTcpRows.h"
@@ -64,6 +64,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <exception>
+#include <expected>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -237,78 +238,6 @@ using NtQueryInformationProcessFn = decltype(ProcessFunctions::ntQueryInformatio
 
     return cachedFn;
 }
-
-// Some Windows SDK versions omit the full SYSTEM_PROCESS_INFORMATION layout — winternl.h
-// declares a truncated variant with reserved fields. Declare the complete documented layout
-// (stable ABI since Windows XP) so one bulk NtQuerySystemInformation(SystemProcessInformation)
-// snapshot provides CPU times, memory, I/O, handle/thread counts, and names for all processes.
-struct SystemProcessInfo
-{
-    ULONG nextEntryOffset;
-    ULONG numberOfThreads;
-    LARGE_INTEGER workingSetPrivateSize;
-    ULONG hardFaultCount;
-    ULONG numberOfThreadsHighWatermark;
-    ULONGLONG cycleTime;
-    LARGE_INTEGER createTime;
-    LARGE_INTEGER userTime;
-    LARGE_INTEGER kernelTime;
-    UNICODE_STRING imageName;
-    LONG basePriority;
-    HANDLE uniqueProcessId;
-    HANDLE inheritedFromUniqueProcessId;
-    ULONG handleCount;
-    ULONG sessionId;
-    ULONG_PTR uniqueProcessKey;
-    SIZE_T peakVirtualSize;
-    SIZE_T virtualSize;
-    ULONG pageFaultCount;
-    SIZE_T peakWorkingSetSize;
-    SIZE_T workingSetSize;
-    SIZE_T quotaPeakPagedPoolUsage;
-    SIZE_T quotaPagedPoolUsage;
-    SIZE_T quotaPeakNonPagedPoolUsage;
-    SIZE_T quotaNonPagedPoolUsage;
-    SIZE_T pagefileUsage;
-    SIZE_T peakPagefileUsage;
-    SIZE_T privatePageCount;
-    LARGE_INTEGER readOperationCount;
-    LARGE_INTEGER writeOperationCount;
-    LARGE_INTEGER otherOperationCount;
-    LARGE_INTEGER readTransferCount;
-    LARGE_INTEGER writeTransferCount;
-    LARGE_INTEGER otherTransferCount;
-};
-
-// Compile-time ABI validation against the public SDK declaration: winternl.h names a subset of
-// the fields (hiding the rest behind Reserved blocks of identical size), so every named field's
-// offset and the total size must match our complete layout exactly. Any SDK layout change or a
-// mistake in our declaration fails the build instead of silently producing garbage counters.
-static_assert(sizeof(SystemProcessInfo) == sizeof(SYSTEM_PROCESS_INFORMATION));
-static_assert(offsetof(SystemProcessInfo, nextEntryOffset) == offsetof(SYSTEM_PROCESS_INFORMATION, NextEntryOffset));
-static_assert(offsetof(SystemProcessInfo, numberOfThreads) == offsetof(SYSTEM_PROCESS_INFORMATION, NumberOfThreads));
-static_assert(offsetof(SystemProcessInfo, imageName) == offsetof(SYSTEM_PROCESS_INFORMATION, ImageName));
-static_assert(offsetof(SystemProcessInfo, basePriority) == offsetof(SYSTEM_PROCESS_INFORMATION, BasePriority));
-static_assert(offsetof(SystemProcessInfo, uniqueProcessId) == offsetof(SYSTEM_PROCESS_INFORMATION, UniqueProcessId));
-static_assert(offsetof(SystemProcessInfo, handleCount) == offsetof(SYSTEM_PROCESS_INFORMATION, HandleCount));
-static_assert(offsetof(SystemProcessInfo, sessionId) == offsetof(SYSTEM_PROCESS_INFORMATION, SessionId));
-static_assert(offsetof(SystemProcessInfo, peakVirtualSize) == offsetof(SYSTEM_PROCESS_INFORMATION, PeakVirtualSize));
-static_assert(offsetof(SystemProcessInfo, virtualSize) == offsetof(SYSTEM_PROCESS_INFORMATION, VirtualSize));
-static_assert(offsetof(SystemProcessInfo, peakWorkingSetSize) == offsetof(SYSTEM_PROCESS_INFORMATION, PeakWorkingSetSize));
-static_assert(offsetof(SystemProcessInfo, workingSetSize) == offsetof(SYSTEM_PROCESS_INFORMATION, WorkingSetSize));
-static_assert(offsetof(SystemProcessInfo, quotaPagedPoolUsage) == offsetof(SYSTEM_PROCESS_INFORMATION, QuotaPagedPoolUsage));
-static_assert(offsetof(SystemProcessInfo, quotaNonPagedPoolUsage) == offsetof(SYSTEM_PROCESS_INFORMATION, QuotaNonPagedPoolUsage));
-static_assert(offsetof(SystemProcessInfo, pagefileUsage) == offsetof(SYSTEM_PROCESS_INFORMATION, PagefileUsage));
-static_assert(offsetof(SystemProcessInfo, peakPagefileUsage) == offsetof(SYSTEM_PROCESS_INFORMATION, PeakPagefileUsage));
-static_assert(offsetof(SystemProcessInfo, privatePageCount) == offsetof(SYSTEM_PROCESS_INFORMATION, PrivatePageCount));
-// The SDK's trailing Reserved7[6] covers the six I/O LARGE_INTEGER counters we declare.
-static_assert(offsetof(SystemProcessInfo, readOperationCount) == offsetof(SYSTEM_PROCESS_INFORMATION, Reserved7));
-
-// Safe and necessary: STATUS_INFO_LENGTH_MISMATCH is the documented NTSTATUS value 0xC0000004;
-// NTSTATUS is signed, so the high-bit-set literal requires an explicit cast.
-constexpr NTSTATUS STATUS_INFO_LENGTH_MISMATCH_NT = static_cast<NTSTATUS>(0xC0000004L);
-/// Tries at a snapshot that fits before the sample gives up (#4277): the buffer at least doubles each time.
-constexpr int MAX_SNAPSHOT_ATTEMPTS = 6;
 
 // PROCESS_EXTENDED_BASIC_INFORMATION (Windows 8+). It has no information class of its own: it is
 // ProcessBasicInformation (class 0) asked for with a buffer of this size whose Size field says so
@@ -1140,53 +1069,15 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         return results;
     }
 
-    // Kept between samples, so only the first query can start too small for the snapshot (#4277).
-    if (m_SnapshotBuffer.empty())
-    {
-        m_SnapshotBuffer.resize(Windows::PROCESS_SNAPSHOT_INITIAL_BYTES);
-    }
-    const std::size_t keptBytes = m_SnapshotBuffer.size(); // The size the last sample that worked left, or the first
-
     // One bulk kernel snapshot provides PIDs, names, CPU times, memory, I/O, and handle/thread
     // counts for every process — replacing per-process OpenProcess + query calls per sample.
-    NTSTATUS status = STATUS_INFO_LENGTH_MISMATCH_NT;
-    ULONG returnedBytes = 0;
-    for (int attempt = 0; attempt < MAX_SNAPSHOT_ATTEMPTS; ++attempt)
+    const std::expected<std::span<const std::byte>, LONG> snapshot = Windows::readProcessSnapshot(queryFn, m_SnapshotBuffer);
+    if (!snapshot.has_value())
     {
-        returnedBytes = 0;
-        // Fallback saturates at ULONG max; the kernel simply reports the buffer as too small.
-        const auto bufferSize = Domain::Numeric::narrowOr<ULONG>(m_SnapshotBuffer.size(), std::numeric_limits<ULONG>::max());
-        status = queryFn(SystemProcessInformation, m_SnapshotBuffer.data(), bufferSize, &returnedBytes);
-        if (status != STATUS_INFO_LENGTH_MISMATCH_NT || attempt + 1 == MAX_SNAPSHOT_ATTEMPTS)
-        {
-            break; // Read, failed, or out of tries: no buffer is grown for a try that won't come
-        }
-        // Snapshot didn't fit; grow with headroom because the process list can change between calls. Never past
-        // PROCESS_SNAPSHOT_MAX_BYTES: the sample fails instead (#4277).
-        const std::optional<std::size_t> grown = Windows::grownProcessSnapshotBytes(m_SnapshotBuffer.size(), returnedBytes);
-        if (!grown.has_value())
-        {
-            break;
-        }
-        m_SnapshotBuffer.resize(*grown);
-    }
-
-    if (status < 0)
-    {
-        if (m_SnapshotBuffer.size() != keptBytes)
-        {
-            // A failed sample keeps no size it grew to (#4277): the next starts from the last one that worked, so
-            // failures in a row can't each start bigger. Swapped, so the memory goes too.
-            std::vector<std::byte>(keptBytes).swap(m_SnapshotBuffer);
-        }
-        spdlog::error("NtQuerySystemInformation(SystemProcessInformation) failed: status=0x{:08X}", static_cast<std::uint32_t>(status));
+        spdlog::error("NtQuerySystemInformation(SystemProcessInformation) failed: status=0x{:08X}",
+                      static_cast<std::uint32_t>(snapshot.error()));
         return results;
     }
-
-    // Never trust nextEntryOffset chains beyond the bytes the kernel actually wrote; clamp to the
-    // buffer size in case ReturnLength was not populated.
-    const std::size_t snapshotBytes =
-        std::min<std::size_t>(m_SnapshotBuffer.size(), returnedBytes != 0 ? returnedBytes : m_SnapshotBuffer.size());
 
     // Per-process network counters are read for every process or for none (#1285); read the flag
     // once so every process in this sample agrees with it.
@@ -1211,49 +1102,44 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
     m_AskAppNames = !firstSample;
     lookForWindowAppIds(m_Fns.system.steadyNow());
 
-    for (std::size_t offset = 0; (offset + sizeof(SystemProcessInfo)) <= snapshotBytes;)
+    const auto addProcess = [&](const Windows::ProcessSnapshotEntry& entry)
     {
-        // Safe and necessary: parsing the OS-defined SYSTEM_PROCESS_INFORMATION layout out of the
-        // kernel-filled byte buffer; entries are chained via nextEntryOffset.
-        const auto* info = reinterpret_cast<const SystemProcessInfo*>(m_SnapshotBuffer.data() + offset);
-
+        const Windows::SystemProcessInfo& info = entry.info;
         ProcessCounters counters{};
-        // Safe and necessary: the kernel stores PIDs as HANDLE-sized integers in this structure;
-        // Windows PIDs always fit in 32 bits.
-        const auto pid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info->uniqueProcessId));
-        const auto parentPid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info->inheritedFromUniqueProcessId));
+        const std::uint32_t pid = entry.pid;
+        const auto parentPid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info.inheritedFromUniqueProcessId));
 
         // Fallback to 0 for PID/parent PID/counts if out of range (should never happen in practice)
         counters.pid = Domain::Numeric::narrowOr<std::int32_t>(pid, std::int32_t{0});
         counters.parentPid = Domain::Numeric::narrowOr<std::int32_t>(parentPid, std::int32_t{0});
-        counters.threadCount = Domain::Numeric::narrowOr<std::int32_t>(info->numberOfThreads, std::int32_t{0});
-        counters.handleCount = Domain::Numeric::narrowOr<std::int32_t>(info->handleCount, std::int32_t{0});
+        counters.threadCount = Domain::Numeric::narrowOr<std::int32_t>(info.numberOfThreads, std::int32_t{0});
+        counters.handleCount = Domain::Numeric::narrowOr<std::int32_t>(info.handleCount, std::int32_t{0});
 
         // Safe and necessary: kernel time values are non-negative 100-ns tick counts stored in
         // LARGE_INTEGER (signed); converting to uint64_t preserves the value.
-        counters.userTime = static_cast<std::uint64_t>(info->userTime.QuadPart);
-        counters.systemTime = static_cast<std::uint64_t>(info->kernelTime.QuadPart);
-        counters.startTimeTicks = static_cast<std::uint64_t>(info->createTime.QuadPart);
+        counters.userTime = static_cast<std::uint64_t>(info.userTime.QuadPart);
+        counters.systemTime = static_cast<std::uint64_t>(info.kernelTime.QuadPart);
+        counters.startTimeTicks = static_cast<std::uint64_t>(info.createTime.QuadPart);
         counters.startTimeEpoch = Windows::fileTimeToUnixSeconds(counters.startTimeTicks);
 
         // Memory is the private working set and Virtual the commit size, as Task Manager shows them (#1184);
         // Shared the rest of the working set, its shareable pages (#2583)
         const WindowsProcessMemory memory = windowsProcessMemory({
-            .workingSetPrivateSize = info->workingSetPrivateSize.QuadPart,
-            .workingSetSize = info->workingSetSize,
-            .peakWorkingSetSize = info->peakWorkingSetSize,
-            .virtualSize = info->virtualSize,
-            .pagefileUsage = info->pagefileUsage,
+            .workingSetPrivateSize = info.workingSetPrivateSize.QuadPart,
+            .workingSetSize = info.workingSetSize,
+            .peakWorkingSetSize = info.peakWorkingSetSize,
+            .virtualSize = info.virtualSize,
+            .pagefileUsage = info.pagefileUsage,
         });
         counters.rssBytes = memory.rssBytes;
         counters.sharedBytes = memory.sharedBytes;
         counters.peakRssBytes = memory.peakRssBytes;
         counters.virtualBytes = memory.virtualBytes;
-        counters.pageFaultCount = Domain::Numeric::narrowOr<std::uint64_t>(info->pageFaultCount, std::uint64_t{0});
+        counters.pageFaultCount = Domain::Numeric::narrowOr<std::uint64_t>(info.pageFaultCount, std::uint64_t{0});
 
         // Safe and necessary: cumulative transfer counts are non-negative; LARGE_INTEGER is signed.
-        counters.readBytes = static_cast<std::uint64_t>(info->readTransferCount.QuadPart);
-        counters.writeBytes = static_cast<std::uint64_t>(info->writeTransferCount.QuadPart);
+        counters.readBytes = static_cast<std::uint64_t>(info.readTransferCount.QuadPart);
+        counters.writeBytes = static_cast<std::uint64_t>(info.writeTransferCount.QuadPart);
 
         // Handles and I/O above are read for every process; network bytes only with EStats on (#1285).
         markWindowsReadAvailability(counters, perProcessNetworkCounters);
@@ -1261,18 +1147,14 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         // State from the process's threads, which follow its entry in the snapshot (#1156): read
         // every sample and for every process, with no handle. Left '?' if the array would run past
         // the entry or the bytes the kernel wrote.
-        const std::size_t threadsBegin = offset + sizeof(SystemProcessInfo);
-        const std::size_t threadsEnd = threadsBegin + (std::size_t{info->numberOfThreads} * sizeof(SYSTEM_THREAD_INFORMATION));
-        const std::size_t entryEnd = (info->nextEntryOffset != 0) ? std::min(snapshotBytes, offset + info->nextEntryOffset) : snapshotBytes;
-        std::span<const std::byte> threadRecords;
-        if (threadsEnd <= entryEnd)
+        const std::span<const std::byte> threadRecords = entry.threads.value_or(std::span<const std::byte>{});
+        if (entry.threads.has_value())
         {
-            threadRecords = std::span<const std::byte>(m_SnapshotBuffer).subspan(threadsBegin, threadsEnd - threadsBegin);
             ProcessThreadTally threads;
-            for (std::size_t threadOffset = threadsBegin; threadOffset < threadsEnd; threadOffset += sizeof(SYSTEM_THREAD_INFORMATION))
+            for (std::size_t at = 0; at < threadRecords.size(); at += sizeof(SYSTEM_THREAD_INFORMATION))
             {
                 SYSTEM_THREAD_INFORMATION thread{};
-                std::memcpy(&thread, m_SnapshotBuffer.data() + threadOffset, sizeof(thread));
+                std::memcpy(&thread, threadRecords.subspan(at).data(), sizeof(thread));
                 threads.add(static_cast<std::uint32_t>(thread.ThreadState), static_cast<std::uint32_t>(thread.WaitReason));
             }
             counters.state = deriveProcessState(threads, pid == 0);
@@ -1280,30 +1162,10 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         counters.cpuTimeIsIdle = (pid == 0); // The Idle pseudo-process's time is the CPUs' idle time (#2587)
         counters.notResponding = std::ranges::binary_search(m_HungWindowPids, pid);
 
-        std::wstring_view imageName;
-        if (info->imageName.Buffer != nullptr && info->imageName.Length != 0)
+        const std::wstring_view imageName = entry.imageName;
+        if (entry.imageNameRejected)
         {
-            // imageName.Buffer is a separate absolute pointer into the same kernel-filled
-            // allocation, not implicitly covered by the nextEntryOffset bounds check above.
-            // Reject it if it falls outside the bytes the kernel actually wrote, the same
-            // threat model that check already defends against (a corrupted/mismatched
-            // entry, or a future OS layout change). Compared as integer addresses rather
-            // than via pointer relational operators, since imageName.Buffer is not known
-            // to actually point into m_SnapshotBuffer until after this check passes.
-            // pointer-range check against the raw snapshot buffer
-            const auto nameBegin = reinterpret_cast<std::uintptr_t>(info->imageName.Buffer);
-            const auto nameEnd = nameBegin + info->imageName.Length;
-            // pointer-range check against the raw snapshot buffer
-            const auto snapshotBegin = reinterpret_cast<std::uintptr_t>(m_SnapshotBuffer.data());
-            const auto snapshotEnd = snapshotBegin + snapshotBytes;
-            if (nameBegin >= snapshotBegin && nameEnd <= snapshotEnd)
-            {
-                imageName = std::wstring_view(info->imageName.Buffer, info->imageName.Length / sizeof(wchar_t));
-            }
-            else
-            {
-                spdlog::debug("WindowsProcessProbe: rejecting out-of-bounds imageName for pid {}", pid);
-            }
+            spdlog::debug("WindowsProcessProbe: rejecting out-of-bounds imageName for pid {}", pid);
         }
         if (imageName.empty() && pid == 0)
         {
@@ -1314,18 +1176,13 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
 
         // Refresh TTL-cached details (owner, command, publisher, ...) - may fail for protected processes
         // Ignore return value - we still want to include the process even if details fail
-        (void) getProcessDetails(pid, counters, imageName, static_cast<std::int32_t>(info->basePriority), threadRecords);
+        (void) getProcessDetails(pid, counters, imageName, static_cast<std::int32_t>(info.basePriority), threadRecords);
 
         results.push_back(std::move(counters));
 
-        if (info->nextEntryOffset == 0)
-        {
-            break;
-        }
-        // The loop condition re-validates the advanced offset against snapshotBytes, so a
-        // corrupt or truncated entry chain terminates instead of reading past the buffer.
-        offset += info->nextEntryOffset;
-    }
+        return true;
+    };
+    Windows::forEachProcess(*snapshot, addProcess);
 
     m_LastEnumeratedProcessCount = std::max<std::size_t>(results.size(), std::size_t{64});
 

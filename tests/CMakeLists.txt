@@ -1243,6 +1243,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_WindowsProcessOpenFiles.cpp
     Platform/test_WindowsProcessSecurity.cpp
     Platform/test_WindowsThreadActions.cpp  # one thread's Suspend, Resume and End: the guard table through fakes, and a test thread of its own (#3069)
+    Platform/test_WindowsProcessSnapshot.cpp  # the kernel's process list: the shared walk (#4377)
     Platform/test_WindowsProcessThreads.cpp  # Process Details Threads: the snapshot parse, names, suspend counts, this process's own (#3069)
     Platform/test_WindowsDiskProbe.cpp
     Platform/test_WindowsDiskProbeSeams.cpp

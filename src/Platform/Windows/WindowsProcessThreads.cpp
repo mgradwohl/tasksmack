@@ -7,15 +7,14 @@
 #include "WindowsHandles.h"
 #include "WindowsNtQuery.h"
 #include "WindowsProcAddress.h"
-#include "WindowsProcessSnapshotSize.h"
+#include "WindowsProcessSnapshot.h"
 #include "WindowsProcessThreadsMath.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cwchar>
+#include <expected>
 #include <format>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -30,11 +29,6 @@ namespace Platform::Windows
 // NOLINTBEGIN(misc-include-cleaner) - Win32 types come from windows.h sub-headers
 namespace
 {
-
-/// STATUS_INFO_LENGTH_MISMATCH: the snapshot didn't fit (NTSTATUS is signed, hence the cast).
-constexpr LONG STATUS_INFO_LENGTH_MISMATCH_VALUE = static_cast<LONG>(0xC0000004L);
-/// Tries at a snapshot that fits before giving up: the process list grows between the calls.
-constexpr int MAX_SNAPSHOT_ATTEMPTS = 4;
 
 /// Frees a string GetThreadDescription allocated, through the injected LocalFree.
 struct LocalStringFree
@@ -115,46 +109,16 @@ ThreadsReadResult WindowsProcessThreadsReader::readThreads(const ProcessTarget& 
         return failure(ThreadsReadStatus::ProcessExited);
     }
 
-    if (m_Snapshot.empty())
+    const std::expected<std::span<const std::byte>, LONG> snapshot = readProcessSnapshot(m_Api.ntQuerySystemInformation, m_Snapshot);
+    if (!snapshot.has_value())
     {
-        m_Snapshot.resize(PROCESS_SNAPSHOT_INITIAL_BYTES); // Kept between reads, so the first one alone can start short (#4277)
-    }
-    const std::size_t keptBytes = m_Snapshot.size(); // The size the last read that worked left, or the first
-    LONG status = STATUS_INFO_LENGTH_MISMATCH_VALUE;
-    ULONG written = 0;
-    for (int attempt = 0; attempt < MAX_SNAPSHOT_ATTEMPTS && status == STATUS_INFO_LENGTH_MISMATCH_VALUE; ++attempt)
-    {
-        written = 0;
-        const auto size = static_cast<ULONG>(std::min<std::size_t>(m_Snapshot.size(), std::numeric_limits<ULONG>::max()));
-        status = m_Api.ntQuerySystemInformation(SYSTEM_PROCESS_INFORMATION_CLASS, m_Snapshot.data(), size, &written);
-        if (status == STATUS_INFO_LENGTH_MISMATCH_VALUE && attempt + 1 < MAX_SNAPSHOT_ATTEMPTS)
-        {
-            // Only for a try still to come, and never past PROCESS_SNAPSHOT_MAX_BYTES: the read fails instead (#4277)
-            const std::optional<std::size_t> grown = grownProcessSnapshotBytes(m_Snapshot.size(), written);
-            if (!grown.has_value())
-            {
-                break;
-            }
-            m_Snapshot.resize(*grown);
-        }
-    }
-    if (status < 0)
-    {
-        if (m_Snapshot.size() != keptBytes)
-        {
-            // A failed read keeps no size it grew to (#4277): the next starts from the last one that worked. Swapped,
-            // so the memory goes too.
-            std::vector<std::byte>(keptBytes).swap(m_Snapshot);
-        }
         return failure(ThreadsReadStatus::Failed,
-                       std::format("NtQuerySystemInformation failed: NTSTATUS 0x{:08X}", static_cast<std::uint32_t>(status)));
+                       std::format("NtQuerySystemInformation failed: NTSTATUS 0x{:08X}", static_cast<std::uint32_t>(snapshot.error())));
     }
     // The CPU times are the snapshot's: stamped now, before the per-thread opens below, whose time varies with
     // the thread count, so it never stretches or shrinks the interval a CPU % divides by (#3337).
     const double acquiredAt = threadsReadClockSeconds();
-    const std::size_t bytes = std::min<std::size_t>(m_Snapshot.size(), written != 0 ? written : m_Snapshot.size());
-    const SnapshotProcess process =
-        findProcessThreads(std::span<const std::byte>(m_Snapshot).first(bytes), static_cast<std::uint32_t>(target.pid), MAX_THREADS);
+    const SnapshotProcess process = findProcessThreads(*snapshot, static_cast<std::uint32_t>(target.pid), MAX_THREADS);
     switch (process.status)
     {
     case SnapshotProcess::Status::NotFound:

@@ -21,6 +21,7 @@
 // clang-format on
 
 #include "Platform/IProcessThreads.h"
+#include "Platform/Windows/WindowsProcessSnapshot.h"
 
 #include <algorithm>
 #include <array>
@@ -39,17 +40,10 @@ namespace Platform::Windows
 
 // NOLINTBEGIN(misc-include-cleaner) - Win32 types come from windows.h and winternl.h
 
-/// SYSTEM_INFORMATION_CLASS values asked for, as ULONGs (winternl.h names only some).
-inline constexpr ULONG SYSTEM_PROCESS_INFORMATION_CLASS = 5;
+/// SystemTimeOfDayInformation, as the ULONG NtQuerySystemInformationFn takes.
 inline constexpr ULONG SYSTEM_TIME_OF_DAY_INFORMATION_CLASS = 3;
 /// THREADINFOCLASS ThreadSuspendCount (Windows 8.1 on): a ULONG, the thread's suspend count.
 inline constexpr ULONG THREAD_SUSPEND_COUNT_CLASS = 35;
-
-/// Where SYSTEM_PROCESS_INFORMATION's CreateTime sits: winternl.h hides it in Reserved1, after the
-/// private working set (8), the hard fault count (4), the thread high-water mark (4) and the cycle time (8).
-inline constexpr std::size_t PROCESS_CREATE_TIME_OFFSET = 32;
-static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, Reserved1) == 8 && sizeof(SYSTEM_PROCESS_INFORMATION::Reserved1) == 48,
-              "SYSTEM_PROCESS_INFORMATION's Reserved1 holds the documented fields up to its kernel time");
 
 /// KTHREAD_STATE's values. SYSTEM_THREAD_INFORMATION::ThreadState is a ULONG: kernelThreadState() converts it.
 enum class KernelThreadState : std::uint8_t
@@ -206,55 +200,41 @@ struct SnapshotProcess
 [[nodiscard]] inline SnapshotProcess findProcessThreads(std::span<const std::byte> snapshot, std::uint32_t pid, std::size_t maxThreads)
 {
     SnapshotProcess found;
-    std::size_t offset = 0;
-    while (offset + sizeof(SYSTEM_PROCESS_INFORMATION) <= snapshot.size())
-    {
-        SYSTEM_PROCESS_INFORMATION entry{};
-        std::memcpy(&entry, snapshot.subspan(offset).data(), sizeof(entry));
-        // The kernel keeps PIDs as HANDLE-sized integers; a Windows PID fits in 32 bits.
-        const auto entryPid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(entry.UniqueProcessId));
-        if (entryPid == pid)
-        {
-            const std::size_t entryEnd =
-                (entry.NextEntryOffset != 0) ? std::min(snapshot.size(), offset + entry.NextEntryOffset) : snapshot.size();
-            const std::size_t threadsBegin = offset + sizeof(SYSTEM_PROCESS_INFORMATION);
-            const std::size_t threadsEnd = threadsBegin + (std::size_t{entry.NumberOfThreads} * sizeof(SYSTEM_THREAD_INFORMATION));
-            if (threadsEnd > entryEnd)
-            {
-                found.status = SnapshotProcess::Status::Malformed;
-                return found;
-            }
-            LARGE_INTEGER createTime{};
-            std::memcpy(&createTime, snapshot.subspan(offset + PROCESS_CREATE_TIME_OFFSET).data(), sizeof(createTime));
-            found.status = SnapshotProcess::Status::Found;
-            found.createTime = static_cast<std::uint64_t>(createTime.QuadPart);
-            const std::size_t count = std::min<std::size_t>(entry.NumberOfThreads, maxThreads);
-            found.truncated = entry.NumberOfThreads > maxThreads;
-            found.threads.reserve(count);
-            for (std::size_t i = 0; i < count; ++i)
-            {
-                SYSTEM_THREAD_INFORMATION record{};
-                std::memcpy(&record, snapshot.subspan(threadsBegin + (i * sizeof(SYSTEM_THREAD_INFORMATION))).data(), sizeof(record));
-                // Reserved1 is KernelTime, UserTime and CreateTime, as SYSTEM_THREAD_INFORMATION documents them.
-                found.threads.push_back({
-                    // a TID is a HANDLE-sized integer
-                    .tid = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(record.ClientId.UniqueThread)),
-                    .state = record.ThreadState,
-                    .waitReason = record.WaitReason,
-                    .priority = static_cast<std::int32_t>(record.Priority),
-                    .kernelTime = static_cast<std::uint64_t>(record.Reserved1[0].QuadPart),
-                    .userTime = static_cast<std::uint64_t>(record.Reserved1[1].QuadPart),
-                    .createTime = static_cast<std::uint64_t>(record.Reserved1[2].QuadPart),
-                });
-            }
-            return found;
-        }
-        if (entry.NextEntryOffset == 0)
-        {
-            break;
-        }
-        offset += entry.NextEntryOffset; // re-checked against the bytes by the loop
-    }
+    forEachProcess(snapshot,
+                   [&](const ProcessSnapshotEntry& entry)
+                   {
+                       if (entry.pid != pid)
+                       {
+                           return true;
+                       }
+                       if (!entry.threads.has_value())
+                       {
+                           found.status = SnapshotProcess::Status::Malformed;
+                           return false;
+                       }
+                       found.status = SnapshotProcess::Status::Found;
+                       found.createTime = static_cast<std::uint64_t>(entry.info.createTime.QuadPart);
+                       const std::size_t count = std::min<std::size_t>(entry.info.numberOfThreads, maxThreads);
+                       found.truncated = entry.info.numberOfThreads > maxThreads;
+                       found.threads.reserve(count);
+                       for (std::size_t i = 0; i < count; ++i)
+                       {
+                           SYSTEM_THREAD_INFORMATION record{};
+                           std::memcpy(&record, entry.threads->subspan(i * sizeof(record)).data(), sizeof(record));
+                           // Reserved1 is KernelTime, UserTime and CreateTime, as SYSTEM_THREAD_INFORMATION documents them.
+                           found.threads.push_back({
+                               // a TID is a HANDLE-sized integer
+                               .tid = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(record.ClientId.UniqueThread)),
+                               .state = record.ThreadState,
+                               .waitReason = record.WaitReason,
+                               .priority = static_cast<std::int32_t>(record.Priority),
+                               .kernelTime = static_cast<std::uint64_t>(record.Reserved1[0].QuadPart),
+                               .userTime = static_cast<std::uint64_t>(record.Reserved1[1].QuadPart),
+                               .createTime = static_cast<std::uint64_t>(record.Reserved1[2].QuadPart),
+                           });
+                       }
+                       return false;
+                   });
     return found;
 }
 
