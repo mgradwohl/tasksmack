@@ -20,68 +20,109 @@ struct Info
     std::string name;
 };
 
-struct Scheme
+/// A theme as Theme holds it: metadata with its colours (#4429), the colours stood in for by a marker.
+struct Loaded
 {
+    Info info;
     std::string marker;
 };
 
-std::vector<std::string> ids(const std::vector<Info>& themes)
+std::vector<std::string> ids(const std::vector<Loaded>& themes)
 {
     std::vector<std::string> out;
     out.reserve(themes.size());
     for (const auto& theme : themes)
     {
-        out.push_back(theme.id);
+        out.push_back(theme.info.id);
     }
     return out;
 }
 
 TEST(ThemeCatalogTest, UserThemesAreAddedAlongsideBuiltIns)
 {
-    std::vector<Info> themes{{.id = "arctic-fire", .name = "Arctic Fire"}, {.id = "dracula", .name = "Dracula"}};
-    std::vector<Scheme> schemes{{.marker = "builtin-arctic"}, {.marker = "builtin-dracula"}};
+    std::vector<Loaded> themes{
+        {.info = {.id = "arctic-fire", .name = "Arctic Fire"}, .marker = "builtin-arctic"},
+        {.info = {.id = "dracula", .name = "Dracula"}, .marker = "builtin-dracula"},
+    };
 
-    ThemeCatalog::mergeById(themes, schemes, {{.id = "mine", .name = "Mine"}}, {{.marker = "user-mine"}});
+    ThemeCatalog::mergeById(themes, {{.info = {.id = "mine", .name = "Mine"}, .marker = "user-mine"}}, &Loaded::info);
 
     EXPECT_EQ(ids(themes), (std::vector<std::string>{"arctic-fire", "dracula", "mine"}));
-    ASSERT_EQ(schemes.size(), 3U);
-    EXPECT_EQ(schemes[2].marker, "user-mine");
+    EXPECT_EQ(themes[2].marker, "user-mine");
 }
 
 TEST(ThemeCatalogTest, UserThemeOverridesBuiltInWithTheSameId)
 {
-    std::vector<Info> themes{{.id = "arctic-fire", .name = "Arctic Fire"}, {.id = "dracula", .name = "Dracula"}};
-    std::vector<Scheme> schemes{{.marker = "builtin-arctic"}, {.marker = "builtin-dracula"}};
+    std::vector<Loaded> themes{
+        {.info = {.id = "arctic-fire", .name = "Arctic Fire"}, .marker = "builtin-arctic"},
+        {.info = {.id = "dracula", .name = "Dracula"}, .marker = "builtin-dracula"},
+    };
 
-    ThemeCatalog::mergeById(themes, schemes, {{.id = "dracula", .name = "Dracula"}}, {{.marker = "user-dracula"}});
+    ThemeCatalog::mergeById(themes, {{.info = {.id = "dracula", .name = "Dracula"}, .marker = "user-dracula"}}, &Loaded::info);
 
     ASSERT_EQ(themes.size(), 2U);
-    const auto dracula = ThemeCatalog::indexOfId(themes, "dracula");
-    const auto arctic = ThemeCatalog::indexOfId(themes, "arctic-fire");
-    ASSERT_TRUE(dracula.has_value() && arctic.has_value());
-    EXPECT_EQ(schemes[dracula.value()].marker, "user-dracula");
-    EXPECT_EQ(schemes[arctic.value()].marker, "builtin-arctic");
+    const auto dracula = ThemeCatalog::indexOfId(themes, "dracula", &Loaded::info);
+    const auto arctic = ThemeCatalog::indexOfId(themes, "arctic-fire", &Loaded::info);
+    ASSERT_TRUE(dracula.has_value());
+    ASSERT_TRUE(arctic.has_value());
+    EXPECT_EQ(themes[dracula.value()].marker, "user-dracula");
+    EXPECT_EQ(themes[arctic.value()].marker, "builtin-arctic");
 }
 
-TEST(ThemeCatalogTest, MergedListIsSortedByNameWithSchemesKeptParallel)
+TEST(ThemeCatalogTest, MergedListIsSortedByNameWithEachThemesColoursKept)
 {
-    std::vector<Info> themes{{.id = "b", .name = "Bravo"}, {.id = "d", .name = "Delta"}};
-    std::vector<Scheme> schemes{{.marker = "b"}, {.marker = "d"}};
+    std::vector<Loaded> themes{
+        {.info = {.id = "b", .name = "Bravo"}, .marker = "b"},
+        {.info = {.id = "d", .name = "Delta"}, .marker = "d"},
+    };
 
     ThemeCatalog::mergeById(
-        themes, schemes, {{.id = "c", .name = "Charlie"}, {.id = "a", .name = "Alpha"}}, {{.marker = "c"}, {.marker = "a"}});
+        themes,
+        {{.info = {.id = "c", .name = "Charlie"}, .marker = "c"}, {.info = {.id = "a", .name = "Alpha"}, .marker = "a"}},
+        &Loaded::info);
 
     EXPECT_EQ(ids(themes), (std::vector<std::string>{"a", "b", "c", "d"}));
-    for (std::size_t i = 0; i < themes.size(); ++i)
+    for (const Loaded& theme : themes)
     {
-        EXPECT_EQ(schemes[i].marker, themes[i].id);
+        EXPECT_EQ(theme.marker, theme.info.id);
     }
+}
+
+TEST(ThemeCatalogTest, SortByNameKeepsEachThemesColoursAndTheOrderOfEqualNames)
+{
+    std::vector<Loaded> themes{
+        {.info = {.id = "zed", .name = "Zed"}, .marker = "zed-colours"},
+        {.info = {.id = "twin-a", .name = "Twin"}, .marker = "twin-a-colours"},
+        {.info = {.id = "alpha", .name = "Alpha"}, .marker = "alpha-colours"},
+        {.info = {.id = "twin-b", .name = "Twin"}, .marker = "twin-b-colours"},
+    };
+
+    ThemeCatalog::sortByName(themes, &Loaded::info);
+
+    EXPECT_EQ(ids(themes), (std::vector<std::string>{"alpha", "twin-a", "twin-b", "zed"}));
+    for (const Loaded& theme : themes)
+    {
+        EXPECT_EQ(theme.marker, theme.info.id + "-colours");
+    }
+}
+
+TEST(ThemeCatalogTest, SortByNameOfMetadataAloneAndOfAnEmptyList)
+{
+    std::vector<Info> infos{{.id = "b", .name = "Bravo"}, {.id = "a", .name = "Alpha"}};
+    ThemeCatalog::sortByName(infos);
+    ASSERT_EQ(infos.size(), 2U);
+    EXPECT_EQ(infos[0].id, "a");
+    EXPECT_EQ(infos[1].id, "b");
+
+    std::vector<Info> none;
+    ThemeCatalog::sortByName(none);
+    EXPECT_TRUE(none.empty());
 }
 
 TEST(ThemeCatalogTest, IndexOfIdFindsPresentAndMissingIds)
 {
     const std::vector<Info> themes{{.id = "x", .name = "X"}, {.id = "y", .name = "Y"}};
-    EXPECT_EQ(ThemeCatalog::indexOfId(themes, "y"), 1U);
+    EXPECT_EQ(ThemeCatalog::indexOfId(themes, "y"), 1U) << "the item itself is the metadata by default";
     EXPECT_FALSE(ThemeCatalog::indexOfId(themes, "z").has_value());
 }
 

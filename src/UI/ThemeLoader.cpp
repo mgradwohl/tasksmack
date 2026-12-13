@@ -6,6 +6,7 @@
 #include "Domain/Utf8Sanitize.h"
 #include "FallbackTheme.h"
 #include "Theme.h"
+#include "ThemeCatalog.h"
 #include "UI/ColorContrast.h"
 #include "UI/Format.h"
 
@@ -18,7 +19,9 @@
 #include <cmath>
 #include <cstddef>
 #include <exception>
+#include <expected>
 #include <filesystem>
+#include <format>
 #include <optional>
 #include <span>
 #include <string>
@@ -741,44 +744,83 @@ auto schemeFromTable(const toml::table& tbl) -> ColorScheme
 
 } // namespace
 
-auto ThemeLoader::discoverThemes(const std::filesystem::path& themesDir) -> std::vector<ThemeInfo>
+namespace
 {
-    std::vector<ThemeInfo> themes;
 
-    // error_code overloads throughout: a theme directory that can't be read (EACCES, a symlink
-    // loop) is skipped with a warning instead of throwing out of UILayer::onAttach (#1127).
+/// Calls @p onFile with each .toml file in @p themesDir. A directory that can't be read, or listed to the end, is
+/// skipped with a warning instead of throwing out of UILayer::onAttach (#1127): error_code overloads throughout.
+template<typename OnFile> void forEachThemeFile(const std::filesystem::path& themesDir, const OnFile& onFile)
+{
     std::error_code ec;
     if (!std::filesystem::is_directory(themesDir, ec))
     {
         spdlog::warn("Themes directory does not exist or can't be read: {}", Core::pathToUtf8(themesDir));
-        return themes;
+        return;
     }
 
     std::filesystem::directory_iterator it(themesDir, ec);
     if (ec)
     {
         spdlog::warn("Can't list themes directory {}: {}", Core::pathToUtf8(themesDir), Core::errorCodeText(ec));
-        return themes;
+        return;
     }
     for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec))
     {
         std::error_code fileEc;
         if (it->is_regular_file(fileEc) && it->path().extension() == ".toml")
         {
-            if (auto info = loadThemeInfo(it->path()))
-            {
-                themes.push_back(std::move(*info));
-            }
+            onFile(it->path());
         }
     }
     if (ec)
     {
         spdlog::warn("Stopped listing themes directory {}: {}", Core::pathToUtf8(themesDir), Core::errorCodeText(ec));
     }
+}
+
+} // namespace
+
+auto ThemeLoader::discoverThemes(const std::filesystem::path& themesDir) -> std::vector<ThemeInfo>
+{
+    std::vector<ThemeInfo> themes;
+    forEachThemeFile(themesDir,
+                     [&themes](const std::filesystem::path& path)
+                     {
+                         if (auto info = loadThemeInfo(path))
+                         {
+                             themes.push_back(std::move(*info));
+                         }
+                     });
 
     // Sort by name for consistent UI ordering
-    std::ranges::sort(themes, [](const ThemeInfo& a, const ThemeInfo& b) { return a.name < b.name; });
+    std::ranges::sort(themes, {}, &ThemeInfo::name);
+    return themes;
+}
 
+auto ThemeLoader::loadDirectory(const std::filesystem::path& themesDir) -> std::vector<LoadedTheme>
+{
+    std::vector<LoadedTheme> themes;
+    forEachThemeFile(themesDir,
+                     [&themes](const std::filesystem::path& path)
+                     {
+                         // By the path itself, as loadThemeInfo() (#4315); read once and parsed once (#4429).
+                         const std::optional<std::string> text = Core::readWholeFile(path);
+                         if (!text.has_value())
+                         {
+                             spdlog::error("Failed to read theme {}: it couldn't be opened", Core::pathToUtf8(path));
+                             return;
+                         }
+                         auto theme = loadFromString(*text, path);
+                         if (!theme.has_value())
+                         {
+                             spdlog::error("{}", theme.error());
+                             return;
+                         }
+                         // As loadTheme() logs a theme it reads from a file; the release smoke check looks for it.
+                         spdlog::info("Loaded theme: {} from {}", theme->scheme.name, Core::pathToUtf8(path));
+                         themes.push_back(std::move(*theme));
+                     });
+    ThemeCatalog::sortByName(themes, &LoadedTheme::info); // As discoverThemes() sorts, by name
     return themes;
 }
 
@@ -825,6 +867,24 @@ auto ThemeLoader::loadThemeInfoFromString(std::string_view tomlText, const std::
     {
         spdlog::error("Failed to parse theme {}: {}", Core::pathToUtf8(path), err.description());
         return std::nullopt;
+    }
+}
+
+auto ThemeLoader::loadFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, std::string>
+{
+    const std::string source = Core::pathToUtf8(path);
+    try
+    {
+        const toml::table tbl = toml::parse(tomlText, source);
+        return LoadedTheme{.info = themeInfoOf(tbl, path), .scheme = schemeFromTable(tbl)};
+    }
+    catch (const toml::parse_error& err)
+    {
+        return std::unexpected(std::format("Failed to parse theme {}: {}", source, err.description()));
+    }
+    catch (const std::exception& ex)
+    {
+        return std::unexpected(std::format("Failed to load theme {}: {}", source, ex.what()));
     }
 }
 
