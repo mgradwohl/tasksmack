@@ -2034,7 +2034,7 @@ template<typename RowT, typename OnRow>
         }
     };
     using TableT = std::conditional_t<std::is_same_v<RowT, MIB_TCP6ROW_OWNER_PID>, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID>;
-    Windows::forEachSocketRow<TableT, RowT>(buffer, countRow);
+    Windows::forEachSocketRow<TableT, RowT>(copy.bytes, countRow);
     return true;
 }
 

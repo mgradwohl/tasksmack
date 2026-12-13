@@ -719,6 +719,7 @@ template<typename TableT, typename RowT> DWORD fillTable(PVOID table, PDWORD siz
         row.dwOwningPid = rows[i].pid;
         std::memcpy(static_cast<std::byte*>(table) + offsetof(TableT, table) + (i * sizeof(RowT)), &row, sizeof(row));
     }
+    *size = needed; // as Windows does
     return NO_ERROR;
 }
 
@@ -1861,6 +1862,21 @@ TEST_F(WindowsProcessProbeSeamTest, ARowCountPastTheTablesEndReadsOnlyWhatTheTab
     const WindowsProcessProbe probe(fakeFunctions());
     fake().claimedRows = 0xFFFFFFFFU;
     EXPECT_EQ(probe.readSocketTraffic().sockets.size(), 3U);
+}
+
+// The probe keeps its table buffer, so a table that shrank has the last one's rows after it: a count that overstates
+// the new table must not bring them back.
+TEST_F(WindowsProcessProbeSeamTest, ASmallerTableNeverReadsTheLastOnesRows)
+{
+    useWorkingEStats();
+    fake().ipv6Exported = false; // one table, so one table's bytes in the buffer
+    const WindowsProcessProbe probe(fakeFunctions());
+    const FakeTcpRow established = *std::ranges::find(fake().rows4, static_cast<DWORD>(MIB_TCP_STATE_ESTAB), &FakeTcpRow::state);
+    fake().rows4.assign(20, established);
+    EXPECT_EQ(probe.readSocketTraffic().sockets.size(), 20U);
+    fake().rows4.assign(1, established);
+    fake().claimedRows = 20;
+    EXPECT_EQ(probe.readSocketTraffic().sockets.size(), 1U);
 }
 
 TEST_F(WindowsProcessProbeSeamTest, WithoutIpv6ExportsOnlyIpv4IsWalked)
