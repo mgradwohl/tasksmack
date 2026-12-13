@@ -25,6 +25,7 @@
 #include "Platform/Windows/WindowsGraphics.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsInstalledMemory.h"
+#include "Platform/Windows/WindowsProcessSnapshot.h"
 #include "Platform/Windows/WindowsStorage.h"
 #include "Platform/Windows/WindowsStorageSmartMath.h"
 #include "Platform/Windows/WindowsSystemInfoProbe.h"
@@ -233,7 +234,7 @@ template<typename Fill> LONG writeEntries(PVOID out, ULONG length, PULONG return
     *returned = needed;
     if (length < needed)
     {
-        return WindowsCommitPaging::STATUS_INFO_LENGTH_MISMATCH_VALUE;
+        return Windows::STATUS_INFO_LENGTH_MISMATCH_VALUE;
     }
     fill(static_cast<std::byte*>(out));
     return 0;

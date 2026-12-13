@@ -732,6 +732,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsEventLogHandle.h
         src/Platform/Windows/WindowsPdhQuery.h
         src/Platform/Windows/WindowsNtQuery.h
+        src/Platform/Windows/WindowsProcessSnapshot.h
         src/Platform/Windows/WindowsProcessSnapshotSize.h
         src/Platform/Windows/WindowsDiskProbe.h
         src/Platform/Windows/WindowsBatteryInfo.h
