@@ -31,6 +31,7 @@ constexpr std::uint32_t DIRECTORY_IMPORT = 1;
 constexpr std::uint32_t DIRECTORY_BASE_RELOCATION = 5;
 constexpr std::uint32_t DIRECTORY_TLS = 9;
 constexpr std::uint32_t DIRECTORY_LOAD_CONFIG = 10;
+constexpr std::uint32_t DIRECTORY_IAT = 12;
 constexpr std::uint32_t DIRECTORY_DELAY_IMPORT = 13;
 constexpr std::uint32_t DIRECTORY_CLR = 14; // IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR: the CLI header
 constexpr std::uint32_t DIRECTORY_COUNT = 16;
@@ -50,6 +51,22 @@ constexpr std::uint16_t REL_DIR64 = 10;
 constexpr std::uint64_t PAGE = 0x1000;
 constexpr std::uint64_t SECTOR = 0x200; ///< The least FileAlignment Windows takes, but for a low-alignment image
 constexpr std::uint16_t MACHINE_AMD64 = 0x8664;
+// An ARM64X image's IMAGE_ARM64EC_METADATA, which its load configuration points to (CHPEMetadataPointer): the RVAs of the
+// slots the loader fills in an emulated x64 process, with the emulator's and ntdll's routines, and of the auxiliary
+// import table, filled beside the import table and laid out as it is.
+constexpr std::uint64_t EC_METADATA_SIZE = 76;
+constexpr std::array<std::uint64_t, 8> EC_ROUTINE_SLOTS = {
+    20, // __os_arm64x_dispatch_call_no_redirect
+    24, // __os_arm64x_dispatch_ret
+    28, // __os_arm64x_dispatch_call
+    32, // __os_arm64x_dispatch_icall
+    36, // __os_arm64x_dispatch_icall_cfg
+    56, // GetX64InformationFunctionPointer
+    60, // SetX64InformationFunctionPointer
+    72, // __os_arm64x_dispatch_fptr
+};
+constexpr std::uint64_t EC_AUXILIARY_IAT = 44;
+constexpr std::uint64_t MAX_AUXILIARY_IAT = 0x100000; ///< 131072 imports: far more than any program has
 
 // The dynamic value relocation table's Symbols (winnt.h's IMAGE_DYNAMIC_RELOCATION_*; ARM64X's, 6, isn't in the Windows
 // SDK's winnt.h, and follows LLVM's COFF::IMAGE_DYNAMIC_RELOCATION_ARM64X and Object/COFF.h's Arm64XRelocRef).
@@ -883,10 +900,10 @@ void mergePatches(Layout& layout)
 
 /// The file as Windows maps an ARM64X image for an emulated x64 process: @p file with every ARM64X fixup applied, read
 /// at the same file offsets (#5042). Measured on Windows 11 ARM64: such a process has all of them, a native one none,
-/// and no byte holds anything else. Unreadable when what Windows would map can't be said for certain: fixups that
-/// overlap, one across what a section's data holds, one over a header field other than the machine, the entry point and
-/// the directories (@p layout was read from the rest) or over what says where the fixups are, and sections that share
-/// the file's bytes, which a fixup to one would change in both.
+/// and no byte holds anything else until the loader fills the slots loaderWrites() lists. Unreadable when what Windows would map can't be
+/// said for certain: fixups that overlap, one across what a section's data holds, one over a header field other than the machine, the entry
+/// point and the directories (@p layout was read from the rest) or over what says where the fixups are, and sections that share the file's
+/// bytes, which a fixup to one would change in both.
 [[nodiscard]] std::expected<ReadAt, Unreadable> emulatedView(const Layout& layout, const ReadAt& file)
 {
     const auto uncertain = [](std::string_view why)
@@ -908,10 +925,12 @@ void mergePatches(Layout& layout)
     }
 
     const std::uint64_t directories = layout.optionalAt + (layout.pe32Plus ? 112 : 96);
+    const std::uint64_t directoriesEnd =
+        std::min<std::uint64_t>(directories + (DIRECTORY_COUNT * 8ULL), layout.optionalAt + layout.optionalSize);
     const std::array changeable = {
         Range{.begin = layout.machineAt, .end = layout.machineAt + 2},
         Range{.begin = layout.optionalAt + 16, .end = layout.optionalAt + 20}, // AddressOfEntryPoint
-        Range{.begin = directories, .end = std::min(directories + (DIRECTORY_COUNT * 8ULL), layout.optionalAt + layout.optionalSize)},
+        Range{.begin = directories, .end = directoriesEnd},
     };
     struct Change
     {
@@ -1223,8 +1242,9 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
 
 /// The bytes the loader writes into the image, which are never compared: each import's and delay import's thunk slots
 /// (and a delay import's module handle), the load configuration's function pointers and security cookie, and the TLS
-/// index. Sorted; refused when one overlaps another, or a table it was worked out from.
-[[nodiscard]] std::expected<std::vector<Range>, Unreadable> loaderWrites(Layout& layout, const ReadAt& file)
+/// index; with @p emulated (@p file is emulatedView()'s), what the loader fills for an emulated x64 process too.
+/// Sorted; refused when one overlaps another, or a table it was worked out from.
+[[nodiscard]] std::expected<std::vector<Range>, Unreadable> loaderWrites(Layout& layout, const ReadAt& file, bool emulated)
 {
     std::vector<Range> writes;
     std::vector<Table> tables;
@@ -1380,6 +1400,49 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             {
                 return std::unexpected(std::move(*outside));
             }
+        }
+        // Measured on Windows 11 ARM64 (#5042): a running emulated process differs from emulatedView() in these slots and
+        // the ones above alone, and a native one has none of them filled. The auxiliary delay-load table isn't listed:
+        // nothing measured had used it, and a mismatch in an image with this metadata is unreadable, not a change.
+        if (const std::uint64_t metadata = emulated && wide ? field(0xC8) : 0; metadata != 0)
+        {
+            if (!inImage(metadata, EC_METADATA_SIZE))
+            {
+                return std::unexpected(Unreadable{.why = "its ARM64X metadata is outside its image"});
+            }
+            const std::uint64_t at = metadata - layout.preferredBase;
+            auto ec = readRva(layout, file, at, EC_METADATA_SIZE, "ARM64X metadata");
+            if (!ec.has_value())
+            {
+                return std::unexpected(std::move(ec.error()));
+            }
+            if (const std::uint32_t version = u32(*ec, 0); version != 1 && version != 2)
+            {
+                return std::unexpected(Unreadable{.why = std::format("its ARM64X metadata has an unknown version ({})", version)});
+            }
+            const std::size_t firstSlot = writes.size();
+            for (const std::uint64_t routine : EC_ROUTINE_SLOTS)
+            {
+                if (const std::uint64_t slot = u32(*ec, routine); slot != 0)
+                {
+                    writes.push_back({.begin = slot, .end = slot + p});
+                }
+            }
+            const Directory& thunks = layout.directories[DIRECTORY_IAT];
+            if (const std::uint64_t auxiliary = u32(*ec, EC_AUXILIARY_IAT); auxiliary != 0 && thunks.size != 0)
+            {
+                if (thunks.size > MAX_AUXILIARY_IAT || thunks.size % p != 0)
+                {
+                    return std::unexpected(Unreadable{.why = "its auxiliary import table's size isn't plausible"});
+                }
+                writes.push_back({.begin = auxiliary, .end = auxiliary + thunks.size});
+            }
+            if (std::ranges::any_of(std::span(writes).subspan(firstSlot),
+                                    [&layout](const Range& write) { return write.end > layout.sizeOfImage; }))
+            {
+                return std::unexpected(Unreadable{.why = "its ARM64X metadata points outside its image"});
+            }
+            table({.begin = at, .end = at + EC_METADATA_SIZE}, firstSlot);
         }
         table({.begin = config.rva, .end = config.rva + size}, first);
     }
@@ -1731,6 +1794,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     // applied, its entry point and load configuration among them: then it is compared with its file changed the same way.
     ReadAt view = file;
     std::vector<Range> emulatedFixups;
+    bool emulated = false;
     const std::uint16_t mappedMachine = u16(mappedHeaders, layout->machineAt);
     if (!dynamic.has_value() && mappedMachine != layout->machine)
     {
@@ -1738,12 +1802,13 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     }
     if (runsEmulated(*layout, mappedMachine))
     {
-        std::expected<ReadAt, Unreadable> emulated = emulatedView(*layout, file);
-        if (!emulated.has_value())
+        std::expected<ReadAt, Unreadable> fixedUp = emulatedView(*layout, file);
+        if (!fixedUp.has_value())
         {
-            return unreadable(std::move(emulated.error().why));
+            return unreadable(std::move(fixedUp.error().why));
         }
-        view = std::move(*emulated);
+        view = std::move(*fixedUp);
+        emulated = true;
         if (!view(0, fileHeaders))
         {
             return unreadable("its file's headers can't be read");
@@ -1805,7 +1870,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     // A converted image's loader writes nothing into it and doesn't relocate it (convertedToPe32Plus()): it is compared
     // whole, as its file. Its import slots lie in its code, which loaderWrites() would refuse.
     std::expected<std::vector<Range>, Unreadable> writes =
-        asPe32Plus ? std::expected<std::vector<Range>, Unreadable>{} : loaderWrites(*layout, view);
+        asPe32Plus ? std::expected<std::vector<Range>, Unreadable>{} : loaderWrites(*layout, view, emulated);
     if (!writes.has_value())
     {
         // The file's import tables couldn't be followed. They hold only RVAs, which the loader never relocates or

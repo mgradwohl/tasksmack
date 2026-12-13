@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -439,8 +440,23 @@ Bytes withTls(Bytes file, std::uint32_t tlsRva, std::uint64_t indexVa)
 }
 
 constexpr std::uint32_t EC_ENTRY_POINT = TEXT_RVA + 0x20;
-constexpr std::uint32_t EC_CONFIG_RVA = RELOC_RVA + 0x140;
-constexpr std::uint32_t EC_CONFIG_SIZE = 0x80;
+constexpr std::uint32_t EC_CONFIG_RVA = RELOC_RVA + 0x100;
+constexpr std::uint32_t EC_CONFIG_SIZE = 0xD0;
+constexpr std::uint32_t EC_METADATA_RVA = RDATA_RVA + 0x90;
+constexpr std::uint32_t EC_AUXILIARY_IAT_RVA = RDATA_RVA + 0x58;
+/// Each field of the ARM64X metadata that names a slot the loader fills with a routine, and the slot.
+constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 8> EC_ROUTINES = {
+    {
+        {20, RDATA_RVA + 0xE0},
+        {24, RDATA_RVA + 0xE8},
+        {28, RDATA_RVA + 0xF0},
+        {32, RDATA_RVA + 0xF8},
+        {36, RELOC_RVA + 0x1D0},
+        {56, RELOC_RVA + 0x1D8},
+        {60, RELOC_RVA + 0x1E0},
+        {72, RELOC_RVA + 0x1E8},
+    },
+};
 constexpr std::uint32_t EC_GUARD_SLOT = RDATA_RVA + 0x1F0; ///< What the EC load configuration says the loader fills
 constexpr std::uint32_t LOAD_CONFIG_DIRECTORY = OPTIONAL + 112 + (10 * 8);
 
@@ -487,6 +503,25 @@ Bytes emulatedImage(Bytes file, std::uint64_t base)
     put32(file, TEXT_RAW + 0x60, static_cast<std::uint32_t>(get64(file, TEXT_RAW + 0x60)) + 4);
     std::fill_n(file.begin() + TEXT_RAW + 0x100, 8, std::byte{0});
     return mapImage(file, base);
+}
+
+/// withEmulatedView()'s file with ARM64X metadata, which its emulated view's load configuration points to.
+Bytes withEcMetadata(std::uint32_t version = 2)
+{
+    auto file = withEmulatedView();
+    put64(file, rawOf(EC_CONFIG_RVA) + 0xC8, PREFERRED_BASE + EC_METADATA_RVA);
+    const std::size_t at = rawOf(EC_METADATA_RVA);
+    put32(file, at, version);
+    for (const auto& [field, slot] : EC_ROUTINES)
+    {
+        put32(file, at + field, slot);
+    }
+    put32(file, at + 44, EC_AUXILIARY_IAT_RVA);
+    for (std::uint32_t slot = 0; slot < IAT_SLOTS; ++slot)
+    {
+        put64(file, rawOf(EC_AUXILIARY_IAT_RVA) + (static_cast<std::size_t>(slot) * 8), PREFERRED_BASE + TEXT_RVA + 0x80 + (slot * 8ULL));
+    }
+    return file;
 }
 
 struct RelocBlock
@@ -968,6 +1003,81 @@ TEST(PeImageMatchTest, AnEmulatedArm64xImageHasItsOwnLoadConfiguration)
     auto native = mapImage(file, PREFERRED_BASE);
     put64(native, EC_GUARD_SLOT, ROUTINE);
     EXPECT_EQ(compare(file, native, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+// Once it runs, an emulated process also has the slots its ARM64X metadata names filled, with addresses in other modules.
+TEST(PeImageMatchTest, TheSlotsAnEmulatedImagesMetadataNamesAreFilledByTheLoader)
+{
+    constexpr std::uint64_t ROUTINE = 0x7FFA12345678ULL; // in another module
+    for (const std::uint32_t version : {1U, 2U})
+    {
+        SCOPED_TRACE(version);
+        const auto file = withEcMetadata(version);
+        const auto before = emulatedImage(file, PREFERRED_BASE);
+        const auto suspended = compare(file, before, PREFERRED_BASE);
+        EXPECT_EQ(suspended.verdict, Verdict::Matches) << suspended.why;
+
+        std::vector<std::uint32_t> slots = {EC_AUXILIARY_IAT_RVA, EC_AUXILIARY_IAT_RVA + 8};
+        const auto native = mapImage(file, PREFERRED_BASE);
+        auto running = before;
+        for (const auto& [field, slot] : EC_ROUTINES)
+        {
+            slots.push_back(slot);
+        }
+        for (const std::uint32_t slot : slots)
+        {
+            SCOPED_TRACE(slot);
+            put64(running, slot, ROUTINE);
+            auto redirected = before;
+            put64(redirected, slot, PREFERRED_BASE + TEXT_RVA + 0x90);
+            const auto own = compare(file, redirected, PREFERRED_BASE);
+            EXPECT_EQ(own.verdict, Verdict::Unreadable) << "back into its own code";
+            EXPECT_TRUE(own.why.contains("a slot its loader fills was redirected")) << own.why;
+            auto filledNative = native;
+            put64(filledNative, slot, ROUTINE);
+            EXPECT_NE(compare(file, filledNative, PREFERRED_BASE).verdict, Verdict::Matches) << "a native one has none filled";
+        }
+        const auto filled = compare(file, running, PREFERRED_BASE);
+        EXPECT_EQ(filled.verdict, Verdict::Matches) << filled.why;
+        running[EC_AUXILIARY_IAT_RVA + 16] ^= std::byte{1}; // just past the table
+        EXPECT_NE(compare(file, running, PREFERRED_BASE).verdict, Verdict::Matches);
+    }
+}
+
+TEST(PeImageMatchTest, ArmMetadataThatCantBeFollowedIsUnreadable)
+{
+    const auto why = [](const Bytes& file)
+    {
+        const auto result = compare(file, emulatedImage(file, PREFERRED_BASE), PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable);
+        return result.why;
+    };
+    EXPECT_EQ(why(withEcMetadata(3)), "its ARM64X metadata has an unknown version (3)");
+
+    auto file = withEcMetadata();
+    put64(file, rawOf(EC_CONFIG_RVA) + 0xC8, PREFERRED_BASE + IMAGE_SIZE - 8);
+    EXPECT_EQ(why(file), "its ARM64X metadata is outside its image");
+
+    file = withEcMetadata();
+    put32(file, rawOf(EC_METADATA_RVA) + 20, IMAGE_SIZE - 4);
+    EXPECT_EQ(why(file), "its ARM64X metadata points outside its image");
+
+    file = withEcMetadata();
+    put32(file, rawOf(EC_METADATA_RVA) + 20, TEXT_RVA + 0x80);
+    EXPECT_EQ(why(file), "a slot its loader writes lies in its code");
+
+    for (const std::uint32_t size : {12U, 0x100008U})
+    {
+        file = withEcMetadata();
+        directory(file, 12, IAT_RVA, size);
+        EXPECT_EQ(why(file), "its auxiliary import table's size isn't plausible") << size;
+    }
+
+    // Where the process may change the metadata, what it names could be anything.
+    file = withEcMetadata();
+    put64(file, rawOf(EC_CONFIG_RVA) + 0xC8, PREFERRED_BASE + DATA_RVA);
+    std::copy_n(file.begin() + static_cast<std::ptrdiff_t>(rawOf(EC_METADATA_RVA)), 76, file.begin() + DATA_RAW);
+    EXPECT_FALSE(why(file).empty());
 }
 
 // What else Windows may patch is still skipped in the emulated view.
