@@ -132,7 +132,8 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     #     installer, nsExec runs it in Windows PowerShell with no profile; nothing is shown). "1" on the stack when
     #     mode Uninstaller finds the old Uninstall.exe admin-only (it and every folder above it changeable only by
     #     SYSTEM, Administrators and TrustedInstaller), mode Folder finds the folder admin-only, mode CanLock finds
-    #     the install folder admin-only or one Lock can make so, or mode Lock made it so (#4669); else "0", also
+    #     the install folder admin-only, or mode Lock or Replace made it so (#4669); "2" when mode CanLock finds one that
+    #     Replace can make so, which it then always replaces, whatever it looks like by then (#5096); else "0", also
     #     when PowerShell can't run (never trusted by default). The uninstaller has it too (un.TaskSmackTrustCheck,
     #     for mode Folder). A valid signature doesn't make an Uninstall.exe in
     #     a folder standard users can write safe to run elevated (#4660): they could swap the file between the
@@ -156,6 +157,8 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   InstallDirRegKey HKLM "Software\TaskSmack Contributors\TaskSmack" ""
   ; #4669: an install folder that can't be made admin-only (ERROR_INVALID_PARAMETER's number; WinGet's invalidParameter).
   !define TASKSMACK_UNSAFE_FOLDER_EXIT_CODE 87
+  ; #5096: how the install folder is made admin-only, Lock or Replace, as CanLock's first look at it decided.
+  Var TaskSmackLockMode
   !macro TASKSMACK_CLEAN_ENVIRONMENT UN
   Function ${UN}TaskSmackCleanEnvironment
     Push $0
@@ -253,6 +256,8 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     StrCpy $0 "0"
     StrCmp $2 "0" 0 +2
     StrCpy $0 "1"
+    StrCmp $2 "2" 0 +2
+    StrCpy $0 "2"
     Pop $3
     Pop $2
     Pop $1
@@ -600,7 +605,10 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   Push "CanLock"
   Call TaskSmackTrustCheck
   Pop $2
+  StrCpy $TaskSmackLockMode "Lock"
   StrCmp $2 "1" tasksmack_upgrade_dir_ok
+  StrCpy $TaskSmackLockMode "Replace"
+  StrCmp $2 "2" tasksmack_upgrade_dir_ok
   MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR.$\r$\n$\r$\nUsers who aren't administrators can change that folder, and it holds files that aren't TaskSmack's, or a folder above it isn't protected either. Install TaskSmack in Program Files, or in a new folder. The installer's log says more." /SD IDOK
   SetErrorLevel ${TASKSMACK_UNSAFE_FOLDER_EXIT_CODE}
   Quit
@@ -670,7 +678,7 @@ tasksmack_upgrade_done:
   ; #4669: the install folder made admin-only before anything is written to it, now that the old copy is dealt with.
   SetOutPath $SYSDIR
   Push $INSTDIR
-  Push "Lock"
+  Push $TaskSmackLockMode
   Call TaskSmackTrustCheck
   Pop $2
   StrCmp $2 "1" tasksmack_upgrade_locked

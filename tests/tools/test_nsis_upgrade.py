@@ -74,6 +74,7 @@ class Installer:
         untrusted: set[str] | None = None,
         unlockable: set[str] | None = None,
         lock_fails: set[str] | None = None,
+        replaceable: set[str] | None = None,
     ) -> None:
         self.uninstall_string = uninstall_string
         self.files = {name.lower() for name in files}
@@ -82,9 +83,11 @@ class Installer:
         self.exit_code = exit_code
         self.untrusted = {name.lower() for name in untrusted or set()}  # mode Uninstaller or Folder says no
         self.unlockable = {name.lower() for name in unlockable or set()}  # mode CanLock says no (#4669)
-        self.lock_fails = {name.lower() for name in lock_fails or set()}  # mode Lock fails (#4669)
+        self.lock_fails = {name.lower() for name in lock_fails or set()}  # mode Lock or Replace fails (#4669)
+        self.replaceable = {name.lower() for name in replaceable or set()}  # mode CanLock says only Replace will do (#5096)
         self.vars = {
             "$INSTDIR": instdir,
+            "$TaskSmackLockMode": "",
             **REGISTERS,
             "${TASKSMACK_IN_USE_EXIT_CODE}": str(IN_USE_EXIT_CODE),
             "${TASKSMACK_UNSAFE_FOLDER_EXIT_CODE}": str(UNSAFE_FOLDER_EXIT_CODE),
@@ -186,10 +189,11 @@ class Installer:
             elif op == "Call" and args[0] in ("TaskSmackTrustCheck", "un.TaskSmackTrustCheck"):
                 mode, path = self.stack.pop(), self.stack.pop()  # the path is pushed first, then the mode
                 self.trust_checks.append((mode, path))
-                if mode == "Lock":
+                if mode in ("Lock", "Replace"):
                     self.locked_from.append(self.out_paths[-1] if self.out_paths else "")
-                refused = {"CanLock": self.unlockable, "Lock": self.lock_fails}.get(mode, self.untrusted)
-                self.stack.append("0" if path.lower() in refused else "1")
+                refused = {"CanLock": self.unlockable, "Lock": self.lock_fails, "Replace": self.lock_fails}.get(mode, self.untrusted)
+                accepted = "2" if mode == "CanLock" and path.lower() in self.replaceable else "1"
+                self.stack.append("0" if path.lower() in refused else accepted)
             elif op == "Call" and args[0] == "TaskSmackUnregisterOldInstall":
                 self.unregistered.append(self.stack.pop())  # its registry entries only: every file stays (#4659)
             elif op == "Call":
@@ -331,6 +335,7 @@ def install(
     untrusted: set[str] | None = None,
     unlockable: set[str] | None = None,
     lock_fails: set[str] | None = None,
+    replaceable: set[str] | None = None,
 ) -> Installer:
     installer = Installer(
         uninstall_string,
@@ -342,6 +347,7 @@ def install(
         untrusted,
         unlockable,
         lock_fails,
+        replaceable,
     )
     installer.run(step_lines())
     return installer
@@ -501,11 +507,31 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertIn("can't be installed in " + custom, installer.messages[0])
 
     def test_a_lock_that_fails_stops_the_install(self) -> None:
-        installer = install(None, lock_fails={INSTDIR})
-        self.assertEqual(installer.trust_checks, [("CanLock", INSTDIR), ("Lock", INSTDIR)])
-        self.assertEqual(installer.error_level, UNSAFE_FOLDER_EXIT_CODE)
-        self.assertTrue(installer.quit)
-        self.assertIn("couldn't be made safe", installer.messages[0])
+        for mode, replaceable in (("Lock", set()), ("Replace", {INSTDIR})):
+            with self.subTest(mode=mode):
+                installer = install(None, lock_fails={INSTDIR}, replaceable=replaceable)
+                self.assertEqual(installer.trust_checks, [("CanLock", INSTDIR), (mode, INSTDIR)])
+                self.assertEqual(installer.error_level, UNSAFE_FOLDER_EXIT_CODE)
+                self.assertTrue(installer.quit)
+                self.assertIn("couldn't be made safe", installer.messages[0])
+
+    def test_a_folder_users_could_change_at_first_is_replaced_whatever_it_looks_like_later(self) -> None:
+        # #5096: whoever could change its permissions could make it look admin-only just while Lock looks again.
+        for uninstall_string in (None, f'"{UNINSTALLER}"'):
+            with self.subTest(uninstall_string=uninstall_string):
+                installer = install(uninstall_string, replaceable={INSTDIR})
+                self.assertEqual(installer.trust_checks[0], ("CanLock", INSTDIR))
+                self.assertEqual(installer.trust_checks[-1], ("Replace", INSTDIR))
+                self.assertNotIn(("Lock", INSTDIR), installer.trust_checks)
+                self.assertEqual((installer.locked_from, installer.out_paths[-1]), (["$SYSDIR"], INSTDIR))
+                self.assertFalse(installer.quit)
+                self.assert_registers_back(installer)
+
+    def test_the_trust_check_passes_on_canlocks_answer(self) -> None:
+        text = CONFIG.read_text(encoding="utf-8")
+        self.assertIn('StrCmp $2 "2" 0 +2\n    StrCpy $0 "2"', text, "exit code 2: only Replace will do")
+        script = TRUST_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('can be made admin-only."\n            exit 2', script)
 
     def test_the_uninstaller_deletes_nothing_in_a_folder_that_isnt_admin_only(self) -> None:
         # #4669: CPack's deletes that follow are pointed at an empty folder of the uninstaller's own.
@@ -857,31 +883,12 @@ class TrustScriptTest(unittest.TestCase):
 
     def test_access_opened_before_doesnt_reach_the_new_folder(self) -> None:
         # #5096: a handle keeps the rights it was opened with, whatever the folder's permissions become.
-        import ctypes  # noqa: PLC0415 - Windows only
-        from ctypes import wintypes  # noqa: PLC0415 - Windows only
-
-        kernel32, advapi32 = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
-        kernel32.CreateFileW.restype = wintypes.HANDLE
-        kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, *([wintypes.DWORD] * 2), wintypes.LPVOID, *([wintypes.DWORD] * 2), wintypes.HANDLE]
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        advapi32.SetKernelObjectSecurity.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID]
-        # A security descriptor with a DACL that is there and empty of entries altogether (NULL): everyone may do anything.
-        everyone = ctypes.create_string_buffer(64)
-        self.assertTrue(advapi32.InitializeSecurityDescriptor(everyone, 1))
-        self.assertTrue(advapi32.SetSecurityDescriptorDacl(everyone, True, None, False))
-
         folder = self.users_writable("Held")
-        # WRITE_DAC, sharing everything, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder).
-        handle = kernel32.CreateFileW(str(folder), 0x00040000, 7, None, 3, 0x02000000, None)
-        self.assertNotEqual(handle, wintypes.HANDLE(-1).value, ctypes.get_last_error())
-        try:
+        with HeldFolder(folder) as held:
             result = self.switch(folder)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             locked = self.sddl(folder)
-            # DACL_SECURITY_INFORMATION: the handle still has its rights, but they are the old folder's.
-            self.assertTrue(advapi32.SetKernelObjectSecurity(handle, 4, everyone), ctypes.get_last_error())
-        finally:
-            kernel32.CloseHandle(handle)
+            held.set_dacl(None)  # the handle still has its rights, but they are the old folder's
         self.assertEqual(self.sddl(folder), locked)
 
     def test_a_failed_switch_puts_the_old_folder_back(self) -> None:
@@ -936,10 +943,26 @@ class TrustScriptTest(unittest.TestCase):
         subprocess.run(["cmd", "/c", "mklink", "/J", str(folder / "third_party_licenses"), str(outside)], capture_output=True, check=True)
         self.assertEqual(self.contents_problem(folder), f"{folder / 'third_party_licenses'} is a link or junction")
 
+    def test_deleting_what_is_in_the_install_folder_counts(self) -> None:
+        # #5096: TaskSmack's files can be admin-only and still be swapped by someone who may delete in their folder.
+        folder = self.root / "Children"
+        folder.mkdir()
+        code = (
+            "$TrustedSids += [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-3-4'\n"
+            # The folder itself only: those above a temporary folder are whatever this machine has.
+            "$check = ${function:Get-ChangeProblem}\n"
+            f"function Get-ChangeProblem($Item, $Mask) {{ if ($Item -eq '{folder}') {{ & $check $Item $Mask }} }}\n"
+            f"'problem=' + (Get-AdminOnlyProblem '{folder}')\n"
+        )
+        self.assertEqual(self.functions(code).stdout.strip(), "problem=")
+        subprocess.run(["icacls", str(folder), "/grant", "*S-1-5-32-545:(DC)"], capture_output=True, check=True)
+        self.assertEqual(self.functions(code).stdout.strip(), f"problem=S-1-5-32-545 can change {folder}")
+
     def test_every_mode_checks_the_contents(self) -> None:
         code = TRUST_SCRIPT.read_text(encoding="utf-8")
         modes = code[code.index("    switch ($Mode) {") :]
         self.assertEqual(modes.count("-not (Get-InstallProblem $folder)"), 2, "CanLock and Lock")
+        self.assertIn("if ($Mode -eq 'Lock' -and ", modes, "Replace never leaves the folder as it is")
         self.assertIn("{ Get-InstallProblem $existing }", modes)
         self.assertIn("Get-ContentsProblem ([System.IO.Path]::GetDirectoryName(", modes)
 
@@ -1091,6 +1114,49 @@ class TrustScriptTest(unittest.TestCase):
         self.assertEqual(code.count("Get-ChangeProblem $parent (Get-ItemMask $parent $ChangesChildren)"), 2)
 
 
+class HeldFolder:
+    """A folder opened to change its permissions (WRITE_DAC), sharing everything, as someone preparing for an install
+    would. The handle keeps that right whatever the folder's permissions become."""
+
+    def __init__(self, folder: Path) -> None:
+        import ctypes  # noqa: PLC0415 - Windows only
+        from ctypes import wintypes  # noqa: PLC0415 - Windows only
+
+        self.ctypes = ctypes
+        self.kernel32, self.advapi32 = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
+        create = self.kernel32.CreateFileW
+        create.restype = wintypes.HANDLE
+        create.argtypes = [wintypes.LPCWSTR, *([wintypes.DWORD] * 2), wintypes.LPVOID, *([wintypes.DWORD] * 2), wintypes.HANDLE]
+        self.kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.kernel32.LocalFree.argtypes = [wintypes.LPVOID]
+        self.advapi32.SetKernelObjectSecurity.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID]
+        convert = self.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID), wintypes.LPVOID]
+        # WRITE_DAC, sharing everything, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder).
+        self.handle = create(str(folder), 0x00040000, 7, None, 3, 0x02000000, None)
+        if self.handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.pointer = wintypes.LPVOID
+
+    def set_dacl(self, sddl: str | None) -> None:
+        """Gives the folder @p sddl's entries through the handle; None lets everyone do anything."""
+        descriptor = self.pointer()
+        text = sddl or "D:NO_ACCESS_CONTROL"
+        if not self.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(text, 1, self.ctypes.byref(descriptor), None):
+            raise self.ctypes.WinError(self.ctypes.get_last_error())
+        try:
+            if not self.advapi32.SetKernelObjectSecurity(self.handle, 4, descriptor):  # DACL_SECURITY_INFORMATION
+                raise self.ctypes.WinError(self.ctypes.get_last_error())
+        finally:
+            self.kernel32.LocalFree(descriptor)
+
+    def __enter__(self) -> "HeldFolder":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.kernel32.CloseHandle(self.handle)
+
+
 def elevated() -> bool:
     if sys.platform != "win32":
         return False
@@ -1123,6 +1189,7 @@ class TrustScriptLockTest(unittest.TestCase):
             (self.root / name).write_text("x", encoding="utf-8")
         (self.root / "share" / "tasksmack" / "themes" / "arctic-fire.toml").write_text("x", encoding="utf-8")
         self.assertEqual(self.script("Folder", self.root).returncode, 1, "Users can change it to begin with")
+        self.assertEqual(self.script("CanLock", self.root).returncode, 2, "but it can be made admin-only")
         result = self.script("Lock", self.root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Made", result.stdout)
@@ -1150,6 +1217,25 @@ class TrustScriptLockTest(unittest.TestCase):
         result = self.script("Lock", self.root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(list(self.root.iterdir()), [], "the install folder is a new one")
+
+    def test_a_folder_made_to_look_admin_only_meanwhile_is_replaced_all_the_same(self) -> None:
+        # #5096: an administrator's folder that users have full control of: they open it, make it look admin-only once
+        # CanLock has seen it, and would give themselves their access back after the install.
+        for command in (
+            ["icacls", str(self.root), "/setowner", "*S-1-5-32-544"],
+            ["icacls", str(self.root), "/grant", "*S-1-5-32-545:(OI)(CI)F"],
+        ):
+            done = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        with HeldFolder(self.root) as held:
+            seen = self.script("CanLock", self.root)
+            self.assertEqual(seen.returncode, 2, seen.stdout + seen.stderr)
+            held.set_dacl("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)")
+            self.assertEqual(self.script("CanLock", self.root).returncode, 0, "it looks admin-only now")
+            result = self.script("Replace", self.root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            held.set_dacl(None)
+        self.assertEqual(self.script("Folder", self.root).returncode, 0, "the new folder isn't the one they hold")
 
     def test_a_junction_inside_is_left_in_the_old_folder_and_its_target_untouched(self) -> None:
         outside = Path(tempfile.mkdtemp(prefix="tasksmack-outside-"))

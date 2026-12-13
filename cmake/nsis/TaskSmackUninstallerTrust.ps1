@@ -18,10 +18,12 @@
       uninstaller deletes its files by path, through any junction a standard user planted in the folder.
     -Mode Folder: exit 0 when -Path, with what an install put in it, or the nearest folder above it that exists, is
       admin-only (the uninstaller deletes nothing in one that isn't).
-    -Mode CanLock: exit 0 when the install folder -Path is admin-only, with what an install put in it, or Lock can
-      make it so; 1 when it can't:
+    -Mode CanLock: exit 0 when the install folder -Path is admin-only, with what an install put in it; 2 when it isn't
+      but Replace can make it so; 1 when it can't:
       it holds something an install doesn't put there, it or a folder above it is a link or junction, or a
       folder above it isn't admin-only, so the folder itself could be replaced. Changes nothing (#4669).
+    -Mode Replace: Lock for a folder CanLock answered 2 for: never left as it is, even if it looks admin-only by now.
+      Whoever can change its permissions could make it look so for a moment (#5096).
     -Mode Lock: leaves an admin-only install folder at -Path, as Program Files is, or exits 1 and says why. The
       folder that is there is never taken over (#5096): its permissions can be changed, but whoever opened it, or
       something in it, before that keeps the access they were given. A new folder is made beside it, owned by
@@ -30,16 +32,17 @@
       removed when it is empty; else it stays, as it was, with TaskSmack's old files in it, and the output says
       where. A folder that is in use can't be moved, and refuses the lock (#4669).
 
-    Any error counts as not trusted. The first line written says why. Only Lock changes anything, and nothing inside
-    the old folder (#4659: an elevated delete in a folder a standard user can write follows their junctions; #4669:
-    so does an elevated write). tests/tools/test_nsis_upgrade.py runs the script on temporary folders, unelevated.
+    Any error counts as not trusted. The first line written says why. Only Lock and Replace change anything, and
+    nothing inside the old folder (#4659: an elevated delete in a folder a standard user can write follows their
+    junctions; #4669: so does an elevated write). tests/tools/test_nsis_upgrade.py runs the script on temporary
+    folders, unelevated.
 .PARAMETER Mode
-    Uninstaller, Folder, CanLock or Lock.
+    Uninstaller, Folder, CanLock, Lock or Replace.
 .PARAMETER Path
     The Uninstall.exe, or the folder.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('Uninstaller', 'Folder', 'CanLock', 'Lock')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('Uninstaller', 'Folder', 'CanLock', 'Lock', 'Replace')][string]$Mode,
     [Parameter(Mandatory)][string]$Path
 )
 $ErrorActionPreference = 'Stop'
@@ -92,7 +95,9 @@ function Get-AdminOnlyProblem([string]$Target) {
     $drive = New-Object System.IO.DriveInfo($root)
     if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { return "$root isn't a fixed NTFS volume" }
     $item = Get-Item -LiteralPath $full -Force
-    $problem = Get-ChangeProblem $full (Get-ItemMask $full $ChangesItem)
+    # A folder's children too: someone who may only delete what is in it could still swap a file there (#5096).
+    $mask = if ($item.PSIsContainer) { $ChangesItem -bor $ChangesChildren } else { $ChangesItem }
+    $problem = Get-ChangeProblem $full (Get-ItemMask $full $mask)
     if ($problem) { return $problem }
     $folder = if ($item.PSIsContainer) { $full } else { [System.IO.Path]::GetDirectoryName($full) }
     if (-not $item.PSIsContainer) {
@@ -289,11 +294,11 @@ try {
             $problem = Get-LockProblem $folder $Path
             if ($problem) { Write-Output "$folder can't be made admin-only: $problem."; exit 1 }
             Write-Output "$folder can be made admin-only."
-            exit 0
+            exit 2
         }
-        'Lock' {
+        { $_ -in 'Lock', 'Replace' } {
             $folder = Get-InstallFolder $Path
-            if ([System.IO.Directory]::Exists($folder) -and -not (Get-InstallProblem $folder)) {
+            if ($Mode -eq 'Lock' -and [System.IO.Directory]::Exists($folder) -and -not (Get-InstallProblem $folder)) {
                 Write-Output "$folder can be changed only by administrators."
                 exit 0
             }
