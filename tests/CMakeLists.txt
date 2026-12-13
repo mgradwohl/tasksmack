@@ -1269,6 +1269,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_PerfProviderApartment.cpp
     Platform/test_WindowsPathProvider.cpp
     Platform/test_WindowsBatteryInfo.cpp
+    Platform/test_WindowsDeviceSensors.cpp  # the disks' and batteries' temperatures through fake device calls (#4893)
     Platform/test_WindowsPowerProbe.cpp
     Platform/test_WindowsEnergyMeter.cpp  # the EMI package energy through fake device calls, and the probe's reading (#2587)
     Platform/test_WindowsNVMLGPUProbe.cpp
