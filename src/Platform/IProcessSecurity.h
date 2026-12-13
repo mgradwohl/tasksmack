@@ -159,10 +159,10 @@ class IProcessSecurityReader
     virtual ~IProcessSecurityReader() = default;
 
     IProcessSecurityReader() = default;
-    IProcessSecurityReader(const IProcessSecurityReader&) = default;
-    IProcessSecurityReader& operator=(const IProcessSecurityReader&) = default;
-    IProcessSecurityReader(IProcessSecurityReader&&) = default;
-    IProcessSecurityReader& operator=(IProcessSecurityReader&&) = default;
+    IProcessSecurityReader(const IProcessSecurityReader&) = delete;
+    IProcessSecurityReader& operator=(const IProcessSecurityReader&) = delete;
+    IProcessSecurityReader(IProcessSecurityReader&&) = delete;
+    IProcessSecurityReader& operator=(IProcessSecurityReader&&) = delete;
 
     /// Whether this run can read a process's security context at all. When false the UI hides the
     /// Security section and readSecurity() only ever returns Unsupported.

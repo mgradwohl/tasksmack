@@ -14,10 +14,10 @@ class IPowerProbe
     virtual ~IPowerProbe() = default;
 
     IPowerProbe() = default;
-    IPowerProbe(const IPowerProbe&) = default;
-    IPowerProbe& operator=(const IPowerProbe&) = default;
-    IPowerProbe(IPowerProbe&&) = default;
-    IPowerProbe& operator=(IPowerProbe&&) = default;
+    IPowerProbe(const IPowerProbe&) = delete;
+    IPowerProbe& operator=(const IPowerProbe&) = delete;
+    IPowerProbe(IPowerProbe&&) = delete;
+    IPowerProbe& operator=(IPowerProbe&&) = delete;
 
     /// Returns raw power/battery counters (stateless read).
     [[nodiscard]] virtual PowerCounters read() = 0;

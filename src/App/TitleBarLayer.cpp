@@ -180,7 +180,8 @@ void TitleBarLayer::loadIconTexture(const int pixelSize)
     // Remembered even when loading fails, so a missing file is not retried every frame.
     m_IconTexturePx = pixelSize;
     const auto iconPath = UI::findAssetsDir() / "icons" / std::format("tasksmack-{}.png", pixelSize);
-    m_IconTexture = UI::loadTexture(iconPath);
+    m_IconImage = UI::decodeImage(iconPath);
+    m_IconTexture = UI::uploadTexture(m_IconImage);
     if (m_IconTexture.valid())
     {
         spdlog::info("Loaded title bar icon: {}x{}", static_cast<int>(m_IconTexture.size().x), static_cast<int>(m_IconTexture.size().y));
@@ -193,11 +194,14 @@ void TitleBarLayer::loadIconTexture(const int pixelSize)
 
 void TitleBarLayer::onGraphicsContextLost()
 {
-    // The icon's texture was in the lost context: drop it while that context is still current. The
-    // bar draws without it until the drawn size next changes (a display-scale change loads the file
-    // then, as it always has) or a restart, rather than read the file on the UI thread now.
+    // The icon's texture was in the lost context: drop it while that context is still current.
     m_IconTexture = UI::Texture{};
-    spdlog::info("Title bar icon dropped with the lost OpenGL context");
+}
+
+void TitleBarLayer::onGraphicsContextRestored()
+{
+    // From the decoded image, so no file is read on the UI thread (#5039). None if no frame has loaded one yet.
+    m_IconTexture = UI::uploadTexture(m_IconImage);
 }
 
 void TitleBarLayer::onDetach()
@@ -207,6 +211,7 @@ void TitleBarLayer::onDetach()
     // Release the OpenGL resource now, while the GL context is still guaranteed valid,
     // rather than deferring to the (default) destructor's timing.
     m_IconTexture = UI::Texture{};
+    m_IconImage = {};
     m_IconTexturePx = 0; // none loaded: the next frame after a later attach loads it (#5015)
 
     destroySystemCursors();

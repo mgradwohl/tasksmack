@@ -37,20 +37,6 @@ namespace Platform::Windows::ElevatedRestart
 namespace
 {
 
-/// Known folder @p id's path; nullopt when it can't be read.
-[[nodiscard]] std::optional<std::filesystem::path> knownFolder(REFKNOWNFOLDERID id)
-{
-    wchar_t* path = nullptr;
-    const HRESULT result = SHGetKnownFolderPath(id, 0, nullptr, &path);
-    // Freed whether or not the call succeeded, as SHGetKnownFolderPath's contract asks.
-    const std::unique_ptr<wchar_t, decltype(&::CoTaskMemFree)> owned(path, &::CoTaskMemFree);
-    if (FAILED(result) || owned == nullptr || owned.get()[0] == L'\0')
-    {
-        return std::nullopt;
-    }
-    return std::filesystem::path(owned.get());
-}
-
 /// @p text as one CommandLineToArgvW argument: in quotes, with the backslashes before the closing quote
 /// doubled, so a directory that ends in one ("C:\") isn't read as an escaped quote. A path holds no quotes.
 [[nodiscard]] std::wstring quotedArgument(std::wstring_view text)
@@ -104,6 +90,19 @@ namespace
 }
 
 } // namespace
+
+std::optional<std::filesystem::path> knownFolder(REFKNOWNFOLDERID id)
+{
+    wchar_t* path = nullptr;
+    const HRESULT result = SHGetKnownFolderPath(id, 0, nullptr, &path);
+    // Freed whether or not the call succeeded, as SHGetKnownFolderPath's contract asks.
+    const std::unique_ptr<wchar_t, decltype(&::CoTaskMemFree)> owned(path, &::CoTaskMemFree);
+    if (FAILED(result) || owned == nullptr || owned.get()[0] == L'\0')
+    {
+        return std::nullopt;
+    }
+    return std::filesystem::path(owned.get());
+}
 
 std::optional<DWORD> linkCountOf(const std::wstring& path)
 {

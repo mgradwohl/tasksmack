@@ -361,6 +361,13 @@ if(TASKSMACK_BASH AND NOT WIN32)
     set_tests_properties(ReleaseSmokeCheckShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
 endif()
 
+# tools/aur-package.sh points packaging/aur at a release (#3488). It edits with GNU sed and runs on Linux only.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME AurPackageShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_aur_package_sh.py)
+    set_tests_properties(AurPackageShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
+endif()
+
 # tools/check-linux-guide-deps.sh compares the user guide's apt line for the .tar.gz with the .deb's Depends (#4450).
 # release.yml runs it on Linux only, so the test is Linux-only too.
 if(TASKSMACK_BASH AND NOT WIN32)
@@ -475,6 +482,11 @@ add_test(NAME ClangFloorScript COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOU
 # cmake/nsis/TaskSmackUninstallerTrust.ps1 on temporary folders. Pure Python, no install, no elevation, no makensis.
 add_test(NAME NsisUpgradeStep COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_nsis_upgrade.py)
 set_tests_properties(NsisUpgradeStep PROPERTIES TIMEOUT 180)
+
+# The uninstaller's "also remove my settings" lines (#4115), run against fakes: the box, /REMOVESETTINGS, upgrades and
+# moves, and a TaskSmack.exe that isn't safe to run or refuses. Pure Python, on every platform, no makensis.
+add_test(NAME NsisRemoveSettings COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_nsis_remove_settings.py)
+set_tests_properties(NsisRemoveSettings PROPERTIES TIMEOUT 60)
 
 # The installer's Installed apps entry has its folder, size and silent uninstall command (#4455). Pure Python, on every
 # platform, no makensis.
@@ -1230,6 +1242,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_DllSearchPolicy.cpp  # where TaskSmack.exe lets a DLL loaded by name come from, elevated or not (#3897)
     Platform/test_SdlEnvironment.cpp  # the SDL variables an elevated TaskSmack.exe removes, through a fake environment and this process's (#4103)
     Platform/test_PinnedFolder.cpp  # the handed-over config folder: every open relative to its held handle, through fakes and in a temp folder (#3774)
+    Platform/test_WindowsSettingsRemoval.cpp  # the uninstaller's "also remove my settings", in a temp folder that stands for a profile (#4115)
     Platform/test_HandleRelativeFile.cpp  # opens, renames and deletes relative to a held folder handle, through fakes and in a temp folder (#4143)
     Platform/test_WindowsDumpFolder.cpp  # an elevated dump's held folder: junctions refused, and who can read it, on temp folders with explicit SDDL (#4164)
     Platform/test_WindowsFactory.cpp  # every Windows factory product is the Windows one, with Windows' capabilities (#3676)
@@ -1256,6 +1269,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_PerfProviderApartment.cpp
     Platform/test_WindowsPathProvider.cpp
     Platform/test_WindowsBatteryInfo.cpp
+    Platform/test_WindowsDeviceSensors.cpp  # the disks' and batteries' temperatures through fake device calls (#4893)
     Platform/test_WindowsPowerProbe.cpp
     Platform/test_WindowsEnergyMeter.cpp  # the EMI package energy through fake device calls, and the probe's reading (#2587)
     Platform/test_WindowsNVMLGPUProbe.cpp

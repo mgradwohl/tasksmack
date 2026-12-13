@@ -425,14 +425,15 @@ struct SensorReading
 struct SensorDeviceLinks
 {
     /// The driver's own device name, without the " #2" SensorDevice::name may add ("coretemp", "amdgpu", "nvme");
-    /// "thermal" for the thermal zones.
+    /// "thermal" for Linux's thermal zones. Windows: "disk" or "battery" (#4893), empty for its thermal zones.
     std::string driver;
     /// The PCI function the chip is a driver of ("0000:03:00.0"): a GPU's own hwmon (amdgpu, xe, nouveau).
     std::string pciAddress;
     /// That PCI function's class code (0x030000: a VGA display controller), 0 without one: tells a GPU's hwmon
     /// from another PCI device's.
     std::uint32_t pciClass = 0;
-    /// The disks the chip measures, by block device name ("nvme0n1", "sda"): an NVMe controller's or drivetemp's hwmon.
+    /// The disks the chip measures: on Linux by block device name ("nvme0n1", "sda"), an NVMe controller's or
+    /// drivetemp's hwmon; on Windows the disk itself, as the Storage section names it ("Disk 0").
     std::vector<std::string> disks;
     /// The chip belongs to a battery (a power supply of type Battery).
     bool battery = false;
@@ -747,10 +748,10 @@ class ISystemInfoProbe
     virtual ~ISystemInfoProbe() = default;
 
     ISystemInfoProbe() = default;
-    ISystemInfoProbe(const ISystemInfoProbe&) = default;
-    ISystemInfoProbe& operator=(const ISystemInfoProbe&) = default;
-    ISystemInfoProbe(ISystemInfoProbe&&) = default;
-    ISystemInfoProbe& operator=(ISystemInfoProbe&&) = default;
+    ISystemInfoProbe(const ISystemInfoProbe&) = delete;
+    ISystemInfoProbe& operator=(const ISystemInfoProbe&) = delete;
+    ISystemInfoProbe(ISystemInfoProbe&&) = delete;
+    ISystemInfoProbe& operator=(ISystemInfoProbe&&) = delete;
 
     [[nodiscard]] virtual SystemInfoCapabilities capabilities() const = 0;
 

@@ -42,6 +42,15 @@
       datasourceTemplate: 'docker',
       versioningTemplate: 'docker',
     },
+    // ── aur-package.yml's Arch container (#3488) ──
+    // The rolling base-devel tag's digest. An old image's keyring can't check the signatures on today's packages.
+    {
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/aur-package\\.yml$/'],
+      matchStrings: ['image: (?<depName>archlinux):(?<currentValue>base-devel)@(?<currentDigest>sha256:[0-9a-f]{64})'],
+      datasourceTemplate: 'docker',
+      versioningTemplate: 'docker',
+    },
     // ── .pre-commit-config.yaml's hooks, by commit (#3824) ──────────────
     // `rev: <sha> # frozen: <tag>`, as `pre-commit autoupdate --freeze` writes it: the commit runs, so a retagged
     // upstream can't change what the required check runs; the tag says which release it is. Renovate moves both

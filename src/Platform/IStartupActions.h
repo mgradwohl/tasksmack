@@ -67,10 +67,10 @@ class IStartupActions
     virtual ~IStartupActions() = default;
 
     IStartupActions() = default;
-    IStartupActions(const IStartupActions&) = default;
-    IStartupActions& operator=(const IStartupActions&) = default;
-    IStartupActions(IStartupActions&&) = default;
-    IStartupActions& operator=(IStartupActions&&) = default;
+    IStartupActions(const IStartupActions&) = delete;
+    IStartupActions& operator=(const IStartupActions&) = delete;
+    IStartupActions(IStartupActions&&) = delete;
+    IStartupActions& operator=(IStartupActions&&) = delete;
 
     [[nodiscard]] virtual StartupActionCapabilities capabilities() const = 0;
 

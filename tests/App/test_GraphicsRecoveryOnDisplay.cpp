@@ -14,7 +14,6 @@
 #include "Core/Window.h"
 #include "LogWarningGuard.h"
 #include "ScratchConfigDir.h"
-#include "UI/Theme.h"
 #include "UI/UILayer.h"
 
 #include <SDL3/SDL_events.h>
@@ -136,21 +135,11 @@ class GraphicsRecoveryOnDisplayTest : public TestSupport::ScratchConfigDirTest
     void SetUp() override
     {
         ScratchConfigDirTest::SetUp();
-        m_InterfaceScale = UI::Theme::get().interfaceScalePercent();
         if (!TestSupport::hasGLDisplay())
         {
             GTEST_SKIP() << "No display available (headless environment)";
         }
     }
-
-    void TearDown() override
-    {
-        UI::Theme::get().setInterfaceScalePercent(m_InterfaceScale);
-        ScratchConfigDirTest::TearDown();
-    }
-
-  private:
-    int m_InterfaceScale = 0;
 };
 
 TEST_F(GraphicsRecoveryOnDisplayTest, TheUiLayerDrawsItsFramesOnTheNewContext)
@@ -188,9 +177,8 @@ TEST_F(GraphicsRecoveryOnDisplayTest, TheUiLayerDrawsItsFramesOnTheNewContext)
     }
 }
 
-// Neither layer reads its icon's file again for a reset, which would be file I/O on the UI thread: they
-// draw without it, never with the lost context's texture. The title bar's comes back with the next size.
-TEST_F(GraphicsRecoveryOnDisplayTest, TheIconsAreDroppedAndTheTitleBarsComesBackAtItsNextSize)
+// Both icons are in the first frame after a reset (#5039), in textures of the new context.
+TEST_F(GraphicsRecoveryOnDisplayTest, TheIconsComeBackWithTheNewContext)
 {
     Core::ApplicationSpecification spec;
     spec.Name = "GraphicsRecoveryIconsTest";
@@ -205,19 +193,18 @@ TEST_F(GraphicsRecoveryOnDisplayTest, TheIconsAreDroppedAndTheTitleBarsComesBack
         app.raiseEvent(open);
         ASSERT_EQ(drawUntilImages(app, 2).imageTextures.size(), 2U) << "the title bar's icon and About's";
 
-        reportReset(app);
-        ASSERT_EQ(Accessor::graphicsRecoveryState(app), Core::GraphicsRecoveryState::Rendering);
-        const DrawnFrame after = drawFrame(app);
-        EXPECT_GT(after.vertices, 0);
-        EXPECT_TRUE(after.imageTextures.empty()) << "an icon was drawn with the lost context's texture";
-        EXPECT_TRUE(after.allTexturesExist);
+        // Twice: the second starts from what the first one rebuilt.
+        for (int reset = 1; reset <= 2; ++reset)
+        {
+            SCOPED_TRACE(reset);
+            reportReset(app);
+            ASSERT_EQ(Accessor::graphicsRecoveryState(app), Core::GraphicsRecoveryState::Rendering);
+            const DrawnFrame after = drawFrame(app);
+            EXPECT_GT(after.vertices, 0);
+            EXPECT_EQ(after.imageTextures.size(), 2U) << "the title bar's icon and About's";
+            EXPECT_TRUE(after.allTexturesExist) << "an icon was drawn with the lost context's texture";
+        }
 
-        // Interface scale 100 % or 200 %, whichever is further from the display's: the bar's icon is drawn at another size.
-        UI::Theme& theme = UI::Theme::get();
-        theme.setInterfaceScalePercent(theme.measuredDisplayScale() < 1.5F ? 200 : 100);
-        const DrawnFrame rescaled = drawUntilImages(app, 1);
-        EXPECT_EQ(rescaled.imageTextures.size(), 1U) << "the title bar's icon, loaded into the new context";
-        EXPECT_TRUE(rescaled.allTexturesExist);
         EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
         app.detachAllLayers();
     }

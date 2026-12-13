@@ -397,6 +397,7 @@ set(PLATFORM_SOURCES_WINDOWS
     src/Platform/Windows/DllSearchPolicy.cpp # where WinMain lets a DLL loaded by name come from (#3897)
     src/Platform/Windows/SdlEnvironment.cpp # the SDL variables an elevated WinMain removes first (#4103)
     src/Platform/Windows/PinnedFolder.cpp # the handed-over config folder, opened only relative to its held handle (#3774)
+    src/Platform/Windows/WindowsSettingsRemoval.cpp # the uninstaller's "also remove my settings", through held folder handles (#4115)
     src/Platform/Windows/HandleRelativeFile.cpp # opens, renames and deletes relative to a held folder handle: PinnedFolder and the elevated log (#4143)
     src/Platform/Windows/WindowsProcessDump.cpp
     src/Platform/Windows/WindowsDumpFolder.cpp # an elevated dump's folder: held, checked, and who can read it (#4164)
@@ -432,6 +433,7 @@ set(PLATFORM_SOURCES_WINDOWS
     src/Platform/Windows/WindowsPlatformSecurity.cpp
     src/Platform/Windows/WindowsThermalZones.cpp
     src/Platform/Windows/WindowsInferredOwner.cpp # the account of a process Windows won't let us read (#4786)
+    src/Platform/Windows/WindowsDeviceSensors.cpp # the disks' and batteries' own temperatures (#4893)
     src/Platform/Windows/WindowsNetworkAdapters.cpp
     src/Platform/Windows/WindowsPublicIp.cpp
     src/Platform/Windows/WindowsHttpsClient.cpp # the update check's HTTPS GET through WinHTTP (#3093)
@@ -770,6 +772,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsBootPerformance.h
         src/Platform/Windows/WindowsPlatformSecurity.h
         src/Platform/Windows/WindowsThermalZones.h
+        src/Platform/Windows/WindowsDeviceSensors.h
         src/Platform/Windows/WindowsNetworkAdapters.h
         src/Platform/Windows/WindowsPublicIp.h
         src/Platform/Windows/WindowsHttpsClient.h

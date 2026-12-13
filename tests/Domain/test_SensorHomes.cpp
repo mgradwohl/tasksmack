@@ -8,7 +8,6 @@
 
 #include <gtest/gtest.h>
 
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -48,9 +47,11 @@ device(std::string name, std::string id, std::vector<Platform::SensorReading> re
     battery.battery = true;
     info.devices.push_back(device("BAT0",
                                   "hwmon1",
-                                  {reading("temp", "temp1", 30.6),
-                                   reading("in0", "in0", 12.97, SensorKind::Voltage),
-                                   reading("curr1", "curr1", 0.0, SensorKind::Current)},
+                                  {
+                                      reading("temp", "temp1", 30.6),
+                                      reading("in0", "in0", 12.97, SensorKind::Voltage),
+                                      reading("curr1", "curr1", 0.0, SensorKind::Current),
+                                  },
                                   battery));
     Platform::SensorDeviceLinks nvme = driver("nvme");
     nvme.disks = {"nvme0n1"};
@@ -66,18 +67,22 @@ device(std::string name, std::string id, std::vector<Platform::SensorReading> re
                driver("dell_ddv")));
     info.devices.push_back(device("coretemp",
                                   "hwmon8",
-                                  {reading("Package id 0", "temp1", 59.0),
-                                   reading("Core 0", "temp2", 50.0),
-                                   reading("Core 4", "temp6", 48.0),
-                                   reading("Core 99", "temp9", 47.0)},
+                                  {
+                                      reading("Package id 0", "temp1", 59.0),
+                                      reading("Core 0", "temp2", 50.0),
+                                      reading("Core 4", "temp6", 48.0),
+                                      reading("Core 99", "temp9", 47.0),
+                                  },
                                   driver("coretemp")));
     info.devices.push_back(device("iwlwifi_1", "hwmon9", {reading("temp1", "temp1", 40.0)}, driver("iwlwifi_1")));
     info.devices.push_back(device("Thermal zones",
                                   "thermal",
-                                  {reading("INT3400 Thermal", "thermal_zone0", 20.0),
-                                   reading("SEN1", "thermal_zone1", 35.0),
-                                   reading("TCPU", "thermal_zone2", 58.0),
-                                   reading("x86_pkg_temp", "thermal_zone10", 59.0)},
+                                  {
+                                      reading("INT3400 Thermal", "thermal_zone0", 20.0),
+                                      reading("SEN1", "thermal_zone1", 35.0),
+                                      reading("TCPU", "thermal_zone2", 58.0),
+                                      reading("x86_pkg_temp", "thermal_zone10", 59.0),
+                                  },
                                   driver("thermal")));
     // cpu0 and cpu1 are core 0's two threads; cpu2 is core 4.
     info.cpus = {{.cpu = 0, .package = 0, .core = 0}, {.cpu = 1, .package = 0, .core = 0}, {.cpu = 2, .package = 0, .core = 4}};
@@ -138,19 +143,28 @@ TEST(SensorHomesTest, PlacesEachSensorWithItsComponent)
                                         "Thermal zones: SEN1"}));
 }
 
+TEST(SensorHomesTest, AWindowsDiskIsFoundByItsNumberWhateverItsLetters)
+{
+    EXPECT_EQ(Domain::sensorDiskName("0 C:"), "Disk 0");
+    EXPECT_EQ(Domain::sensorDiskName("12 D: E:"), "Disk 12");
+    EXPECT_EQ(Domain::sensorDiskName("1"), "Disk 1"); // no volume on it
+    EXPECT_EQ(Domain::sensorDiskName("nvme0n1"), "nvme0n1");
+    EXPECT_EQ(Domain::sensorDiskName("sda"), "sda");
+    EXPECT_EQ(Domain::sensorDiskName(""), "");
+}
+
 TEST(SensorHomesTest, CarriesRangesAndHistories)
 {
     const Platform::SensorsInfo info = laptop();
     const std::string key = Domain::sensorKey(info.devices[4], info.devices[4].readings[0]); // Package id 0
-    std::map<std::string, Domain::SensorRange> ranges{{key, Domain::SensorRange{.min = 50.0, .max = 62.0, .samples = 9}}};
+    const std::map<std::string, Domain::SensorRange> ranges{{key, Domain::SensorRange{.min = 50.0, .max = 62.0, .samples = 9}}};
     Domain::SensorTracker tracker;
     tracker.add(info, 10.0);
     tracker.add(info, 11.0);
     const Domain::SensorHomes homes = Domain::placeSensors(info, ranges, tracker.histories());
     const Domain::HomedSensor* package = Domain::cpuTemperature(homes);
     ASSERT_NE(package, nullptr);
-    ASSERT_TRUE(package->range.has_value());
-    EXPECT_DOUBLE_EQ(package->range->max, 62.0);
+    EXPECT_DOUBLE_EQ(package->range.value_or(Domain::SensorRange{}).max, 62.0);
     EXPECT_EQ(package->history.values.size(), 2U);
     EXPECT_EQ(package->deviceName, "coretemp");
     EXPECT_FALSE(homes.coreTemperatures.at(2).range.has_value());
@@ -202,11 +216,13 @@ TEST(SensorHomesTest, OnlyALabelThatNamesTheCpuPlacesABoardReading)
     Platform::SensorsInfo info;
     info.devices.push_back(device("nct6798",
                                   "hwmon0",
-                                  {reading("CPUTIN", "temp2", 40.0),
-                                   reading("cpu_fan", "fan2", 900.0, SensorKind::Fan),
-                                   reading("CPUs", "temp3", 30.0),
-                                   reading("CPU2", "temp4", 30.0),
-                                   reading("SYSTIN", "temp1", 30.0)},
+                                  {
+                                      reading("CPUTIN", "temp2", 40.0),
+                                      reading("cpu_fan", "fan2", 900.0, SensorKind::Fan),
+                                      reading("CPUs", "temp3", 30.0),
+                                      reading("CPU2", "temp4", 30.0),
+                                      reading("SYSTIN", "temp1", 30.0),
+                                  },
                                   driver("nct6798")));
     const Domain::SensorHomes homes = Domain::placeSensors(info, {}, {});
     ASSERT_EQ(homes.cpu.size(), 2U);
@@ -257,10 +273,11 @@ TEST(SensorHomesTest, MatchesAGpuByItsPciAddress)
     EXPECT_FALSE(Domain::isGpuAt(rocm, "0000:03:00.0"));
 
     const std::optional<Platform::PciLocation> vmd = Domain::parsePciAddress("10000:e1:00.0");
-    ASSERT_TRUE(vmd.has_value());
-    EXPECT_EQ(vmd->bus, 0xE1U);
-    EXPECT_EQ(vmd->function, std::optional<std::uint32_t>(0));
-    EXPECT_EQ(vmd->domain, std::optional<std::uint32_t>(0x10000));
+    EXPECT_TRUE(vmd.has_value());
+    const Platform::PciLocation location = vmd.value_or(Platform::PciLocation{});
+    EXPECT_EQ(location.bus, 0xE1U);
+    EXPECT_EQ(location.function, std::optional<std::uint32_t>(0));
+    EXPECT_EQ(location.domain, std::optional<std::uint32_t>(0x10000));
     EXPECT_FALSE(Domain::parsePciAddress("nvme0").has_value());
     EXPECT_FALSE(Domain::parsePciAddress("0000:03:00:0").has_value());
 }
