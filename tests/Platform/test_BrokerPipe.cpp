@@ -1911,26 +1911,22 @@ class PromptUp
     bool m_Answered = false;
 };
 
-/// How long a call made while a prompt is up may take: it doesn't wait for the prompt at all.
-constexpr std::chrono::milliseconds AT_ONCE{2'000};
-
 TEST(PipeBrokerTest, CallsDontWaitForAPromptThatIsUp)
 {
     PromptUp prompt;
     PipeBroker broker(prompt.launcher());
-    auto connecting = std::async(std::launch::async, [&broker] { return broker.connectWithin({}, 60s); });
+    // The calls may wait longer than the connect does, so one that waited for the prompt would return only once the
+    // connect had given up: the connect still waiting is the check, with no call timed (#4359).
+    constexpr auto PROMPT_LIMIT = 60s;
+    constexpr auto CALL_LIMIT = 2 * PROMPT_LIMIT;
+    auto connecting = std::async(std::launch::async, [&broker, PROMPT_LIMIT] { return broker.connectWithin({}, PROMPT_LIMIT); });
     ASSERT_TRUE(prompt.shown());
 
-    auto start = std::chrono::steady_clock::now();
     EXPECT_EQ(broker.call(killRequest(), {}).error_or(""), "not connected");
-    EXPECT_LT(since(start), AT_ONCE);
-    start = std::chrono::steady_clock::now();
-    EXPECT_EQ(broker.callIfIdle(killRequest(), WAIT).error_or(""), "busy") << "as PkexecBroker's is while it connects";
-    EXPECT_LT(since(start), AT_ONCE);
-    start = std::chrono::steady_clock::now();
-    EXPECT_EQ(broker.connectWithin({}, WAIT).error_or(""), std::string(PipeBroker::ALREADY_ASKING)) << "never a second prompt";
+    EXPECT_EQ(broker.callIfIdle(killRequest(), CALL_LIMIT).error_or(""), "busy") << "as PkexecBroker's is while it connects";
+    EXPECT_EQ(broker.connectWithin({}, CALL_LIMIT).error_or(""), std::string(PipeBroker::ALREADY_ASKING)) << "never a second prompt";
     EXPECT_FALSE(broker.connected());
-    EXPECT_LT(since(start), AT_ONCE);
+    ASSERT_EQ(connecting.wait_for(0s), std::future_status::timeout) << "a call waited for the prompt";
 
     prompt.answer();
     ASSERT_EQ(connecting.wait_for(WAIT), std::future_status::ready);
@@ -1945,11 +1941,9 @@ TEST(PipeBrokerTest, AStoppedConnectGivesUpOnThePromptAndAsksAgainOnceItIsAnswer
     std::stop_source stop;
     auto connecting = std::async(std::launch::async, [&broker, token = stop.get_token()] { return broker.connectWithin(token, 60s); });
     ASSERT_TRUE(prompt.shown());
-    const auto start = std::chrono::steady_clock::now();
     stop.request_stop();
-    ASSERT_EQ(connecting.wait_for(WAIT), std::future_status::ready);
+    ASSERT_EQ(connecting.wait_for(WAIT), std::future_status::ready) << "with the prompt still up";
     EXPECT_EQ(connecting.get().error_or(""), "cancelled");
-    EXPECT_LT(since(start), AT_ONCE);
 
     // Windows can't take the prompt down: until it is answered, a second connect doesn't raise another.
     EXPECT_EQ(broker.connectWithin({}, WAIT).error_or(""), std::string(PipeBroker::ALREADY_ASKING));
@@ -1986,9 +1980,7 @@ TEST(PipeBrokerTest, TheDestructorDoesntWaitForAPrompt)
     auto broker = std::make_unique<PipeBroker>(prompt.launcher());
     auto connecting = std::async(std::launch::async, [raw = broker.get()] { return raw->connectWithin({}, 60s); });
     ASSERT_TRUE(prompt.shown());
-    const auto start = std::chrono::steady_clock::now();
-    broker.reset();
-    EXPECT_LT(since(start), AT_ONCE) << "the prompt is still up";
+    broker.reset(); // never returns if it waits for the launch: the prompt isn't answered until below
     ASSERT_EQ(connecting.wait_for(WAIT), std::future_status::ready);
     EXPECT_EQ(connecting.get().error_or(""), "cancelled");
     // The launch thread outlives the broker; answered, it returns and lets go of what it shares.

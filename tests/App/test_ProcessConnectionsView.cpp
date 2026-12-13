@@ -335,14 +335,13 @@ TEST(ProcessConnectionsViewTest, UpdateNeverWaitsForABlockedReadAndNeverStartsAS
         EXPECT_TRUE(view.update(&reader, CONNECTIONS_TARGET, 0.016F)); // started on its worker
         EXPECT_TRUE(view.readInFlight());
 
-        // Frames go on while the read is stuck: each update() returns at once, starts nothing more, and
-        // the section still says "Reading...".
+        // Frames go on while the read is stuck: update() starts nothing more, and the section still says
+        // "Reading...". The gate stays shut until the loop is done, so an update() that waited for the read
+        // would never return: reaching the end of the loop is the check, with nothing timed (#4359).
         for (int i = 0; i < 20; ++i)
         {
             view.markDrawnOpen();
-            const auto before = std::chrono::steady_clock::now();
             EXPECT_FALSE(view.update(&reader, CONNECTIONS_TARGET, CONNECTIONS_REFRESH_SECONDS));
-            EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(100));
         }
         EXPECT_TRUE(view.readInFlight());
         EXPECT_FALSE(view.hasRead());
