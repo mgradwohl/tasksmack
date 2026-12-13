@@ -140,7 +140,8 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     #   TaskSmackCleanEnvironment: drops every environment variable but a few names of the account and the machine from
     #     this process, and sets Windows' own places itself, before it starts any program (#5060). An elevated process's
     #     environment has what the user set for their account, and Windows PowerShell loads the .NET profiler DLL that
-    #     COR_PROFILER_PATH names there. Everything started later, the old uninstaller included, gets the same.
+    #     COR_PROFILER_PATH names there. Everything started later, the old uninstaller included, gets the same. It runs
+    #     before the first page as well, for the DLLs the pages load.
     #   TaskSmackUnregisterOldInstall <folder>: the registry entries the uninstaller would remove: the Uninstall
     #     key, the install folder value, taskmgr.exe's Debugger and the Run value when they name that folder's
     #     TaskSmack.exe. It deletes no file (#4659): the folder is one standard users can write, where an elevated
@@ -231,6 +232,10 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   !macroend
   !insertmacro TASKSMACK_CLEAN_ENVIRONMENT ""
   !insertmacro TASKSMACK_CLEAN_ENVIRONMENT "un."
+  ; Before the first page too: the folder box and Browse load Windows' shell DLLs through SystemRoot. A silent run has
+  ; no pages and never gets here; TaskSmackTrustCheck's own call covers it.
+  !define MUI_CUSTOMFUNCTION_GUIINIT TaskSmackCleanEnvironment
+  !define MUI_CUSTOMFUNCTION_UNGUIINIT un.TaskSmackCleanEnvironment
   !macro TASKSMACK_TRUST_CHECK UN
   Function ${UN}TaskSmackTrustCheck
     Exch $0

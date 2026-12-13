@@ -628,6 +628,9 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertLess(check.index("Call ${UN}TaskSmackCleanEnvironment"), check.index("nsExec::"))
         for prefix in ("", "un."):
             self.assertIn(f'!insertmacro TASKSMACK_CLEAN_ENVIRONMENT "{prefix}"', text)
+        # Before the first page as well, whose folder box loads shell DLLs through SystemRoot.
+        self.assertIn("!define MUI_CUSTOMFUNCTION_GUIINIT TaskSmackCleanEnvironment\n", text)
+        self.assertIn("!define MUI_CUSTOMFUNCTION_UNGUIINIT un.TaskSmackCleanEnvironment\n", text)
         step = "\n".join(step_lines())
         self.assertLess(step.index("Call TaskSmackTrustCheck"), step.index("ExecWait"), "before the old uninstaller")
         kept, fixed = clean_environment()
