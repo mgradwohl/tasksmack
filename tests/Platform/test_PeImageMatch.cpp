@@ -9,9 +9,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <initializer_list>
@@ -22,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -128,6 +131,7 @@ std::vector<std::byte> makeFile(std::uint16_t relocationType = 10)
     put16(file, OPTIONAL, 0x20B);    // PE32+
     put64(file, OPTIONAL + 24, PREFERRED_BASE);
     put32(file, OPTIONAL + 32, 0x1000); // SectionAlignment
+    put32(file, OPTIONAL + 36, 0x200);  // FileAlignment
     put32(file, OPTIONAL + 56, IMAGE_SIZE);
     put32(file, OPTIONAL + 60, HEADERS);
     put32(file, OPTIONAL + 108, 16); // NumberOfRvaAndSizes
@@ -390,6 +394,15 @@ Bytes withTable(Bytes file, const Bytes& table)
     return file;
 }
 
+/// @p file with section @p index's VirtualSize and characteristics set.
+Bytes withSection(Bytes file, std::uint32_t index, std::uint32_t virtualSize, std::uint32_t characteristics)
+{
+    const std::size_t at = SECTION_TABLE + (static_cast<std::size_t>(index) * 40);
+    put32(file, at + 8, virtualSize);
+    put32(file, at + 36, characteristics);
+    return file;
+}
+
 /// @p file with a zeroed load configuration of @p size bytes (in read-only data) and no dynamic relocations.
 Bytes withLoadConfig(Bytes file, std::uint32_t size)
 {
@@ -423,6 +436,92 @@ Bytes withTls(Bytes file, std::uint32_t tlsRva, std::uint64_t indexVa)
 {
     directory(file, 9, tlsRva, 40);
     put64(file, rawOf(tlsRva) + 16, indexVa);
+    return file;
+}
+
+constexpr std::uint32_t EC_ENTRY_POINT = TEXT_RVA + 0x20;
+constexpr std::uint32_t EC_CONFIG_RVA = RELOC_RVA + 0x100;
+constexpr std::uint32_t EC_CONFIG_SIZE = 0xD0;
+constexpr std::uint32_t EC_METADATA_RVA = RDATA_RVA + 0x90;
+constexpr std::uint32_t EC_AUXILIARY_IAT_RVA = RDATA_RVA + 0x58;
+/// Each field of the ARM64X metadata that names a slot the loader fills with a routine, and the slot.
+constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 8> EC_ROUTINES = {
+    {
+        {20, RDATA_RVA + 0xE0},
+        {24, RDATA_RVA + 0xE8},
+        {28, RDATA_RVA + 0xF0},
+        {32, RDATA_RVA + 0xF8},
+        {36, RELOC_RVA + 0x1D0},
+        {56, RELOC_RVA + 0x1D8},
+        {60, RELOC_RVA + 0x1E0},
+        {72, RELOC_RVA + 0x1E8},
+    },
+};
+constexpr std::uint32_t EC_GUARD_SLOT = RDATA_RVA + 0x1F0; ///< What the EC load configuration says the loader fills
+constexpr std::uint32_t LOAD_CONFIG_DIRECTORY = OPTIONAL + 112 + (10 * 8);
+
+/// The records of an ARM64X value fixup of @p width bytes (2 or 4) at @p offset in its page.
+Bytes valueFixup(std::uint32_t offset, std::uint32_t value, unsigned width)
+{
+    Bytes out;
+    append(out, (width == 2 ? 0x5000U : 0x9000U) | offset, 2);
+    append(out, value, width);
+    return out;
+}
+
+/// An ARM64X file (#5042): fixups that give it another machine, entry point and load configuration directory in the
+/// headers, as dllhost.exe's do, and change @p code in .text (by default a value, a delta and a zero fill).
+Bytes withEmulatedView(const Bytes& code = concat({valueFixup(0x40, 0xDEADBEEF, 4), words({0x2060, 0x0001, 0xC100})}),
+                       const Bytes& headers = {})
+{
+    auto file = withTable(makeFile(),
+                          tableOf(1,
+                                  entryV1(SYMBOL_ARM64X,
+                                          concat({
+                                              relocBlock(0,
+                                                         concat({
+                                                             valueFixup(NT + 4, MACHINE_ARM64, 2),
+                                                             valueFixup(OPTIONAL + 16, EC_ENTRY_POINT, 4),
+                                                             valueFixup(LOAD_CONFIG_DIRECTORY, EC_CONFIG_RVA, 4),
+                                                             valueFixup(LOAD_CONFIG_DIRECTORY + 4, EC_CONFIG_SIZE, 4),
+                                                             headers,
+                                                         })),
+                                              relocBlock(TEXT_RVA, code),
+                                          }))));
+    put32(file, rawOf(EC_CONFIG_RVA), EC_CONFIG_SIZE);
+    put64(file, rawOf(EC_CONFIG_RVA) + 0x70, PREFERRED_BASE + EC_GUARD_SLOT);
+    return file;
+}
+
+/// What Windows maps of withEmulatedView()'s file in an emulated process, written out by hand.
+Bytes emulatedImage(Bytes file, std::uint64_t base)
+{
+    put16(file, NT + 4, MACHINE_ARM64);
+    put32(file, OPTIONAL + 16, EC_ENTRY_POINT);
+    directory(file, 10, EC_CONFIG_RVA, EC_CONFIG_SIZE);
+    put32(file, TEXT_RAW + 0x40, 0xDEADBEEFU);
+    put32(file, TEXT_RAW + 0x60, static_cast<std::uint32_t>(get64(file, TEXT_RAW + 0x60)) + 4);
+    std::fill_n(file.begin() + TEXT_RAW + 0x100, 8, std::byte{0});
+    return mapImage(file, base);
+}
+
+/// withEmulatedView()'s file with ARM64X metadata, which its emulated view's load configuration points to.
+Bytes withEcMetadata(std::uint32_t version = 2)
+{
+    auto file = withEmulatedView();
+    put64(file, rawOf(EC_CONFIG_RVA) + 0xC8, PREFERRED_BASE + EC_METADATA_RVA);
+    const std::size_t at = rawOf(EC_METADATA_RVA);
+    put32(file, at, version);
+    for (const auto& [field, slot] : EC_ROUTINES)
+    {
+        put32(file, at + field, slot);
+    }
+    put32(file, at + 44, EC_AUXILIARY_IAT_RVA);
+    directory(file, 12, IAT_RVA, (IAT_SLOTS + 1) * 8); // with the zero that ends the import's slots
+    for (std::uint32_t slot = 0; slot < IAT_SLOTS; ++slot)
+    {
+        put64(file, rawOf(EC_AUXILIARY_IAT_RVA) + (static_cast<std::size_t>(slot) * 8), PREFERRED_BASE + TEXT_RVA + 0x80 + (slot * 8ULL));
+    }
     return file;
 }
 
@@ -839,22 +938,282 @@ TEST(PeImageMatchTest, AnImportTableOverwrittenInTheFileDiffers)
 
 // #4917's ARM64 run: an image whose dynamic value relocations say Windows may patch it skips just those bytes.
 
-TEST(PeImageMatchTest, BytesArm64xFixupsPatchAreSkipped)
+// #5042: measured on Windows 11 ARM64, a native process has none of an ARM64X image's fixups applied and an emulated one
+// all of them, so either is compared exactly.
+TEST(PeImageMatchTest, AnArm64xImageMatchesAsItsFileOrWithEveryFixupApplied)
 {
-    const auto file = withArm64xFixups();
-    auto image = mapImage(file, PREFERRED_BASE);
-    put32(image, TEXT_RVA + 0x40, 0xDEADBEEFU);                                                   // the value fixup
-    put32(image, TEXT_RVA + 0x60, static_cast<std::uint32_t>(get64(image, TEXT_RVA + 0x60) + 4)); // the delta
-    std::fill_n(image.begin() + TEXT_RVA + 0x100, 8, std::byte{0});                               // the zero fill
-    const auto result = compare(file, image, PREFERRED_BASE);
-    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
-
+    const auto file = withEmulatedView();
+    for (const std::uint64_t base : {PREFERRED_BASE, RELOCATED_BASE})
+    {
+        SCOPED_TRACE(base);
+        const auto native = compare(file, mapImage(file, base), base);
+        EXPECT_EQ(native.verdict, Verdict::Matches) << native.why;
+        const auto emulated = compare(file, emulatedImage(file, base), base);
+        EXPECT_EQ(emulated.verdict, Verdict::Matches) << emulated.why;
+    }
     const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
     ASSERT_TRUE(summary.has_value()) << summary.error();
-    EXPECT_TRUE(summary->declared);
     ASSERT_EQ(summary->fixupsBySymbol.size(), 1U);
-    EXPECT_EQ(summary->fixupsBySymbol[0], (std::pair<std::uint64_t, std::size_t>{SYMBOL_ARM64X, 3}));
-    EXPECT_EQ(summary->skippedBytes, 4U + 4U + 8U);
+    EXPECT_EQ(summary->fixupsBySymbol[0], (std::pair<std::uint64_t, std::size_t>{SYMBOL_ARM64X, 7}));
+    EXPECT_EQ(summary->skippedBytes, 0U);
+}
+
+TEST(PeImageMatchTest, AnArm64xFixupsBytesHoldingAnythingElseDiffer)
+{
+    const auto file = withEmulatedView();
+    const auto native = mapImage(file, PREFERRED_BASE);
+    const auto emulated = emulatedImage(file, PREFERRED_BASE);
+    struct Place
+    {
+        std::uint32_t rva;
+        std::uint32_t width;
+    };
+    for (const Place& at : {
+             Place{.rva = OPTIONAL + 16, .width = 4},
+             Place{.rva = LOAD_CONFIG_DIRECTORY, .width = 8},
+             Place{.rva = TEXT_RVA + 0x40, .width = 4},
+             Place{.rva = TEXT_RVA + 0x60, .width = 4},
+             Place{.rva = TEXT_RVA + 0x100, .width = 8},
+         })
+    {
+        SCOPED_TRACE(at.rva);
+        for (const auto& [view, other] : {std::pair{&native, &emulated}, std::pair{&emulated, &native}})
+        {
+            auto third = *view;
+            third[at.rva] ^= std::byte{0x55};
+            EXPECT_EQ(compare(file, third, PREFERRED_BASE).verdict, Verdict::Differs) << "a third value";
+            auto mixed = *view;
+            std::copy_n(other->begin() + at.rva, at.width, mixed.begin() + at.rva);
+            EXPECT_EQ(compare(file, mixed, PREFERRED_BASE).verdict, Verdict::Differs) << "the other view's value";
+        }
+    }
+    auto otherMachine = native;
+    put16(otherMachine, NT + 4, 0x014C);
+    EXPECT_EQ(compare(file, otherMachine, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+// The loader fills what the emulated view's own load configuration names, not the file's.
+TEST(PeImageMatchTest, AnEmulatedArm64xImageHasItsOwnLoadConfiguration)
+{
+    const auto file = withEmulatedView();
+    constexpr std::uint64_t ROUTINE = 0x7FFA12345678ULL; // in another module
+    auto emulated = emulatedImage(file, PREFERRED_BASE);
+    put64(emulated, EC_GUARD_SLOT, ROUTINE);
+    const auto filled = compare(file, emulated, PREFERRED_BASE);
+    EXPECT_EQ(filled.verdict, Verdict::Matches) << filled.why;
+    auto native = mapImage(file, PREFERRED_BASE);
+    put64(native, EC_GUARD_SLOT, ROUTINE);
+    EXPECT_EQ(compare(file, native, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+// Once it runs, an emulated process also has the slots its ARM64X metadata names filled, with addresses in other modules.
+TEST(PeImageMatchTest, TheSlotsAnEmulatedImagesMetadataNamesAreFilledByTheLoader)
+{
+    constexpr std::uint64_t ROUTINE = 0x7FFA12345678ULL; // in another module
+    const auto file = withEcMetadata();
+    const auto before = emulatedImage(file, PREFERRED_BASE);
+    const auto suspended = compare(file, before, PREFERRED_BASE);
+    EXPECT_EQ(suspended.verdict, Verdict::Matches) << suspended.why;
+
+    std::vector<std::uint32_t> slots = {EC_AUXILIARY_IAT_RVA, EC_AUXILIARY_IAT_RVA + 8};
+    const auto native = mapImage(file, PREFERRED_BASE);
+    auto running = before;
+    for (const auto& [field, slot] : EC_ROUTINES)
+    {
+        slots.push_back(slot);
+    }
+    for (const std::uint32_t slot : slots)
+    {
+        SCOPED_TRACE(slot);
+        put64(running, slot, ROUTINE);
+        auto redirected = before;
+        put64(redirected, slot, PREFERRED_BASE + TEXT_RVA + 0x90);
+        const auto own = compare(file, redirected, PREFERRED_BASE);
+        EXPECT_EQ(own.verdict, Verdict::Unreadable) << "back into its own code";
+        EXPECT_TRUE(own.why.contains("a slot its loader fills was redirected")) << own.why;
+        auto filledNative = native;
+        put64(filledNative, slot, ROUTINE);
+        EXPECT_NE(compare(file, filledNative, PREFERRED_BASE).verdict, Verdict::Matches) << "a native one has none filled";
+    }
+    const auto filled = compare(file, running, PREFERRED_BASE);
+    EXPECT_EQ(filled.verdict, Verdict::Matches) << filled.why;
+    running[EC_AUXILIARY_IAT_RVA + 16] ^= std::byte{1}; // the zero after its slots, which the loader leaves
+    EXPECT_NE(compare(file, running, PREFERRED_BASE).verdict, Verdict::Matches);
+
+    // An import slot outside the import address table has no place in the auxiliary one.
+    auto elsewhere = file;
+    directory(elsewhere, 12, RDATA_RVA + 0x1E0, 16);
+    auto auxiliaryFilled = emulatedImage(elsewhere, PREFERRED_BASE);
+    EXPECT_EQ(compare(elsewhere, auxiliaryFilled, PREFERRED_BASE).verdict, Verdict::Matches);
+    put64(auxiliaryFilled, EC_AUXILIARY_IAT_RVA, ROUTINE);
+    EXPECT_NE(compare(elsewhere, auxiliaryFilled, PREFERRED_BASE).verdict, Verdict::Matches);
+}
+
+TEST(PeImageMatchTest, ArmMetadataThatCantBeFollowedIsUnreadable)
+{
+    const auto why = [](const Bytes& file)
+    {
+        const auto result = compare(file, emulatedImage(file, PREFERRED_BASE), PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable);
+        return result.why;
+    };
+    EXPECT_EQ(why(withEcMetadata(1)), "its ARM64X metadata has an unknown version (1)");
+    EXPECT_EQ(why(withEcMetadata(3)), "its ARM64X metadata has an unknown version (3)");
+
+    auto file = withEcMetadata();
+    put64(file, rawOf(EC_CONFIG_RVA) + 0xC8, PREFERRED_BASE + IMAGE_SIZE - 8);
+    EXPECT_EQ(why(file), "its ARM64X metadata is outside its image");
+
+    file = withEcMetadata();
+    put32(file, rawOf(EC_METADATA_RVA) + 20, IMAGE_SIZE - 4);
+    EXPECT_EQ(why(file), "its ARM64X metadata points outside its image");
+
+    file = withEcMetadata();
+    put32(file, rawOf(EC_METADATA_RVA) + 20, TEXT_RVA + 0x80);
+    EXPECT_EQ(why(file), "a slot its loader writes lies in its code");
+
+    file = withEcMetadata();
+    put32(file, rawOf(EC_METADATA_RVA) + 44, IMAGE_SIZE - 8);
+    EXPECT_EQ(why(file), "its ARM64X metadata points outside its image") << "the auxiliary table";
+
+    // Where the process may change the metadata, what it names could be anything.
+    file = withEcMetadata();
+    put64(file, rawOf(EC_CONFIG_RVA) + 0xC8, PREFERRED_BASE + DATA_RVA);
+    std::copy_n(file.begin() + static_cast<std::ptrdiff_t>(rawOf(EC_METADATA_RVA)), 76, file.begin() + DATA_RAW);
+    EXPECT_FALSE(why(file).empty());
+}
+
+// What else Windows may patch is still skipped in the emulated view.
+TEST(PeImageMatchTest, AnEmulatedArm64xImagesOtherPatchesAreSkipped)
+{
+    const auto fixups = entryV1(SYMBOL_ARM64X, relocBlock(0, valueFixup(NT + 4, MACHINE_ARM64, 2)));
+    const auto file =
+        withTable(makeFile(), tableOf(1, concat({fixups, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100})))})));
+    auto image = mapImage(file, PREFERRED_BASE);
+    put16(image, NT + 4, MACHINE_ARM64);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+    image[TEXT_RVA + 0x10C] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, AnEmulatedViewThatCantBeWorkedOutIsUnreadable)
+{
+    struct Case
+    {
+        Case(const char* testName, Bytes testFile, std::string reason) : name(testName), file(std::move(testFile)), why(std::move(reason))
+        {}
+        const char* name;
+        Bytes file;
+        std::string why;
+    };
+    const auto withFixupsAt = [](std::uint32_t page, const Bytes& records)
+    {
+        return withTable(
+            makeFile(),
+            tableOf(1, entryV1(SYMBOL_ARM64X, concat({relocBlock(0, valueFixup(NT + 4, MACHINE_ARM64, 2)), relocBlock(page, records)}))));
+    };
+    const std::string steers = "an ARM64X fixup changes a header field that places its sections";
+    const std::string places = "an ARM64X fixup changes what says where they are";
+    auto shared = withEmulatedView();
+    put32(shared, SECTION_TABLE + (2 * 40) + 20, TEXT_RAW); // .data reads .text's bytes
+    const std::vector<Case> cases = {
+        {"NumberOfSections", withEmulatedView(words({0xC100}), valueFixup(NT + 6, 3, 2)), steers},
+        {"across the end of the headers", withEmulatedView(words({0xC100}), valueFixup(HEADERS - 2, 1, 4)), steers},
+        {"overlapping", withEmulatedView(concat({valueFixup(0x40, 1, 4), valueFixup(0x42, 2, 4)})), "its ARM64X fixups overlap"},
+        {"the table", withFixupsAt(RELOC_RVA, valueFixup(DVRT_RVA - RELOC_RVA, 1, 4)), places},
+        {"what places the table", withFixupsAt(RDATA_RVA, valueFixup(DVRT_CONFIG_RVA - RDATA_RVA + 0xE0, 1, 4)), places},
+        {"past a section's data", withFixupsAt(TEXT_RVA, valueFixup(SECTION_SIZE, 1, 4)), "an ARM64X fixup lies past a section's data"},
+        {"shared data", shared, "its file's sections share data"},
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.name);
+        auto image = mapImage(test.file, PREFERRED_BASE);
+        put16(image, NT + 4, MACHINE_ARM64);
+        const auto result = compare(test.file, image, PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable);
+        EXPECT_EQ(result.why, "it runs as emulated x64, and " + test.why);
+    }
+    // A fixup in data the process may write, past what the file holds, is nothing this compares.
+    const auto beyond = withFixupsAt(DATA_RVA, valueFixup(SECTION_SIZE, 1, 4));
+    auto image = mapImage(beyond, PREFERRED_BASE);
+    put16(image, NT + 4, MACHINE_ARM64);
+    const auto result = compare(beyond, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+}
+
+// Whether Windows relocates a value before or after it applies a fixup there isn't known.
+TEST(PeImageMatchTest, AnArm64xFixupOfARelocatedValueIsUnreadableWhereItIsRelocated)
+{
+    const auto file = withEmulatedView(valueFixup(FIXUP_RVA - TEXT_RVA, 0x40005678, 4));
+    auto mapped = file;
+    put16(mapped, NT + 4, MACHINE_ARM64);
+    put32(mapped, OPTIONAL + 16, EC_ENTRY_POINT);
+    directory(mapped, 10, EC_CONFIG_RVA, EC_CONFIG_SIZE);
+    put32(mapped, rawOf(FIXUP_RVA), 0x40005678);
+    const auto inPlace = compare(file, mapImage(mapped, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(inPlace.verdict, Verdict::Matches) << inPlace.why;
+    const auto moved = compare(file, mapImage(mapped, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(moved.verdict, Verdict::Unreadable);
+    EXPECT_EQ(moved.why, "it runs as emulated x64, and an ARM64X fixup changes a relocated value");
+    const auto native = compare(file, mapImage(file, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(native.verdict, Verdict::Matches) << native.why;
+}
+
+// With a table this can't read, another machine may be the emulated view's: not known, so not a change.
+TEST(PeImageMatchTest, AnotherMachineWithATableThatCantBeReadIsUnreadable)
+{
+    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_RF_PROLOGUE, relocBlock(0, words({0x0040, 0})))));
+    auto image = mapImage(file, PREFERRED_BASE);
+    put16(image, NT + 4, MACHINE_ARM64);
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "it may run as emulated x64, and it has a dynamic relocation of a kind this can't size (1)");
+}
+
+// The file's own load configuration places the fixups, though an emulated process has another one.
+TEST(PeImageMatchTest, APseudoRelocationCantHideWhatPlacesAnEmulatedImagesFixups)
+{
+    constexpr std::uint32_t NAME_RVA = RDATA_RVA + 0x90;
+    constexpr std::uint32_t LIST_RVA = RDATA_RVA + 0x1E8;
+    constexpr std::uint32_t SLOT_RVA = IAT_RVA + 8;
+    constexpr std::uint32_t PLACE_RVA = DVRT_CONFIG_RVA + 0xE0;
+    auto file = withEmulatedView();
+    put64(file, rawOf(EC_CONFIG_RVA) + 0x70, 0); // the list lies where its slot would
+    put32(file, rawOf(IMPORTS_RVA) + 12, NAME_RVA);
+    const std::string_view module = "msys-2.0.dll";
+    for (std::size_t i = 0; i <= module.size(); ++i)
+    {
+        file[rawOf(NAME_RVA) + i] = i < module.size() ? static_cast<std::byte>(module[i]) : std::byte{0};
+    }
+    std::ranges::copy(dwords({0, 0, 1, SLOT_RVA, PLACE_RVA, 16}), file.begin() + static_cast<std::ptrdiff_t>(rawOf(LIST_RVA)));
+    auto image = emulatedImage(file, PREFERRED_BASE);
+    image[PLACE_RVA] ^= std::byte{0xFF};
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("pseudo-relocation"), std::string::npos) << result.why;
+}
+
+// A delta's sign and scale (bits 14 and 15 of its record), and an 8-byte value.
+TEST(PeImageMatchTest, EveryKindOfArm64xFixupIsAppliedAsWindowsDoes)
+{
+    const auto file = withEmulatedView(words({0x6040, 0x0003, 0xA060, 0x0002, 0xE070, 0x0001, 0xD100, 0x2211, 0x4433, 0x6655, 0x8877}));
+    auto expected = file;
+    const auto shift = [&expected](std::uint32_t at, std::uint32_t by)
+    {
+        put32(expected, TEXT_RAW + at, static_cast<std::uint32_t>(get64(expected, TEXT_RAW + at)) + by);
+    };
+    shift(0x40, 0U - 12U);
+    shift(0x60, 16U);
+    shift(0x70, 0U - 8U);
+    put64(expected, TEXT_RAW + 0x100, 0x8877665544332211ULL);
+    put16(expected, NT + 4, MACHINE_ARM64);
+    put32(expected, OPTIONAL + 16, EC_ENTRY_POINT);
+    directory(expected, 10, EC_CONFIG_RVA, EC_CONFIG_SIZE);
+    const auto result = compare(file, mapImage(expected, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
 }
 
 TEST(PeImageMatchTest, CodeOutsideEveryDynamicFixupIsStillCompared)
@@ -884,25 +1243,214 @@ TEST(PeImageMatchTest, X64ImportControlSkipsTheCallAndItsPadding)
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
 }
 
-TEST(PeImageMatchTest, AnArm64xFixupOfTheMachineFieldIsSkippedInTheHeaders)
+// #5041: Windows maps a section's last page whole, so code can run past its VirtualSize: the file's bytes there, and
+// zeros past its raw data.
+TEST(PeImageMatchTest, TheRestOfASectionsLastPageIsCompared)
 {
-    // The EC view of an ARM64X image gets another Machine: in the headers, which are compared too.
-    const auto file = withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 4)), 0x0000}, 0);
-    auto image = mapImage(file, PREFERRED_BASE);
-    put16(image, NT + 4, 0xAA64);
-    const auto result = compare(file, image, PREFERRED_BASE);
-    EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
+    for (const auto& [index, rva, flags] : {std::tuple{0U, TEXT_RVA, TEXT_FLAGS}, std::tuple{1U, RDATA_RVA, RDATA_FLAGS}})
+    {
+        SCOPED_TRACE(index);
+        const Bytes file = withSection(makeFile(), index, SECTION_SIZE - 0x20, flags);
+        const Bytes image = mapImage(file, RELOCATED_BASE);
+        const auto same = compare(file, image, RELOCATED_BASE);
+        EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+
+        for (const std::uint32_t at : {SECTION_SIZE - 0x20, SECTION_SIZE - 1, SECTION_SIZE, 0xFFFU})
+        {
+            SCOPED_TRACE(at);
+            Bytes changed = image;
+            changed[rva + at] ^= std::byte{0xFF};
+            EXPECT_EQ(compare(file, changed, RELOCATED_BASE).verdict, Verdict::Differs);
+        }
+    }
 }
 
-TEST(PeImageMatchTest, ADynamicFixupOverWhatSteersTheComparisonIsntSkipped)
+// A program may use the zeros after the raw data of a section it can write, but not the file's bytes before them.
+TEST(PeImageMatchTest, TheZerosAfterAWritableCodeSectionsDataAreNotCompared)
 {
-    // A zero fill over NumberOfSections: the table is refused, so the headers' mismatch there is a change.
-    const auto file = withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 6)), 0x0000}, 0);
-    const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
-    EXPECT_FALSE(summary.has_value());
-    auto image = mapImage(file, PREFERRED_BASE);
-    put16(image, NT + 6, 0);
+    constexpr std::uint32_t WRITABLE = 0x80000000U;
+    const Bytes file = withSection(makeFile(), 0, SECTION_SIZE - 0x20, TEXT_FLAGS | WRITABLE);
+    Bytes image = mapImage(file, PREFERRED_BASE);
+    image[TEXT_RVA + SECTION_SIZE] = std::byte{0xCC};
+    const auto used = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(used.verdict, Verdict::Matches) << used.why;
+    image[TEXT_RVA + SECTION_SIZE - 1] ^= std::byte{0xFF};
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+// Windows maps the file's bytes on to the next FileAlignment boundary, past SizeOfRawData.
+TEST(PeImageMatchTest, TheFilesBytesUpToItsAlignmentAreCompared)
+{
+    constexpr std::uint32_t WRITABLE = 0x80000000U;
+    struct Case
+    {
+        std::uint32_t alignment;
+        std::uint32_t rawSize;
+        std::uint32_t past; ///< Offset in .text of a byte past its raw data that Windows takes from the file
+    };
+    for (const Case& test :
+         {Case{.alignment = 0x200, .rawSize = 0x1F0, .past = 0x1F8}, Case{.alignment = 0x1000, .rawSize = 0x200, .past = 0x300}})
+    {
+        for (const std::uint32_t flags : {TEXT_FLAGS, TEXT_FLAGS | WRITABLE})
+        {
+            SCOPED_TRACE(test.alignment);
+            SCOPED_TRACE(flags);
+            Bytes file = withSection(makeFile(), 0, SECTION_SIZE, flags);
+            put32(file, OPTIONAL + 36, test.alignment);
+            put32(file, SECTION_TABLE + 16, test.rawSize);
+            Bytes image = mapImage(file, PREFERRED_BASE);
+            if (test.alignment > SECTION_SIZE)
+            {
+                for (const auto& [rva, raw] :
+                     {std::pair{TEXT_RVA, TEXT_RAW}, {RDATA_RVA, RDATA_RAW}, {DATA_RVA, DATA_RAW}, {RELOC_RVA, RELOC_RAW}})
+                {
+                    std::copy(file.begin() + raw + SECTION_SIZE, file.end(), image.begin() + rva + SECTION_SIZE);
+                }
+            }
+            const auto same = compare(file, image, PREFERRED_BASE);
+            EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+            image[TEXT_RVA + test.past] ^= std::byte{0xFF};
+            EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+        }
+    }
+}
+
+// A slot past a section's data isn't checked for where it points, so it can't be skipped there.
+TEST(PeImageMatchTest, ALoaderSlotPastItsSectionsDataIsUnreadable)
+{
+    Bytes file = makeFile();
+    put32(file, rawOf(IMPORTS_RVA) + 16, RDATA_RVA + SECTION_SIZE); // FirstThunk
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a slot its loader writes lies past its section's data");
+}
+
+// No one section holds such a slot, so what it holds wouldn't be checked, though its bytes would be skipped.
+TEST(PeImageMatchTest, ALoaderSlotAcrossASectionsStartIsUnreadable)
+{
+    auto file = withLoadConfig(makeFile(), 0xF8);
+    put64(file, rawOf(DVRT_CONFIG_RVA) + 0x70, PREFERRED_BASE + RELOC_RVA - 4);
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a slot its loader writes starts before its section");
+}
+
+// The import address table's directory places an emulated image's auxiliary slots, so a patch over it is dropped.
+TEST(PeImageMatchTest, APatchOverTheImportAddressTablesDirectoryCantHideAChange)
+{
+    constexpr std::uint32_t IAT_DIRECTORY = OPTIONAL + 112 + (12 * 8);
+    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(0, dwords({IAT_DIRECTORY})))));
+    auto image = mapImage(file, PREFERRED_BASE);
+    const auto same = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+    put32(image, IAT_DIRECTORY + 4, 0x1000);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+TEST(PeImageMatchTest, ASectionThatDoesntStartOnAPageIsUnreadable)
+{
+    Bytes file = makeFile();
+    put32(file, SECTION_TABLE + (3 * 40) + 12, RELOC_RVA + 0x10);
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("a section doesn't start on a page"), std::string::npos) << result.why;
+}
+
+// #4927: dllhost.exe and WWAHost.exe on ARM64. A patch over a header field this reads is dropped, and the rest still hold.
+TEST(PeImageMatchTest, APatchOverASteeringFieldLeavesTheOtherPatchesSkipped)
+{
+    const std::string overDirectory = std::format(
+        "a dynamic relocation patches what says what is compared, at RVA 0x{:X} (optional header + 0xC0)", LOAD_CONFIG_DIRECTORY);
+    const auto file = withTable(makeFile(),
+                                tableOf(1,
+                                        concat({
+                                            entryV1(SYMBOL_SWITCHTABLE, relocBlock(0, words({LOAD_CONFIG_DIRECTORY, 0}))),
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                                        })));
+    const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+    ASSERT_TRUE(summary.has_value()) << summary.error();
+    EXPECT_EQ(summary->skippedBytes, 12U) << "the import call alone";
+
+    auto image = mapImage(file, PREFERRED_BASE);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto patched = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(patched.verdict, Verdict::Matches) << patched.why;
+
+    // The directory itself isn't skipped.
+    auto otherDirectory = image;
+    put32(otherDirectory, LOAD_CONFIG_DIRECTORY, 0);
+    EXPECT_EQ(compare(file, otherDirectory, PREFERRED_BASE).verdict, Verdict::Differs);
+
+    // Nor is code outside the import call, where a mismatch stays unreadable: the table said more than could be used.
+    image[TEXT_RVA + 0x80] ^= std::byte{0xFF};
+    const auto changed = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(changed.verdict, Verdict::Unreadable);
+    EXPECT_NE(changed.why.find(overDirectory), std::string::npos) << changed.why;
+}
+
+// A patch dropped for lying over what must be compared leaves one that only touches it: neighbouring fixups aren't
+// merged until then.
+TEST(PeImageMatchTest, ADroppedPatchLeavesTheOneNextToItSkipped)
+{
+    // The end of the import descriptors, and the 12 bytes after them, which no table holds.
+    constexpr std::uint32_t DESCRIPTORS_SIZE = 40;
+    const auto imports = withTable(
+        makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({DESCRIPTORS_SIZE - 12, DESCRIPTORS_SIZE})))));
+    auto after = mapImage(imports, PREFERRED_BASE);
+    after[RDATA_RVA + DESCRIPTORS_SIZE] ^= std::byte{0xFF};
+    const auto kept = compare(imports, after, PREFERRED_BASE);
+    EXPECT_EQ(kept.verdict, Verdict::Matches) << kept.why;
+    after[RDATA_RVA + DESCRIPTORS_SIZE - 1] ^= std::byte{0xFF};
+    EXPECT_NE(compare(imports, after, PREFERRED_BASE).verdict, Verdict::Matches);
+}
+
+// A table that patches itself would hide that the file's record isn't the one that runs, and so a change to the code
+// the file's record names.
+TEST(PeImageMatchTest, APatchOverTheDynamicRelocationTableCantHideAChangedRecord)
+{
+    constexpr std::uint32_t RECORD_RVA = DVRT_RVA + 28; // the first entry's one record
+    const auto build = [](std::uint32_t call)
+    {
+        return withTable(makeFile(),
+                         tableOf(1,
+                                 concat({
+                                     entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({call}))),
+                                     entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RELOC_RVA, dwords({RECORD_RVA - RELOC_RVA}))),
+                                 })));
+    };
+    const Bytes running = build(0x100);
+    EXPECT_EQ(compare(running, mapImage(running, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Matches);
+
+    Bytes file = build(0x180);
+    file[rawOf(TEXT_RVA + 0x180)] ^= std::byte{0xFF};
+    const auto result = compare(file, mapImage(running, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_NE(result.why.find("a dynamic relocation patches what says what is compared"), std::string::npos) << result.why;
+}
+
+// The same for the load configuration's field that places the table: the image holds two, and the file names the other.
+TEST(PeImageMatchTest, APatchOverTheFieldThatPlacesTheTableCantHideAnotherTable)
+{
+    constexpr std::uint32_t PLACE_RVA = DVRT_CONFIG_RVA + 0xE0;
+    constexpr std::uint32_t OTHER_TABLE = 0x140; // in .reloc
+    const auto table = [](std::uint32_t call)
+    {
+        return tableOf(1,
+                       concat({
+                           entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({call}))),
+                           entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({PLACE_RVA - RDATA_RVA}))),
+                       }));
+    };
+    Bytes running = withTable(makeFile(), table(0x100));
+    std::ranges::copy(table(0x180), running.begin() + static_cast<std::ptrdiff_t>(rawOf(RELOC_RVA + OTHER_TABLE)));
+    EXPECT_EQ(compare(running, mapImage(running, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Matches);
+
+    Bytes file = running;
+    put32(file, rawOf(PLACE_RVA), OTHER_TABLE);
+    file[rawOf(TEXT_RVA + 0x180)] ^= std::byte{0xFF};
+    const auto result = compare(file, mapImage(running, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_NE(result.why.find("a dynamic relocation patches what says what is compared"), std::string::npos) << result.why;
 }
 
 TEST(PeImageMatchTest, ADynamicRelocationOfAnUnknownKindIsUnreadableAsBefore)
@@ -935,6 +1483,22 @@ TEST(PeImageMatchTest, ATruncatedDynamicRelocationTableIsUnreadableAsBefore)
         EXPECT_EQ(result.verdict, Verdict::Unreadable) << i << ": " << result.why;
         EXPECT_NE(result.why.find("dynamic relocations"), std::string::npos) << result.why;
         EXPECT_FALSE(Platform::PeImage::readDynamicRelocations(reader(damaged[i]), damaged[i].size()).has_value()) << i;
+    }
+}
+
+// #5044: a table of millions of patches would take minutes to check, so one far past any real file's is refused by its
+// Size alone, before it is read.
+TEST(PeImageMatchTest, AnImplausiblyLargeDynamicRelocationTableIsRefused)
+{
+    constexpr std::uint32_t LIMIT = 4U * 1024U * 1024U;
+    for (const auto& [size, refusedForSize] : {std::pair{LIMIT, false}, std::pair{LIMIT + 1U, true}})
+    {
+        SCOPED_TRACE(size);
+        auto file = withArm64xFixups();
+        put32(file, rawOf(DVRT_RVA) + 4, size); // past .reloc's end either way
+        const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+        ASSERT_FALSE(summary.has_value());
+        EXPECT_EQ(summary.error().contains("its dynamic relocation table is implausibly large"), refusedForSize) << summary.error();
     }
 }
 
@@ -996,6 +1560,13 @@ TEST(PeImageMatchTest, DamagedHeadersAreRefusedWithTheirReason)
             "section past the file",
             [](Bytes& f) { put32(f, SECTION_TABLE + 20, 0xFFFFFF00U); },
             "a section runs past the end of its image or its file",
+        },
+        {"no file alignment", [](Bytes& f) { put32(f, OPTIONAL + 36, 0); }, "its file alignment is implausible"},
+        {"odd file alignment", [](Bytes& f) { put32(f, OPTIONAL + 36, 0x300); }, "its file alignment is implausible"},
+        {
+            "section data within a sector",
+            [](Bytes& f) { put32(f, SECTION_TABLE + 20, TEXT_RAW + 0x10); },
+            "a section's data doesn't start on a sector of its file",
         },
         {"sections overlap", [](Bytes& f) { put32(f, SECTION_TABLE + 40 + 12, TEXT_RVA + 0x100); }, "its file's sections overlap"},
         {"section over the headers", [](Bytes& f) { put32(f, SECTION_TABLE + 12, 0x100); }, "a section overlaps its file's headers"},
@@ -1140,6 +1711,13 @@ TEST(PeImageMatchTest, ATlsDirectoryTheFileCantBackIsUnreadable)
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_EQ(result.why, "its TLS index is outside its image");
 
+    // #5044: with an ImageBase of 0, the end of an index this near 2^64 wraps round to a small offset.
+    auto wrapping = withTls(makeFile(), TLS_RVA, ~std::uint64_t{0} - 3);
+    put64(wrapping, OPTIONAL + 24, 0);
+    result = compare(wrapping, mapImage(wrapping, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its TLS index is outside its image");
+
     auto missing = makeFile();
     directory(missing, 9, 0x9000, 40);
     result = compare(missing, mapImage(missing, PREFERRED_BASE), PREFERRED_BASE);
@@ -1201,6 +1779,17 @@ TEST(PeImageMatchTest, ALoadConfigurationTheFileCantBackIsUnreadable)
             {
                 auto file = withLoadConfig(makeFile(), 0xF8);
                 put64(file, rawOf(DVRT_CONFIG_RVA) + 0x78, PREFERRED_BASE - 0x10000);
+                return file;
+            },
+            "its load configuration points outside its image",
+        },
+        {
+            "a pointer whose end wraps round (#5044)",
+            []
+            {
+                auto file = withLoadConfig(makeFile(), 0xF8);
+                put64(file, OPTIONAL + 24, 0);
+                put64(file, rawOf(DVRT_CONFIG_RVA) + 0x70, ~std::uint64_t{0} - 3);
                 return file;
             },
             "its load configuration points outside its image",
@@ -1472,8 +2061,8 @@ TEST(PeImageMatchTest, DynamicRelocationKindsAreSizedByWhatTheyPatch)
         {"indirect control, with its padding", 1, entryV1(SYMBOL_INDIR_CONTROL, relocBlock(TEXT_RVA, words({0x100, 0}))), {{4, 1}}, 8},
         {"switch-table branches", 1, entryV1(SYMBOL_SWITCHTABLE, relocBlock(TEXT_RVA, words({0x100, 0x200}))), {{5, 2}}, 16},
         {"an ARM64 import call", 1, entryV1(SYMBOL_ARM64_IMPORT_CALL, relocBlock(TEXT_RVA, dwords({0x20}))), {{8, 1}}, 12},
-        {"an ARM64X zero fill with its padding", 1, entryV1(SYMBOL_ARM64X, relocBlock(TEXT_RVA, words({0x0040, 0}))), {{6, 1}}, 1},
-        {"a version 2 entry", 2, entryV2(SYMBOL_ARM64X, relocBlock(TEXT_RVA, words({0x0040, 0}))), {{6, 1}}, 1},
+        {"an ARM64X zero fill with its padding", 1, entryV1(SYMBOL_ARM64X, relocBlock(TEXT_RVA, words({0x0040, 0}))), {{6, 1}}, 0},
+        {"a version 2 entry", 2, entryV2(SYMBOL_ARM64X, relocBlock(TEXT_RVA, words({0x0040, 0}))), {{6, 1}}, 0},
         {"function overrides", 1, entryV1(SYMBOL_FUNCTION_OVERRIDE, overrides), {{7, 3}}, 12},
         {
             "two entries",
@@ -1523,15 +2112,51 @@ TEST(PeImageMatchTest, TheBytesAFunctionOverrideAndASwitchTablePatchAreSkipped)
 
 TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheImportTablesAreNotTrusted)
 {
-    // Import control at the start of .rdata, over the import descriptors: nothing is skipped, and a mismatch is
-    // unreadable, not a change.
-    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0})))));
+    // Import control at the start of .rdata, over the import descriptors, and over a call in .text: only the call is
+    // skipped (#4927), and a mismatch elsewhere is unreadable, not a change.
+    const auto file = withTable(makeFile(),
+                                tableOf(1,
+                                        concat({
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0}))),
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                                        })));
     auto image = mapImage(file, PREFERRED_BASE);
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto call = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(call.verdict, Verdict::Matches) << call.why;
+
+    // The descriptors' own bytes aren't skipped.
+    auto otherTables = image;
+    otherTables[RDATA_RVA + 4] ^= std::byte{0xFF};
+    EXPECT_NE(compare(file, otherTables, PREFERRED_BASE).verdict, Verdict::Matches);
+
     image[TEXT_RVA + 0x80] ^= std::byte{0xFF};
     const auto result = compare(file, image, PREFERRED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_NE(result.why.find("dynamic relocations: they patch its import tables"), std::string::npos) << result.why;
+}
+
+// Patches are checked against every import table at once (#5044): one over each of two is dropped, the rest still hold.
+TEST(PeImageMatchTest, PatchesOverTwoImportTablesAreBothDropped)
+{
+    const auto file = withTable(makeFile(),
+                                tableOf(1,
+                                        concat({
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0, NAMES_RVA - RDATA_RVA}))),
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                                        })));
+    auto image = mapImage(file, PREFERRED_BASE);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto call = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(call.verdict, Verdict::Matches) << call.why;
+    for (const std::uint32_t at : {IMPORTS_RVA, NAMES_RVA})
+    {
+        SCOPED_TRACE(at);
+        auto changed = image;
+        changed[at] ^= std::byte{0xFF};
+        EXPECT_EQ(compare(file, changed, PREFERRED_BASE).verdict, Verdict::Unreadable);
+    }
 }
 
 TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheRelocationTableAreRefused)
@@ -1575,8 +2200,8 @@ TEST(PeImageMatchTest, RelocationsOutsideTheComparedSectionsAreLeftAlone)
     auto file = makeFile();
     setRelocations(file,
                    {
-                       {TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x300), 0, 0}}, // the second is past .text's raw data
-                       {DATA_RVA, {relocEntry(10, 0x10), 0}},                           // in writable data
+                       {TEXT_RVA, {relocEntry(10, 0x10), 0}},
+                       {DATA_RVA, {relocEntry(10, 0x10), 0}}, // in writable data
                    });
     const auto result = compare(file, mapImage(file, RELOCATED_BASE), RELOCATED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
@@ -1587,6 +2212,13 @@ TEST(PeImageMatchTest, ARelocationThatCrossesASectionOrHitsItsOwnTableIsRefused)
     auto crossing = makeFile();
     setRelocations(crossing, {{TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x1FC)}}});
     auto result = compare(crossing, mapImage(crossing, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a relocation crosses the end of a section");
+
+    // Past .text's raw data, in its last page, which is compared (#5041).
+    auto past = makeFile();
+    setRelocations(past, {{TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x300)}}});
+    result = compare(past, mapImage(past, RELOCATED_BASE), RELOCATED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_EQ(result.why, "a relocation crosses the end of a section");
 

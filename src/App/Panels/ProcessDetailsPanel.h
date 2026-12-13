@@ -149,6 +149,13 @@ class ProcessDetailsPanel : public Panel
         return m_SampleIntake.lastVersion;
     }
 
+    /// A new process model counts its generations from 1 again (#5015): the shell forgets the old one's, so the
+    /// new one's samples are taken in. The selection, and the history already drawn, stay.
+    void restartSampleIntake() noexcept
+    {
+        m_SampleIntake = {};
+    }
+
     /// The selected process as last sampled, or nullptr when no sample of it has arrived since the
     /// selection. Valid until the next updateWithSamples() or selection change.
     [[nodiscard]] const Domain::ProcessSnapshot* displayedSnapshot() const
@@ -318,6 +325,9 @@ class ProcessDetailsPanel : public Panel
 
     /// The Overview's Modules section, for tests: hasRead() once it was drawn open and its read taken in.
     [[nodiscard]] const ProcessModulesView& modulesViewForTesting() const noexcept;
+
+    /// The chart tabs, for a test counting the per-GPU breakdown's text builds through the panel (#5002).
+    [[nodiscard]] const ProcessDetailsCharts& chartsForTesting() const noexcept;
 
     /// The Overview's Memory map section, for tests: hasRead() once it was drawn open and its read taken in.
     [[nodiscard]] const ProcessMemoryMapView& memoryMapViewForTesting() const noexcept;

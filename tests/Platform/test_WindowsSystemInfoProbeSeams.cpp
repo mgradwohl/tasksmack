@@ -24,6 +24,7 @@
 #include <lm.h>
 // clang-format on
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -586,6 +587,16 @@ TEST(WindowsSystemInfoProbeReadersTest, GraphicsAndDeviceReadersFailEmpty)
     EXPECT_TRUE(devices.readHubPorts("USB\\TASKSMACK-1722\\NO-SUCH-HUB", {1, 2}).empty());
 }
 
+TEST(WindowsSystemInfoProbeReadersTest, ADriversVersionAndCompanyAreRead)
+{
+    const WindowsDrivers::Functions drivers = WindowsSystemInfoProbe::driverFunctions();
+    const WindowsDrivers::FileVersionRecord tcpip = drivers.readFileVersion(drivers.windowsDirectory() + "\\System32\\drivers\\tcpip.sys");
+    // Not its major and minor: Windows reports 6.2 to a program whose manifest doesn't name Windows 10, as this test's
+    // doesn't.
+    EXPECT_EQ(std::ranges::count(tcpip.version, '.'), 3) << tcpip.version;
+    EXPECT_EQ(tcpip.company, "Microsoft Corporation");
+}
+
 TEST(WindowsSystemInfoProbeReadersTest, DriverReadersFailEmpty)
 {
     const WindowsDrivers::Functions drivers = WindowsSystemInfoProbe::driverFunctions();
@@ -611,14 +622,14 @@ TEST(WindowsSystemInfoProbeReadersTest, AnUnsignedFileIsInNoCatalog)
     const std::string path = WinString::wideToUtf8(file.wstring());
 
     const WindowsDrivers::Functions drivers = WindowsSystemInfoProbe::driverFunctions();
-    const std::optional<WindowsDrivers::OpenedImage> image = drivers.openImage(path);
+    std::optional<WindowsDrivers::OpenedImage> image = drivers.openImage(path);
     EXPECT_TRUE(image.has_value());
     EXPECT_TRUE(drivers.readFileVersion(path).version.empty()) << "no version resource";
     if (image.has_value())
     {
-        EXPECT_NE(drivers.verifyEmbeddedSignature(path, image->file).result, 0);
-        EXPECT_FALSE(drivers.verifyCatalogSignature(path, image->file).has_value());
-        drivers.closeImage(image->file);
+        EXPECT_NE(drivers.verifyEmbeddedSignature(path, image->file.get()).result, 0);
+        EXPECT_FALSE(drivers.verifyCatalogSignature(path, image->file.get()).has_value());
+        image.reset(); // so the file can be removed
     }
 
     std::error_code ignored;

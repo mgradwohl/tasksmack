@@ -248,7 +248,6 @@ void UILayer::onDetach()
     ImGui::DestroyContext();
 }
 
-// LCOV_EXCL_START - runs only after a GPU reset, which no test can cause (#3484)
 void UILayer::onGraphicsContextLost()
 {
     // The renderer's shader, buffers and textures were in the lost context. Shutting it down marks
@@ -263,25 +262,28 @@ void UILayer::onGraphicsContextLost()
 void UILayer::onGraphicsContextRestored()
 {
     if (!ImGui_ImplOpenGL3_Init("#version 330 core"))
+    // LCOV_EXCL_START - needs a replacement context without OpenGL 3, which recreateGLContext() already refuses (#4355)
     {
         // Init fails only without OpenGL 3, which the replacement context has, as the first one did.
         throw std::runtime_error("Failed to initialize the ImGui OpenGL 3 renderer backend on the new context");
     }
+    // LCOV_EXCL_STOP
     // Running from here on, so a failure below leaves it for onGraphicsContextLost() to shut down.
     m_RendererReady = true;
     // Init() makes no GL objects; NewFrame() would make them and only assert on a failure. Made here,
     // a shader that won't compile or link on the new context fails the replacement instead (#3484).
     if (!ImGui_ImplOpenGL3_CreateDeviceObjects())
+    // LCOV_EXCL_START - needs a driver that can't compile or link the renderer's shader on the new context (#4355)
     {
         throw std::runtime_error("The ImGui OpenGL 3 renderer's shaders or buffers could not be made on the new context");
     }
+    // LCOV_EXCL_STOP
     // The viewport belongs to the context too.
     if (m_CachedPixelW > 0 && m_CachedPixelH > 0)
     {
         glViewport(0, 0, m_CachedPixelW, m_CachedPixelH);
     }
 }
-// LCOV_EXCL_STOP
 
 void UILayer::onRender()
 {

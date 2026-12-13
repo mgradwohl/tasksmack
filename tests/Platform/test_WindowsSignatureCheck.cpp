@@ -502,8 +502,7 @@ TEST_F(WindowsSignatureCheckTest, AFileWithoutAUsnKeepsTheRestOfItsStamp)
     fake() = FakeTrust{};
     fake().noJournal = true;
     const std::optional<WindowsSignature::OpenedImage> image = openImage(fakeApi(), file());
-    ASSERT_TRUE(image.has_value()) << "opened and checked as before";
-    closeImage(image->file);
+    EXPECT_TRUE(image.has_value()) << "opened and checked as before";
 }
 
 TEST_F(WindowsSignatureCheckTest, AFileWithoutAnIdHasAStampWithoutOne)
@@ -544,7 +543,7 @@ TEST_F(WindowsSignatureCheckTest, AnImageIsOpenedSharedForReadOnlyWhileItsHandle
     const std::wstring moved = file() + L".moved";
     EXPECT_EQ(MoveFileExW(file().c_str(), moved.c_str(), 0), FALSE) << "no rename over it while it's held";
     EXPECT_EQ(DeleteFileW(file().c_str()), FALSE);
-    closeImage(image->file);
+    image.reset();
 
     const UniqueHandle afterwards(CreateFileW(file().c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
     EXPECT_TRUE(afterwards.valid()) << "closed: writable again";
@@ -803,7 +802,7 @@ TEST(WindowsSignatureCheckRealTest, ThisProcesssImageBindsToItsOwnFileAndChecksA
 
     std::expected<WindowsSignature::BoundImage, WindowsSignature::BindFailure> bound = openProcessImageForCheck(thisProcess());
     ASSERT_TRUE(bound.has_value()) << bound.error().why;
-    const std::optional<FileIdentity> held = fileIdentity(bound->image.file);
+    const std::optional<FileIdentity> held = fileIdentity(bound->image.file.get());
     ASSERT_TRUE(held.has_value());
     EXPECT_EQ(held, identityOf(module)) << "the module's own file";
     EXPECT_EQ(identityOf(WinString::utf8ToWide(bound->path)), held) << bound->path << ": its name now names it";
@@ -814,7 +813,7 @@ TEST(WindowsSignatureCheckRealTest, ThisProcesssImageBindsToItsOwnFileAndChecksA
         CreateFileW(module.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
     EXPECT_FALSE(forRename) << "a handle that could rename it was granted";
     EXPECT_EQ(GetLastError(), static_cast<DWORD>(ERROR_SHARING_VIOLATION));
-    closeImage(bound->image.file);
+    bound->image.file = {};
 
     WindowsSignature::SignatureFunctions fns = systemSignatureFunctions();
     fns.openProcessImage = &openProcessImageForCheck;
@@ -1020,7 +1019,7 @@ TEST(WindowsHeldFilePublisherTest, AVersionNodeThatClaimsToRunPastItsBlockReadsA
     EXPECT_EQ(heldFilePublisher(file.get()), "");
 }
 
-// #4057 review: versionInfoCompanyName() reads only the block it is given, whatever lengths VerQueryValueW hands back.
+// #4057 review: versionInfoString() reads only the block it is given, whatever lengths VerQueryValueW hands back.
 // The block's room ends at a page that can't be read, so a read past it would fault. GetFileVersionInfoW's by-path
 // block takes the same path.
 TEST(WindowsHeldFilePublisherTest, TheCompanyNameReadStaysInsideTheBlock)
@@ -1042,7 +1041,7 @@ TEST(WindowsHeldFilePublisherTest, TheCompanyNameReadStaysInsideTheBlock)
         {
             return std::string{};
         }
-        return versionInfoCompanyName(std::span<BYTE>(reinterpret_cast<BYTE*>(guarded.data()), block.size()));
+        return versionInfoString(std::span<BYTE>(reinterpret_cast<BYTE*>(guarded.data()), block.size()), L"CompanyName");
     };
     EXPECT_EQ(read(bytes), "TaskSmack Test Co") << "as built";
 
@@ -1056,6 +1055,24 @@ TEST(WindowsHeldFilePublisherTest, TheCompanyNameReadStaysInsideTheBlock)
     const std::string name = read(longName);
     EXPECT_TRUE(name.empty() || name == "TaskSmack Test Co") << name;
 }
+
+// #4376: the Startup page's and the drivers' reads share this one.
+TEST(WindowsHeldFilePublisherTest, AVersionStringIsReadByItsKeyWithoutItsTrailingSpaces)
+{
+    const auto read = [](std::vector<std::byte> block, std::wstring_view key)
+    {
+        block.resize((2 * block.size()) + 16);
+        return versionInfoString(std::span<BYTE>(reinterpret_cast<BYTE*>(block.data()), block.size()), key);
+    };
+    const auto both = ::TestSupport::versionInfoBlock(u"Test Co  ", 0, 0, u"Test Program ");
+    EXPECT_EQ(read(both, L"CompanyName"), "Test Co");
+    EXPECT_EQ(read(both, L"FileDescription"), "Test Program");
+    EXPECT_EQ(read(both, L"ProductName"), "") << "not in the table";
+    EXPECT_EQ(read(::TestSupport::versionInfoBlock(u"   "), L"CompanyName"), "") << "nothing but spaces";
+    // The listed translation (German) has no table here: US English's is read.
+    EXPECT_EQ(read(::TestSupport::versionInfoBlock(u"Test Co", 0, 0, {}, 0x04B00407U), L"CompanyName"), "Test Co");
+}
+
 // #4057: the held file's own bytes, not its name's. While the handle is held the file is renamed away (it was opened
 // sharing delete here, as a held image's file never is, so the rename can happen) and another file put at its name:
 // the publisher is still the held file's.
@@ -1094,8 +1111,8 @@ TEST(WindowsHeldFilePublisherTest, ThisProcesssAndNotepadsPublisherReadThroughTh
     module.resize(length);
     std::expected<WindowsSignature::BoundImage, WindowsSignature::BindFailure> bound = openProcessImageForCheck(thisProcess());
     ASSERT_TRUE(bound.has_value()) << bound.error().why;
-    const std::string viaHandle = heldFilePublisher(bound->image.file);
-    closeImage(bound->image.file);
+    const std::string viaHandle = heldFilePublisher(bound->image.file.get());
+    bound->image.file = {};
     EXPECT_EQ(viaHandle, WindowsProcessDetailReads::publisher(module));
 
     if (TestSupport::isWindowsSandbox())
@@ -1162,10 +1179,10 @@ TEST(WindowsSignatureCheckRealTest, AProtectedProcessIsCheckedByItsPathAndIsSign
     {
         GTEST_SKIP() << "csrss.exe can't be identified in this session: " << why;
     }
-    const std::expected<WindowsSignature::BoundImage, WindowsSignature::BindFailure> bound = openProcessImageForCheck(*csrss);
+    std::expected<WindowsSignature::BoundImage, WindowsSignature::BindFailure> bound = openProcessImageForCheck(*csrss);
     if (bound.has_value())
     {
-        closeImage(bound->image.file); // bound after all (a session that can see its map): checked as itself
+        bound->image.file = {}; // bound after all (a session that can see its map): checked as itself
     }
     else
     {
@@ -1267,11 +1284,11 @@ TEST_F(CiRealSystemSignatureBindingTest, ARenamedImageIsCheckedNotTheSignedDecoy
         .startTimeTicks = (static_cast<std::uint64_t>(creation.dwHighDateTime) << 32U) | creation.dwLowDateTime,
     };
 
-    const std::expected<WindowsSignature::BoundImage, WindowsSignature::BindFailure> bound = openProcessImageForCheck(process);
+    std::expected<WindowsSignature::BoundImage, WindowsSignature::BindFailure> bound = openProcessImageForCheck(process);
     ASSERT_TRUE(bound.has_value()) << bound.error().why;
-    EXPECT_EQ(fileIdentity(bound->image.file), identityOf(renamed.wstring())) << bound->path;
-    EXPECT_NE(fileIdentity(bound->image.file), identityOf(original.wstring())) << "not the decoy";
-    closeImage(bound->image.file);
+    EXPECT_EQ(fileIdentity(bound->image.file.get()), identityOf(renamed.wstring())) << bound->path;
+    EXPECT_NE(fileIdentity(bound->image.file.get()), identityOf(original.wstring())) << "not the decoy";
+    bound->image.file = {};
 
     WindowsSignature::SignatureFunctions fns = systemSignatureFunctions();
     fns.openProcessImage = &openProcessImageForCheck;
@@ -1339,6 +1356,13 @@ TEST(WindowsSignatureCheckRealTest, TheExitCheckTellsARunningChildFromOneThatHas
     EXPECT_TRUE(processExitedForCheck(process)) << "exited, its object held open by this test";
 }
 
+/// @p file's stamp, read as a check of it does; closed again.
+std::optional<WindowsSignature::FileStamp> stampOfClosed(const std::filesystem::path& file)
+{
+    const std::optional<WindowsSignature::OpenedImage> image = openImage(TrustApiFunctions{}, file.wstring());
+    return image.has_value() ? std::optional(image->stamp) : std::nullopt;
+}
+
 // #3292: the real stamp of a file on the system volume (NTFS) has its ID; writing it in place, then setting
 // its write time back with SetFileTime, keeps the ID and the size but moves its ChangeTime.
 TEST(WindowsSignatureCheckRealTest, AFileWrittenInPlaceAndItsWriteTimeSetBackHasANewStamp)
@@ -1346,10 +1370,9 @@ TEST(WindowsSignatureCheckRealTest, AFileWrittenInPlaceAndItsWriteTimeSetBackHas
     const std::filesystem::path file =
         std::filesystem::temp_directory_path() / std::format(L"tasksmack-3292-{}-stamp.exe", GetCurrentProcessId());
     std::ofstream(file, std::ios::binary) << "MZ one";
-    const std::optional<WindowsSignature::OpenedImage> before = openImage(TrustApiFunctions{}, file.wstring());
+    const std::optional<WindowsSignature::FileStamp> before = stampOfClosed(file);
     ASSERT_TRUE(before.has_value());
-    closeImage(before->file);
-    EXPECT_TRUE(before->stamp.fileId.has_value()) << "NTFS (the temp folder's volume) keeps file IDs";
+    EXPECT_TRUE(before->fileId.has_value()) << "NTFS (the temp folder's volume) keeps file IDs";
     {
         const UniqueHandle writer(CreateFileW(file.c_str(), GENERIC_WRITE | FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr));
         ASSERT_TRUE(writer.valid());
@@ -1362,13 +1385,12 @@ TEST(WindowsSignatureCheckRealTest, AFileWrittenInPlaceAndItsWriteTimeSetBackHas
         ASSERT_NE(WriteFile(writer.get(), "MZ two", 6, &wrote, nullptr), FALSE); // the same size
         ASSERT_NE(SetFileTime(writer.get(), &created, &accessed, &written), FALSE);
     }
-    const std::optional<WindowsSignature::OpenedImage> after = openImage(TrustApiFunctions{}, file.wstring());
+    const std::optional<WindowsSignature::FileStamp> after = stampOfClosed(file);
     ASSERT_TRUE(after.has_value());
-    closeImage(after->file);
-    EXPECT_EQ(after->stamp.fileId, before->stamp.fileId);
-    EXPECT_EQ(after->stamp.size, before->stamp.size);
-    EXPECT_NE(after->stamp.changeTime, before->stamp.changeTime);
-    EXPECT_NE(after->stamp, before->stamp) << "the cache would check it again";
+    EXPECT_EQ(after->fileId, before->fileId);
+    EXPECT_EQ(after->size, before->size);
+    EXPECT_NE(after->changeTime, before->changeTime);
+    EXPECT_NE(*after, *before) << "the cache would check it again";
     std::error_code ignored;
     std::filesystem::remove(file, ignored);
 }
@@ -1382,10 +1404,9 @@ TEST(WindowsSignatureCheckRealTest, AFileWrittenInPlaceAndItsChangeTimeRestoredH
     const std::filesystem::path file =
         std::filesystem::temp_directory_path() / std::format(L"tasksmack-3313-{}-usn.exe", GetCurrentProcessId());
     std::ofstream(file, std::ios::binary) << "MZ one";
-    const std::optional<WindowsSignature::OpenedImage> before = openImage(TrustApiFunctions{}, file.wstring());
+    const std::optional<WindowsSignature::FileStamp> before = stampOfClosed(file);
     ASSERT_TRUE(before.has_value());
-    closeImage(before->file);
-    if (before->stamp.usn == 0)
+    if (before->usn == 0)
     {
         std::error_code ignored;
         std::filesystem::remove(file, ignored);
@@ -1400,14 +1421,13 @@ TEST(WindowsSignatureCheckRealTest, AFileWrittenInPlaceAndItsChangeTimeRestoredH
         ASSERT_NE(WriteFile(writer.get(), "MZ two", 6, &wrote, nullptr), FALSE); // the same size
         ASSERT_NE(SetFileInformationByHandle(writer.get(), FileBasicInfo, &basic, sizeof(basic)), FALSE);
     }
-    const std::optional<WindowsSignature::OpenedImage> after = openImage(TrustApiFunctions{}, file.wstring());
+    const std::optional<WindowsSignature::FileStamp> after = stampOfClosed(file);
     ASSERT_TRUE(after.has_value());
-    closeImage(after->file);
-    EXPECT_EQ(after->stamp.fileId, before->stamp.fileId);
-    EXPECT_EQ(after->stamp.size, before->stamp.size);
-    EXPECT_EQ(after->stamp.changeTime, before->stamp.changeTime) << "the ChangeTime given back";
-    EXPECT_GT(after->stamp.usn, before->stamp.usn);
-    EXPECT_NE(after->stamp, before->stamp) << "the cache would check it again";
+    EXPECT_EQ(after->fileId, before->fileId);
+    EXPECT_EQ(after->size, before->size);
+    EXPECT_EQ(after->changeTime, before->changeTime) << "the ChangeTime given back";
+    EXPECT_GT(after->usn, before->usn);
+    EXPECT_NE(*after, *before) << "the cache would check it again";
     std::error_code ignored;
     std::filesystem::remove(file, ignored);
 }

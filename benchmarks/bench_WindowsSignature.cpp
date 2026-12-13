@@ -119,11 +119,10 @@ constexpr double BYTES_PER_KIB = 1024.0;
         .openImage = [](const std::string& /*path*/) -> std::optional<Sig::OpenedImage>
         {
             return Sig::OpenedImage{
-                .file = nullptr,
+                .file = {},
                 .stamp = Sig::FileStamp{.fileId = Sig::FileId{.volumeSerial = 1, .id = {1}}, .changeTime = 1, .size = 1, .usn = 1},
             };
         },
-        .closeImage = [](void* /*file*/) {},
         .verifyEmbeddedSignature = [](const std::string& /*path*/, void* /*file*/)
         { return Sig::TrustCheck{.result = 0, .signer = "Fake Signer"}; },
         .verifyCatalogSignature = [](const std::string& /*path*/, void* /*file*/) -> std::optional<Sig::TrustCheck>

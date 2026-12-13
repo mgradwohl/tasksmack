@@ -18,7 +18,9 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -386,6 +388,21 @@ std::expected<void, std::string> availability()
         return std::unexpected(std::string("couldn't tell where TaskSmack is"));
     }
     return availability(isProcessElevated(), *image, &BrokerHelper::checkUnchangeableByParent);
+}
+
+AvailabilityCheck::AvailabilityCheck(Check check) : m_Check(std::move(check))
+{}
+
+void AvailabilityCheck::begin()
+{
+    // "async | deferred": with no thread to be had, whoever asks for the answer works it out.
+    std::call_once(m_Begun, [this] { m_Answer = std::async(std::launch::async | std::launch::deferred, m_Check).share(); });
+}
+
+const std::expected<void, std::string>& AvailabilityCheck::result()
+{
+    begin();
+    return m_Answer.get();
 }
 
 } // namespace Platform::Windows::HelperLauncher

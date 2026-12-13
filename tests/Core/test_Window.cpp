@@ -1,4 +1,5 @@
 #include "Core/GraphicsHostInfo.h"
+#include "Core/GraphicsReset.h"
 #include "Core/HeadlessVideoDriverTestUtils.h"
 #include "Core/VideoBackend.h"
 #include "Core/Window.h"
@@ -7,15 +8,18 @@
 #include "Core/WindowSizeTestUtils.h"
 
 #include <SDL3/SDL.h>
+#include <glad/gl.h>
 #include <gtest/gtest.h>
 #include <spdlog/logger.h>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <ios>
@@ -210,7 +214,13 @@ TEST_F(WindowTest, AHiddenWindowIsShownMinimizedWithoutFocus)
     try
     {
         Window window(WindowSpecification{
-            .Title = "WindowMinimizedStartTest", .Width = 640, .Height = 480, .VSync = false, .Borderless = true, .Hidden = true});
+            .Title = "WindowMinimizedStartTest",
+            .Width = 640,
+            .Height = 480,
+            .VSync = false,
+            .Borderless = true,
+            .Hidden = true,
+        });
         EXPECT_TRUE((SDL_GetWindowFlags(window.getHandle()) & SDL_WINDOW_HIDDEN) != 0);
         window.showMinimizedWithoutFocus();
 #ifdef _WIN32
@@ -250,6 +260,68 @@ TEST_F(WindowTest, GetGLContextReturnsNonNullAfterConstruction)
     {
         // Offscreen SDL driver does not support OpenGL context creation; skip.
         // On a real display this is an unexpected failure — report it.
+        if (isOffscreenVideoDriver() && !TestSupport::displayRequired())
+        {
+            GTEST_SKIP() << "Window creation failed on offscreen driver (no GL): " << e.what();
+        }
+        FAIL() << "Window creation failed unexpectedly: " << e.what();
+    }
+}
+
+// The replacement a GPU reset asks for (#3484), with nothing lost first (#4355): the steps are the same.
+using WindowRecreateContextOnDisplayTest = WindowTest;
+
+// A 4x4 framebuffer cleared to a colour and read back: shader-free, so it needs only a working context.
+std::array<std::uint8_t, 4> clearAndReadBack()
+{
+    GLuint texture = 0;
+    GLuint framebuffer = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glClearColor(1.0F, 0.0F, 1.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    std::array<std::uint8_t, 4> pixel{};
+    glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &framebuffer);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDeleteTextures(1, &texture);
+    return pixel;
+}
+
+TEST_F(WindowRecreateContextOnDisplayTest, TheReplacementIsANewCurrentContextThatRenders)
+{
+    try
+    {
+        Window window(
+            WindowSpecification{.Title = "WindowRecreateGLTest", .Width = 640, .Height = 480, .VSync = false, .Borderless = true});
+        const auto* const before = window.getGLContext();
+        const bool reportedBefore = window.reportsGraphicsReset();
+        GLuint oldTexture = 0;
+        glGenTextures(1, &oldTexture);
+        glBindTexture(GL_TEXTURE_2D, oldTexture);
+        ASSERT_EQ(glIsTexture(oldTexture), GL_TRUE);
+
+        ASSERT_TRUE(window.recreateGLContext());
+
+        // Both existed at once, so the handles differ even where a driver reuses a destroyed one's.
+        EXPECT_NE(window.getGLContext(), before);
+        EXPECT_EQ(SDL_GL_GetCurrentContext(), window.getGLContext());
+        EXPECT_EQ(glIsTexture(oldTexture), GL_FALSE) << "the old context's objects must not be shared with the new one";
+        EXPECT_EQ(window.reportsGraphicsReset(), reportedBefore) << "the replacement must ask for the reset notification too";
+        EXPECT_EQ(window.graphicsResetStatus(), GL_RESET_STATUS_NO_ERROR);
+
+        EXPECT_EQ(clearAndReadBack(), (std::array<std::uint8_t, 4>{255, 0, 255, 255}));
+        glClear(GL_COLOR_BUFFER_BIT);
+        window.swapBuffers();
+        EXPECT_EQ(glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+    }
+    catch (const std::exception& e)
+    {
         if (isOffscreenVideoDriver() && !TestSupport::displayRequired())
         {
             GTEST_SKIP() << "Window creation failed on offscreen driver (no GL): " << e.what();

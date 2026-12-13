@@ -108,6 +108,12 @@ class TitleBarLayer : public Core::Layer
         m_MouseStateQueryForTesting = std::move(query);
     }
 
+    /// The bundled icon size the bar's icon texture was loaded from, 0 while none is (#5015): for tests.
+    [[nodiscard]] int iconTexturePxForTesting() const noexcept
+    {
+        return m_IconTexturePx;
+    }
+
   private:
     enum class InteractionMode : std::uint8_t
     {

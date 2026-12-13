@@ -23,56 +23,61 @@ namespace Platform::BrokerServer
 namespace
 {
 
-[[nodiscard]] Broker::ActionResult act(const Broker::Request& request, IProcessActions& actions)
+// One act() per action kind. A kind is an action when handleRequest()'s visitor hands it to handleAction().
+
+[[nodiscard]] Broker::ActionResult act(const Broker::SignalRequest& request, IProcessActions& actions)
 {
-    if (const auto* signal = std::get_if<Broker::SignalRequest>(&request))
+    switch (request.signal)
     {
-        switch (signal->signal)
-        {
-        case Broker::Signal::Terminate:
-            return Broker::ActionResult::from(actions.terminate(signal->target));
-        case Broker::Signal::Kill:
-            return Broker::ActionResult::from(actions.kill(signal->target));
-        case Broker::Signal::Suspend:
-            return Broker::ActionResult::from(actions.stop(signal->target));
-        case Broker::Signal::Resume:
-            return Broker::ActionResult::from(actions.resume(signal->target));
-        }
-    }
-    if (const auto* priority = std::get_if<Broker::PriorityRequest>(&request))
-    {
-        return Broker::ActionResult::from(actions.setPriority(priority->target, priority->nice));
-    }
-    if (const auto* io = std::get_if<Broker::IoPriorityRequest>(&request))
-    {
-        return Broker::ActionResult::from(actions.setIoPriority(io->target, io->ioClass, io->level));
-    }
-    if (const auto* affinity = std::get_if<Broker::AffinityRequest>(&request))
-    {
-        return Broker::ActionResult::from(actions.setAffinity(affinity->target, affinity->cpus));
-    }
-    // By its IPv4 TCP endpoints (#3358): the actions look the connection up again and refuse one the target doesn't hold.
-    if (const auto* close = std::get_if<Broker::CloseConnectionRequest>(&request))
-    {
-        return Broker::ActionResult::from(actions.closeTcpConnection(close->target, close->tcpConnection));
-    }
-    // An off with the class TaskSmack remembers the on replaced (#3327): set here first, replacing any this helper
-    // kept from an earlier on, so the off restores it though this helper never saw the on. The actions ignore a
-    // Realtime class from the wire (#3776). The on's reply carries the class it replaced back.
-    if (const auto* efficiency = std::get_if<Broker::EfficiencyModeRequest>(&request))
-    {
-        if (!efficiency->on && efficiency->restorePriorityClass != 0)
-        {
-            actions.setEfficiencyPriorityClassToRestore(efficiency->target, efficiency->restorePriorityClass);
-        }
-        return Broker::ActionResult::from(actions.setEfficiencyMode(efficiency->target, efficiency->on));
-    }
-    // One thread suspended, resumed or ended (#3069): the actions check the thread is the target's.
-    if (const auto* thread = std::get_if<Broker::ThreadActionRequest>(&request))
-    {
-        return Broker::ActionResult::from(actions.actOnThread(thread->target, thread->tid, thread->threadCreateTime, thread->action));
+    case Broker::Signal::Terminate:
+        return Broker::ActionResult::from(actions.terminate(request.target));
+    case Broker::Signal::Kill:
+        return Broker::ActionResult::from(actions.kill(request.target));
+    case Broker::Signal::Suspend:
+        return Broker::ActionResult::from(actions.stop(request.target));
+    case Broker::Signal::Resume:
+        return Broker::ActionResult::from(actions.resume(request.target));
     }
     return {.success = false, .errorMessage = "Not an action", .successNote = {}};
+}
+
+[[nodiscard]] Broker::ActionResult act(const Broker::PriorityRequest& request, IProcessActions& actions)
+{
+    return Broker::ActionResult::from(actions.setPriority(request.target, request.nice));
+}
+
+[[nodiscard]] Broker::ActionResult act(const Broker::IoPriorityRequest& request, IProcessActions& actions)
+{
+    return Broker::ActionResult::from(actions.setIoPriority(request.target, request.ioClass, request.level));
+}
+
+[[nodiscard]] Broker::ActionResult act(const Broker::AffinityRequest& request, IProcessActions& actions)
+{
+    return Broker::ActionResult::from(actions.setAffinity(request.target, request.cpus));
+}
+
+/// By its IPv4 TCP endpoints (#3358): the actions look the connection up again and refuse one the target doesn't hold.
+[[nodiscard]] Broker::ActionResult act(const Broker::CloseConnectionRequest& request, IProcessActions& actions)
+{
+    return Broker::ActionResult::from(actions.closeTcpConnection(request.target, request.tcpConnection));
+}
+
+/// An off with the class TaskSmack remembers the on replaced (#3327): set here first, replacing any this helper
+/// kept from an earlier on, so the off restores it though this helper never saw the on. The actions ignore a
+/// Realtime class from the wire (#3776). The on's reply carries the class it replaced back.
+[[nodiscard]] Broker::ActionResult act(const Broker::EfficiencyModeRequest& request, IProcessActions& actions)
+{
+    if (!request.on && request.restorePriorityClass != 0)
+    {
+        actions.setEfficiencyPriorityClassToRestore(request.target, request.restorePriorityClass);
+    }
+    return Broker::ActionResult::from(actions.setEfficiencyMode(request.target, request.on));
+}
+
+/// One thread suspended, resumed or ended (#3069): the actions check the thread is the target's.
+[[nodiscard]] Broker::ActionResult act(const Broker::ThreadActionRequest& request, IProcessActions& actions)
+{
+    return Broker::ActionResult::from(actions.actOnThread(request.target, request.tid, request.threadCreateTime, request.action));
 }
 
 } // namespace
@@ -269,6 +274,10 @@ namespace
             .successNote = {},
         };
     }
+    catch (...)
+    {
+        return Broker::ActionResult{.success = false, .errorMessage = "Replacing Task Manager failed", .successNote = {}};
+    }
 }
 
 /// A session's Disconnect or Sign out (#3076): a helper without the handler answers with an error.
@@ -286,11 +295,15 @@ namespace
     {
         return Broker::ServiceActionReply{.result = ServiceActionResult::failed(std::string("The session action failed: ") + error.what())};
     }
+    catch (...)
+    {
+        return Broker::ServiceActionReply{.result = ServiceActionResult::failed("The session action failed")};
+    }
 }
 
 /// An action on a process (act()): the platform's actions re-verify the target (PID and start time)
 /// before acting.
-[[nodiscard]] Broker::Response handleAction(const Broker::Request& request, IProcessActions& actions)
+template<typename ActionRequest> [[nodiscard]] Broker::Response handleAction(const ActionRequest& request, IProcessActions& actions)
 {
     try
     {
@@ -306,52 +319,94 @@ namespace
     }
 }
 
+/// handleRequest()'s visitor: one overload per request kind and no generic one, so a kind added to Broker::Request
+/// without a handler here doesn't compile (#4425), as one without an encoder doesn't (BrokerProtocol.cpp).
+struct RequestHandler
+{
+    // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members) - lives only inside handleRequest(), as its arguments do
+    IProcessActions& actions;
+    const Readers& readers;
+    // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
+
+    /// Nor does a kind that derives from another, or converts to one: without this it would go to that one's handler.
+    template<typename OtherRequest> Broker::Response operator()(const OtherRequest& request) const = delete;
+
+    [[nodiscard]] Broker::Response operator()(const Broker::Hello& hello) const
+    {
+        return Broker::HelloReply{.version = Broker::PROTOCOL_VERSION, .accepted = hello.version == Broker::PROTOCOL_VERSION};
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::EnvironmentRequest& request) const
+    {
+        return handleEnvironment(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::ModulesRequest& request) const
+    {
+        return handleModules(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::OpenFilesRequest& request) const
+    {
+        return handleOpenFiles(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::OpenFilesBatchRequest& request) const
+    {
+        return handleOpenFilesBatch(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::ConnectionsRequest& request) const
+    {
+        return handleConnections(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::ThreadsRequest& request) const
+    {
+        return handleThreads(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::MemoryMapRequest& request) const
+    {
+        return handleMemoryMap(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::TaskManagerReplacementRequest& request) const
+    {
+        return handleTaskManagerReplacement(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::SessionActionRequest& request) const
+    {
+        return handleSessionAction(request, readers);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::SignalRequest& request) const
+    {
+        return handleAction(request, actions);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::PriorityRequest& request) const
+    {
+        return handleAction(request, actions);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::IoPriorityRequest& request) const
+    {
+        return handleAction(request, actions);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::AffinityRequest& request) const
+    {
+        return handleAction(request, actions);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::CloseConnectionRequest& request) const
+    {
+        return handleAction(request, actions);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::EfficiencyModeRequest& request) const
+    {
+        return handleAction(request, actions);
+    }
+    [[nodiscard]] Broker::Response operator()(const Broker::ThreadActionRequest& request) const
+    {
+        return handleAction(request, actions);
+    }
+};
+
 } // namespace
 
 /// The reply to @p request: the handshake, a read through its handler above, or an action (#2514).
 Broker::Response handleRequest(const Broker::Request& request, IProcessActions& actions, const Readers& readers)
 {
-    if (const auto* hello = std::get_if<Broker::Hello>(&request))
-    {
-        return Broker::HelloReply{.version = Broker::PROTOCOL_VERSION, .accepted = hello->version == Broker::PROTOCOL_VERSION};
-    }
-    if (const auto* read = std::get_if<Broker::EnvironmentRequest>(&request))
-    {
-        return handleEnvironment(*read, readers);
-    }
-    if (const auto* read = std::get_if<Broker::ModulesRequest>(&request))
-    {
-        return handleModules(*read, readers);
-    }
-    if (const auto* read = std::get_if<Broker::OpenFilesRequest>(&request))
-    {
-        return handleOpenFiles(*read, readers);
-    }
-    if (const auto* read = std::get_if<Broker::OpenFilesBatchRequest>(&request))
-    {
-        return handleOpenFilesBatch(*read, readers);
-    }
-    if (const auto* read = std::get_if<Broker::ConnectionsRequest>(&request))
-    {
-        return handleConnections(*read, readers);
-    }
-    if (const auto* read = std::get_if<Broker::ThreadsRequest>(&request))
-    {
-        return handleThreads(*read, readers);
-    }
-    if (const auto* read = std::get_if<Broker::MemoryMapRequest>(&request))
-    {
-        return handleMemoryMap(*read, readers);
-    }
-    if (const auto* replacement = std::get_if<Broker::TaskManagerReplacementRequest>(&request))
-    {
-        return handleTaskManagerReplacement(*replacement, readers);
-    }
-    if (const auto* session = std::get_if<Broker::SessionActionRequest>(&request))
-    {
-        return handleSessionAction(*session, readers);
-    }
-    return handleAction(request, actions);
+    return std::visit(RequestHandler{.actions = actions, .readers = readers}, request);
 }
 
 } // namespace Platform::BrokerServer

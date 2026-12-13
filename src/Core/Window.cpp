@@ -752,18 +752,19 @@ std::uint32_t Window::graphicsResetStatus() const noexcept
     // LCOV_EXCL_STOP
 }
 
-// LCOV_EXCL_START - runs only after a GPU reset, which no test can cause (#3484)
 bool Window::recreateGLContext()
 {
     // The new context first, so a failure leaves the old one (lost, but still a context) in place.
     requestResetNotification();
     SDL_GLContext replacement = SDL_GL_CreateContext(m_Handle);
     if (replacement == nullptr)
+    // LCOV_EXCL_START - needs a driver that refuses a second context, which no test display does (#4355)
     {
         spdlog::error("Replacing the OpenGL context after a GPU reset failed: {}", SDL_GetError());
         static_cast<void>(SDL_GL_MakeCurrent(m_Handle, m_GLContext));
         return false;
     }
+    // LCOV_EXCL_STOP
     // SDL_GL_CreateContext() made the replacement current.
     SDL_GL_DestroyContext(m_GLContext);
     m_GLContext = replacement;
@@ -773,26 +774,29 @@ bool Window::recreateGLContext()
     // The swap interval belongs to the context: the restore's setVSync() sets it on the new one (#3511).
     forgetSwapInterval();
     if (!SDL_GL_MakeCurrent(m_Handle, m_GLContext))
+    // LCOV_EXCL_START - needs a driver that refuses to make its own new context current (#4355)
     {
         spdlog::error("Making the replacement OpenGL context current failed: {}", SDL_GetError());
         return false;
     }
+    // LCOV_EXCL_STOP
     // The same pixel format and driver, but the entry points are reloaded for the new context.
     const int version = gladLoadGL(reinterpret_cast<GLADloadfunc>(SDL_GL_GetProcAddress));
     // The constructor's check too: loading can succeed on a context older than the renderer needs.
     if (!gladVersionMeetsRequirement(version))
+    // LCOV_EXCL_START - needs a driver that gives an older context the second time; the check is tested (test_OpenGLRequirement.cpp)
     {
         spdlog::error("The replacement OpenGL context can't be used: {}",
                       version == 0 ? std::string("loading OpenGL failed")
                                    : unsupportedGLVersionMessage(glString(GL_VERSION), glString(GL_RENDERER), glString(GL_VENDOR)));
         return false;
     }
+    // LCOV_EXCL_STOP
     m_ReportsGraphicsReset = currentContextReportsReset();
     spdlog::info(
         "Replaced the OpenGL context after a GPU reset ({}); reports a GPU reset: {}", glString(GL_VERSION), m_ReportsGraphicsReset);
     return true;
 }
-// LCOV_EXCL_STOP
 
 void Window::setVSync(bool enabled)
 {

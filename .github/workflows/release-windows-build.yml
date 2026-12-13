@@ -103,7 +103,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           # Force the action's pinned, SHA-256-verified ccache binary; 'detect' would pick up
           # Strawberry Perl's bundled ccache 4.9.1 already on the image PATH (#1406).
@@ -157,6 +157,12 @@ jobs:
         env:
           LLVM_ROOT: C:\Program Files\LLVM
         run: cmake --build --preset win-release
+
+      # clang 23 miscompiled a catch block on Windows ARM64, in optimized code only (#5047).
+      - name: Check the catch blocks' generated code (Windows ARM64)
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: python -I tools/check-arm64-catch-returns.py build/win-release/bin/TaskSmack.exe build/win-release/bin/TaskSmackHelper.exe
 
       # The runner has no GPU (only GDI Generic OpenGL 1.1, below the 3.3 core the window, title
       # bar, HWND and GL icon suites need), so without this the display suites skip on the build

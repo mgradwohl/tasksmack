@@ -38,6 +38,7 @@
 #include "WinString.h"
 #include "WindowsCoTaskMem.h"
 #include "WindowsConversions.h"
+#include "WindowsImageFile.h"
 #include "WindowsNativeIds.h"
 #include "WindowsScheduledTasks.h"
 #include "WindowsScheduledTasksMath.h"
@@ -383,32 +384,6 @@ struct VersionStrings
     std::string fileDescription; ///< The program's name, as Settings > Apps > Startup shows it (#1873).
 };
 
-/// One string from a version resource: the first listed translation that has it, then US English in
-/// Unicode and Windows-1252; trailing spaces dropped. Empty when no translation has it.
-[[nodiscard]] std::string
-readVersionString(std::span<const std::byte> block, const std::vector<std::pair<WORD, WORD>>& translations, const wchar_t* key)
-{
-    std::size_t index = 0;
-    while (index < translations.size())
-    {
-        const auto [language, codePage] = translations[index];
-        ++index;
-        const std::wstring query = std::format(L"\\StringFileInfo\\{:04x}{:04x}\\{}", language, codePage, key);
-        void* value = nullptr;
-        UINT chars = 0;
-        if (VerQueryValueW(block.data(), query.c_str(), &value, &chars) != FALSE && value != nullptr && chars > 0)
-        {
-            std::string text = WinString::wideToUtf8(static_cast<const wchar_t*>(value));
-            if (const auto end = text.find_last_not_of(' '); end != std::string::npos)
-            {
-                text.erase(end + 1);
-                return text;
-            }
-        }
-    }
-    return {};
-}
-
 /// The CompanyName and FileDescription from a file's version resource; empty when the file has none.
 [[nodiscard]] VersionStrings readVersionStrings(const Windows::StartupProbeFunctions& api, const std::wstring& path)
 {
@@ -418,37 +393,14 @@ readVersionString(std::span<const std::byte> block, const std::vector<std::pair<
     {
         return {};
     }
-    std::vector<std::byte> block(size);
+    std::vector<BYTE> block(size);
     if (api.versionInfo(path.c_str(), 0, size, block.data()) == FALSE)
     {
         return {};
     }
-
-    struct Translation
-    {
-        WORD language;
-        WORD codePage;
-    };
-    std::vector<std::pair<WORD, WORD>> translations;
-    void* translationData = nullptr;
-    UINT translationBytes = 0;
-    if (VerQueryValueW(block.data(), L"\\VarFileInfo\\Translation", &translationData, &translationBytes) != FALSE &&
-        translationData != nullptr)
-    {
-        const std::span listed(static_cast<const Translation*>(translationData), translationBytes / sizeof(Translation));
-        translations.reserve(listed.size() + 2);
-        std::size_t index = 0;
-        while (index < listed.size())
-        {
-            translations.emplace_back(listed[index].language, listed[index].codePage);
-            ++index;
-        }
-    }
-    translations.emplace_back(WORD{0x0409}, WORD{0x04B0});
-    translations.emplace_back(WORD{0x0409}, WORD{0x04E4});
     return {
-        .companyName = readVersionString(block, translations, L"CompanyName"),
-        .fileDescription = readVersionString(block, translations, L"FileDescription"),
+        .companyName = Windows::versionInfoString(block, L"CompanyName"),
+        .fileDescription = Windows::versionInfoString(block, L"FileDescription"),
     };
 }
 

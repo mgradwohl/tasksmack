@@ -1020,8 +1020,11 @@ void Application::checkGraphicsReset()
     {
         return;
     }
-    // LCOV_EXCL_START - needs a real GPU reset; GraphicsResetMonitor's decisions are unit-tested
-    const std::uint32_t status = m_Window->graphicsResetStatus();
+    handleGraphicsResetStatus(m_Window->graphicsResetStatus()); // LCOV_EXCL_LINE - a test display's driver may not report resets
+}
+
+void Application::handleGraphicsResetStatus(const std::uint32_t status)
+{
     const GraphicsResetAction action = m_GraphicsReset.observe(status, getTime());
     if (action == GraphicsResetAction::None)
     {
@@ -1043,10 +1046,8 @@ void Application::checkGraphicsReset()
                  m_GraphicsReset.resets(),
                  graphicsResetStatusName(m_GraphicsReset.lostStatus()));
     noteGraphicsRecovery(m_GraphicsRecovery.replace(getTime(), graphicsRecoverySteps()));
-    // LCOV_EXCL_STOP
 }
 
-// LCOV_EXCL_START - runs only after a GPU reset; GraphicsContextRecovery's decisions are unit-tested
 GraphicsContextRecoverySteps Application::graphicsRecoverySteps()
 {
     return GraphicsContextRecoverySteps{
@@ -1058,7 +1059,8 @@ GraphicsContextRecoverySteps Application::graphicsRecoverySteps()
                 guardLayerCall(layer, "onGraphicsContextLost", [&] { layer->onGraphicsContextLost(); });
             }
         },
-        .recreateContext = [this] { return m_Window->recreateGLContext(); },
+        // A headless application (#880) has no context to replace: the attempt fails, as it does on a driver that refuses one.
+        .recreateContext = [this] { return hasWindow() && m_Window->recreateGLContext(); },
         .advanceGeneration = [] { advanceGraphicsContextGeneration(); },
         .restoreLayers =
             [this]
@@ -1105,17 +1107,13 @@ void Application::noteGraphicsRecovery(const GraphicsRecoveryOutcome outcome)
     }
 }
 
-// LCOV_EXCL_STOP
-
 void Application::pollGraphicsRecovery()
 {
     if (m_GraphicsRecovery.state() == GraphicsRecoveryState::Suspended)
-    // LCOV_EXCL_START - only after a failed replacement; GraphicsContextRecovery's retries are unit-tested
     {
         noteGraphicsRecovery(m_GraphicsRecovery.retryIfDue(getTime(), graphicsRecoverySteps()));
         return;
     }
-    // LCOV_EXCL_STOP
     checkGraphicsReset(); // Rendering: a new reset; Settling: whether it is over
 }
 

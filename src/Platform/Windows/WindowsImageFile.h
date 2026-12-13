@@ -234,15 +234,17 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
 /// openProcessImageFile() holds it) it can't be renamed, so the name stays its.
 [[nodiscard]] std::wstring heldFileName(HANDLE file);
 
-/// The CompanyName in the version info block @p block (VS_VERSIONINFO, as GetFileVersionInfoW or
-/// heldFilePublisher() reads it), in the first of its translations that names one, else in US English's Unicode
-/// or Windows-1252 table. Empty when it names none. @p block is read with VerQueryValueW, so it is given room after
-/// the block (GetFileVersionInfoSizeW's). Nothing outside @p block is read, whatever length a node declares (#4057).
-[[nodiscard]] std::string versionInfoCompanyName(std::span<BYTE> block);
+/// The string @p key (CompanyName, FileDescription) in the version info block @p block (VS_VERSIONINFO, as
+/// GetFileVersionInfoW or heldFilePublisher() reads it), in the first of its translations that has it, else in US
+/// English's Unicode or Windows-1252 table; trailing spaces dropped, and one of nothing but spaces isn't one. Empty
+/// when no table has it. @p block is read with VerQueryValueW, so it is given room after the block
+/// (GetFileVersionInfoSizeW's). Nothing outside @p block is read, whatever length a node declares (#4057). The one
+/// reader of these strings: the publisher, the Startup page and the drivers all use it (#4376).
+[[nodiscard]] std::string versionInfoString(std::span<BYTE> block, std::wstring_view key);
 
 /// The publisher (the version info's CompanyName) of the file @p file is open on (GENERIC_READ), read through that
 /// handle and never by a name (#4057): a read-only data mapping of the file, its PE resource directory walked to
-/// RT_VERSION (Windows::findVersionResource(), every offset checked against the file), and versionInfoCompanyName().
+/// RT_VERSION (Windows::findVersionResource(), every offset checked against the file), and versionInfoString().
 /// So a drive letter or subst that points elsewhere by the time a name is opened, or a language .mui beside the
 /// file, can't supply it. Empty when the file names none, isn't a PE file, or can't be mapped or read.
 [[nodiscard]] std::string heldFilePublisher(HANDLE file);

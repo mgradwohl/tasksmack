@@ -9,12 +9,15 @@
 #include "Platform/IProcessActions.h"
 #include "Platform/IProcessModules.h"
 #include "Platform/IUserSessions.h"
+#include "Platform/IoPriorityTypes.h"
 #include "Platform/ThreadName.h"
 #include "Platform/Windows/BrokerPipe.h"
 #include "Platform/Windows/BrokerPipeServer.h"
 #include "Platform/Windows/PipeBroker.h"
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
+#include "Support/BrokerUser.h"
+#include "Support/CiRealSystem.h"
 
 #include <gtest/gtest.h>
 
@@ -54,7 +57,7 @@ constexpr ProcessTarget TARGET{.pid = 4242, .startTimeTicks = 99};
 
 [[nodiscard]] std::wstring freshName()
 {
-    auto name = BrokerPipe::makePipeName();
+    auto const name = BrokerPipe::makePipeName();
     EXPECT_TRUE(name.has_value());
     return name.value_or(L"");
 }
@@ -63,33 +66,9 @@ constexpr ProcessTarget TARGET{.pid = 4242, .startTimeTicks = 99};
 {
     UniqueHandle token;
     EXPECT_NE(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put()), FALSE);
-    auto sid = BrokerPipe::userSidOfToken(token.get());
+    auto const sid = BrokerPipe::userSidOfToken(token.get());
     EXPECT_TRUE(sid.has_value());
     return sid.value_or(BrokerPipe::Sid{});
-}
-
-/// Why the broker won't serve this test's own user, or nothing when it will. It serves only user
-/// accounts (BrokerPipe::checkUserSid). Windows Sandbox's only user, the built-in WDAGUtilityAccount
-/// (RID 504), isn't one, and the sandbox's folder rights aren't a standard install's either, so the
-/// tests that need a pipe for this user, or those rights, skip there instead of failing (#2618).
-[[nodiscard]] std::optional<std::string> brokerRefusesThisUser()
-{
-    UniqueHandle token;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put()) == FALSE)
-    {
-        return std::nullopt;
-    }
-    const auto sid = BrokerPipe::userSidOfToken(token.get());
-    if (!sid.has_value())
-    {
-        return std::nullopt;
-    }
-    const auto checked = BrokerPipe::checkUserSid(*sid);
-    if (checked.has_value())
-    {
-        return std::nullopt;
-    }
-    return checked.error();
 }
 
 /// The SID @p text names, or nothing when it doesn't name one.
@@ -192,10 +171,12 @@ struct PipePair
 /// Four bytes declaring a frame of @p length, little-endian.
 [[nodiscard]] std::vector<std::uint8_t> lengthPrefix(std::uint32_t length)
 {
-    return {static_cast<std::uint8_t>(length),
-            static_cast<std::uint8_t>(length >> 8U),
-            static_cast<std::uint8_t>(length >> 16U),
-            static_cast<std::uint8_t>(length >> 24U)};
+    return {
+        static_cast<std::uint8_t>(length),
+        static_cast<std::uint8_t>(length >> 8U),
+        static_cast<std::uint8_t>(length >> 16U),
+        static_cast<std::uint8_t>(length >> 24U),
+    };
 }
 
 [[nodiscard]] std::expected<Broker::Decoded<Broker::Response>, std::string> receiveResponse(HANDLE pipe)
@@ -229,7 +210,7 @@ TEST(BrokerPipeTest, TheSecurityDescriptorLetsInOnlyTheUserWithAMediumLabel)
 
 TEST(BrokerPipeTest, UserAccountSidsAreLetIn)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -240,22 +221,37 @@ TEST(BrokerPipeTest, UserAccountSidsAreLetIn)
     EXPECT_TRUE(BrokerPipe::checkUserSid(mySid()).has_value()) << "this test's own user";
 }
 
+// #4356: where the broker refuses the tests' user, about 70 pipe, helper and launcher tests skip. That is right in
+// Windows Sandbox, but on a CI runner it would leave the broker's security checks untested with ctest still green,
+// whether the runner's account changed or checkUserSid() began to refuse ordinary ones. So there it fails.
+TEST(BrokerPipeUserTest, TheBrokerServesACiRunnersUser)
+{
+    const std::optional<std::string> refused = TestSupport::brokerRefusesThisUser();
+    if (refused.has_value() && !TestSupport::onGitHubHostedRunner())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *refused;
+    }
+    EXPECT_FALSE(refused.has_value()) << "every broker test that needs a pipe for this user is skipping: " << refused.value_or("");
+}
+
 TEST(BrokerPipeTest, GroupsWellKnownSidsAndJunkAreNotLetIn)
 {
     // Everyone, Authenticated Users, INTERACTIVE, Users, Administrators, LocalSystem, Domain Users, a
     // low integrity level, and SIDs cut short or malformed.
-    for (const std::wstring text : {L"S-1-1-0",
-                                    L"S-1-5-11",
-                                    L"S-1-5-4",
-                                    L"S-1-5-32-545",
-                                    L"S-1-5-32-544",
-                                    L"S-1-5-18",
-                                    L"S-1-5-21-1-2-3-513",
-                                    L"S-1-16-4096",
-                                    L"S-1-5-21-1-2-1001",
-                                    L"S-1-5-",
-                                    L"S-1-",
-                                    L"WD"})
+    for (const std::wstring text : {
+             L"S-1-1-0",
+             L"S-1-5-11",
+             L"S-1-5-4",
+             L"S-1-5-32-545",
+             L"S-1-5-32-544",
+             L"S-1-5-18",
+             L"S-1-5-21-1-2-3-513",
+             L"S-1-16-4096",
+             L"S-1-5-21-1-2-1001",
+             L"S-1-5-",
+             L"S-1-",
+             L"WD",
+         })
     {
         const BrokerPipe::Sid sid = sidFromText(text);
         EXPECT_FALSE(BrokerPipe::checkUserSid(sid).has_value()) << std::string(text.begin(), text.end());
@@ -269,7 +265,7 @@ TEST(BrokerPipeTest, GroupsWellKnownSidsAndJunkAreNotLetIn)
 
 TEST(BrokerPipeTest, ThePipeLetsInOnlyTheUserTakesTheOwnersRightsAndHasAMediumLabel)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -338,7 +334,7 @@ TEST(BrokerPipeTest, APipeForAnotherUserCantBeOpened)
 
 TEST(BrokerPipeTest, ALowIntegrityClientIsRefused)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -351,7 +347,7 @@ TEST(BrokerPipeTest, ALowIntegrityClientIsRefused)
     // skip; the value is what the connect said.
     auto outcome = std::async(
         std::launch::async,
-        [&name]() -> std::expected<std::string, std::string>
+        [&name] -> std::expected<std::string, std::string>
         {
             UniqueHandle token;
             if (OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, token.put()) == FALSE)
@@ -397,7 +393,7 @@ TEST(BrokerPipeTest, ALowIntegrityClientIsRefused)
 
 TEST(BrokerPipeTest, TheServerCanIdentifyTheClientButNotActAsIt)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -410,7 +406,7 @@ TEST(BrokerPipeTest, TheServerCanIdentifyTheClientButNotActAsIt)
     // On a thread of its own, so a failure can't leave the test's thread impersonating.
     auto level =
         std::async(std::launch::async,
-                   [pipe = pair.server.get()]() -> std::expected<SECURITY_IMPERSONATION_LEVEL, std::string>
+                   [pipe = pair.server.get()] -> std::expected<SECURITY_IMPERSONATION_LEVEL, std::string>
                    {
                        if (ImpersonateNamedPipeClient(pipe) == FALSE)
                        {
@@ -436,7 +432,7 @@ TEST(BrokerPipeTest, TheServerCanIdentifyTheClientButNotActAsIt)
 }
 TEST(BrokerPipeTest, ASecondPipeOfTheSameNameIsRefused)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -448,7 +444,7 @@ TEST(BrokerPipeTest, ASecondPipeOfTheSameNameIsRefused)
 
 TEST(BrokerPipeTest, ASecondClientIsRefused)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -468,7 +464,7 @@ TEST(BrokerPipeTest, ASecondClientIsRefused)
 
 TEST(BrokerPipeTest, EachSideChecksTheOthersProcess)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -482,7 +478,7 @@ TEST(BrokerPipeTest, EachSideChecksTheOthersProcess)
 
 TEST(BrokerPipeTest, APipeServedByAnotherProcessIsRefused)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -501,7 +497,7 @@ TEST(BrokerPipeTest, APipeServedByAnotherProcessIsRefused)
 
 TEST(BrokerPipeTest, NoClientWithinTheTimeoutIsGivenUpOn)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -540,7 +536,7 @@ TEST(BrokerPipeTest, AHelperThatExitsBeforeMakingItsPipeIsNotWaitedFor)
 
 TEST(BrokerPipeTest, FramesGoBothWays)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -561,7 +557,7 @@ TEST(BrokerPipeTest, FramesGoBothWays)
 
 TEST(BrokerPipeTest, AFrameLargerThanThePipesBufferArrivesWhole)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -587,7 +583,7 @@ TEST(BrokerPipeTest, AFrameLargerThanThePipesBufferArrivesWhole)
 
 TEST(BrokerPipeTest, AFrameDeclaredTooLargeIsRefusedBeforeItIsRead)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -603,7 +599,7 @@ TEST(BrokerPipeTest, AFrameDeclaredTooLargeIsRefusedBeforeItIsRead)
 
 TEST(BrokerPipeTest, AFrameDeclaredOneByteOverTheCapIsRefusedBeforeItIsRead)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -620,7 +616,7 @@ TEST(BrokerPipeTest, AFrameDeclaredOneByteOverTheCapIsRefusedBeforeItIsRead)
 
 TEST(BrokerPipeTest, AFrameDeclaredExactlyAtTheCapArrivesWhole)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -648,7 +644,7 @@ TEST(BrokerPipeTest, AFrameDeclaredExactlyAtTheCapArrivesWhole)
 
 TEST(BrokerPipeTest, AFrameOfLengthZeroIsAFrameNotAClose)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -668,7 +664,7 @@ TEST(BrokerPipeTest, AFrameOfLengthZeroIsAFrameNotAClose)
 
 TEST(BrokerPipeTest, ALengthWrittenInTwoPartsArrivesWhole)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -695,7 +691,7 @@ TEST(BrokerPipeTest, ALengthWrittenInTwoPartsArrivesWhole)
 
 TEST(BrokerPipeTest, AFrameTooLargeOrForAGonePeerIsNotSent)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -712,7 +708,7 @@ TEST(BrokerPipeTest, AFrameTooLargeOrForAGonePeerIsNotSent)
 
 TEST(BrokerPipeTest, AFrameCutShortByAClosedPipeIsAFailure)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -729,7 +725,7 @@ TEST(BrokerPipeTest, AFrameCutShortByAClosedPipeIsAFailure)
 
 TEST(BrokerPipeTest, AFrameOneByteShortWhenThePipeClosesIsAFailure)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -747,7 +743,7 @@ TEST(BrokerPipeTest, AFrameOneByteShortWhenThePipeClosesIsAFailure)
 
 TEST(BrokerPipeTest, AFrameCutShortByTheTimeoutIsAFailure)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -763,7 +759,7 @@ TEST(BrokerPipeTest, AFrameCutShortByTheTimeoutIsAFailure)
 
 TEST(BrokerPipeTest, ALengthCutShortIsAFailure)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -778,7 +774,7 @@ TEST(BrokerPipeTest, ALengthCutShortIsAFailure)
 
 TEST(BrokerPipeTest, NothingWithinTheTimeoutIsATimeout)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -795,7 +791,7 @@ TEST(BrokerPipeTest, NothingWithinTheTimeoutIsATimeout)
 
 TEST(BrokerPipeTest, AStoppedReceiveSaysSo)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -820,7 +816,7 @@ TEST(BrokerPipeTest, AStoppedReceiveSaysSo)
 // #3221: a write that no one reads ends with the timeout, or with a stop, and each says which.
 TEST(BrokerPipeTest, AnUnreadWriteTimesOutOrIsStoppedAndSaysWhich)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -843,7 +839,7 @@ TEST(BrokerPipeTest, AnUnreadWriteTimesOutOrIsStoppedAndSaysWhich)
 // #3221: a write the other end closes the pipe on before reading it says the other end has gone.
 TEST(BrokerPipeTest, AWriteTheOtherEndClosesOnSaysItHasGone)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -872,7 +868,7 @@ TEST(BrokerPipeTest, AWriteTheOtherEndClosesOnSaysItHasGone)
 // #3221: a stop while a frame's body is still arriving ends the receive as stopped, not as a failure.
 TEST(BrokerPipeTest, AReceiveStoppedPartWayThroughABodySaysSo)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -882,7 +878,7 @@ TEST(BrokerPipeTest, AReceiveStoppedPartWayThroughABodySaysSo)
     start.resize(start.size() + 10, 0x11); // ten of its hundred bytes
     ASSERT_TRUE(send(pair.server.get(), start));
     std::stop_source stop;
-    std::jthread stopper(
+    std::jthread const stopper(
         [&stop]
         {
             std::this_thread::sleep_for(100ms);
@@ -895,7 +891,7 @@ TEST(BrokerPipeTest, AReceiveStoppedPartWayThroughABodySaysSo)
 
 TEST(BrokerPipeTest, AClosedPipeIsTheEndOfTheSession)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -964,7 +960,7 @@ class SteppedClock
 
 TEST(BrokerPipeServeTest, AnswersRequestsAfterTheHelloAndEndsWhenTheClientCloses)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -995,7 +991,7 @@ TEST(BrokerPipeServeTest, AnswersRequestsAfterTheHelloAndEndsWhenTheClientCloses
 
 TEST(BrokerPipeServeTest, AnActionBeforeTheHelloIsRefusedAndEndsTheSession)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1015,7 +1011,7 @@ TEST(BrokerPipeServeTest, AnActionBeforeTheHelloIsRefusedAndEndsTheSession)
 
 TEST(BrokerPipeServeTest, AHelloOfAnotherVersionEndsTheSession)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1034,7 +1030,7 @@ TEST(BrokerPipeServeTest, AHelloOfAnotherVersionEndsTheSession)
 
 TEST(BrokerPipeServeTest, AMalformedFrameAfterTheHelloGetsAnErrorAndTheSessionGoesOn)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1063,7 +1059,7 @@ TEST(BrokerPipeServeTest, AMalformedFrameAfterTheHelloGetsAnErrorAndTheSessionGo
 
 TEST(BrokerPipeServeTest, AFrameOfLengthZeroAfterTheHelloGetsAnErrorAndTheSessionGoesOn)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1090,7 +1086,7 @@ TEST(BrokerPipeServeTest, AFrameOfLengthZeroAfterTheHelloGetsAnErrorAndTheSessio
 
 TEST(BrokerPipeServeTest, AFrameDeclaredTooLargeEndsTheSessionAsBroken)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1107,7 +1103,7 @@ TEST(BrokerPipeServeTest, AFrameDeclaredTooLargeEndsTheSessionAsBroken)
 
 TEST(BrokerPipeServeTest, AHandlerThatThrowsGetsAnErrorReplyAndTheSessionGoesOn)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1129,7 +1125,7 @@ TEST(BrokerPipeServeTest, AHandlerThatThrowsGetsAnErrorReplyAndTheSessionGoesOn)
 
 TEST(BrokerPipeServeTest, ReadsDontPutOffTheIdleExit)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1169,7 +1165,7 @@ TEST(BrokerPipeServeTest, ReadsDontPutOffTheIdleExit)
 
 TEST(BrokerPipeServeTest, AnIdleSessionEnds)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1182,7 +1178,7 @@ TEST(BrokerPipeServeTest, AnIdleSessionEnds)
 
 TEST(BrokerPipeServeTest, AStoppedSessionEnds)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1257,7 +1253,7 @@ TEST(BrokerPipeServeTest, OnlyActionsWindowsDoesAndTheHelloPutOffTheIdleExit)
 
 TEST(BrokerPipeServeTest, ActionsWindowsDoesPutOffTheIdleExit)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1295,7 +1291,7 @@ TEST(BrokerPipeServeTest, ActionsWindowsDoesPutOffTheIdleExit)
 
 TEST(BrokerPipeServeTest, AOneActionSessionEndsOnceItsActionIsAnswered)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1327,16 +1323,17 @@ TEST(BrokerPipeServeTest, AOneActionSessionEndsOnceItsActionIsAnswered)
 // Suspend and Resume, real actions since #2582, are the one action like Kill.
 TEST(BrokerPipeServeTest, AOneActionSessionEndsAfterAnActionWindowsRefusesToo)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
-    for (const Broker::Request& action :
-         {Broker::Request{Broker::ThreadActionRequest{.target = TARGET, .tid = 8, .action = ThreadAction::Suspend}},
-          Broker::Request{Broker::CloseConnectionRequest{}},
-          Broker::Request{Broker::SignalRequest{.target = TARGET, .signal = Broker::Signal::Suspend}},
-          Broker::Request{Broker::SignalRequest{.target = TARGET, .signal = Broker::Signal::Resume}},
-          Broker::Request{Broker::SignalRequest{.target = TARGET, .signal = Broker::Signal::Kill}}})
+    for (const Broker::Request& action : {
+             Broker::Request{Broker::ThreadActionRequest{.target = TARGET, .tid = 8, .action = ThreadAction::Suspend}},
+             Broker::Request{Broker::CloseConnectionRequest{}},
+             Broker::Request{Broker::SignalRequest{.target = TARGET, .signal = Broker::Signal::Suspend}},
+             Broker::Request{Broker::SignalRequest{.target = TARGET, .signal = Broker::Signal::Resume}},
+             Broker::Request{Broker::SignalRequest{.target = TARGET, .signal = Broker::Signal::Kill}},
+         })
     {
         const PipePair pair = connectedPair();
         ASSERT_TRUE(pair.server && pair.client);
@@ -1379,7 +1376,12 @@ TEST(BrokerPipeServeTest, EveryRequestKindIsTheHelloAnActionOrARead)
     EXPECT_TRUE(BrokerPipeServer::putsOffTheWindowsIdleExit(replacement));
     // #3076: Disconnect and Sign out of another user's session are actions the user confirmed.
     const Broker::SessionActionRequest signOut{
-        .action = Platform::SessionAction::SignOut, .sessionId = 2, .user = "bob", .domain = "PC", .logonUsec = 1};
+        .action = Platform::SessionAction::SignOut,
+        .sessionId = 2,
+        .user = "bob",
+        .domain = "PC",
+        .logonUsec = 1,
+    };
     EXPECT_FALSE(BrokerPipeServer::isRead(signOut)) << "an action (#3076)";
     EXPECT_TRUE(BrokerPipeServer::isActionWindowsDoes(signOut));
     EXPECT_TRUE(BrokerPipeServer::putsOffTheWindowsIdleExit(signOut));
@@ -1399,7 +1401,7 @@ TEST(BrokerPipeServeTest, EveryRequestKindIsTheHelloAnActionOrARead)
 
 TEST(BrokerPipeServeTest, AOneActionSessionIsntKeptOpenByGreetingAgain)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1511,7 +1513,7 @@ struct Serving
 
 TEST(PipeBrokerTest, ConnectsToTheHelperAndCallsThroughIt)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1563,7 +1565,7 @@ TEST(PipeBrokerTest, AHelperThatNeverMakesItsPipeIsGivenUpOn)
 
 TEST(PipeBrokerTest, AHelperOfAnotherVersionIsRefused)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1589,11 +1591,11 @@ TEST(PipeBrokerTest, AHelperOfAnotherVersionIsRefused)
 
 TEST(PipeBrokerTest, DisconnectEndsTheHelpersSession)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
-    auto end = std::make_shared<std::atomic<int>>(-1);
+    auto const end = std::make_shared<std::atomic<int>>(-1);
     InProcessHelper helper(serving(CountingHandler{}.handler(), WAIT, end));
     PipeBroker broker(helper.launcher());
     ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
@@ -1605,11 +1607,11 @@ TEST(PipeBrokerTest, DisconnectEndsTheHelpersSession)
 
 TEST(PipeBrokerTest, AHelperThatExitsIsNoLongerConnected)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
-    auto end = std::make_shared<std::atomic<int>>(-1);
+    auto const end = std::make_shared<std::atomic<int>>(-1);
     InProcessHelper helper(serving(CountingHandler{}.handler(), 200ms, end));
     PipeBroker broker(helper.launcher());
     ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
@@ -1627,7 +1629,7 @@ TEST(PipeBrokerTest, AHelperThatExitsIsNoLongerConnected)
 /// guessed time.
 [[nodiscard]] BrokerPipeServer::RequestHandler firstReadWaitsFor(const std::shared_ptr<std::promise<void>>& release)
 {
-    auto reads = std::make_shared<std::atomic<int>>(0);
+    auto const reads = std::make_shared<std::atomic<int>>(0);
     return [reads, released = release->get_future().share()](const Broker::Request& request) -> Broker::Response
     {
         if (std::holds_alternative<Broker::ModulesRequest>(request))
@@ -1644,11 +1646,11 @@ TEST(PipeBrokerTest, AHelperThatExitsIsNoLongerConnected)
 
 TEST(PipeBrokerTest, ACallIfIdleThatTimesOutKeepsTheSessionAndItsLateReplyIsDropped)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
-    auto release = std::make_shared<std::promise<void>>();
+    auto const release = std::make_shared<std::promise<void>>();
     InProcessHelper helper(serving(firstReadWaitsFor(release), WAIT));
     PipeBroker broker(helper.launcher());
     ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
@@ -1668,11 +1670,11 @@ TEST(PipeBrokerTest, ACallIfIdleThatTimesOutKeepsTheSessionAndItsLateReplyIsDrop
 
 TEST(PipeBrokerTest, ALateReplyIsTakenBeforeTheNextCallIfIdleAsks)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
-    auto release = std::make_shared<std::promise<void>>();
+    auto const release = std::make_shared<std::promise<void>>();
     InProcessHelper helper(serving(firstReadWaitsFor(release), WAIT));
     PipeBroker broker(helper.launcher());
     ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
@@ -1695,12 +1697,12 @@ TEST(PipeBrokerTest, ALateReplyIsTakenBeforeTheNextCallIfIdleAsks)
 }
 TEST(PipeBrokerTest, ACallIfIdleWhileACallIsWaitingIsBusy)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
-    auto entered = std::make_shared<std::promise<void>>();
-    auto release = std::make_shared<std::promise<void>>();
+    auto const entered = std::make_shared<std::promise<void>>();
+    auto const release = std::make_shared<std::promise<void>>();
     InProcessHelper helper(serving(
         [entered, release, releaseFuture = release->get_future().share()](const Broker::Request&) -> Broker::Response
         {
@@ -1721,11 +1723,11 @@ TEST(PipeBrokerTest, ACallIfIdleWhileACallIsWaitingIsBusy)
 
 TEST(PipeBrokerTest, AStoppedCallIsCancelledAndEndsTheSession)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
-    auto release = std::make_shared<std::promise<void>>();
+    auto const release = std::make_shared<std::promise<void>>();
     InProcessHelper helper(serving(
         [releaseFuture = release->get_future().share()](const Broker::Request&) -> Broker::Response
         {
@@ -1789,7 +1791,7 @@ TEST(PipeBrokerTest, AStoppedCallIsCancelledAndEndsTheSession)
 
 TEST(PipeBrokerTest, ACallIfIdleWhoseReplyIsCutOffByTheTimeoutEndsTheSession)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1806,7 +1808,7 @@ TEST(PipeBrokerTest, ACallIfIdleWhoseReplyIsCutOffByTheTimeoutEndsTheSession)
 
 TEST(PipeBrokerTest, ACallWhoseReplyIsCutOffByTheHelperExitingEndsTheSession)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -1999,7 +2001,7 @@ TEST(PipeBrokerTest, TheDestructorDoesntWaitForAPrompt)
 // connect timed out is dismissed instead, #2768: the test after the next.)
 TEST(PipeBrokerTest, AHelperApprovedAfterItsConnectGaveUpIsUsedByTheNext)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
@@ -2031,7 +2033,7 @@ TEST(PipeBrokerTest, AHelperApprovedAfterItsConnectGaveUpIsUsedByTheNext)
 // #2572 review, finding 3: a launch given up on is told so through its stop token, timeout included.
 TEST(PipeBrokerTest, ALaunchGivenUpOnIsStopped)
 {
-    auto released = std::make_shared<std::promise<void>>();
+    auto const released = std::make_shared<std::promise<void>>();
     PipeBroker broker(
         [released](const std::wstring&, const std::stop_token& stopToken) -> std::expected<UniqueHandle, std::string>
         {
@@ -2058,11 +2060,11 @@ TEST(PipeBrokerTest, ALaunchGivenUpOnIsStopped)
 // next connect asks again.
 TEST(PipeBrokerTest, AHelperApprovedAfterItsConnectTimedOutIsDismissedAtOnce)
 {
-    if (const auto why = brokerRefusesThisUser())
+    if (const auto why = TestSupport::brokerRefusesThisUser())
     {
         GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
     }
-    auto end = std::make_shared<std::atomic<int>>(-1);
+    auto const end = std::make_shared<std::atomic<int>>(-1);
     const CountingHandler counting;
     InProcessHelper helper(serving(counting.handler(), WAIT, end));
     PromptUp prompt(helper.launcher());
@@ -2101,7 +2103,7 @@ TEST(PipeBrokerTest, TheLauncherRunsOnANamedThread)
 {
     static_assert(HELPER_LAUNCH_THREAD_NAME == "ts-uac-launch");
     static_assert(HELPER_LAUNCH_THREAD_NAME.size() <= MAX_LINUX_THREAD_NAME_LENGTH);
-    auto observed = std::make_shared<std::promise<std::wstring>>();
+    auto const observed = std::make_shared<std::promise<std::wstring>>();
     PipeBroker broker(
         [observed](const std::wstring&, const std::stop_token&) -> std::expected<UniqueHandle, std::string>
         {

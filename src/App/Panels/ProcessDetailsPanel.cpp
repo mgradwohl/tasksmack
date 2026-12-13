@@ -116,6 +116,11 @@ const ProcessModulesView& ProcessDetailsPanel::modulesViewForTesting() const noe
     return m_Views->m_ModulesView;
 }
 
+const ProcessDetailsCharts& ProcessDetailsPanel::chartsForTesting() const noexcept
+{
+    return m_Views->m_Charts;
+}
+
 const ProcessMemoryMapView& ProcessDetailsPanel::memoryMapViewForTesting() const noexcept
 {
     return m_Views->m_MemoryMapView;

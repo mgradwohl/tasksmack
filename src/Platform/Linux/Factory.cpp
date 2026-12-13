@@ -86,6 +86,11 @@ std::unique_ptr<IProcessActions> makeProcessActions()
     return std::make_unique<LinuxProcessActions>(LinuxProcessControl::sharedEfficiencyMemory());
 }
 
+void beginPrivilegedBrokerCheck()
+{
+    // No helper to check for: see makePrivilegedBroker().
+}
+
 std::shared_ptr<IPrivilegedBroker> makePrivilegedBroker(void* /*ownerWindow*/)
 {
     // A Linux session is Administrator for its whole life or not at all (#3580): TaskSmack started as root, with the

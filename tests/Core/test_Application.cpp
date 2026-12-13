@@ -18,6 +18,7 @@
 #include "Core/Application.h"
 #include "Core/Event.h"
 #include "Core/FramePacing.h"
+#include "Core/GraphicsReset.h"
 #include "Core/HeadlessVideoDriverTestUtils.h"
 #include "Core/Layer.h"
 #include "Core/PathService.h"
@@ -103,6 +104,48 @@ struct ApplicationTestAccessor
     [[nodiscard]] static std::uint64_t publicationWakesTaken(const Application& app)
     {
         return app.m_PublicationWakesTaken;
+    }
+
+    [[nodiscard]] static bool running(const Application& app)
+    {
+        return app.m_Running;
+    }
+
+    /// As run() sets it when it starts: what a GPU reset recovery that gave up clears (#4355).
+    static void setRunning(Application& app)
+    {
+        app.m_Running = true;
+    }
+
+    static void setVsyncDisabledForInteraction(Application& app)
+    {
+        app.m_VsyncDisabledForInteraction = true;
+    }
+
+    /// The GPU reset recovery (#4355): its state, and what checkGraphicsReset() and run() call.
+    [[nodiscard]] static GraphicsContextRecovery& graphicsRecovery(Application& app)
+    {
+        return app.m_GraphicsRecovery;
+    }
+    [[nodiscard]] static GraphicsContextRecoverySteps graphicsRecoverySteps(Application& app)
+    {
+        return app.graphicsRecoverySteps();
+    }
+    static void noteGraphicsRecovery(Application& app, const GraphicsRecoveryOutcome outcome)
+    {
+        app.noteGraphicsRecovery(outcome);
+    }
+    static void handleGraphicsResetStatus(Application& app, const std::uint32_t status)
+    {
+        app.handleGraphicsResetStatus(status);
+    }
+    static void pollGraphicsRecovery(Application& app)
+    {
+        app.pollGraphicsRecovery();
+    }
+    [[nodiscard]] static bool renderFrame(Application& app)
+    {
+        return app.renderFrame(0.016F, false);
     }
 };
 } // namespace Core
@@ -3154,6 +3197,359 @@ TEST_F(ResizePerfOperationTest, SlowVoidOperationReportsCounterBoundsWithoutInve
     EXPECT_TRUE(output.contains("endCounter="));
     EXPECT_TRUE(output.contains("duration=2000.000 ms"));
     EXPECT_TRUE(output.contains("result=not-queried error=''"));
+}
+
+// =============================================================================
+// GPU reset recovery (#3484, #4355): what Application does around GraphicsContextRecovery's decisions
+// (test_GraphicsReset.cpp has those). Headless: no layer here needs a context, and the step that
+// replaces it is a fake, or fails as a headless application's does.
+// =============================================================================
+
+namespace
+{
+/// What the recovery did to the layers, in order, and what they should do.
+struct RecoveryObserved
+{
+    std::vector<std::string> calls;
+    std::string throwsOnLost;     ///< The layer whose onGraphicsContextLost() throws, if any
+    std::string throwsOnRestored; ///< The layer whose onGraphicsContextRestored() throws, if any
+    std::uint64_t generationAtRestore = 0;
+    int updates = 0;
+};
+
+class RecoveryLayer : public Core::Layer
+{
+  public:
+    RecoveryLayer(const std::string& name, RecoveryObserved& observed) : Layer(name), m_Observed(observed)
+    {}
+
+    void onUpdate(float /*deltaTime*/) override
+    {
+        ++m_Observed.updates;
+    }
+
+    void onGraphicsContextLost() override
+    {
+        m_Observed.calls.push_back(getName() + " lost");
+        if (m_Observed.throwsOnLost == getName())
+        {
+            throw std::runtime_error("RecoveryLayer::onGraphicsContextLost");
+        }
+    }
+
+    void onGraphicsContextRestored() override
+    {
+        m_Observed.calls.push_back(getName() + " restored");
+        m_Observed.generationAtRestore = Core::graphicsContextGeneration();
+        if (m_Observed.throwsOnRestored == getName())
+        {
+            throw std::runtime_error("RecoveryLayer::onGraphicsContextRestored");
+        }
+    }
+
+  private:
+    RecoveryObserved& m_Observed;
+};
+
+Core::ApplicationSpecification headlessSpec(const bool vsync = true)
+{
+    Core::ApplicationSpecification spec;
+    spec.VSync = vsync;
+    spec.Headless = true;
+    return spec;
+}
+
+void pushRecoveryLayers(Core::Application& app, RecoveryObserved& observed)
+{
+    for (const char* name : {"bottom", "middle", "top"})
+    {
+        app.pushLayer<RecoveryLayer>(name, observed);
+    }
+}
+
+/// The application's own steps, with the one that needs a window answering @p works instead.
+Core::GraphicsContextRecoverySteps stepsWithFakeContext(Core::Application& app, RecoveryObserved& observed, const bool works)
+{
+    Core::GraphicsContextRecoverySteps steps = Core::ApplicationTestAccessor::graphicsRecoverySteps(app);
+    steps.recreateContext = [&observed, works]
+    {
+        observed.calls.emplace_back("recreate");
+        return works;
+    };
+    return steps;
+}
+
+using Calls = std::vector<std::string>;
+
+/// Captures the log, and counts the swap interval requests (a trace of every call to the driver).
+class ApplicationGraphicsRecoveryTest : public ResizePerfOperationTest
+{
+  protected:
+    static constexpr auto SWAP_INTERVAL = static_cast<std::size_t>(Core::ResizePerfOperation::SwapInterval);
+
+    [[nodiscard]] std::size_t logged(const std::string& text) const
+    {
+        const std::string log = m_Output.str();
+        std::size_t count = 0;
+        for (std::size_t at = log.find(text); at != std::string::npos; at = log.find(text, at + text.size()))
+        {
+            ++count;
+        }
+        return count;
+    }
+};
+} // namespace
+
+TEST_F(ApplicationGraphicsRecoveryTest, AReplacementLosesTheLayersTopFirstAndRestoresThemBottomFirst)
+{
+    RecoveryObserved observed;
+    Core::Application app(headlessSpec());
+    pushRecoveryLayers(app, observed);
+    const std::uint64_t generation = Core::graphicsContextGeneration();
+
+    Core::GraphicsContextRecovery recovery;
+    const auto outcome = recovery.replace(0.0, stepsWithFakeContext(app, observed, true));
+
+    EXPECT_EQ(outcome.state, Core::GraphicsRecoveryState::Rendering);
+    EXPECT_EQ(observed.calls,
+              (Calls{"top lost", "middle lost", "bottom lost", "recreate", "bottom restored", "middle restored", "top restored"}));
+    EXPECT_EQ(Core::graphicsContextGeneration(), generation + 1U);
+    EXPECT_EQ(observed.generationAtRestore, generation + 1U) << "a layer rebuilding its textures stamps them with the new generation";
+}
+
+TEST_F(ApplicationGraphicsRecoveryTest, AFailedReplacementRestoresNoLayerAndKeepsTheGeneration)
+{
+    RecoveryObserved observed;
+    Core::Application app(headlessSpec());
+    Core::resizePerfOperations().enabled = true; // the constructor resets it from the environment
+    pushRecoveryLayers(app, observed);
+    const std::uint64_t generation = Core::graphicsContextGeneration();
+
+    Core::GraphicsContextRecovery recovery;
+    const auto outcome = recovery.replace(0.0, stepsWithFakeContext(app, observed, false));
+
+    EXPECT_EQ(outcome.state, Core::GraphicsRecoveryState::Suspended);
+    EXPECT_EQ(observed.calls, (Calls{"top lost", "middle lost", "bottom lost", "recreate"}));
+    EXPECT_EQ(Core::graphicsContextGeneration(), generation);
+    EXPECT_EQ(Core::resizePerfOperations().durations.at(SWAP_INTERVAL).count, 0U) << "no swap interval without a context";
+}
+
+TEST_F(ApplicationGraphicsRecoveryTest, OneLayerThatCannotRebuildFailsTheRestoreWhereverItIs)
+{
+    for (const char* failing : {"bottom", "middle", "top"})
+    {
+        SCOPED_TRACE(failing);
+        RecoveryObserved observed;
+        observed.throwsOnRestored = failing;
+        Core::Application app(headlessSpec());
+        pushRecoveryLayers(app, observed);
+
+        Core::GraphicsContextRecovery recovery;
+        EXPECT_EQ(recovery.replace(0.0, stepsWithFakeContext(app, observed, true)).state, Core::GraphicsRecoveryState::Suspended);
+        // The others are still asked, then every layer drops what it made on the context that failed.
+        EXPECT_EQ(observed.calls,
+                  (Calls{"top lost",
+                         "middle lost",
+                         "bottom lost",
+                         "recreate",
+                         "bottom restored",
+                         "middle restored",
+                         "top restored",
+                         "top lost",
+                         "middle lost",
+                         "bottom lost"}));
+    }
+}
+
+TEST_F(ApplicationGraphicsRecoveryTest, ALayerThrowingAsItLosesTheContextDoesNotKeepItInTheOthers)
+{
+    RecoveryObserved observed;
+    observed.throwsOnLost = "top";
+    Core::Application app(headlessSpec());
+    pushRecoveryLayers(app, observed);
+
+    EXPECT_NO_THROW(Core::ApplicationTestAccessor::graphicsRecoverySteps(app).loseLayers());
+    EXPECT_EQ(observed.calls, (Calls{"top lost", "middle lost", "bottom lost"}));
+}
+
+TEST_F(ApplicationGraphicsRecoveryTest, TheRestoreAsksForTheSwapIntervalTheLoopWantsNow)
+{
+    // With no context SDL refuses every request, so the cache never skips one, and each failure is
+    // traced with the interval asked for: 1 (regular vsync, after adaptive) or 0 (off).
+    const std::string request = "op=swap-interval";
+    const auto restore = [this](const bool vsync, const bool interacting)
+    {
+        m_Output.str({});
+        Core::Application app(headlessSpec(vsync));
+        Core::resizePerfOperations().enabled = true; // the constructor resets it from the environment
+        if (interacting)
+        {
+            Core::ApplicationTestAccessor::setVsyncDisabledForInteraction(app);
+        }
+        EXPECT_TRUE(Core::ApplicationTestAccessor::graphicsRecoverySteps(app).restoreLayers()) << "no layer, so none failed";
+    };
+    restore(true, false);
+    EXPECT_GE(logged(request), 1U);
+    EXPECT_EQ(logged(" requestedA=1 "), 1U);
+    EXPECT_EQ(logged(" requestedA=0 "), 0U);
+
+    restore(false, false);
+    EXPECT_EQ(logged(request), 1U);
+    EXPECT_EQ(logged(" requestedA=0 "), 1U) << "vsync is off in the settings";
+
+    restore(true, true);
+    EXPECT_EQ(logged(request), 1U);
+    EXPECT_EQ(logged(" requestedA=0 "), 1U) << "a resize under way has vsync off";
+}
+
+TEST_F(ApplicationGraphicsRecoveryTest, OnlyGivingUpStopsTheApplication)
+{
+    using Core::GraphicsRecoveryState;
+    struct Case
+    {
+        Core::GraphicsRecoveryOutcome outcome;
+        bool runsOn = true;
+        const char* log = nullptr; ///< What it says, or null for nothing
+    };
+    constexpr std::array CASES{
+        Case{.outcome = {.state = GraphicsRecoveryState::Rendering, .attempted = true}, .runsOn = true, .log = "every layer rebuilt"},
+        Case{.outcome = {.state = GraphicsRecoveryState::Settling, .attempted = true}, .runsOn = true, .log = nullptr},
+        Case{.outcome = {.state = GraphicsRecoveryState::Suspended, .attempted = true}, .runsOn = true, .log = "it will be tried again"},
+        Case{.outcome = {.state = GraphicsRecoveryState::GaveUp, .attempted = true}, .runsOn = false, .log = "TaskSmack is closing"},
+        // Nothing attempted, nothing to say or do
+        Case{.outcome = {.state = GraphicsRecoveryState::Suspended, .attempted = false}, .runsOn = true, .log = nullptr},
+        Case{.outcome = {.state = GraphicsRecoveryState::GaveUp, .attempted = false}, .runsOn = true, .log = nullptr},
+    };
+    Core::Application app(headlessSpec());
+    for (const Case& c : CASES)
+    {
+        SCOPED_TRACE(std::format("state {} attempted {}", static_cast<int>(c.outcome.state), c.outcome.attempted));
+        Core::ApplicationTestAccessor::setRunning(app);
+        m_Output.str({});
+        Core::ApplicationTestAccessor::noteGraphicsRecovery(app, c.outcome);
+        EXPECT_EQ(Core::ApplicationTestAccessor::running(app), c.runsOn);
+        if (c.log != nullptr)
+        {
+            EXPECT_EQ(logged(c.log), 1U) << m_Output.str();
+        }
+        else
+        {
+            EXPECT_EQ(m_Output.str(), "");
+        }
+    }
+}
+
+TEST_F(ApplicationGraphicsRecoveryTest, AReportedResetPausesDrawingAndGivesUpWhenNoContextComesBack)
+{
+    using Accessor = Core::ApplicationTestAccessor;
+    RecoveryObserved observed;
+    Core::Application app(headlessSpec());
+    pushRecoveryLayers(app, observed);
+    Accessor::setRunning(app);
+    Core::GraphicsContextRecovery& recovery = Accessor::graphicsRecovery(app);
+
+    Accessor::handleGraphicsResetStatus(app, Core::GL_RESET_STATUS_NO_ERROR);
+    EXPECT_EQ(recovery.state(), Core::GraphicsRecoveryState::Rendering);
+    EXPECT_TRUE(observed.calls.empty());
+
+    // Reported on two checks: the layers drop their objects once, it is logged once, and no frame draws.
+    Accessor::handleGraphicsResetStatus(app, Core::GL_RESET_STATUS_GUILTY);
+    Accessor::handleGraphicsResetStatus(app, Core::GL_RESET_STATUS_GUILTY);
+    EXPECT_EQ(recovery.state(), Core::GraphicsRecoveryState::Settling);
+    EXPECT_EQ(observed.calls, (Calls{"top lost", "middle lost", "bottom lost"}));
+    EXPECT_EQ(logged("GPU reset reported (guilty context reset)"), 1U);
+    EXPECT_FALSE(Accessor::renderFrame(app));
+    EXPECT_EQ(observed.updates, 0);
+
+    // Over: the replacement is tried at once, and a headless application's fails.
+    Accessor::handleGraphicsResetStatus(app, Core::GL_RESET_STATUS_NO_ERROR);
+    EXPECT_EQ(recovery.state(), Core::GraphicsRecoveryState::Suspended);
+    EXPECT_EQ(logged("Replacing the OpenGL context after GPU reset 1 (guilty context reset)"), 1U);
+    EXPECT_FALSE(Accessor::renderFrame(app));
+    EXPECT_TRUE(Accessor::running(app));
+
+    // Each retry, at its own time rather than waited for, until the last one closes the app.
+    double now = Core::Application::getTime() + 1000.0;
+    for (const double delay : Core::GraphicsContextRecovery::GRAPHICS_RECOVERY_RETRY_DELAYS_SECONDS)
+    {
+        ASSERT_TRUE(Accessor::running(app));
+        Accessor::noteGraphicsRecovery(app, recovery.retryIfDue(now, Accessor::graphicsRecoverySteps(app)));
+        now += delay + 1000.0;
+    }
+    EXPECT_EQ(recovery.state(), Core::GraphicsRecoveryState::GaveUp);
+    EXPECT_FALSE(Accessor::running(app));
+    EXPECT_EQ(observed.updates, 0);
+}
+
+TEST_F(ApplicationGraphicsRecoveryTest, ThePollRetriesAFailedReplacementOnlyOnceItIsDue)
+{
+    using Accessor = Core::ApplicationTestAccessor;
+    Core::Application app(headlessSpec());
+    Core::GraphicsContextRecovery& recovery = Accessor::graphicsRecovery(app);
+
+    // Failed "1000 s from now", so its retry can't come due while the test runs...
+    static_cast<void>(recovery.replace(Core::Application::getTime() + 1000.0, Accessor::graphicsRecoverySteps(app)));
+    Accessor::pollGraphicsRecovery(app);
+    EXPECT_EQ(recovery.attempts(), 1U);
+    EXPECT_EQ(m_Output.str().find("Could not replace"), std::string::npos);
+
+    // ...and 1000 s ago, so it is overdue.
+    static_cast<void>(recovery.replace(Core::Application::getTime() - 1000.0, Accessor::graphicsRecoverySteps(app)));
+    Accessor::pollGraphicsRecovery(app);
+    EXPECT_EQ(recovery.attempts(), 2U);
+    EXPECT_EQ(recovery.state(), Core::GraphicsRecoveryState::Suspended);
+    EXPECT_EQ(logged("Could not replace the OpenGL context (attempt 2)"), 1U);
+}
+
+// The same on a real window: a reported reset, then one whose first replacement failed, each end with
+// a new context and frames. Frames are asked for directly, so nothing here waits on the loop's timing.
+TEST(ApplicationRecoveryOnDisplayTest, AReportedResetReplacesTheContextAndFramesDrawAgain)
+{
+    if (!hasDisplay())
+    {
+        GTEST_SKIP() << "No display available (headless environment)";
+    }
+    using Accessor = Core::ApplicationTestAccessor;
+    Core::ApplicationSpecification spec;
+    spec.Name = "GraphicsRecoveryTest";
+    spec.VSync = false;
+    try
+    {
+        RecoveryObserved observed;
+        Core::Application app(spec);
+        pushRecoveryLayers(app, observed);
+        Core::GraphicsContextRecovery& recovery = Accessor::graphicsRecovery(app);
+        ASSERT_TRUE(Accessor::renderFrame(app));
+        ASSERT_EQ(observed.updates, 3);
+        const std::uint64_t generation = Core::graphicsContextGeneration();
+
+        Accessor::handleGraphicsResetStatus(app, Core::GL_RESET_STATUS_INNOCENT);
+        EXPECT_FALSE(Accessor::renderFrame(app));
+        EXPECT_EQ(observed.updates, 3);
+
+        const auto* const first = app.getWindow().getGLContext();
+        Accessor::handleGraphicsResetStatus(app, Core::GL_RESET_STATUS_NO_ERROR);
+        EXPECT_EQ(recovery.state(), Core::GraphicsRecoveryState::Rendering);
+        EXPECT_NE(app.getWindow().getGLContext(), first);
+        EXPECT_EQ(SDL_GL_GetCurrentContext(), app.getWindow().getGLContext());
+        EXPECT_EQ(Core::graphicsContextGeneration(), generation + 1U);
+        EXPECT_TRUE(Accessor::renderFrame(app));
+        EXPECT_EQ(observed.updates, 6);
+
+        const auto* const second = app.getWindow().getGLContext();
+        static_cast<void>(recovery.replace(Core::Application::getTime() - 1000.0, stepsWithFakeContext(app, observed, false)));
+        ASSERT_EQ(recovery.state(), Core::GraphicsRecoveryState::Suspended);
+        EXPECT_FALSE(Accessor::renderFrame(app));
+        Accessor::pollGraphicsRecovery(app); // overdue: the real replacement this time
+        EXPECT_EQ(recovery.state(), Core::GraphicsRecoveryState::Rendering);
+        EXPECT_NE(app.getWindow().getGLContext(), second);
+        EXPECT_TRUE(Accessor::renderFrame(app));
+        EXPECT_EQ(observed.updates, 9);
+    }
+    catch (const std::exception& e)
+    {
+        FAIL() << "Application failed after the display probe passed: " << e.what();
+    }
 }
 
 TEST(ResizePerfClockTest, SubtractsCountersBeforeFloatingPointConversion)

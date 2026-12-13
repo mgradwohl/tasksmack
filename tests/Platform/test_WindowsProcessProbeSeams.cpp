@@ -2023,9 +2023,8 @@ WindowsSignature::SignatureFunctions fakeSignatureFunctions()
             ++fakeSignatures().stampReads;
             fakeSignatures().lastPath = path;
             const WindowsSignature::FileId id{.volumeSerial = 1, .id = {1}};
-            return WindowsSignature::OpenedImage{.file = nullptr, .stamp = {.fileId = id, .changeTime = 1, .size = 2, .usn = 3}};
+            return WindowsSignature::OpenedImage{.file = {}, .stamp = {.fileId = id, .changeTime = 1, .size = 2, .usn = 3}};
         },
-        .closeImage = [](void* /*file*/) {},
         .verifyEmbeddedSignature =
             [](const std::string& /*path*/, void* /*file*/)
         {
@@ -2192,7 +2191,7 @@ WindowsSignature::SignatureFunctions bindingSignatureFunctions()
         }
         const WindowsSignature::FileId id{.volumeSerial = 1, .id = {2}};
         return WindowsSignature::BoundImage{
-            .image = {.file = nullptr, .stamp = {.fileId = id, .changeTime = 1, .size = 2, .usn = 3}},
+            .image = {.file = {}, .stamp = {.fileId = id, .changeTime = 1, .size = 2, .usn = 3}},
             .path = "C:\\fake\\renamed.exe",
             .notCompared = {},
         };

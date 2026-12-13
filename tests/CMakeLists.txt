@@ -651,6 +651,10 @@ add_test(NAME CheckCflitePathsScript
 add_test(NAME Arm64PathsScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_arm64_paths.py)
 
+# tools/check-arm64-catch-returns.py finds the catch blocks clang miscompiles for Windows ARM64 (#5047).
+add_test(NAME CheckArm64CatchReturnsScript
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_arm64_catch_returns.py)
+
 # tools/check-dll-loads.py keeps src/ from loading a DLL by bare name (#2530).
 add_test(NAME CheckDllLoadsScript
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_check_dll_loads.py)
@@ -769,7 +773,7 @@ endif()
 # The short Python script tests (under 6 s each, even with every script test running at once) get
 # their own limit too, so a busy runner can't trip the CI steps' 60 s --timeout on them (#2054).
 set_tests_properties(BenchmarkRegressionGateScript TidyCacheScript TidyFindingsScript MergeGtestResultsScript
-    CoverageMismatchesScript LcovExcludeScript CheckCachePruneTriggersScript CheckDllLoadsScript CachePruneStaleScript CheckUtf8Script
+    CoverageMismatchesScript LcovExcludeScript CheckCachePruneTriggersScript CheckDllLoadsScript CheckArm64CatchReturnsScript CachePruneStaleScript CheckUtf8Script
     StartupWiringScript CheckDisabledNolintScript PROPERTIES TIMEOUT 120)
 
 # Test sources. Every list is defined on every platform, so the registration check below can see
@@ -1383,6 +1387,7 @@ set(APP_REAL_TEST_SOURCES
     App/test_ScreenshotOnDisplay.cpp  # TASKSMACK_SCREENSHOT and TASKSMACK_DEMO end to end (#2827)
     App/test_UiScenariosOnDisplay.cpp # the #2700 sign-off's steps through the whole shell (#2711)
     App/test_AccessNoticeOnDisplay.cpp # the startup notice in a real application (#2728)
+    App/test_GraphicsRecoveryOnDisplay.cpp # a GPU reset reported to the real UI layers (#4355)
     App/test_SettingsThemeApply.cpp  # a theme picked in Settings applies on Save, not before (#2713)
 )
 # Linux-only app tests, listed on every platform so the registration check below sees them

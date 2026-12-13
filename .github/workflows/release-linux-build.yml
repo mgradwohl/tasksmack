@@ -100,7 +100,7 @@ jobs:
         uses: ./.github/actions/setup-python-glad
 
       - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           # The action's pinned, SHA-256-verified ccache (4.13.6): Ubuntu's 4.9.1 lacks the
           # --evict-older-than that evict-old-files uses, and Windows images ship 4.9.1 via Perl.
