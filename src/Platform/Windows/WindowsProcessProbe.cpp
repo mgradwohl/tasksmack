@@ -909,12 +909,14 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .steadyNow = &steadyNow,
                 .nativeMachine = &Windows::nativeMachine,
                 .topLevelWindows = &WindowsProcessDetailReads::topLevelWindows,
+                .kernelSystemDirectory = &Windows::kernelSystemDirectory,
             },
         .token =
             {
                 .openProcessToken = &OpenProcessToken,
                 .getTokenInformation = &GetTokenInformation,
                 .lookupAccountSidW = &LookupAccountSidW,
+                .lookupAccountNameW = &LookupAccountNameW,
             },
         .process =
             {
@@ -1473,6 +1475,23 @@ std::optional<AccountName> WindowsProcessProbe::accountOfSid(const std::vector<s
     return name;
 }
 
+std::vector<std::byte> WindowsProcessProbe::sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now)
+{
+    if (m_Fns.token.lookupAccountNameW == nullptr)
+    {
+        return {};
+    }
+    if (const auto known = m_AccountSids.find(name);
+        known != m_AccountSids.end() && (!known->second.sid.empty() || now < known->second.retry))
+    {
+        return known->second.sid;
+    }
+    std::vector<std::byte> sid = Windows::sidOfAccountName(m_Fns.token.lookupAccountNameW, name);
+    m_AccountSids.insert_or_assign(
+        name, AccountSid{.sid = sid, .retry = now + std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS}});
+    return sid;
+}
+
 void WindowsProcessProbe::inferOwner(const Windows::ProcessSnapshotEntry& entry,
                                      std::span<const std::byte> snapshot,
                                      ProcessCounters& counters)
@@ -1499,8 +1518,12 @@ void WindowsProcessProbe::inferOwner(const Windows::ProcessSnapshotEntry& entry,
     std::optional<AccountName> account;
     if (Windows::hasSessionAccount(entry.imageName))
     {
+        if (!m_KernelSystemDirectory.has_value())
+        {
+            m_KernelSystemDirectory = m_Fns.system.kernelSystemDirectory != nullptr ? m_Fns.system.kernelSystemDirectory() : std::wstring{};
+        }
         const auto parent = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(entry.info.inheritedFromUniqueProcessId));
-        std::wstring_view parentName;
+        std::wstring parentPath;
         Windows::forEachProcess(snapshot,
                                 [&](const Windows::ProcessSnapshotEntry& other)
                                 {
@@ -1509,14 +1532,21 @@ void WindowsProcessProbe::inferOwner(const Windows::ProcessSnapshotEntry& entry,
                                     {
                                         return true;
                                     }
-                                    parentName = other.imageName;
+                                    parentPath = Windows::kernelImagePath(m_Fns.system.ntQuerySystemInformation, parent);
                                     return false;
                                 });
-        account = nameOf(Windows::sessionAccountSid(entry.imageName, parentName, entry.info.sessionId));
+        account = nameOf(Windows::sessionAccountSid(Windows::kernelImagePath(m_Fns.system.ntQuerySystemInformation, entry.pid),
+                                                    parentPath,
+                                                    *m_KernelSystemDirectory,
+                                                    entry.info.sessionId));
     }
     else if (m_ServiceAccounts.has_value())
     {
-        account = m_ServiceAccounts->accountOf(entry.pid, nameOf);
+        const Windows::SidOfName sidOf = [this, now](const std::wstring& name)
+        {
+            return sidOfAccount(name, now);
+        };
+        account = m_ServiceAccounts->accountOf(entry.pid, nameOf, sidOf);
     }
     if (!account.has_value())
     {

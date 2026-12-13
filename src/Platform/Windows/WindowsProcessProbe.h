@@ -111,6 +111,9 @@ struct WindowsProcessProbeFunctions
         /// AppUserModelID lookup (#3457) both read. Nullable: no process is ever Not responding, and no window
         /// gives an AppUserModelID.
         void (*topLevelWindows)(std::vector<Windows::TopLevelWindow>& windows) = nullptr;
+        /// Windows::kernelSystemDirectory(), against which dwm.exe's and fontdrvhost.exe's paths are checked (#4786).
+        /// Nullable: neither's account is then worked out.
+        std::wstring (*kernelSystemDirectory)() = nullptr;
     } system;
 
     struct Token
@@ -118,6 +121,8 @@ struct WindowsProcessProbeFunctions
         BOOL(WINAPI* openProcessToken)(HANDLE, DWORD, PHANDLE) = nullptr;
         BOOL(WINAPI* getTokenInformation)(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID, DWORD, PDWORD) = nullptr;
         BOOL(WINAPI* lookupAccountSidW)(LPCWSTR, PSID, LPWSTR, LPDWORD, LPWSTR, LPDWORD, PSID_NAME_USE) = nullptr;
+        /// A service's configured account, by name (#4786). Nullable: only the well-known ones are then named.
+        Windows::AccountNameLookupFn lookupAccountNameW = nullptr;
     } token;
 
     struct Process
@@ -423,6 +428,8 @@ class WindowsProcessProbe : public IProcessProbe
     void inferOwner(const Windows::ProcessSnapshotEntry& entry, std::span<const std::byte> snapshot, ProcessCounters& counters);
     /// The account @p sid names, through m_AccountNames; nullopt without one.
     [[nodiscard]] std::optional<AccountName> accountOfSid(const std::vector<std::byte>& sid, std::chrono::steady_clock::time_point now);
+    /// The SID of the account called @p name, through m_AccountSids; empty when it can't be found.
+    [[nodiscard]] std::vector<std::byte> sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now);
 
     /// The process's CPU affinity, numbered as the per-core CPU figures are (#1247). One processor
     /// group: GetProcessAffinityMask, as ever. Several: GetProcessGroupAffinity's groups with
@@ -483,6 +490,15 @@ class WindowsProcessProbe : public IProcessProbe
     AccountNameCache m_AccountNames;                // Owners' account names by SID, for the heavy reads (#2982)
     // The accounts of the processes that host services (#4786); empty without the calls.
     std::optional<Windows::ServiceHostAccounts> m_ServiceAccounts;
+    std::optional<std::wstring> m_KernelSystemDirectory; // Read once, when inferOwner() first needs it
+    /// The services' configured accounts already looked up. One that wasn't found isn't looked up again for
+    /// OPEN_REFUSED_RETRY_SECONDS, however many processes have it: an unreachable domain controller takes seconds.
+    struct AccountSid
+    {
+        std::vector<std::byte> sid;
+        std::chrono::steady_clock::time_point retry;
+    };
+    std::unordered_map<std::wstring, AccountSid> m_AccountSids;
     // The Start menu's names by AppUserModelID (#3457), looked up on a worker of their own (#3718); null without
     // the call. m_AskAppNames is false on the first sample, which asks for none (#3714).
     std::unique_ptr<Domain::KeyedLookup<std::string>> m_AppNameLookup;

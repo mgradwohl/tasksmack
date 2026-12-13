@@ -3,8 +3,8 @@
 #ifdef _WIN32
 
 #include "OrdinalCase.h"
-#include "WinString.h"
 #include "WindowsHandles.h"
+#include "WindowsNtQuery.h"
 #include "WindowsProcessProbeMath.h"
 
 #include <algorithm>
@@ -18,6 +18,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include <winternl.h> // UNICODE_STRING; after windows.h, which it needs
 
 namespace Platform::Windows
 {
@@ -41,7 +43,23 @@ std::vector<std::byte> ntAuthoritySid(std::initializer_list<DWORD> subAuthoritie
     return sid;
 }
 
-std::optional<AccountName> serviceAccount(const NameOfSid& nameOf, std::wstring_view startName, std::wstring_view computer)
+std::vector<std::byte> sidOfAccountName(AccountNameLookupFn lookUp, const std::wstring& name)
+{
+    std::vector<std::byte> sid(SECURITY_MAX_SID_SIZE);
+    auto sidSize = static_cast<DWORD>(sid.size());
+    std::array<wchar_t, 256> domain{}; // not used, but the call fails without room for it: DNS names are shorter
+    auto domainLength = static_cast<DWORD>(domain.size());
+    SID_NAME_USE use = SidTypeUnknown;
+    if (lookUp(nullptr, name.c_str(), sid.data(), &sidSize, domain.data(), &domainLength, &use) == FALSE || IsValidSid(sid.data()) == FALSE)
+    {
+        return {};
+    }
+    sid.resize(GetLengthSid(sid.data()));
+    return sid;
+}
+
+std::optional<AccountName>
+serviceAccount(const NameOfSid& nameOf, const SidOfName& sidOf, std::wstring_view startName, std::wstring_view computer)
 {
     struct WellKnown
     {
@@ -64,17 +82,17 @@ std::optional<AccountName> serviceAccount(const NameOfSid& nameOf, std::wstring_
             return nameOf(ntAuthoritySid({known.rid}));
         }
     }
-    const std::size_t separator = startName.find(L'\\');
-    if (separator == std::wstring_view::npos || separator == 0 || separator + 1 == startName.size())
+    if (startName.empty())
     {
         return std::nullopt;
     }
-    std::wstring_view domain = startName.substr(0, separator);
-    if (domain == L".")
+    std::wstring name(startName);
+    if (startName.starts_with(L".\\"))
     {
-        domain = computer;
+        name.replace(0, 1, computer);
     }
-    return AccountName{.user = WinString::wideToUtf8(startName.substr(separator + 1)), .domain = WinString::wideToUtf8(domain)};
+    const std::vector<std::byte> sid = sidOf(name);
+    return sid.empty() ? std::nullopt : nameOf(sid);
 }
 
 namespace
@@ -83,6 +101,25 @@ namespace
 constexpr std::wstring_view DESKTOP_WINDOW_MANAGER = L"dwm.exe";
 constexpr std::wstring_view FONT_DRIVER_HOST = L"fontdrvhost.exe";
 
+/// NtQuerySystemInformation's SystemProcessIdInformation: a process's image path by its ID.
+constexpr ULONG SYSTEM_PROCESS_ID_INFORMATION_CLASS = 88;
+struct SystemProcessIdInformation
+{
+    HANDLE processId;
+    UNICODE_STRING imageName; ///< The caller's buffer
+};
+
+/// The file name in @p path when it is directly in @p directory, else empty.
+std::wstring_view nameIn(std::wstring_view directory, std::wstring_view path)
+{
+    if (directory.empty() || path.size() <= directory.size() + 1 || path[directory.size()] != L'\\' ||
+        !equalsOrdinalIgnoreCase(path.substr(0, directory.size()), directory))
+    {
+        return {};
+    }
+    return path.substr(directory.size() + 1);
+}
+
 } // namespace
 
 bool hasSessionAccount(std::wstring_view imageName) noexcept
@@ -90,8 +127,49 @@ bool hasSessionAccount(std::wstring_view imageName) noexcept
     return equalsOrdinalIgnoreCase(imageName, DESKTOP_WINDOW_MANAGER) || equalsOrdinalIgnoreCase(imageName, FONT_DRIVER_HOST);
 }
 
-std::vector<std::byte> sessionAccountSid(std::wstring_view imageName, std::wstring_view parentImageName, DWORD session)
+std::wstring kernelImagePath(NtQuerySystemInformationFn query, std::uint32_t pid)
 {
+    if (query == nullptr)
+    {
+        return {};
+    }
+    std::array<wchar_t, 1024> path{}; // a longer one isn't in System32, so isn't of interest
+    SystemProcessIdInformation information{
+        .processId = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(pid)), // NOLINT(performance-no-int-to-ptr)
+        .imageName = {.Length = 0, .MaximumLength = static_cast<USHORT>(sizeof(path)), .Buffer = path.data()},
+    };
+    ULONG returned = 0;
+    if (query(SYSTEM_PROCESS_ID_INFORMATION_CLASS, &information, sizeof(information), &returned) < 0)
+    {
+        return {};
+    }
+    return {path.data(), std::min<std::size_t>(information.imageName.Length / sizeof(wchar_t), path.size())};
+}
+
+std::wstring kernelSystemDirectory()
+{
+    std::array<wchar_t, MAX_PATH> directory{};
+    const UINT length = GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size()));
+    if (length < 3 || length >= directory.size() || directory[1] != L':')
+    {
+        return {};
+    }
+    const std::array<wchar_t, 3> drive{directory[0], L':', L'\0'};
+    std::array<wchar_t, MAX_PATH> device{}; // several strings, each with its NUL: the first is the mapping in force
+    if (QueryDosDeviceW(drive.data(), device.data(), static_cast<DWORD>(device.size())) == 0)
+    {
+        return {};
+    }
+    std::wstring path(device.data());
+    path.append(std::wstring_view(directory.data(), length).substr(2)); // after the drive
+    return path;
+}
+
+std::vector<std::byte>
+sessionAccountSid(std::wstring_view imagePath, std::wstring_view parentImagePath, std::wstring_view systemDirectory, DWORD session)
+{
+    const std::wstring_view imageName = nameIn(systemDirectory, imagePath);
+    const std::wstring_view parentImageName = nameIn(systemDirectory, parentImagePath);
     if (!hasSessionAccount(imageName) ||
         (!equalsOrdinalIgnoreCase(parentImageName, L"winlogon.exe") && !equalsOrdinalIgnoreCase(parentImageName, L"wininit.exe")))
     {
@@ -103,7 +181,7 @@ std::vector<std::byte> sessionAccountSid(std::wstring_view imageName, std::wstri
         {equalsOrdinalIgnoreCase(imageName, DESKTOP_WINDOW_MANAGER) ? WINDOW_MANAGER_RID : FONT_DRIVER_HOST_RID, 0, session});
 }
 
-std::optional<AccountName> ServiceHostAccounts::accountOf(std::uint32_t pid, const NameOfSid& nameOf)
+std::optional<AccountName> ServiceHostAccounts::accountOf(std::uint32_t pid, const NameOfSid& nameOf, const SidOfName& sidOf)
 {
     if (!m_Listed)
     {
@@ -118,7 +196,7 @@ std::optional<AccountName> ServiceHostAccounts::accountOf(std::uint32_t pid, con
     // Services share a process only when they share an account, so the first one that can be read answers.
     for (const std::wstring& service : services->second)
     {
-        if (std::optional<AccountName> account = serviceAccount(nameOf, startName(service), m_Computer); account.has_value())
+        if (std::optional<AccountName> account = serviceAccount(nameOf, sidOf, startName(service), m_Computer); account.has_value())
         {
             return account;
         }
@@ -147,6 +225,8 @@ void ServiceHostAccounts::list()
             m_Computer.assign(name.data(), length);
         }
     }
+    constexpr std::size_t MAX_BUFFER_BYTES = std::size_t{256} * 1024; // EnumServicesStatusExW's documented maximum
+    constexpr std::size_t MAX_BUFFER_ENTRIES = MAX_BUFFER_BYTES / sizeof(ENUM_SERVICE_STATUS_PROCESSW);
     DWORD resume = 0;
     std::vector<ENUM_SERVICE_STATUS_PROCESSW> buffer(256);
     for (;;)
@@ -171,16 +251,21 @@ void ServiceHostAccounts::list()
         }
         for (const ENUM_SERVICE_STATUS_PROCESSW& service : std::span(buffer).first(std::min<std::size_t>(count, buffer.size())))
         {
-            if (service.ServiceStatusProcess.dwProcessId != 0 && service.lpServiceName != nullptr)
+            // One that is starting or stopping may carry a process ID that isn't its own.
+            const DWORD state = service.ServiceStatusProcess.dwCurrentState;
+            const bool ownsProcess = state != SERVICE_START_PENDING && state != SERVICE_STOP_PENDING && state != SERVICE_STOPPED;
+            if (ownsProcess && service.ServiceStatusProcess.dwProcessId != 0 && service.lpServiceName != nullptr)
             {
                 m_ServicesByPid[service.ServiceStatusProcess.dwProcessId].emplace_back(service.lpServiceName);
             }
         }
-        if (ok != FALSE || (count == 0 && resume == from && needed <= buffer.size() * sizeof(ENUM_SERVICE_STATUS_PROCESSW)))
+        // More than the largest buffer holds is read in parts, from the resume handle on.
+        const std::size_t size = std::clamp((needed / sizeof(ENUM_SERVICE_STATUS_PROCESSW)) + 1, buffer.size(), MAX_BUFFER_ENTRIES);
+        if (ok != FALSE || (count == 0 && resume == from && size == buffer.size()))
         {
             return; // all of them, or a list that isn't getting anywhere
         }
-        buffer.resize(std::max(buffer.size(), (needed / sizeof(ENUM_SERVICE_STATUS_PROCESSW)) + 1));
+        buffer.resize(size);
     }
 }
 

@@ -3,6 +3,7 @@
 /// Service Control Manager. No service is opened or changed.
 
 #include "Platform/Windows/WindowsInferredOwner.h"
+#include "Platform/Windows/WindowsNtQuery.h"
 #include "Platform/Windows/WindowsProcessProbeMath.h"
 #include "Platform/Windows/WindowsServiceConfig.h"
 
@@ -19,10 +20,13 @@
 #include <winsvc.h>
 // clang-format on
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // NOLINTBEGIN(misc-include-cleaner,performance-no-int-to-ptr,readability-non-const-parameter)
@@ -38,6 +42,7 @@ struct FakeService
     DWORD pid = 0;
     std::wstring account;
     bool denied = false;
+    DWORD state = SERVICE_RUNNING;
 };
 
 struct FakeScm
@@ -49,6 +54,9 @@ struct FakeScm
     int managerOpens = 0;
     int lists = 0;
     int closes = 0;
+    DWORD needed = 0;        ///< What a call that fails with ERROR_MORE_DATA asks for
+    DWORD largestBuffer = 0; ///< The most bytes a call was given
+    bool stuck = false;      ///< ERROR_MORE_DATA with nothing listed, always
 };
 
 FakeScm& fake()
@@ -99,15 +107,21 @@ BOOL WINAPI fakeEnum(SC_HANDLE /*scm*/,
                      DWORD /*type*/,
                      DWORD /*state*/,
                      LPBYTE buffer,
-                     DWORD /*size*/,
+                     DWORD size,
                      LPDWORD needed,
                      LPDWORD returned,
                      LPDWORD resume,
                      LPCWSTR /*group*/)
 {
     ++fake().lists;
-    *needed = 0;
+    fake().largestBuffer = std::max(fake().largestBuffer, size);
+    *needed = fake().needed;
     *returned = 0;
+    if (fake().stuck)
+    {
+        SetLastError(ERROR_MORE_DATA);
+        return FALSE;
+    }
     if (fake().failList)
     {
         SetLastError(ERROR_INVALID_HANDLE);
@@ -120,6 +134,7 @@ BOOL WINAPI fakeEnum(SC_HANDLE /*scm*/,
         out[*returned] = {};
         out[*returned].lpServiceName = service.name.data();
         out[*returned].ServiceStatusProcess.dwProcessId = service.pid;
+        out[*returned].ServiceStatusProcess.dwCurrentState = service.state;
         ++*returned;
         ++*resume;
         if (fake().pageByPage && *resume < fake().services.size())
@@ -153,7 +168,25 @@ std::optional<AccountName> nameOf(const std::vector<std::byte>& sid)
     {
         return AccountName{.user = "Lokaler Dienst", .domain = "NT-AUTORITÄT"};
     }
+    if (sid == ntAuthoritySid({21, 7}))
+    {
+        return AccountName{.user = "backup", .domain = "CORP"};
+    }
+    if (sid == ntAuthoritySid({21, 8}))
+    {
+        return AccountName{.user = "backup", .domain = "PC"};
+    }
     return std::nullopt;
+}
+
+/// CORP's account, however it is written, and this computer's.
+std::vector<std::byte> sidOf(const std::wstring& name)
+{
+    if (name == L"CORP\\backup" || name == L"corp.example\\Backup" || name == L"backup@corp.example")
+    {
+        return ntAuthoritySid({21, 7});
+    }
+    return name == L"PC\\backup" ? ntAuthoritySid({21, 8}) : std::vector<std::byte>{};
 }
 
 AccountName systemAccount()
@@ -185,59 +218,121 @@ TEST(WindowsInferredOwnerTest, AnNtAuthoritySidIsWrittenAsWindowsWritesIt)
 
 TEST(WindowsInferredOwnerTest, AWellKnownServiceAccountIsNamedByItsSid)
 {
-    EXPECT_EQ(serviceAccount(nameOf, L"LocalSystem", L"PC"), systemAccount());
-    EXPECT_EQ(serviceAccount(nameOf, L"localSystem", L"PC"), systemAccount());
-    EXPECT_EQ(serviceAccount(nameOf, L"NT AUTHORITY\\LocalService", L"PC"),
+    EXPECT_EQ(serviceAccount(nameOf, sidOf, L"LocalSystem", L"PC"), systemAccount());
+    EXPECT_EQ(serviceAccount(nameOf, sidOf, L"localSystem", L"PC"), systemAccount());
+    EXPECT_EQ(serviceAccount(nameOf, sidOf, L"NT AUTHORITY\\LocalService", L"PC"),
               (AccountName{.user = "Lokaler Dienst", .domain = "NT-AUTORITÄT"}));
     // One whose SID couldn't be named stays unnamed, not shown in the registry's words.
-    EXPECT_EQ(serviceAccount(nameOf, L"NT AUTHORITY\\NetworkService", L"PC"), std::nullopt);
+    EXPECT_EQ(serviceAccount(nameOf, sidOf, L"NT AUTHORITY\\NetworkService", L"PC"), std::nullopt);
 }
 
-TEST(WindowsInferredOwnerTest, AnyOtherServiceAccountIsSplitAtItsBackslash)
+TEST(WindowsInferredOwnerTest, AnyOtherServiceAccountIsNamedAsItsProcessesOwnerIs)
 {
-    EXPECT_EQ(serviceAccount(nameOf, L"CORP\\backup", L"PC"), (AccountName{.user = "backup", .domain = "CORP"}));
-    EXPECT_EQ(serviceAccount(nameOf, L".\\backup", L"PC"), (AccountName{.user = "backup", .domain = "PC"}));
-    EXPECT_EQ(serviceAccount(nameOf, L"NT SERVICE\\MSSQLSERVER", L"PC"), (AccountName{.user = "MSSQLSERVER", .domain = "NT SERVICE"}));
+    // One account, so one group in the Processes table, however the service's configuration writes it.
+    const AccountName corp{.user = "backup", .domain = "CORP"};
+    EXPECT_EQ(serviceAccount(nameOf, sidOf, L"CORP\\backup", L"PC"), corp);
+    EXPECT_EQ(serviceAccount(nameOf, sidOf, L"corp.example\\Backup", L"PC"), corp);
+    EXPECT_EQ(serviceAccount(nameOf, sidOf, L"backup@corp.example", L"PC"), corp);
+    EXPECT_EQ(serviceAccount(nameOf, sidOf, L".\\backup", L"PC"), (AccountName{.user = "backup", .domain = "PC"}));
 }
 
-TEST(WindowsInferredOwnerTest, AnAccountThatNamesNobodyIsNoAccount)
+TEST(WindowsInferredOwnerTest, AnAccountThatCantBeFoundIsNoAccount)
 {
-    for (const wchar_t* const name : {L"", L"backup@corp.example", L"\\backup", L"CORP\\"})
+    for (const wchar_t* const name : {L"", L"CORP\\gone", L"\\backup", L"CORP\\"})
     {
-        EXPECT_EQ(serviceAccount(nameOf, name, L"PC"), std::nullopt);
+        EXPECT_EQ(serviceAccount(nameOf, sidOf, name, L"PC"), std::nullopt);
     }
+}
+
+BOOL WINAPI refusedLookup(LPCWSTR /*system*/,
+                          LPCWSTR /*name*/,
+                          PSID /*sid*/,
+                          LPDWORD /*sidSize*/,
+                          LPWSTR /*domain*/,
+                          LPDWORD /*domainLength*/,
+                          PSID_NAME_USE /*use*/)
+{
+    return FALSE;
+}
+
+TEST(WindowsInferredOwnerTest, AnAccountNamesSidIsTheOneWindowsHas)
+{
+    // SYSTEM, by whatever this language of Windows calls it.
+    std::vector<std::byte> system = ntAuthoritySid({18});
+    std::array<wchar_t, 256> name{};
+    std::array<wchar_t, 256> domain{};
+    auto nameLength = static_cast<DWORD>(name.size());
+    auto domainLength = static_cast<DWORD>(domain.size());
+    SID_NAME_USE use = SidTypeUnknown;
+    ASSERT_NE(LookupAccountSidW(nullptr, system.data(), name.data(), &nameLength, domain.data(), &domainLength, &use), FALSE);
+    EXPECT_EQ(sidOfAccountName(&LookupAccountNameW, std::wstring(domain.data()) + L"\\" + name.data()), system);
+    EXPECT_TRUE(sidOfAccountName(&refusedLookup, L"CORP\\gone").empty());
+}
+
+constexpr std::wstring_view SYSTEM32 = L"\\Device\\HarddiskVolume3\\Windows\\System32";
+
+std::wstring inSystem32(std::wstring_view name)
+{
+    return std::wstring(SYSTEM32) + L"\\" + std::wstring(name);
 }
 
 TEST(WindowsInferredOwnerTest, DwmAndTheFontDriverHostRunAsTheirSessionsAccounts)
 {
-    EXPECT_EQ(sessionAccountSid(L"dwm.exe", L"winlogon.exe", 2), ntAuthoritySid({90, 0, 2}));
-    EXPECT_EQ(sessionAccountSid(L"DWM.EXE", L"WinLogon.exe", 2), ntAuthoritySid({90, 0, 2}));
-    EXPECT_EQ(sessionAccountSid(L"fontdrvhost.exe", L"wininit.exe", 0), ntAuthoritySid({96, 0, 0}));
+    EXPECT_EQ(sessionAccountSid(inSystem32(L"dwm.exe"), inSystem32(L"winlogon.exe"), SYSTEM32, 2), ntAuthoritySid({90, 0, 2}));
+    EXPECT_EQ(sessionAccountSid(inSystem32(L"DWM.EXE"), L"\\DEVICE\\HarddiskVolume3\\WINDOWS\\system32\\WinLogon.exe", SYSTEM32, 2),
+              ntAuthoritySid({90, 0, 2}));
+    EXPECT_EQ(sessionAccountSid(inSystem32(L"fontdrvhost.exe"), inSystem32(L"wininit.exe"), SYSTEM32, 0), ntAuthoritySid({96, 0, 0}));
 }
 
 TEST(WindowsInferredOwnerTest, AProgramThatOnlyHasTheNameGetsNoSessionAccount)
 {
-    EXPECT_TRUE(sessionAccountSid(L"dwm.exe", L"explorer.exe", 1).empty());
-    EXPECT_TRUE(sessionAccountSid(L"dwm.exe", L"", 1).empty());
-    EXPECT_TRUE(sessionAccountSid(L"csrss.exe", L"wininit.exe", 0).empty());
+    const std::wstring dwm = inSystem32(L"dwm.exe");
+    const std::wstring winlogon = inSystem32(L"winlogon.exe");
+    EXPECT_TRUE(sessionAccountSid(dwm, inSystem32(L"explorer.exe"), SYSTEM32, 1).empty());
+    EXPECT_TRUE(sessionAccountSid(dwm, L"", SYSTEM32, 1).empty());
+    EXPECT_TRUE(sessionAccountSid(inSystem32(L"csrss.exe"), inSystem32(L"wininit.exe"), SYSTEM32, 0).empty());
+
+    // Another user's own programs, named as Windows' are.
+    EXPECT_TRUE(sessionAccountSid(L"\\Device\\HarddiskVolume3\\Users\\eve\\dwm.exe", winlogon, SYSTEM32, 1).empty());
+    EXPECT_TRUE(sessionAccountSid(dwm, L"\\Device\\HarddiskVolume3\\Users\\eve\\winlogon.exe", SYSTEM32, 1).empty());
+    EXPECT_TRUE(sessionAccountSid(inSystem32(L"spool\\dwm.exe"), winlogon, SYSTEM32, 1).empty()) << "a folder in System32";
+    EXPECT_TRUE(sessionAccountSid(std::wstring(SYSTEM32) + L"-eve\\dwm.exe", winlogon, SYSTEM32, 1).empty());
+    // Not checked, so not named.
+    EXPECT_TRUE(sessionAccountSid(dwm, winlogon, L"", 1).empty());
+    EXPECT_TRUE(sessionAccountSid(L"", winlogon, SYSTEM32, 1).empty());
+}
+
+TEST(WindowsInferredOwnerTest, AProcesssPathIsWrittenAsSystem32sIs)
+{
+    const std::wstring own = kernelImagePath(ntQuerySystemInformation(), GetCurrentProcessId());
+    EXPECT_TRUE(own.starts_with(L"\\Device\\")) << "a path of " << own.size() << " characters";
+    EXPECT_TRUE(own.ends_with(L".exe"));
+    const std::wstring system = kernelSystemDirectory();
+    EXPECT_TRUE(system.starts_with(L"\\Device\\")) << "a path of " << system.size() << " characters";
+
+    EXPECT_TRUE(kernelImagePath(ntQuerySystemInformation(), 0xFFFF'FFF1U).empty()) << "no such process";
+    EXPECT_TRUE(kernelImagePath(nullptr, GetCurrentProcessId()).empty());
 }
 
 TEST_F(ServiceHostAccountsTest, AHostRunsAsItsServicesAccountAndTheListIsReadOnceASample)
 {
-    fake().services = {{.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"}, {.name = L"Backup", .pid = 20, .account = L"CORP\\b"}};
+    fake().services = {
+        {.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"},
+        {.name = L"Backup", .pid = 20, .account = L"CORP\\backup"},
+    };
     {
         ServiceHostAccounts accounts(fakeScm());
         accounts.startSample();
         EXPECT_EQ(fake().lists, 0) << "nothing is read until it's asked for";
-        EXPECT_EQ(accounts.accountOf(10, nameOf), systemAccount());
-        EXPECT_EQ(accounts.accountOf(20, nameOf), (AccountName{.user = "b", .domain = "CORP"}));
-        EXPECT_EQ(accounts.accountOf(30, nameOf), std::nullopt);
+        EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), systemAccount());
+        EXPECT_EQ(accounts.accountOf(20, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+        EXPECT_EQ(accounts.accountOf(30, nameOf, sidOf), std::nullopt);
         EXPECT_EQ(fake().lists, 1);
 
         fake().services[0].pid = 30;
         accounts.startSample();
-        EXPECT_EQ(accounts.accountOf(30, nameOf), systemAccount());
-        EXPECT_EQ(accounts.accountOf(10, nameOf), std::nullopt);
+        EXPECT_EQ(accounts.accountOf(30, nameOf, sidOf), systemAccount());
+        EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
         EXPECT_EQ(fake().lists, 2);
         EXPECT_EQ(fake().managerOpens, 1);
     }
@@ -253,9 +348,51 @@ TEST_F(ServiceHostAccountsTest, AServiceThatCantBeReadLeavesItToTheNextInTheSame
     };
     fake().pageByPage = true;
     ServiceHostAccounts accounts(fakeScm());
-    EXPECT_EQ(accounts.accountOf(10, nameOf), systemAccount());
-    EXPECT_EQ(accounts.accountOf(20, nameOf), std::nullopt);
+    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(accounts.accountOf(20, nameOf, sidOf), std::nullopt);
     EXPECT_EQ(fake().lists, 3) << "one for each page";
+}
+
+TEST_F(ServiceHostAccountsTest, AServiceThatIsStartingOrStoppingNamesNoProcess)
+{
+    // Its process ID may not be its own.
+    fake().services = {
+        {.name = L"Starting", .pid = 10, .account = L"LocalSystem", .state = SERVICE_START_PENDING},
+        {.name = L"Stopping", .pid = 20, .account = L"LocalSystem", .state = SERVICE_STOP_PENDING},
+        {.name = L"Paused", .pid = 30, .account = L"LocalSystem", .state = SERVICE_PAUSED},
+        {.name = L"Pausing", .pid = 40, .account = L"LocalSystem", .state = SERVICE_PAUSE_PENDING},
+        {.name = L"Continuing", .pid = 50, .account = L"LocalSystem", .state = SERVICE_CONTINUE_PENDING},
+    };
+    ServiceHostAccounts accounts(fakeScm());
+    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(accounts.accountOf(20, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(accounts.accountOf(30, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(accounts.accountOf(40, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(accounts.accountOf(50, nameOf, sidOf), systemAccount());
+}
+
+TEST_F(ServiceHostAccountsTest, AListTooLongForOneBufferIsReadInPartsOfTheLargestAllowed)
+{
+    constexpr DWORD MOST = 256 * 1024; // EnumServicesStatusExW's documented maximum
+    fake().services = {
+        {.name = L"First", .pid = 10, .account = L"LocalSystem"},
+        {.name = L"Last", .pid = 20, .account = L"LocalSystem"},
+    };
+    fake().pageByPage = true;
+    fake().needed = MOST;
+    {
+        ServiceHostAccounts accounts(fakeScm());
+        EXPECT_EQ(accounts.accountOf(20, nameOf, sidOf), systemAccount());
+    }
+    EXPECT_GT(fake().largestBuffer, MOST / 2);
+    EXPECT_LE(fake().largestBuffer, MOST);
+
+    // One that lists nothing, even into that, ends.
+    fake().stuck = true;
+    fake().lists = 0;
+    ServiceHostAccounts accounts(fakeScm());
+    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().lists, 2) << "the first buffer, then the largest";
 }
 
 TEST_F(ServiceHostAccountsTest, AManagerThatCantBeOpenedOrListedIsTriedAgainNextSample)
@@ -263,18 +400,18 @@ TEST_F(ServiceHostAccountsTest, AManagerThatCantBeOpenedOrListedIsTriedAgainNext
     fake().services = {{.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"}};
     fake().denyManager = true;
     ServiceHostAccounts accounts(fakeScm());
-    EXPECT_EQ(accounts.accountOf(10, nameOf), std::nullopt);
+    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
 
     fake().denyManager = false;
-    EXPECT_EQ(accounts.accountOf(10, nameOf), std::nullopt) << "not again in the same sample";
+    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt) << "not again in the same sample";
     fake().failList = true;
     accounts.startSample();
-    EXPECT_EQ(accounts.accountOf(10, nameOf), std::nullopt);
+    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
     EXPECT_EQ(fake().closes, 1) << "the handle that failed";
 
     fake().failList = false;
     accounts.startSample();
-    EXPECT_EQ(accounts.accountOf(10, nameOf), systemAccount());
+    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), systemAccount());
     EXPECT_EQ(fake().managerOpens, 2);
 }
 
