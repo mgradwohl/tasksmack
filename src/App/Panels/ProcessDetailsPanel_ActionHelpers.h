@@ -6,13 +6,16 @@
 
 #include "Domain/PriorityConfig.h"
 #include "Domain/ProcessSnapshot.h"
+#include "Domain/ProcessState.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/ProcessTypes.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <format>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -68,6 +71,52 @@ inline constexpr std::int32_t REALTIME_PRIORITY_NICE = Domain::Priority::classNi
 [[nodiscard]] constexpr bool changesPriority(Platform::AuthorizedAction::Kind kind) noexcept
 {
     return kind == Platform::AuthorizedAction::Kind::SetPriority || kind == Platform::AuthorizedAction::Kind::SetEfficiencyMode;
+}
+
+/// Whether the authorized retry @p kind changes the process's state (#4757): Suspend or Resume.
+[[nodiscard]] constexpr bool changesState(Platform::AuthorizedAction::Kind kind) noexcept
+{
+    return kind == Platform::AuthorizedAction::Kind::Stop || kind == Platform::AuthorizedAction::Kind::Resume;
+}
+
+/// Why @p action can't do anything to a process in state @p stateCode (Domain::processStateCode(), #4757), as its
+/// disabled button's or menu item's tooltip says, or null while it can. Suspend only for one not suspended yet, and
+/// Resume not for one that plainly runs. Any other state leaves Resume on: a process in disk sleep may have a stop
+/// waiting for it, and a traced or unreadable one may be stopped.
+[[nodiscard]] constexpr const char* stateRefusal(ProcessAction action, char stateCode) noexcept
+{
+    if (action == ProcessAction::Stop && stateCode == 'T')
+    {
+        return "Already suspended";
+    }
+    if (action == ProcessAction::Resume && (stateCode == 'R' || stateCode == 'S' || stateCode == 'I'))
+    {
+        return "Not suspended";
+    }
+    return nullptr;
+}
+
+/// The state stateRefusal() judges @p snapshot by (#4757): its own, or unknown for a process some of whose threads are
+/// suspended while others run or wait (Windows), where both Suspend and Resume have threads to act on.
+[[nodiscard]] inline char actionStateCode(const Domain::ProcessSnapshot& snapshot) noexcept
+{
+    const char state = Domain::processStateCode(snapshot.displayState);
+    return (snapshot.someThreadsSuspended && state != 'T') ? Domain::UNKNOWN_PROCESS_STATE.code : state;
+}
+
+/// actionStateCode() of @p shown as @p latest has it now: a row's menu holds the copy it opened on (#1365), whose state
+/// may have changed since (#4757). @p shown's own when @p latest no longer has the process.
+[[nodiscard]] inline char latestActionStateCode(const Domain::ProcessSnapshot& shown,
+                                                std::span<const Domain::ProcessSnapshot> latest) noexcept
+{
+    const auto now = std::ranges::find(latest, shown.uniqueKey, &Domain::ProcessSnapshot::uniqueKey);
+    return actionStateCode(now != latest.end() ? *now : shown);
+}
+
+/// Whether @p action on one process asks first (#4757). Resume doesn't: it does no harm, and Suspend undoes it.
+[[nodiscard]] constexpr bool confirmsFirst(ProcessAction action) noexcept
+{
+    return action != ProcessAction::Resume;
 }
 
 /// Whether @p snapshot's process is in Efficiency mode, as its Status says (#3071): what checks the toggle.

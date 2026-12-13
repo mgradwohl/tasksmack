@@ -1175,6 +1175,7 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
                 threads.add(static_cast<std::uint32_t>(thread.ThreadState), static_cast<std::uint32_t>(thread.WaitReason));
             }
             counters.state = deriveProcessState(threads, pid == 0);
+            counters.someThreadsSuspended = threads.suspended > 0;
         }
         counters.cpuTimeIsIdle = (pid == 0); // The Idle pseudo-process's time is the CPUs' idle time (#2587)
         counters.notResponding = std::ranges::binary_search(m_HungWindowPids, pid);

@@ -20,6 +20,7 @@
 #include "Domain/Numeric.h"
 #include "Domain/ProcessServices.h"
 #include "Domain/ProcessSnapshot.h"
+#include "Domain/ProcessState.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/ServiceModel.h"
 #include "Platform/IProcessActions.h"
@@ -271,6 +272,7 @@ void ProcessDetailsPanel::takeSamples(std::span<const Domain::ProcessSample> sam
 
     if (m_SampleIntake.lastVersion != versionBefore)
     {
+        m_Views->m_ActionsView.onSample();
         // The newest generation decides whether the process is still there.
         if (m_SampleIntake.present)
         {
@@ -1135,6 +1137,7 @@ void ProcessDetailsPanel::renderBasicInfo(const Domain::ProcessSnapshot& proc)
             .currentNice = m_HasSnapshot ? std::optional<std::int32_t>{proc.nice} : std::nullopt,
             .currentAffinity = m_HasSnapshot ? &proc.cpuAffinity : nullptr,
             .efficiencyMode = m_HasSnapshot && Detail::isInEfficiencyMode(proc),
+            .stateCode = m_HasSnapshot ? Detail::actionStateCode(proc) : Domain::UNKNOWN_PROCESS_STATE.code,
             .currentSchedPolicy = m_HasSnapshot ? proc.schedPolicy : Platform::SchedPolicy::Unknown,
             .currentRtPriority = m_HasSnapshot ? proc.rtPriority : 0U,
             // A priority change for this process running in the Processes table holds these controls (#3467).

@@ -156,6 +156,8 @@ struct ProcessSnapshot
     // A top-level window has stopped answering its messages (Windows, #3084): `status` then says
     // "Not responding" (processStatusText()). Always false on Linux.
     bool notResponding = false;
+    /// Windows: at least one thread is suspended, though the state says so only when all are (#4757): Resume has work to do.
+    bool someThreadsSuspended = false;
     // Windows: `user` was worked out from the process's service or session, not read from it (#4786).
     bool userInferred = false;
     // Its CPU time is the CPUs' idle time, not work: Windows' System Idle Process (PID 0,

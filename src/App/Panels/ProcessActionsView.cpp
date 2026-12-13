@@ -1,5 +1,6 @@
 #include "ProcessActionsView.h"
 
+#include "Domain/ProcessState.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/SchedPolicy.h"
@@ -65,7 +66,8 @@ void ProcessActionsView::renderControls(Platform::IProcessActions* actions,
                                         const Platform::CpuAffinity* currentAffinity,
                                         bool efficiencyMode,
                                         Platform::SchedPolicy currentSchedPolicy,
-                                        std::uint32_t currentRtPriority)
+                                        std::uint32_t currentRtPriority,
+                                        char stateCode)
 {
     // For the confirm's text (#4793): the panel draws the confirm on its own (renderConfirmation()), a frame after the
     // press that asks for it, so the capabilities the controls were drawn with are the ones it reads.
@@ -73,7 +75,12 @@ void ProcessActionsView::renderControls(Platform::IProcessActions* actions,
     // No name, PID or header of its own: the view sits in the Overview's Actions block, under that
     // block's header and beside the Identity block that names the process (#1493). Its result line
     // goes under the block's last row (renderResultLine()).
-    const bool anyButton = renderButtons(capabilities, processName, target);
+    // Just suspended or resumed: the state is the old one until a newer sample, so it turns neither off.
+    if (m_OldStateSamples > 0)
+    {
+        stateCode = Domain::UNKNOWN_PROCESS_STATE.code;
+    }
+    const bool anyButton = renderButtons(actions, capabilities, processName, target, stateCode);
     renderSyscallTraceButton(actions, capabilities, target, anyButton);
     const bool anyBeforeAffinity = anyButton || capabilities.syscallTrace != Platform::SyscallTraceAvailability::Unsupported;
     renderSetAffinityButton(actions, capabilities, processName, target, currentAffinity, anyBeforeAffinity);
@@ -524,9 +531,11 @@ float ProcessActionsView::buttonsRowWidth(const Platform::ProcessActionCapabilit
                                                            }));
 }
 
-bool ProcessActionsView::renderButtons(const Platform::ProcessActionCapabilities& capabilities,
+bool ProcessActionsView::renderButtons(Platform::IProcessActions* actions,
+                                       const Platform::ProcessActionCapabilities& capabilities,
                                        const std::string& processName,
-                                       const Platform::ProcessTarget& target)
+                                       const Platform::ProcessTarget& target,
+                                       char stateCode)
 {
     // One row of equal buttons at their labels' width (#1493): Terminate and Kill, then Suspend and
     // Resume where the platform has them. A button that would not fit on the row starts a new one, so
@@ -552,6 +561,9 @@ bool ProcessActionsView::renderButtons(const Platform::ProcessActionCapabilities
         }
         first = false;
 
+        // Suspend for a suspended process, or Resume for a running one, would do nothing (#4757)
+        const char* const refusal = Detail::stateRefusal(button.action, stateCode);
+        ImGui::BeginDisabled(refusal != nullptr);
         const bool pressed = Detail::isDestructiveAction(button.action)
                                ? UI::Widgets::filledButton(button.label,
                                                            buttonSize,
@@ -559,11 +571,19 @@ bool ProcessActionsView::renderButtons(const Platform::ProcessActionCapabilities
                                                            theme.scheme().textPrimary,
                                                            theme.scheme().windowBg)
                                : ImGui::Button(button.label, buttonSize);
+        ImGui::EndDisabled();
         if (pressed)
         {
-            requestAction(button.action, target, processName);
+            pressAction(actions, button.action, target, processName);
         }
-        if (ImGui::IsItemHovered())
+        if (refusal != nullptr)
+        {
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            {
+                ImGui::SetTooltip("%s", refusal);
+            }
+        }
+        else if (ImGui::IsItemHovered())
         {
             // Kill also has a key (#170)
             if (button.action == Detail::ProcessAction::Kill)

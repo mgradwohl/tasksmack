@@ -1369,6 +1369,7 @@ ProcessSnapshot ProcessModel::computeSnapshot(const Platform::ProcessCounters& c
     snapshot.displayState = translateState(current.state);
     snapshot.status = processStatusText(current.status, current.notResponding); // The probe's, and Not responding (#3084)
     snapshot.notResponding = current.notResponding;
+    snapshot.someThreadsSuspended = current.someThreadsSuspended;
     // Its CPU time is the CPUs' idle time: Windows' System Idle Process (#4753)
     snapshot.cpuTimeIsIdle = current.cpuTimeIsIdle;
     snapshot.publisher = current.publisher; // Pass through publisher from platform probe

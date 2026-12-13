@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace App::Detail
 {
@@ -170,6 +171,64 @@ TEST(ProcessActionHelpersTest, EfficiencyModeOnAndOffSetItAndAreWordedForIt)
     EXPECT_TRUE(isInEfficiencyMode(snapshot));
     snapshot.status = "Not responding";
     EXPECT_FALSE(isInEfficiencyMode(snapshot));
+}
+
+// #4757: Suspend is off only for a suspended process, and Resume only for one that plainly runs.
+TEST(ProcessActionHelpersTest, SuspendAndResumeAreRefusedWhereTheyWouldDoNothing)
+{
+    EXPECT_STREQ(stateRefusal(ProcessAction::Stop, 'T'), "Already suspended");
+    EXPECT_EQ(stateRefusal(ProcessAction::Resume, 'T'), nullptr);
+    for (const char running : {'R', 'S', 'I'})
+    {
+        EXPECT_EQ(stateRefusal(ProcessAction::Stop, running), nullptr) << running;
+        EXPECT_STREQ(stateRefusal(ProcessAction::Resume, running), "Not suspended") << running;
+    }
+    for (const char unclear : {'D', 't', 'Z', 'X', '?'}) // a stop may be waiting, or the state can't tell
+    {
+        EXPECT_EQ(stateRefusal(ProcessAction::Stop, unclear), nullptr) << unclear;
+        EXPECT_EQ(stateRefusal(ProcessAction::Resume, unclear), nullptr) << unclear;
+    }
+    for (const char state : {'R', 'T', '?'})
+    {
+        EXPECT_EQ(stateRefusal(ProcessAction::Terminate, state), nullptr) << state;
+        EXPECT_EQ(stateRefusal(ProcessAction::Kill, state), nullptr) << state;
+    }
+}
+
+// #4757: Windows' state says Suspended only when every thread is, so a partly suspended process turns neither off.
+TEST(ProcessActionHelpersTest, APartlySuspendedProcessCanBeSuspendedOrResumed)
+{
+    Domain::ProcessSnapshot process;
+    process.displayState = "Sleeping";
+    EXPECT_EQ(actionStateCode(process), 'S');
+    process.someThreadsSuspended = true;
+    EXPECT_EQ(stateRefusal(ProcessAction::Resume, actionStateCode(process)), nullptr);
+    EXPECT_EQ(stateRefusal(ProcessAction::Stop, actionStateCode(process)), nullptr);
+    process.displayState = std::string(Domain::processStateName('T'));
+    EXPECT_STREQ(stateRefusal(ProcessAction::Stop, actionStateCode(process)), "Already suspended");
+}
+
+// #4757: a row's menu keeps the copy it opened on, but the state it goes by is the newest sample's of that process.
+TEST(ProcessActionHelpersTest, AnOpenMenuGoesByTheNewestSamplesState)
+{
+    Domain::ProcessSnapshot shown;
+    shown.uniqueKey = 7;
+    shown.displayState = "Running";
+    Domain::ProcessSnapshot other = shown;
+    other.uniqueKey = 8;
+    Domain::ProcessSnapshot now = shown;
+    now.displayState = std::string(Domain::processStateName('T'));
+    EXPECT_EQ(latestActionStateCode(shown, std::vector{other, now}), 'T');
+    EXPECT_EQ(latestActionStateCode(shown, std::vector{other}), 'R') << "exited: what the menu shows";
+}
+
+TEST(ProcessActionHelpersTest, OnlyResumeNeedsNoConfirm)
+{
+    EXPECT_FALSE(confirmsFirst(ProcessAction::Resume));
+    for (const auto action : {ProcessAction::Terminate, ProcessAction::Kill, ProcessAction::Stop})
+    {
+        EXPECT_TRUE(confirmsFirst(action)) << actionLabel(action);
+    }
 }
 
 TEST(ProcessActionHelpersTest, ResumeCallsResumeWithPid)

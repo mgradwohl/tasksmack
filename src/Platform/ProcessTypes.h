@@ -51,6 +51,8 @@ struct ProcessCounters
     // A top-level window of the process has stopped answering its messages (Windows: IsHungAppWindow,
     // #3084): Task Manager's "Not responding". Always false on Linux. Domain words it into the Status.
     bool notResponding = false;
+    /// Windows: at least one thread is suspended, though the state says so only when all are (#4757): Resume has work to do.
+    bool someThreadsSuspended = false;
     // Windows: `user` was worked out from the process's service or session, not read from it (#4786).
     bool userInferred = false;
     std::string status;    // Process status (e.g., "Suspended", "Efficiency Mode")
