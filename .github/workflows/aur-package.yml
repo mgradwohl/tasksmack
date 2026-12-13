@@ -1,0 +1,105 @@
+# The Arch Linux package, packaging/aur (#3488): built from the release it names, installed, started and removed in an
+# Arch container. It publishes nothing and has no secrets: the maintainer pushes to the AUR by hand.
+name: AUR package
+
+on:
+  pull_request:
+    paths:
+      - 'packaging/aur/**'
+      - 'tools/aur-package.sh'
+      - 'tools/release-smoke-check.sh'
+      - '.github/workflows/aur-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aur-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arch:
+    name: Build and install on Arch Linux
+    # x64 only: Arch publishes no ARM64 image. makepkg --verifysource below checks the ARM64 .deb's checksum.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    container:
+      # By digest, the base-devel tag: makepkg and what it needs
+      image: archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Update Arch and install namcap
+        # Arch supports only a fully updated system, so the packages are today's whatever the image's date
+        run: pacman -Syu --noconfirm --needed namcap
+
+      - name: Check .SRCINFO and both downloads
+        # makepkg refuses to run as root
+        run: |
+          set -euo pipefail
+          useradd --create-home builder
+          cp -r packaging/aur /home/builder/pkg
+          chown -R builder: /home/builder/pkg
+          cd /home/builder/pkg
+          runuser -u builder -- makepkg --printsrcinfo > /tmp/SRCINFO
+          diff -u .SRCINFO /tmp/SRCINFO || { echo "::error::.SRCINFO isn't what makepkg --printsrcinfo prints"; exit 1; }
+          runuser -u builder -- env CARCH=aarch64 makepkg --verifysource --nodeps
+          runuser -u builder -- makepkg --verifysource --nodeps
+
+      - name: Build the package
+        run: |
+          set -euo pipefail
+          cd /home/builder/pkg
+          runuser -u builder -- makepkg --nodeps
+          ls -l ./*.pkg.tar.*
+
+      - name: Check it with namcap
+        # namcap exits 0 whatever it finds, so its errors (E:) are looked for. Its warnings are shown, not failed on.
+        run: |
+          set -euo pipefail
+          cd /home/builder/pkg
+          namcap PKGBUILD ./*.pkg.tar.zst | tee /tmp/namcap
+          if grep -E ' E: ' /tmp/namcap; then
+            echo "::error::namcap found errors"
+            exit 1
+          fi
+
+      - name: Install it with its required dependencies only
+        run: |
+          set -euo pipefail
+          pacman -U --noconfirm /home/builder/pkg/*.pkg.tar.zst
+          files=$(pacman -Qlq tasksmack-bin | grep -v '/$')
+          echo "$files"
+          allowed='^/usr/(bin/TaskSmack|share/(tasksmack|applications|icons|doc/tasksmack|licenses/tasksmack-bin|metainfo|polkit-1/actions)/.*)$'
+          if grep -Ev "$allowed" <<<"$files"; then
+            echo "::error::the package installs files outside its own locations"
+            exit 1
+          fi
+          # The polkit action names this path, so it must be root's and nobody else's to write
+          [[ "$(stat -c '%U:%G %a' /usr/bin/TaskSmack)" == "root:root 755" ]]
+
+      - name: Start it
+        # Mesa's software renderer, for the offscreen launch: libglvnd alone has no driver
+        run: |
+          set -euo pipefail
+          pacman -S --noconfirm --needed mesa
+          version=$(sed -n 's/^pkgver=//p' packaging/aur/PKGBUILD)
+          bash tools/release-smoke-check.sh "aur" /usr/bin/TaskSmack /tmp/aur-run \
+            tests/App/fixtures/config-v0.8.0.toml "$version"
+
+      - name: Remove it
+        run: |
+          set -euo pipefail
+          files=$(pacman -Qlq tasksmack-bin | grep -v '/$')
+          pacman -R --noconfirm tasksmack-bin
+          left=$(while IFS= read -r f; do if [[ -e "$f" ]]; then echo "$f"; fi; done <<<"$files")
+          if [[ -n "$left" ]]; then
+            echo "::error::left after pacman -R: $left"
+            exit 1
+          fi

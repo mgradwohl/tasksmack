@@ -1,0 +1,45 @@
+# shellcheck shell=bash disable=SC2034,SC2154 # makepkg reads these variables and sets srcdir and pkgdir
+# tasksmack-bin: TaskSmack's own release build, repackaged for Arch Linux (#3488).
+#
+# The source is the release's .deb, not its .tar.gz: the binary is the same, and the .deb also has the "TaskSmack
+# (Administrator)" launcher and its polkit action, which the portable tarball leaves out.
+#
+# This is the copy to edit. The AUR's repository holds only this file and .SRCINFO.
+
+pkgname=tasksmack-bin
+pkgver=0.11.1
+pkgrel=1
+pkgdesc='System monitor and task manager: processes, CPU, memory, GPU, disks, network and services'
+arch=('x86_64' 'aarch64')
+url='https://github.com/mgradwohl/tasksmack'
+license=('MIT')
+# What the binary links, then what SDL3 opens at run time and can't start without (the .deb's Depends)
+depends=('glibc' 'libgcc' 'curl' 'libbpf' 'libglvnd' 'systemd-libs'
+         'libx11' 'libxext' 'hicolor-icon-theme')
+optdepends=('polkit: the TaskSmack (Administrator) launcher'
+            'libxcursor: cursor themes on X11'
+            'libxi: X11 input'
+            'libxrandr: display changes on X11'
+            'libxfixes: X11 pointer support'
+            'libxkbcommon: keyboard layouts on Wayland'
+            'wayland: run as a native Wayland window'
+            'libdecor: window frames on Wayland desktops that draw none'
+            'xdg-utils: Open folder'
+            'strace: system call traces'
+            'gdb: process dump files')
+provides=("tasksmack=${pkgver}")
+conflicts=('tasksmack')
+# Already stripped, and kept byte for byte as released and attested
+options=('!strip' '!debug')
+source_x86_64=("${url}/releases/download/v${pkgver}/TaskSmack-${pkgver}-Linux.deb")
+source_aarch64=("${url}/releases/download/v${pkgver}/TaskSmack-${pkgver}-linux-aarch64.deb")
+sha256sums_x86_64=('fc6978eb211dab36779c0bf5b9ae4c882fcd1ce470bd859f7fbd837ac9a9a2c7')
+sha256sums_aarch64=('299ed9ebef68b601fce8f7093f1a35de4164a676471151e6e39564987e008739')
+
+package() {
+    # makepkg has unpacked the .deb itself; the files are in its data archive, owned by root, under /usr
+    bsdtar -xpf "${srcdir}"/data.tar.* -C "${pkgdir}"
+
+    # Arch looks for licences here. The bundled libraries' own stay under /usr/share/doc/tasksmack/third_party.
+    install -Dm644 "${pkgdir}/usr/share/doc/tasksmack/copyright" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

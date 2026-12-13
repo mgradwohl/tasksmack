@@ -361,6 +361,13 @@ if(TASKSMACK_BASH AND NOT WIN32)
     set_tests_properties(ReleaseSmokeCheckShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 120)
 endif()
 
+# tools/aur-package.sh points packaging/aur at a release (#3488). It edits with GNU sed and runs on Linux only.
+if(TASKSMACK_BASH AND NOT WIN32)
+    add_test(NAME AurPackageShScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_aur_package_sh.py)
+    set_tests_properties(AurPackageShScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
+endif()
+
 # tools/check-linux-guide-deps.sh compares the user guide's apt line for the .tar.gz with the .deb's Depends (#4450).
 # release.yml runs it on Linux only, so the test is Linux-only too.
 if(TASKSMACK_BASH AND NOT WIN32)
