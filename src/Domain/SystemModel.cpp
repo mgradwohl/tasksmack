@@ -1092,6 +1092,7 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
     if (status.reportsVoltage && counters.voltageNowMv > 0)
     {
         status.voltageV = Numeric::toDouble(counters.voltageNowMv) / 1000.0;
+        status.voltageBattery = counters.voltageBattery;
     }
 
     // Health percentage

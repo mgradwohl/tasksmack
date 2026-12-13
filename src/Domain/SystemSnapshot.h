@@ -53,6 +53,7 @@ struct PowerStatus
     bool rateDirectionKnown = false;   ///< Whether powerWatts' sign is the battery's; otherwise only its size is (PowerCounters)
     std::optional<double> remainingWh; ///< None when this reading gave none; 0 is a flat battery
     std::optional<double> voltageV;    ///< The first battery's that reports one; none when not reported
+    std::string voltageBattery;        ///< The battery voltageV is from ("BAT0"); empty when the platform doesn't name it
     bool reportsRate = false;          ///< Platform::PowerCapabilities::hasPowerRate
     bool reportsRemaining = false;     ///< Platform::PowerCapabilities::hasChargeCapacity
     bool reportsVoltage = false;       ///< Platform::PowerCapabilities::hasVoltage

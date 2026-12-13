@@ -463,10 +463,11 @@ from the battery driver's status. The time to full while charging is worked out 
 charge on both. Windows takes the time left on battery from the system's own estimate.
 
 With more than one battery (an internal and a removable pack, say), the figures describe them together. The
-charge is weighted by each pack's capacity, and the remaining charge and the rates are added up. The full-charge and
-design capacities are added up over the packs that report both, so with a pack that gives no design capacity the
-full charge can be less than the remaining charge. The cycle count is the most-cycled pack's, the chemistry,
-manufacturer and model are the first pack's, and the voltage is the first pack's that reports one.
+charge is weighted by each pack's capacity, and the remaining charge and the rates are added up: each total shows
+"—" when a pack doesn't give its part. The full-charge and design capacities are added up over the packs that report
+both, so with a pack that gives no design capacity the full charge can be less than the remaining charge. The cycle
+count is the most-cycled pack's, the chemistry, manufacturer and model are the first pack's, and the voltage is the
+first pack's that reports one.
 
 ### GPU Monitoring
 

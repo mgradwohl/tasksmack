@@ -32,6 +32,7 @@ inline constexpr std::string_view RATE_DIRECTION_UNKNOWN = "The battery did not 
 inline constexpr std::string_view REMAINING_COVERS = "With more than one battery, the charge of them all.";
 inline constexpr std::string_view FULL_CHARGE_COVERS =
     "With more than one battery, those that also report a design capacity, so it can be less than the remaining charge.";
+inline constexpr std::string_view VOLTAGE_COVERS = "With more than one battery, the first one's that reports it.";
 inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
 
 /// Wear: the share of the design capacity the battery can no longer hold, 1 - full / design, as a
@@ -117,6 +118,10 @@ inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
     }
     rows.push_back(fact(
         VOLTAGE_LABEL, power.reportsVoltage, power.voltageV ? UI::Format::formatFixedLocalized(*power.voltageV, 2, " V") : std::string()));
+    if (rows.back().available)
+    {
+        rows.back().tooltip = VOLTAGE_COVERS;
+    }
     rows.push_back(fact("Design capacity", power.reportsCapacity, wattHours(power.designCapacityWh)));
     rows.push_back(fact("Full charge", power.reportsCapacity, wattHours(power.fullChargeCapacityWh)));
     if (rows.back().available)
@@ -156,14 +161,24 @@ inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
 
 /// The battery's own sensors (#4876, Domain::SensorHomes::battery) as rows after buildRows()' ("Temperature:
 /// 30.6 °C", "Voltage: 12.97 V", "Current: 0.40 A"), each with its range since TaskSmack started once it moved,
-/// and the driver's name for it as the tooltip. A voltage sensor replaces buildRows()' Voltage row (#4054): it's the
-/// same figure, with its range, and one for each battery.
-inline void appendSensorRows(std::span<const Domain::HomedSensor> sensors, std::vector<CpuDetailsText::Row>& rows)
+/// and the driver's name for it as the tooltip. A voltage sensor of @p voltageBattery
+/// (PowerStatus::voltageBattery) replaces buildRows()' Voltage row (#4054): it's the same figure, with its range. Any
+/// voltage sensor replaces the row when it's a dash.
+inline void
+appendSensorRows(std::span<const Domain::HomedSensor> sensors, std::string_view voltageBattery, std::vector<CpuDetailsText::Row>& rows)
 {
-    if (std::ranges::any_of(sensors, [](const auto& sensor) { return sensor.reading.kind == Platform::SensorKind::Voltage; }))
+    // The kernel names a battery's hwmon device after it, with its dashes as underscores
+    std::string hwmonName(voltageBattery);
+    std::ranges::replace(hwmonName, '-', '_');
+    const auto replaces = [&](const CpuDetailsText::Row& row)
     {
-        std::erase_if(rows, [](const CpuDetailsText::Row& row) { return row.label == VOLTAGE_LABEL; });
-    }
+        return row.label == VOLTAGE_LABEL &&
+               std::ranges::any_of(
+                   sensors,
+                   [&](const Domain::HomedSensor& sensor)
+                   { return sensor.reading.kind == Platform::SensorKind::Voltage && (!row.available || sensor.deviceName == hwmonName); });
+    };
+    std::erase_if(rows, replaces);
     for (const Domain::HomedSensor& sensor : sensors)
     {
         std::string value = SensorOverlay::formatValue(sensor.reading);

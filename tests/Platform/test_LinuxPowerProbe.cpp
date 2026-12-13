@@ -1413,6 +1413,41 @@ TEST_F(LinuxPowerProbeMultiPackTest, AnUnreadableValueIsNotAZero)
     EXPECT_FALSE(probe.read().rateDirectionKnown);
 }
 
+// #4054: two batteries' sums count only when both gave their part, and a net rate only when no direction is missing
+TEST_F(LinuxPowerProbeMultiPackTest, TwoBatteriesSumsNeedEveryBattery)
+{
+    const auto readWith = [&](const char* status, const char* energyNow, const char* power)
+    {
+        makePack("BAT0",
+                 {.status = "Charging",
+                  .capacity = "50",
+                  .energyNow = "20000000",
+                  .energyFull = "50000000",
+                  .voltage = "12000000",
+                  .power = "8000000"});
+        makePack(
+            "BAT1",
+            {.status = status, .capacity = "50", .energyNow = energyNow, .energyFull = "50000000", .voltage = "11000000", .power = power});
+        LinuxPowerProbe probe(m_SysRoot.string());
+        return probe.read();
+    };
+    const PowerCounters both = readWith("Discharging", "20000000", "3000000");
+    EXPECT_TRUE(both.gaveRate && both.rateDirectionKnown && both.gaveCharge);
+    EXPECT_NEAR(both.powerNowW, -5.0, 1e-6);
+    EXPECT_EQ(both.voltageBattery, "BAT0");
+
+    const PowerCounters noRate = readWith("Discharging", "20000000", "");
+    EXPECT_FALSE(noRate.gaveRate || noRate.rateDirectionKnown);
+    EXPECT_TRUE(noRate.gaveCharge);
+    EXPECT_FALSE(readWith("Discharging", "", "3000000").gaveCharge);
+
+    // 8 W in, and 8 W that may go either way: neither 0 W nor 16 W is known
+    EXPECT_FALSE(readWith("Not charging", "20000000", "8000000").gaveRate);
+    // An idle second battery leaves the first one's rate and direction
+    const PowerCounters idle = readWith("Not charging", "20000000", "0");
+    EXPECT_TRUE(idle.gaveRate && idle.rateDirectionKnown);
+}
+
 // #4054: with two batteries the rate and remaining charge are summed and the voltage is the first battery's (by name),
 // whichever is listed first, and a battery charging while the other discharges nets out as the sign says.
 TEST_F(LinuxPowerProbeMultiPackTest, TwoBatteriesSumTheRateAndChargeAndTakeTheFirstVoltage)

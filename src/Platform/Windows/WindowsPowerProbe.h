@@ -85,6 +85,7 @@ class WindowsPowerProbe : public IPowerProbe
     bool m_StatusGaveRate = false;
     bool m_StatusGaveCapacity = false;
     bool m_StatusGaveVoltage = false;
+    bool m_BatteryDropped = false; ///< A device whose tag went stale is out of m_Battery.devices until the next re-read (#4054)
     std::chrono::steady_clock::time_point m_BatteryInfoReadAt;
     bool m_BatteryInfoOnAc = false;
     bool m_BatteryInfoRefreshing = false;        ///< A re-read's result has not been taken yet

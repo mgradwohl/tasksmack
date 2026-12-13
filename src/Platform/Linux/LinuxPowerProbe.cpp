@@ -296,6 +296,10 @@ std::optional<LinuxPowerProbe::PackReading> LinuxPowerProbe::readPack(const std:
         counters.gaveRate && (counters.state == BatteryState::Charging || counters.state == BatteryState::Discharging);
 
     counters.voltageNowMv = voltageUv / 1000; // µV to mV
+    if (counters.voltageNowMv > 0)
+    {
+        counters.voltageBattery = Fs::path(batteryPath).filename().string();
+    }
     counters.technology = readSysfsFile(batteryPath + "/technology");
     counters.model = readSysfsFile(batteryPath + "/model_name");
     counters.manufacturer = readSysfsFile(batteryPath + "/manufacturer");
@@ -344,7 +348,11 @@ PowerCounters LinuxPowerProbe::combinePacks(const std::vector<PackReading>& pack
     // The first pack's that reports a voltage (#4054): a first pack without voltage_now mustn't read as 0 V while
     // hasVoltage, which covers every pack, is on.
     const auto voltaged = std::ranges::find_if(packs, [](const PackReading& p) { return p.counters.voltageNowMv != 0; });
-    counters.voltageNowMv = (voltaged != packs.end()) ? voltaged->counters.voltageNowMv : 0;
+    if (voltaged != packs.end())
+    {
+        counters.voltageNowMv = voltaged->counters.voltageNowMv;
+        counters.voltageBattery = voltaged->counters.voltageBattery;
+    }
     counters.technology = first.counters.technology;
     counters.model = first.counters.model;
     counters.manufacturer = first.counters.manufacturer;
@@ -438,12 +446,14 @@ PowerCounters LinuxPowerProbe::combinePacks(const std::vector<PackReading>& pack
         counters.chargeNowWh = now;
         counters.gaveCharge = std::ranges::all_of(packs, [](const PackReading& p) { return p.counters.gaveCharge; });
     }
-    counters.gaveRate = std::ranges::any_of(packs, [](const PackReading& p) { return p.counters.gaveRate; });
-    // A pack at 0 W has no direction to know
-    counters.rateDirectionKnown =
-        counters.gaveRate &&
-        std::ranges::all_of(packs,
-                            [](const PackReading& p) { return p.counters.rateDirectionKnown || !(std::abs(p.counters.powerNowW) > 0.0); });
+    // The net rate counts only when every pack gave one. A rate with no direction leaves the net's direction unknown,
+    // and beside another pack's rate its size too: the two may add up or cancel out (#4054).
+    const auto flowing = std::ranges::count_if(packs, [](const PackReading& p) { return std::abs(p.counters.powerNowW) > 0.0; });
+    const bool undirected = std::ranges::any_of(
+        packs, [](const PackReading& p) { return std::abs(p.counters.powerNowW) > 0.0 && !p.counters.rateDirectionKnown; });
+    counters.gaveRate =
+        std::ranges::all_of(packs, [](const PackReading& p) { return p.counters.gaveRate; }) && (!undirected || flowing <= 1);
+    counters.rateDirectionKnown = counters.gaveRate && !undirected;
 
     // Time remaining from the combined figures (rough)
     if (wattHours && counters.powerNowW > 0.1 && now > 0.0)

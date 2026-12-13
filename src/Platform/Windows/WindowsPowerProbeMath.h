@@ -280,7 +280,8 @@ struct BatteryStatusReading
 struct BatteryStatusTotals
 {
     bool hasPowerRate = false;
-    double powerNowW = 0.0; ///< Positive while discharging, negative while charging
+    bool everyRateKnown = false; ///< powerNowW counts every battery (#4054)
+    double powerNowW = 0.0;      ///< Positive while discharging, negative while charging
     bool hasChargeCapacity = false;
     double chargeNowWh = 0.0;
     bool hasVoltage = false;
@@ -304,12 +305,17 @@ struct BatteryStatusTotals
     std::int64_t rateMw = 0;
     std::uint64_t capacityMwh = 0;
     bool everyCapacityKnown = true;
+    bool everyRateKnown = true;
     for (const BatteryStatusReading& battery : batteries)
     {
         if (!battery.relative && battery.rate != BATTERY_RATE_UNKNOWN_VALUE)
         {
             totals.hasPowerRate = true;
             rateMw += battery.rate;
+        }
+        else
+        {
+            everyRateKnown = false;
         }
         if (battery.relative || battery.capacity == BATTERY_CAPACITY_UNKNOWN_VALUE)
         {
@@ -322,6 +328,7 @@ struct BatteryStatusTotals
     }
     // Windows' rate is negative while discharging; PowerCounters' is positive then (#1158)
     totals.powerNowW = totals.hasPowerRate ? -static_cast<double>(rateMw) / 1000.0 : 0.0;
+    totals.everyRateKnown = everyRateKnown;
     totals.hasChargeCapacity = everyCapacityKnown;
     totals.chargeNowWh = everyCapacityKnown ? static_cast<double>(capacityMwh) / 1000.0 : 0.0;
     for (const BatteryStatusReading& battery : batteries)

@@ -278,7 +278,9 @@ TEST(BatteryDetailsTextTest, TheBatterysSensorsAreRowsToo)
     };
     std::vector<Row> rows = BatteryDetailsText::buildRows(fullyReported());
     const std::size_t details = rows.size();
-    BatteryDetailsText::appendSensorRows(sensors, rows);
+    std::vector<Row> otherBattery = rows;
+    std::vector<Row> dashed = rows;
+    BatteryDetailsText::appendSensorRows(sensors, "BAT0", rows);
     // The voltage sensor takes the place of the details' Voltage row (#4054), so there's one Voltage, not two
     ASSERT_EQ(rows.size(), details + 2);
     EXPECT_EQ(std::ranges::count(rows, std::string_view("Voltage"), &Row::label), 1);
@@ -289,6 +291,16 @@ TEST(BatteryDetailsTextTest, TheBatterysSensorsAreRowsToo)
     EXPECT_EQ(rows[details].value, "12.97 V");
     EXPECT_EQ(rows[details + 1].label, "Current");
     EXPECT_EQ(rows[details + 1].value, "0.00 A"); // a range that never moved isn't shown
+
+    // The row is another battery's voltage: both stay
+    BatteryDetailsText::appendSensorRows(sensors, "BAT1", otherBattery);
+    EXPECT_EQ(std::ranges::count(otherBattery, std::string_view("Voltage"), &Row::label), 2);
+    EXPECT_EQ(rowNamed(otherBattery, "Voltage").value, "11.50 V");
+
+    // A dash has nothing to keep
+    std::ranges::find(dashed, std::string_view("Voltage"), &Row::label)->available = false;
+    BatteryDetailsText::appendSensorRows(sensors, "", dashed);
+    EXPECT_EQ(std::ranges::count(dashed, std::string_view("Voltage"), &Row::label), 1);
 }
 
 } // namespace

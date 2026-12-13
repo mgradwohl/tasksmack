@@ -376,6 +376,7 @@ TEST(BatteryStatusTest, UnknownValuesAreNotOffered)
     const std::array unknown{BatteryStatusReading{}};
     const BatteryStatusTotals out = combineBatteryStatus(unknown);
     EXPECT_FALSE(out.hasPowerRate);
+    EXPECT_FALSE(out.everyRateKnown);
     EXPECT_FALSE(out.hasChargeCapacity);
     EXPECT_FALSE(out.hasVoltage);
     EXPECT_DOUBLE_EQ(out.powerNowW, 0.0);
@@ -395,6 +396,7 @@ TEST(BatteryStatusTest, TwoBatteriesAreSummedAndTheVoltageIsTheFirstOnes)
     };
     const BatteryStatusTotals out = combineBatteryStatus(two);
     EXPECT_DOUBLE_EQ(out.powerNowW, 9.5) << "one pack tops the other up: the net rate";
+    EXPECT_TRUE(out.everyRateKnown);
     EXPECT_DOUBLE_EQ(out.chargeNowWh, 57.872);
     EXPECT_EQ(out.voltageMv, 11'400U);
 }
