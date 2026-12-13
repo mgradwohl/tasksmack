@@ -591,18 +591,17 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   Push $0
   Push $1
   Push $2
-  ; From the installer's own folder on (#5096), not the install folder CPack's template has just made the current one:
+  ; From Windows' own folder on (#5096), not the install folder CPack's template has just made the current one:
   ; Lock moves that one aside, which Windows refuses while it is a program's current folder, and a program started from
   ; a folder users can change may load a DLL they put there.
-  InitPluginsDir
-  SetOutPath $PLUGINSDIR
+  SetOutPath $SYSDIR
   ; #4669: an install folder that isn't admin-only, and can't be made so, is refused before anything changes.
   Push $INSTDIR
   Push "CanLock"
   Call TaskSmackTrustCheck
   Pop $2
   StrCmp $2 "1" tasksmack_upgrade_dir_ok
-  MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR.$\r$\n$\r$\nUsers who aren't administrators can change that folder, and it holds files that aren't TaskSmack's, or a folder above it isn't protected either. Install TaskSmack in Program Files, or in a new folder." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR.$\r$\n$\r$\nUsers who aren't administrators can change that folder, and it holds files that aren't TaskSmack's, or a folder above it isn't protected either. Install TaskSmack in Program Files, or in a new folder. The installer's log says more." /SD IDOK
   SetErrorLevel ${TASKSMACK_UNSAFE_FOLDER_EXIT_CODE}
   Quit
 tasksmack_upgrade_dir_ok:
@@ -669,7 +668,7 @@ tasksmack_upgrade_uninstalled:
   SetOutPath $INSTDIR
 tasksmack_upgrade_done:
   ; #4669: the install folder made admin-only before anything is written to it, now that the old copy is dealt with.
-  SetOutPath $PLUGINSDIR
+  SetOutPath $SYSDIR
   Push $INSTDIR
   Push "Lock"
   Call TaskSmackTrustCheck
@@ -760,7 +759,7 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   Call un.TaskSmackTrustCheck
   Pop $0
   StrCmp $0 "1" tasksmack_uninstall_folder_ok
-  DetailPrint "TaskSmack's files in $INSTDIR are left there: users who aren't administrators can change that folder, so the uninstaller deletes nothing in it. Any user can delete them."
+  DetailPrint "TaskSmack's files in $INSTDIR are left there: users who aren't administrators can change that folder or a file in it, so the uninstaller deletes nothing there. You can delete them, as an administrator if Windows asks."
   StrCpy $INSTDIR "$PLUGINSDIR\TaskSmack-left-in-place"
 tasksmack_uninstall_folder_ok:
   Pop $0

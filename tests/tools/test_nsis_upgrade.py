@@ -99,7 +99,6 @@ class Installer:
         self.error_level: int | None = None
         self.quit = False
         self.trust_checks: list[tuple[str, str]] = []  # (mode, path) TaskSmackTrustCheck was asked
-        self.plugins_dir = False
         self.locked_from: list[str] = []  # the current folder (the last SetOutPath) at each Lock
         self.unregistered: list[str] = []  # the folders TaskSmackUnregisterOldInstall unregistered (no file deleted)
         self.details: list[str] = []
@@ -213,11 +212,7 @@ class Installer:
             elif op == "Abort":
                 self.aborted = True
                 return
-            elif op == "InitPluginsDir":
-                self.plugins_dir = True
             elif op == "SetOutPath":
-                if args[0] == "$PLUGINSDIR" and not self.plugins_dir:
-                    raise AssertionError("$PLUGINSDIR is empty before InitPluginsDir")
                 self.out_paths.append(self.expand(args[0]))
             else:
                 raise AssertionError(f"the interpreter doesn't know {op}")
@@ -373,7 +368,7 @@ class UpgradeStepTest(unittest.TestCase):
     def test_an_upgrade_in_place_keeps_both_values(self) -> None:
         installer = install(f'"{UNINSTALLER}"')
         self.assertEqual(installer.executed, [f'"{UNINSTALLER}" /S /TASKSMACK_UPGRADE _?={INSTDIR}'])
-        self.assertEqual(installer.out_paths, ["$PLUGINSDIR", INSTDIR, "$PLUGINSDIR", INSTDIR], "the install's folder is made again for its files")
+        self.assertEqual(installer.out_paths, ["$SYSDIR", INSTDIR, "$SYSDIR", INSTDIR], "the install's folder is made again for its files")
         self.assertFalse(installer.aborted)
         self.assert_registers_back(installer)
 
@@ -393,7 +388,7 @@ class UpgradeStepTest(unittest.TestCase):
         elsewhere = r"D:\Apps\TaskSmack"
         installer = install(f'"{UNINSTALLER}"', instdir=elsewhere)
         self.assertEqual(installer.executed, [f'"{UNINSTALLER}" /S /TASKSMACK_MOVE _?={INSTDIR}'])
-        self.assertEqual(installer.out_paths, ["$PLUGINSDIR", elsewhere, "$PLUGINSDIR", elsewhere])
+        self.assertEqual(installer.out_paths, ["$SYSDIR", elsewhere, "$SYSDIR", elsewhere])
         self.assert_registers_back(installer)
 
         # The old folder's TaskSmack.exe is gone: neither value may start it. But it is no uninstall: no mark,
@@ -431,7 +426,7 @@ class UpgradeStepTest(unittest.TestCase):
         uninstaller = custom + r"\Uninstall.exe"
         installer = install(f'"{uninstaller}"', instdir=custom, files={uninstaller})
         self.assertEqual(installer.executed, [f'"{uninstaller}" /S /TASKSMACK_UPGRADE _?={custom}'])
-        self.assertEqual(installer.out_paths, ["$PLUGINSDIR", custom, "$PLUGINSDIR", custom])
+        self.assertEqual(installer.out_paths, ["$SYSDIR", custom, "$SYSDIR", custom])
         self.assertEqual((installer.deleted, installer.removed_dirs), ([], []))
         machine = Machine(custom)
         machine.uninstall(installer.executed[0])
@@ -462,7 +457,7 @@ class UpgradeStepTest(unittest.TestCase):
                 self.assertEqual(installer.removed_dirs, [])
                 self.assertFalse(installer.aborted)
                 self.assertFalse(installer.quit)
-                self.assertEqual(installer.out_paths, ["$PLUGINSDIR", instdir, "$PLUGINSDIR", instdir], "the install goes on")
+                self.assertEqual(installer.out_paths, ["$SYSDIR", instdir, "$SYSDIR", instdir], "the install goes on")
                 self.assertTrue(any("isn't run" in line for line in installer.details), "the log says why")
                 self.assert_registers_back(installer)
 
@@ -486,7 +481,7 @@ class UpgradeStepTest(unittest.TestCase):
                 self.assertEqual(installer.trust_checks[1], ("Uninstaller", UNINSTALLER))
                 self.assertEqual(installer.trust_checks[-1], ("Lock", instdir))
                 # #5096: Lock moves the folder aside, which Windows refuses while a program's current folder is in it.
-                self.assertEqual(installer.locked_from, ["$PLUGINSDIR"])
+                self.assertEqual(installer.locked_from, ["$SYSDIR"])
                 self.assertEqual(installer.out_paths[-1], instdir, "and the files go to the install folder")
                 self.assertEqual(len(installer.executed), 1, "the trusted old uninstaller still runs")
                 self.assertFalse(installer.quit)
@@ -499,7 +494,7 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertEqual(installer.trust_checks, [("CanLock", custom)], "nothing else is asked")
         self.assertEqual(installer.executed, [], "the old uninstaller isn't run")
         self.assertEqual(installer.unregistered, [], "and the old install isn't unregistered")
-        self.assertEqual(installer.out_paths, ["$PLUGINSDIR"])
+        self.assertEqual(installer.out_paths, ["$SYSDIR"])
         self.assertEqual(installer.error_level, UNSAFE_FOLDER_EXIT_CODE)
         self.assertTrue(installer.quit)
         self.assertEqual(len(installer.messages), 1)
@@ -565,7 +560,7 @@ class UpgradeStepTest(unittest.TestCase):
     def test_a_first_install_runs_nothing(self) -> None:
         installer = install(None)
         self.assertEqual(installer.executed, [])
-        self.assertEqual(installer.out_paths, ["$PLUGINSDIR", "$PLUGINSDIR", INSTDIR], "only the checks' and the lock's")
+        self.assertEqual(installer.out_paths, ["$SYSDIR", "$SYSDIR", INSTDIR], "only the checks' and the lock's")
         self.assertFalse(installer.aborted)
         self.assert_registers_back(installer)
 
@@ -608,7 +603,7 @@ class UpgradeStepTest(unittest.TestCase):
                 self.assertTrue(installer.quit)
                 self.assertEqual(installer.error_level, IN_USE_EXIT_CODE)
                 self.assertEqual(installer.executed, [], "the old uninstaller never runs")
-                self.assertEqual(installer.out_paths, [] if busy == instdir else ["$PLUGINSDIR"])
+                self.assertEqual(installer.out_paths, [] if busy == instdir else ["$SYSDIR"])
 
     def test_an_uninstaller_that_finds_tasksmack_running_stops_the_install_with_its_code(self) -> None:
         installer = install(f'"{UNINSTALLER}"', exit_code=IN_USE_EXIT_CODE)
@@ -616,13 +611,13 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertTrue(installer.quit)
         self.assertFalse(installer.aborted)
         self.assertEqual(installer.error_level, IN_USE_EXIT_CODE)
-        self.assertEqual(installer.out_paths, ["$PLUGINSDIR"], "nothing more is installed")
+        self.assertEqual(installer.out_paths, ["$SYSDIR"], "nothing more is installed")
 
     def test_an_uninstaller_that_fails_stops_the_install(self) -> None:
         installer = install(f'"{UNINSTALLER}"', exit_code=2)
         self.assertEqual(installer.messages, ["Uninstall failed (exit code 2)."])
         self.assertTrue(installer.aborted)
-        self.assertEqual(installer.out_paths, ["$PLUGINSDIR"])
+        self.assertEqual(installer.out_paths, ["$SYSDIR"])
 
     def test_it_is_embedded_and_run_without_a_profile_or_window(self) -> None:
         text = CONFIG.read_text(encoding="utf-8")
@@ -929,6 +924,11 @@ class TrustScriptTest(unittest.TestCase):
                 subprocess.run(["icacls", str(item), "/grant", "*S-1-5-32-545:M"], capture_output=True, check=True)
                 self.assertEqual(self.contents_problem(folder), f"S-1-5-32-545 can change {item}")
                 subprocess.run(["icacls", str(item), "/reset"], capture_output=True, check=True)
+        planted = folder / "version.dll"
+        planted.write_text("x", encoding="utf-8")
+        subprocess.run(["icacls", str(planted), "/grant", "*S-1-5-32-545:M"], capture_output=True, check=True)
+        self.assertEqual(self.contents_problem(folder), f"S-1-5-32-545 can change {planted}", "a program there may load it")
+        planted.unlink()
         outside = self.root / "outside"
         outside.mkdir()
         (folder / "third_party_licenses").rmdir()
@@ -944,7 +944,7 @@ class TrustScriptTest(unittest.TestCase):
 
     def test_only_a_folders_own_full_name_can_be_locked(self) -> None:
         # .NET reads "C:" as drive C's current folder, and a short name stops meaning the folder once it has moved.
-        for path in ("C:", "C:\\", "TaskSmack", r"\\server\share\TaskSmack"):
+        for path in ("C:", "C:\\", "C:\\.", "C:\\x\\..", "TaskSmack", r"\\server\share\TaskSmack"):
             with self.subTest(path=path):
                 result = self.script("Lock", path)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

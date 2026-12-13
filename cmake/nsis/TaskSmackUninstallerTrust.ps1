@@ -110,6 +110,8 @@ function Get-AdminOnlyProblem([string]$Target) {
 
 # What an install puts in its folder (CPack's file list): the only names a folder may hold for Lock to take it.
 $InstallNames = @('TaskSmack.exe', 'TaskSmackHelper.exe', 'LICENSE.txt', 'Uninstall.exe', 'third_party_licenses', 'share')
+# What a program started from its folder may load from there: a DLL, or a file or folder that says which to load.
+$LoadedExtensions = @('.dll', '.manifest', '.config', '.local')
 # A locked folder's security: Administrators own it; SYSTEM and Administrators have full control, Users read and run
 # (0x1200a9); everything in it inherits that, and nothing is inherited from the folder above.
 $LockedSddl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)'
@@ -169,12 +171,13 @@ function Get-EntryProblem([string]$Item) {
 
 # Why what an install put in $Folder, itself admin-only, can be changed by someone who isn't an administrator, or $null.
 # A folder made admin-only by hand, or by a Lock that stopped half way, can still hold a user's own files or a junction,
-# which an elevated write or delete would follow (#5096). Anything else in the folder is never written or deleted.
+# which an elevated write or delete would follow (#5096). So does a file Windows or .NET may load into a program started
+# from the folder, whatever its name. Anything else there is never written, deleted or loaded.
 function Get-ContentsProblem([string]$Folder) {
     $here = @([System.IO.Directory]::GetFileSystemEntries($Folder))
     foreach ($item in $here) {
         $name = [System.IO.Path]::GetFileName($item)
-        if ($name -notin $InstallNames) { continue }
+        if ($name -notin $InstallNames -and [System.IO.Path]::GetExtension($name) -notin $LoadedExtensions) { continue }
         if ($name -ne 'share') { $problem = Get-EntryProblem $item }
         elseif (Test-ReparsePoint $item) { $problem = "$item is a link or junction" }
         else {
@@ -199,7 +202,9 @@ function Get-InstallProblem([string]$Folder) {
 # $Given as a full path. Throws for one with no folder after its drive: "C:" is the current folder of drive C to .NET.
 function Get-InstallFolder([string]$Given) {
     if ($Given -notmatch '^[A-Za-z]:[\\/]+[^\\/]') { throw "it isn't a folder on a drive" }
-    return [System.IO.Path]::GetFullPath($Given).TrimEnd('\')
+    $full = [System.IO.Path]::GetFullPath($Given)
+    if ($full -eq [System.IO.Path]::GetPathRoot($full)) { throw "it isn't a folder on a drive" }  # "C:\.", say
+    return $full.TrimEnd('\')
 }
 
 # Why Lock can't take the install folder $Folder, or $null when it can. Changes nothing.
