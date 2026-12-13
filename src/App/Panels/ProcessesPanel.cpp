@@ -61,6 +61,7 @@
 #include "Core/ApplicationEvents.h"
 #include "Core/ConfigDirOverride.h"
 #include "Core/Event.h"
+#include "Domain/AlertTaps.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/DeferredProbe.h"
 #include "Domain/GPUModel.h"
@@ -1077,6 +1078,7 @@ ProcessesPanel::~ProcessesPanel()
         m_Sampler->stop();
         m_Sampler.reset();
     }
+    m_AlertTap.reset(); // it holds the model
     m_ProcessModel.reset();
 }
 
@@ -1222,6 +1224,11 @@ void ProcessesPanel::onAttach()
     };
     m_Sampler = std::make_unique<Domain::BackgroundSampler>(samplerCfg);
     m_Sampler->addSamplable(m_ProcessModel, "processes");
+    if (m_Alerts != nullptr)
+    {
+        m_AlertTap = Domain::makeProcessAlertTap(m_ProcessModel, m_Alerts);
+        m_Sampler->addSamplable(m_AlertTap, "alerts");
+    }
     m_Sampler->start();
 
     // The saved columns, handed to the table on its first frame as a Columns menu request is: ShellLayer
@@ -1423,6 +1430,7 @@ void ProcessesPanel::onDetach()
         m_UdpCollector->stop();
     }
     m_UdpCollector.reset();
+    m_AlertTap.reset(); // it holds the model
     m_ProcessModel.reset();
     forgetAdoptedGenerations();
 }

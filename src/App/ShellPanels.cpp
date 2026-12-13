@@ -4,6 +4,7 @@
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
 #include "Core/WindowConstants.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/CrashHistory.h"
 #include "Domain/ProcessModel.h"
 #include "Domain/ProcessSnapshot.h"
@@ -50,6 +51,8 @@ struct ShellPanels::Impl
         : m_Processes(std::move(makeProcessesPlatform), std::move(raiseProcessesEvent))
     {}
 
+    // The alerts (#3078), shared with the panels whose samplers hand them their readings.
+    std::shared_ptr<Domain::AlertMonitor> m_Alerts = std::make_shared<Domain::AlertMonitor>();
     // The signed-in sessions, before the Processes panel that shows them, so it outlives it (#3377): the
     // table's Group: User. The Processes panel starts and stops it, at its attach and detach.
     UserSessionsFeed m_UserSessions;
@@ -90,6 +93,10 @@ ShellPanels::ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPl
     m_Impl->m_ProcessDetails.setPriorityChanges(&m_Impl->m_PriorityChanges);
     // Group: User draws each account's sessions under its header, with their actions (#3377).
     m_Impl->m_Processes.setUserSessions(&m_Impl->m_UserSessions);
+    // Each alert is judged on the sampler that reads its metric (#3078).
+    m_Impl->m_SystemMetrics.setAlertMonitor(m_Impl->m_Alerts);
+    m_Impl->m_Processes.setAlertMonitor(m_Impl->m_Alerts);
+    m_Impl->m_SystemInfo.setAlertMonitor(m_Impl->m_Alerts);
 }
 
 ShellPanels::~ShellPanels() = default;
@@ -253,6 +260,7 @@ void ShellPanels::prepareAttach()
     // What the panel platforms share and must be made on this thread, before the samplers' threads build
     // the rest of them (#2731).
     preparePanelPlatforms(Synthetic::activeScenario());
+    m_Impl->m_Alerts->setSettings(UserConfig::get().settings().alerts); // before the samplers judge by them (#3078)
     std::shared_ptr<Platform::ISystemInfoProbe> probe = makeCrashHistoryProbe(Synthetic::activeScenario());
     if (probe == nullptr)
     {

@@ -164,6 +164,8 @@ struct ProcessSnapshot
     // Platform::ProcessCounters::cpuTimeIsIdle). Its CPU % is shown muted and with no meter, so a mostly idle
     // machine doesn't read as one at 90% load (#4753). Always false on Linux.
     bool cpuTimeIsIdle = false;
+    /// Whether cpuPercent was measured over this refresh's interval (#3078): not on a first read, nor in a row carried over.
+    bool cpuPercentMeasured = false;
     // Its CPU scheduling policy and real-time priority under FIFO or RR (#3086). The Policy column's text,
     // Platform::schedPolicyText(), is worded from them where it is drawn, not kept here: a string in every
     // snapshot made every copy of the published snapshots dearer (#3244).

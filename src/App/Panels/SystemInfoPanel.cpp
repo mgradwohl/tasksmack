@@ -14,6 +14,7 @@
 #include "Core/SaveFileDialog.h"
 #include "Core/Utf8Path.h"
 #include "Core/Window.h"
+#include "Domain/AlertTaps.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/Numeric.h"
 #include "Domain/SamplingConfig.h"
@@ -169,6 +170,11 @@ void SystemInfoPanel::onAttach()
         .threadName = std::string(Platform::SENSOR_SAMPLER_THREAD_NAME),
     });
     m_SensorSampler->addSamplable(m_Sensors, "sensors");
+    if (m_Alerts != nullptr)
+    {
+        m_AlertTap = Domain::makeSensorAlertTap(m_Sensors, m_Alerts);
+        m_SensorSampler->addSamplable(m_AlertTap, "alerts");
+    }
     m_SensorSampler->start();
 }
 
@@ -185,6 +191,7 @@ void SystemInfoPanel::onDetach()
         m_SensorSampler->stop();
         m_SensorSampler.reset();
     }
+    m_AlertTap.reset(); // it holds the model
     m_SensorPublication.reset();
     m_Sensors.reset();
     m_ViewState = {}; // a later attach's models count their versions from 1 again

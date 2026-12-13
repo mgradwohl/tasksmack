@@ -859,6 +859,8 @@ set(COMMON_TEST_SOURCES
     Domain/test_ConnectionsModelAllocationFailure.cpp # ConnectionsModel under allocation failure (#3400)
     Domain/test_ProcessModelAllocationFailure.cpp
     Domain/test_StorageModel.cpp
+    Domain/test_AlertMonitor.cpp  # the alerts the user set, and the session's list (#3078)
+    Domain/test_AlertTaps.cpp  # what each sampler hands the alerts (#3078)
     Domain/test_AlertWatch.cpp  # when an alert starts and ends (#3078)
     Domain/test_StartupModel.cpp
     Domain/test_StartupImpact.cpp  # the Startup impact rating and its thresholds (#3073)
@@ -1608,6 +1610,8 @@ add_executable(TaskSmackTests
     ${CMAKE_SOURCE_DIR}/src/Domain/GPUModel.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/SystemModel.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/StorageModel.cpp
+    ${CMAKE_SOURCE_DIR}/src/Domain/AlertMonitor.cpp
+    ${CMAKE_SOURCE_DIR}/src/Domain/AlertTaps.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/StartupModel.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/ConnectionsModel.cpp
     ${CMAKE_SOURCE_DIR}/src/Domain/UsersModel.cpp

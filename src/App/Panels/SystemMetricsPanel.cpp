@@ -18,6 +18,8 @@
 #include "App/UserConfig.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
+#include "Domain/AlertMonitor.h"
+#include "Domain/AlertTaps.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/DeferredProbe.h"
 #include "Domain/GPUModel.h"
@@ -269,6 +271,7 @@ SystemMetricsPanel::~SystemMetricsPanel()
     m_GpuSampler.reset();
     m_StorageSampler.reset();
     m_SystemSampler.reset();
+    m_AlertTap.reset(); // it holds the model
     m_Seeds.reset();
     m_GPUPublication.reset();
     m_StoragePublication.reset();
@@ -318,22 +321,24 @@ void SystemMetricsPanel::onAttach()
     // the test's. Each seed is the model's first publication, and the baseline the next pass's deltas
     // are taken against, one interval from now. The synthetic scenario fills the whole window before the
     // seed continues it; a no-op without one.
-    m_SystemSampler = startSampler(Platform::SYSTEM_SAMPLER_THREAD_NAME,
-                                   m_Model,
-                                   "system",
-                                   [makeProbes = m_Factories.system, scenario, model = m_Model, seeds = m_Seeds]
-                                   {
-                                       SystemModelProbes probes = makeProbes ? makeProbes() : makeSystemModelProbes(scenario);
-                                       model->setProbes(std::move(probes.system), std::move(probes.power));
-                                       if (scenario != nullptr)
-                                       {
-                                           Synthetic::preloadSystemHistory(scenario, *model, std::chrono::steady_clock::now());
-                                       }
-                                       model->refresh();
-                                       seeds->system.store(true, std::memory_order_release);
-                                       spdlog::info("SystemMetricsPanel: system and power probes built and seeded on {}",
-                                                    Platform::SYSTEM_SAMPLER_THREAD_NAME);
-                                   });
+    m_AlertTap = m_Alerts != nullptr ? Domain::makeSystemAlertTap(m_Model, m_Alerts) : nullptr;
+    m_SystemSampler = startSampler(
+        Platform::SYSTEM_SAMPLER_THREAD_NAME,
+        m_Model,
+        "system",
+        [makeProbes = m_Factories.system, scenario, model = m_Model, seeds = m_Seeds]
+        {
+            SystemModelProbes probes = makeProbes ? makeProbes() : makeSystemModelProbes(scenario);
+            model->setProbes(std::move(probes.system), std::move(probes.power));
+            if (scenario != nullptr)
+            {
+                Synthetic::preloadSystemHistory(scenario, *model, std::chrono::steady_clock::now());
+            }
+            model->refresh();
+            seeds->system.store(true, std::memory_order_release);
+            spdlog::info("SystemMetricsPanel: system and power probes built and seeded on {}", Platform::SYSTEM_SAMPLER_THREAD_NAME);
+        },
+        m_AlertTap);
     m_StorageSampler =
         startSampler(Platform::STORAGE_SAMPLER_THREAD_NAME,
                      m_StorageModel,
@@ -369,7 +374,8 @@ void SystemMetricsPanel::onAttach()
 std::unique_ptr<Domain::BackgroundSampler> SystemMetricsPanel::startSampler(std::string_view threadName,
                                                                             const std::shared_ptr<Domain::ISamplable>& model,
                                                                             std::string name,
-                                                                            std::function<void()> hook) const
+                                                                            std::function<void()> hook,
+                                                                            const std::shared_ptr<Domain::AlertTap>& alerts) const
 {
     Domain::SamplerConfig samplerCfg;
     samplerCfg.interval = m_RefreshInterval;
@@ -379,6 +385,10 @@ std::unique_ptr<Domain::BackgroundSampler> SystemMetricsPanel::startSampler(std:
     samplerCfg.onThreadStart = std::move(hook);
     auto sampler = std::make_unique<Domain::BackgroundSampler>(std::move(samplerCfg));
     sampler->addSamplable(model, std::move(name));
+    if (alerts != nullptr)
+    {
+        sampler->addSamplable(alerts, "alerts"); // after the model, whose new sample it reads
+    }
     sampler->start();
     return sampler;
 }
@@ -465,6 +475,7 @@ void SystemMetricsPanel::onDetach()
     m_GpuSampler.reset();
     m_StorageSampler.reset();
     m_SystemSampler.reset();
+    m_AlertTap.reset(); // it holds the model
     m_Seeds.reset();
     m_ProcessModel.reset();
     m_SensorModel.reset();

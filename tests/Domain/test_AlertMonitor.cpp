@@ -1,0 +1,274 @@
+/// @file test_AlertMonitor.cpp
+/// @brief The alerts the user set and the session's list of them (#3078): off by default, what a record holds, what
+/// turning one off does, and that the list stays bounded.
+
+#include "Domain/AlertMonitor.h"
+#include "Domain/ProcessSnapshot.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace Domain
+{
+namespace
+{
+
+using Clock = std::chrono::steady_clock;
+
+[[nodiscard]] Clock::time_point at(int second)
+{
+    return Clock::time_point{} + std::chrono::seconds(1000 + second);
+}
+
+[[nodiscard]] ProcessSnapshot process(std::int32_t pid, std::uint64_t startTimeTicks, std::string name, double cpuPercent)
+{
+    ProcessSnapshot row;
+    row.pid = pid;
+    row.startTimeTicks = startTimeTicks;
+    row.name = std::move(name);
+    row.cpuPercent = cpuPercent;
+    row.cpuPercentMeasured = true;
+    return row;
+}
+
+/// A monitor whose wall clock the test sets, with @p kind on at @p threshold for @p holdSeconds.
+class AlertMonitorTest : public ::testing::Test
+{
+  protected:
+    void turnOn(AlertKind kind, int threshold, int holdSeconds)
+    {
+        m_Settings[kind] = {.enabled = true, .threshold = threshold, .holdSeconds = holdSeconds};
+        m_Monitor.setSettings(m_Settings);
+    }
+
+    /// One reading a second from @p from to @p to inclusive; how many of them changed the list.
+    int feed(AlertKind kind, int from, int to, double value)
+    {
+        int changes = 0;
+        for (int second = from; second <= to; ++second)
+        {
+            m_Wall = 5000 + second;
+            changes += m_Monitor.observe(kind, at(second), value) ? 1 : 0;
+        }
+        return changes;
+    }
+
+    int feedProcesses(int from, int to, const std::vector<ProcessSnapshot>& rows)
+    {
+        int changes = 0;
+        for (int second = from; second <= to; ++second)
+        {
+            m_Wall = 5000 + second;
+            changes += m_Monitor.observeProcesses(at(second), rows) ? 1 : 0;
+        }
+        return changes;
+    }
+
+    std::int64_t m_Wall = 5000;
+    AlertSettings m_Settings;
+    AlertMonitor m_Monitor{[this] { return m_Wall; }};
+};
+
+TEST_F(AlertMonitorTest, EveryAlertIsOffByDefault)
+{
+    for (const AlertSetting& setting : AlertSettings{}.byKind)
+    {
+        EXPECT_FALSE(setting.enabled);
+        EXPECT_GT(setting.threshold, 0);
+        EXPECT_GT(setting.holdSeconds, 0);
+    }
+    EXPECT_EQ(feed(AlertKind::Cpu, 0, 300, 100.0), 0);
+    EXPECT_EQ(feedProcesses(0, 300, {process(7, 1, "busy", 100.0)}), 0);
+    EXPECT_TRUE(m_Monitor.publication()->records.empty());
+    EXPECT_EQ(m_Monitor.publicationVersion(), 0U);
+}
+
+TEST_F(AlertMonitorTest, ARecordHoldsWhatTheAlertWasSetToAndWhenItLasted)
+{
+    turnOn(AlertKind::Cpu, 90, 10);
+    EXPECT_EQ(feed(AlertKind::Cpu, 0, 20, 95.0), 1);
+    const std::shared_ptr<const AlertPublication> started = m_Monitor.publication();
+    ASSERT_EQ(started->records.size(), 1U);
+    EXPECT_EQ(started->activeCount, 1U);
+    EXPECT_EQ(started->records[0].id, 1U);
+    EXPECT_EQ(started->records[0].kind, AlertKind::Cpu);
+    EXPECT_EQ(started->records[0].threshold, 90);
+    EXPECT_EQ(started->records[0].holdSeconds, 10);
+    EXPECT_EQ(started->records[0].startedAt, 5010);
+    EXPECT_EQ(started->records[0].endedAt, std::nullopt);
+
+    static_cast<void>(feed(AlertKind::Cpu, 21, 21, 99.0));
+    EXPECT_EQ(feed(AlertKind::Cpu, 22, 60, 5.0), 1);
+    const std::shared_ptr<const AlertPublication> ended = m_Monitor.publication();
+    ASSERT_EQ(ended->records.size(), 1U);
+    EXPECT_EQ(ended->activeCount, 0U);
+    EXPECT_EQ(ended->records[0].endedAt, 5032);
+    EXPECT_DOUBLE_EQ(ended->records[0].peak, 99.0);
+    EXPECT_EQ(started->records[0].endedAt, std::nullopt) << "a published list never changes";
+
+    EXPECT_EQ(feed(AlertKind::Cpu, 61, 80, 95.0), 1);
+    EXPECT_EQ(m_Monitor.publication()->records.back().id, 2U);
+}
+
+TEST_F(AlertMonitorTest, EachKindIsItsOwnAlert)
+{
+    turnOn(AlertKind::Memory, 80, 5);
+    turnOn(AlertKind::CpuTemperature, 85, 5);
+    EXPECT_EQ(feed(AlertKind::Memory, 0, 10, 82.0), 1);
+    EXPECT_EQ(feed(AlertKind::CpuTemperature, 0, 10, 82.0), 0) << "under its own threshold";
+    EXPECT_EQ(feed(AlertKind::CpuTemperature, 11, 20, 90.0), 1);
+    const std::shared_ptr<const AlertPublication> list = m_Monitor.publication();
+    ASSERT_EQ(list->records.size(), 2U);
+    EXPECT_EQ(list->records[0].kind, AlertKind::Memory);
+    EXPECT_EQ(list->records[1].kind, AlertKind::CpuTemperature);
+    EXPECT_EQ(list->activeCount, 2U);
+}
+
+TEST_F(AlertMonitorTest, TurningAnAlertOffEndsItAndForgetsItsWait)
+{
+    turnOn(AlertKind::Cpu, 90, 10);
+    turnOn(AlertKind::Memory, 90, 10);
+    static_cast<void>(feed(AlertKind::Cpu, 0, 10, 95.0));
+    static_cast<void>(feed(AlertKind::Memory, 0, 10, 95.0));
+    ASSERT_EQ(m_Monitor.publication()->activeCount, 2U);
+
+    m_Wall = 6000;
+    m_Settings[AlertKind::Cpu].enabled = false;
+    m_Monitor.setSettings(m_Settings);
+    const std::shared_ptr<const AlertPublication> list = m_Monitor.publication();
+    EXPECT_EQ(list->activeCount, 1U) << "the memory alert goes on";
+    EXPECT_EQ(list->records[0].endedAt, 6000);
+    EXPECT_EQ(list->records[1].endedAt, std::nullopt);
+
+    m_Monitor.setSettings(m_Settings);
+    EXPECT_EQ(m_Monitor.publicationVersion(), list->version) << "the same settings again change nothing";
+
+    m_Settings[AlertKind::Cpu].enabled = true;
+    m_Monitor.setSettings(m_Settings);
+    EXPECT_EQ(feed(AlertKind::Cpu, 11, 20, 95.0), 0) << "the wait starts again";
+    EXPECT_EQ(feed(AlertKind::Cpu, 21, 21, 95.0), 1);
+}
+
+TEST_F(AlertMonitorTest, AProcessAlertNamesTheProcessAndSaysItExited)
+{
+    turnOn(AlertKind::ProcessCpu, 50, 5);
+    const ProcessSnapshot idle = process(1, 10, "idle", 0.0);
+    const ProcessSnapshot busy = process(42, 20, "busy", 75.0);
+    const ProcessSnapshot other = process(43, 30, "other", 60.0);
+    EXPECT_EQ(feedProcesses(0, 5, {idle, busy, other}), 1);
+    const std::shared_ptr<const AlertPublication> started = m_Monitor.publication();
+    ASSERT_EQ(started->records.size(), 2U) << "two processes, two alerts, in one change of the list";
+    EXPECT_EQ(started->activeCount, 2U);
+
+    EXPECT_EQ(feedProcesses(6, 6, {idle, other}), 1);
+    const std::shared_ptr<const AlertPublication> after = m_Monitor.publication();
+    EXPECT_EQ(after->activeCount, 1U);
+    const auto gone = std::ranges::find(after->records, 42, &AlertRecord::pid);
+    ASSERT_NE(gone, after->records.end());
+    EXPECT_EQ(gone->processName, "busy");
+    EXPECT_EQ(gone->startTimeTicks, 20U);
+    EXPECT_DOUBLE_EQ(gone->peak, 75.0);
+    EXPECT_EQ(gone->endedAt, 5006);
+    EXPECT_TRUE(gone->processExited);
+}
+
+TEST_F(AlertMonitorTest, TurningAnAlertOffKeepsItsPeak)
+{
+    turnOn(AlertKind::Cpu, 90, 5);
+    turnOn(AlertKind::ProcessCpu, 50, 5);
+    static_cast<void>(feed(AlertKind::Cpu, 0, 5, 91.0));
+    static_cast<void>(feed(AlertKind::Cpu, 6, 6, 100.0));
+    static_cast<void>(feedProcesses(0, 5, {process(42, 20, "busy", 55.0)}));
+    static_cast<void>(feedProcesses(6, 6, {process(42, 20, "busy", 88.0)}));
+    ASSERT_EQ(m_Monitor.publication()->activeCount, 2U);
+    m_Monitor.setSettings({});
+    const std::shared_ptr<const AlertPublication> list = m_Monitor.publication();
+    EXPECT_EQ(list->activeCount, 0U);
+    EXPECT_DOUBLE_EQ(list->records[0].peak, 100.0);
+    EXPECT_DOUBLE_EQ(list->records[1].peak, 88.0);
+    EXPECT_FALSE(list->records[1].processExited);
+}
+
+TEST_F(AlertMonitorTest, AProcessRowThatWasNotMeasuredIsNotAReading)
+{
+    turnOn(AlertKind::ProcessCpu, 50, 5);
+    ProcessSnapshot heldOver = process(42, 20, "busy", 75.0);
+    heldOver.cpuPercentMeasured = false;
+    EXPECT_EQ(feedProcesses(0, 2, {process(42, 20, "busy", 75.0)}), 0);
+    EXPECT_EQ(feedProcesses(3, 60, {heldOver}), 0) << "carried over: its old value is not time over the threshold";
+    ASSERT_EQ(feedProcesses(61, 70, {process(42, 20, "busy", 75.0)}), 1);
+
+    ProcessSnapshot unmeasured = process(42, 20, "busy", 0.0);
+    unmeasured.cpuPercentMeasured = false;
+    EXPECT_EQ(feedProcesses(71, 100, {unmeasured}), 0) << "no measurement isn't 0%";
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
+}
+
+TEST_F(AlertMonitorTest, TheIdleProcessNeverAlerts)
+{
+    turnOn(AlertKind::ProcessCpu, 50, 5);
+    ProcessSnapshot idle = process(0, 0, "System Idle Process", 97.0);
+    idle.cpuTimeIsIdle = true;
+    EXPECT_EQ(feedProcesses(0, 60, {idle, process(4, 1, "System", 1.0)}), 0);
+}
+
+TEST_F(AlertMonitorTest, TheListDropsTheOldestEndedAlertFirst)
+{
+    turnOn(AlertKind::Memory, 90, 1);
+    static_cast<void>(feed(AlertKind::Memory, 0, 1, 95.0));
+    ASSERT_EQ(m_Monitor.publication()->activeCount, 1U) << "one that lasts through all the rest";
+
+    turnOn(AlertKind::Cpu, 90, 1);
+    int second = 2;
+    for (std::size_t alert = 0; alert < AlertMonitor::MAX_RECORDS + 5; ++alert)
+    {
+        static_cast<void>(feed(AlertKind::Cpu, second, second + 2, 95.0));
+        static_cast<void>(feed(AlertKind::Cpu, second + 3, second + 5, 1.0));
+        second += 6;
+    }
+    const std::shared_ptr<const AlertPublication> list = m_Monitor.publication();
+    ASSERT_EQ(list->records.size(), AlertMonitor::MAX_RECORDS);
+    EXPECT_EQ(list->records.front().kind, AlertKind::Memory);
+    EXPECT_EQ(list->activeCount, 1U);
+    EXPECT_EQ(list->records.back().id, AlertMonitor::MAX_RECORDS + 6);
+    EXPECT_EQ(list->records[1].id, 8U) << "ids 2 to 7 made room";
+}
+
+TEST(AlertTapTest, WakesTheUiOnlyWhenTheAlertsChanged)
+{
+    bool changed = true;
+    bool fail = false;
+    AlertTap tap(
+        [&]
+        {
+            if (fail)
+            {
+                throw std::runtime_error("no reading");
+            }
+            return changed;
+        });
+    EXPECT_FALSE(tap.lastSampleMayHavePublished());
+    tap.sample();
+    EXPECT_TRUE(tap.lastSampleMayHavePublished());
+    fail = true;
+    EXPECT_THROW(tap.sample(), std::runtime_error);
+    EXPECT_FALSE(tap.lastSampleMayHavePublished());
+    fail = false;
+    changed = false;
+    tap.sample();
+    EXPECT_FALSE(tap.lastSampleMayHavePublished());
+}
+
+} // namespace
+} // namespace Domain

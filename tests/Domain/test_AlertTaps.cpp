@@ -1,0 +1,130 @@
+/// @file test_AlertTaps.cpp
+/// @brief What each sampler hands the alerts (#3078): its newest sample, once, and a missing reading when it has none.
+
+#include "Domain/AlertMonitor.h"
+#include "Domain/AlertTaps.h"
+#include "Domain/ProcessModel.h"
+#include "Domain/SensorModel.h"
+#include "Domain/SystemModel.h"
+#include "Mocks/MockProbes.h"
+#include "Platform/ISystemInfoProbe.h"
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <memory>
+#include <utility>
+
+namespace Domain
+{
+namespace
+{
+
+/// A monitor with @p kind on, starting and ending at the first reading past @p threshold either way.
+[[nodiscard]] std::shared_ptr<AlertMonitor> monitorFor(AlertKind kind, int threshold)
+{
+    AlertSettings settings;
+    settings[kind] = {.enabled = true, .threshold = threshold, .holdSeconds = 0};
+    auto monitor = std::make_shared<AlertMonitor>();
+    monitor->setSettings(settings);
+    return monitor;
+}
+
+[[nodiscard]] Platform::SystemCounters memoryAt(double usedPercent)
+{
+    return TestMocks::makeSystemCounters(TestMocks::makeCpuAtUsage(10.0), TestMocks::makeMemoryAtUsage(usedPercent), 3600, {});
+}
+
+TEST(AlertTapsTest, MemoryIsHandedOnAndAFailedReadIsNotAReading)
+{
+    const auto model = std::make_shared<SystemModel>(std::make_unique<TestMocks::MockSystemProbe>());
+    const auto monitor = monitorFor(AlertKind::Memory, 80);
+    const auto tap = makeSystemAlertTap(model, monitor);
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 0U) << "no sample yet";
+
+    model->updateFromCounters(memoryAt(95.0), 1.0);
+    tap->sample();
+    EXPECT_TRUE(tap->lastSampleMayHavePublished());
+    EXPECT_EQ(monitor->publication()->activeCount, 1U);
+
+    tap->sample(); // nothing new published
+    Platform::SystemCounters unread = memoryAt(95.0);
+    unread.memory = {};
+    model->updateFromCounters(unread, 2.0);
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 1U) << "no reading isn't 0% used";
+    EXPECT_FALSE(tap->lastSampleMayHavePublished());
+
+    model->updateFromCounters(memoryAt(40.0), 3.0);
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 0U);
+}
+
+TEST(AlertTapsTest, TheCpusTemperatureIsHandedOn)
+{
+    double celsius = 95.0;
+    const auto model = std::make_shared<SensorModel>(
+        [&celsius]
+        {
+            return SensorModel::Reader(
+                [&celsius]
+                {
+                    Platform::SensorsInfo info;
+                    info.available = true;
+                    info.listed = true;
+                    Platform::SensorDevice device;
+                    device.name = "coretemp";
+                    device.id = "hwmon0";
+                    device.links.driver = "coretemp";
+                    device.readings.push_back(Platform::SensorReading{.kind = Platform::SensorKind::Temperature,
+                                                                      .label = "Package id 0",
+                                                                      .id = "temp1",
+                                                                      .value = celsius,
+                                                                      .high = {},
+                                                                      .critical = {}});
+                    info.devices.push_back(std::move(device));
+                    return info;
+                });
+        },
+        std::chrono::milliseconds(1000));
+    const auto monitor = monitorFor(AlertKind::CpuTemperature, 90);
+    const auto tap = makeSensorAlertTap(model, monitor);
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 0U) << "no read yet";
+    model->sample();
+    tap->sample();
+    ASSERT_EQ(monitor->publication()->activeCount, 1U);
+    EXPECT_DOUBLE_EQ(monitor->publication()->records.front().peak, 95.0);
+    celsius = 50.0;
+    model->sample();
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 0U);
+}
+
+TEST(AlertTapsTest, EveryProcessesCpuIsHandedOn)
+{
+    const auto model = std::make_shared<ProcessModel>(std::make_unique<TestMocks::MockProcessProbe>());
+    const auto monitor = monitorFor(AlertKind::ProcessCpu, 50);
+    const auto tap = makeProcessAlertTap(model, monitor);
+    tap->sample();
+    model->updateFromCounters(
+        {TestMocks::makeProcessCounters(7, "busy", 'R', 100, 0), TestMocks::makeProcessCounters(8, "calm", 'R', 100, 0)}, 1000);
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 0U) << "no CPU percent before a second sample";
+
+    model->updateFromCounters(
+        {TestMocks::makeProcessCounters(7, "busy", 'R', 900, 0), TestMocks::makeProcessCounters(8, "calm", 'R', 110, 0)}, 2000);
+    tap->sample();
+    const auto list = monitor->publication();
+    ASSERT_EQ(list->records.size(), 1U);
+    EXPECT_EQ(list->records.front().processName, "busy");
+    EXPECT_EQ(list->records.front().pid, 7);
+    EXPECT_DOUBLE_EQ(list->records.front().peak, 80.0);
+
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 1U) << "nothing new published: the process didn't exit";
+}
+
+} // namespace
+} // namespace Domain
