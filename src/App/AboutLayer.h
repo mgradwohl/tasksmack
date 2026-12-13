@@ -28,6 +28,7 @@ class AboutLayer : public Core::Layer
     void onRender() override;
     void onEvent(Core::Event& event) override;
     void onGraphicsContextLost() override;
+    void onGraphicsContextRestored() override;
 
   private:
     void requestOpen();
@@ -35,6 +36,7 @@ class AboutLayer : public Core::Layer
 
     bool m_OpenRequested = false;
     bool m_CloseRequested = false;
+    UI::Image m_IconImage; // Kept to make the texture again after a GPU reset (#5039)
     UI::Texture m_Icon;
     // A link's open, on a worker (#3155): the links are disabled until it is done. Destroying the
     // layer waits for it.

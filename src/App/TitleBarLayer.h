@@ -56,6 +56,7 @@ class TitleBarLayer : public Core::Layer
     /// out for the hit test, from the next frame. Not handled: Settings acts on the same event.
     void onEvent(Core::Event& event) override;
     void onGraphicsContextLost() override;
+    void onGraphicsContextRestored() override;
 
     /// Get the title bar height (for content offset) - matches ImGui tab bar
     /// height
@@ -173,7 +174,9 @@ class TitleBarLayer : public Core::Layer
     void loadIconTexture(int pixelSize);
 
     // Icon texture, and the bundled size it was loaded from: reloaded when the drawn size calls for
-    // another one, after a display-scale change (#1169). 0 before the first load.
+    // another one, after a display-scale change (#1169). 0 before the first load. The decoded image is kept to make the
+    // texture again after a GPU reset (#5039).
+    UI::Image m_IconImage;
     UI::Texture m_IconTexture;
     int m_IconTexturePx = 0;
 

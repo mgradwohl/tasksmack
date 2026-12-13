@@ -12,7 +12,10 @@
 // NOLINTNEXTLINE(misc-include-cleaner) - stb_image.h macros generate scanner errors
 #include <stb_image.h>
 
+#include <cstddef>
 #include <filesystem>
+#include <memory>
+#include <span>
 #include <utility>
 
 namespace UI
@@ -32,8 +35,8 @@ namespace
 
 /// glGenerateMipmap() for the bound 2D texture, and nothing else. A frame of its own, never inlined, so
 /// the LeakSanitizer suppression for the allocations Mesa's software driver keeps from building
-/// mipmaps (tests/sanitizer-suppressions/lsan.supp) can name it: a suppression on loadTexture() would
-/// also hide a leak of loadTexture()'s own, such as its decoded pixels (#2166).
+/// mipmaps (tests/sanitizer-suppressions/lsan.supp) can name it: a suppression on uploadTexture() would
+/// also hide a leak of its own (#2166).
 [[gnu::noinline]] void generateBoundTextureMipmaps()
 {
     glGenerateMipmap(GL_TEXTURE_2D);
@@ -77,7 +80,7 @@ void Texture::destroy() noexcept
     m_Height = 0;
 }
 
-auto loadTexture(const std::filesystem::path& path) -> Texture
+auto decodeImage(const std::filesystem::path& path) -> Image
 {
     if (path.empty())
     {
@@ -90,10 +93,23 @@ auto loadTexture(const std::filesystem::path& path) -> Texture
     // UTF-8, not path.string(): with STBI_WINDOWS_UTF8 (above) stb_image converts the name from
     // UTF-8 and opens it with _wfopen. A narrowed name went through the active code page, so an
     // install under a non-ASCII directory failed in every binary without the UTF-8 manifest (#1648).
-    stbi_uc* pixels = stbi_load(Core::pathToUtf8(path).c_str(), &width, &height, &channels, STBI_rgb_alpha);
+    const std::unique_ptr<stbi_uc, decltype([](stbi_uc* loaded) { stbi_image_free(loaded); })> pixels(
+        stbi_load(Core::pathToUtf8(path).c_str(), &width, &height, &channels, STBI_rgb_alpha));
     if (pixels == nullptr)
     {
         spdlog::warn("Failed to load icon {}: {}", Core::pathToUtf8(path), stbi_failure_reason());
+        return {};
+    }
+    constexpr std::size_t BYTES_PER_PIXEL = 4;
+    const std::span<const stbi_uc> bytes(pixels.get(),
+                                         static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * BYTES_PER_PIXEL);
+    return {.width = width, .height = height, .rgba = {bytes.begin(), bytes.end()}};
+}
+
+auto uploadTexture(const Image& image) -> Texture
+{
+    if (image.rgba.empty())
+    {
         return {};
     }
 
@@ -101,7 +117,6 @@ auto loadTexture(const std::filesystem::path& path) -> Texture
     glGenTextures(1, &textureId);
     if (textureId == 0U)
     {
-        stbi_image_free(pixels);
         spdlog::warn("Failed to allocate OpenGL texture for icon");
         return {};
     }
@@ -116,16 +131,15 @@ auto loadTexture(const std::filesystem::path& path) -> Texture
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width, image.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.rgba.data());
     generateBoundTextureMipmaps();
 
     glBindTexture(GL_TEXTURE_2D, previousBinding);
-    stbi_image_free(pixels);
 
     Texture texture;
     texture.m_Id = textureId;
-    texture.m_Width = width;
-    texture.m_Height = height;
+    texture.m_Width = image.width;
+    texture.m_Height = image.height;
     texture.m_ContextGeneration = Core::graphicsContextGeneration();
     return texture;
 }
