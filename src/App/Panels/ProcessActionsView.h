@@ -608,6 +608,15 @@ class ProcessActionsView
         }
     }
 
+    /// A new sample of the process was taken in: the state it was given before a Suspend or Resume ages out (#4757).
+    void onSample() noexcept
+    {
+        if (m_OldStateSamples > 0)
+        {
+            --m_OldStateSamples;
+        }
+    }
+
     /// A different process was selected: drop the pending confirm and its captured target, have the
     /// next render() close the dialog if ImGui still has it open, and drop the result line. A dismissal
     /// is queued only when a confirm was pending or open: queued with nothing to close, it would wait
@@ -618,7 +627,7 @@ class ProcessActionsView
         cancelConfirm();
         m_AffinityDialog.dismiss();
         m_SchedPolicyDialog.dismiss();
-        m_SuspendedWhenActedOn.reset();
+        m_OldStateSamples = 0;
         m_DumpView.onSelectionChanged(); // its confirm only: a dump already running goes on
         m_LastResult = {};
         m_Offer.clear(); // never offer to retry an action on a process no longer shown
@@ -821,10 +830,6 @@ class ProcessActionsView
     /// retried as an administrator as any ProcessAction is.
     void runProcessAction(Platform::IProcessActions* actions, Detail::ProcessAction action, const Platform::ProcessTarget& target)
     {
-        if (action == Detail::ProcessAction::Stop || action == Detail::ProcessAction::Resume)
-        {
-            m_SuspendedWhenActedOn = m_StateSuspended; // the state drawn is old until a sample shows the change (#4757)
-        }
         runAction(
             actions,
             std::format("{} PID {}...", Detail::actionProgressLabel(action), target.pid),
@@ -866,6 +871,7 @@ class ProcessActionsView
         }
         m_RunGeneration = m_Generation;
         m_RunPriorityTarget = setsPriority ? std::optional<Platform::ProcessTarget>{retry->target} : std::nullopt;
+        m_RunChangesState = retry.has_value() && Detail::changesState(retry->kind);
         static_cast<void>(m_ActionRun.start(
             std::move(pending),
             std::move(work),
@@ -878,6 +884,10 @@ class ProcessActionsView
                     return; // the selection changed while it ran: not this process's result to show (#2389)
                 }
                 showResult(format(result));
+                if (m_RunChangesState && result.success)
+                {
+                    m_OldStateSamples = OLD_STATE_SAMPLES;
+                }
                 // Authenticate and retry through the helper, or with none, Restart as administrator... (#3658).
                 std::optional<Retry> redo;
                 if (retry.has_value())
@@ -905,6 +915,7 @@ class ProcessActionsView
         Retry retry = std::move(*taken);
         const std::optional<Platform::ProcessTarget> priorityTarget =
             Detail::changesPriority(retry.action.kind) ? std::optional<Platform::ProcessTarget>{retry.action.target} : std::nullopt;
+        const bool changesState = Detail::changesState(retry.action.kind);
         runAction(
             retry.actions,
             std::format("Waiting for authorization to act on PID {}...", retry.action.target.pid),
@@ -913,6 +924,7 @@ class ProcessActionsView
             std::move(retry.format),
             std::nullopt);                    // a refusal to the administrator isn't offered again
         m_RunPriorityTarget = priorityTarget; // runAction() can't tell from the retry it was given, which is none
+        m_RunChangesState = changesState;
     }
 
     /// Takes in the CPU layout's read once it has finished, and hands the layout to an affinity dialog
@@ -1023,9 +1035,11 @@ class ProcessActionsView
     std::uint64_t m_RunGeneration = 0; // m_Generation when the running action started
     // The process the running action sets the priority of: Set Realtime priority (#3429, #3467). None for any other.
     std::optional<Platform::ProcessTarget> m_RunPriorityTarget;
-    bool m_StateSuspended = false; // whether the state last drawn was suspended (#4757)
-    // m_StateSuspended when Suspend or Resume was last sent: until the state differs, both stay on (#4757).
-    std::optional<bool> m_SuspendedWhenActedOn;
+    bool m_RunChangesState = false; // the running action is a Suspend or Resume (#4757)
+    // Samples still to come before the state can be trusted after a Suspend or Resume that worked: until then, both stay
+    // on (#4757). Two, since the first to arrive may have been read before the action.
+    static constexpr int OLD_STATE_SAMPLES = 2;
+    int m_OldStateSamples = 0;
     const char* m_PriorityHoldReason = nullptr;           // Another priority change runs: this view's wait, saying why (#3429, #3467)
     ProcessAffinityDialog m_AffinityDialog;               // Set affinity... (#1887)
     ProcessSchedPolicyDialog m_SchedPolicyDialog;         // Set scheduling policy... (#3086)

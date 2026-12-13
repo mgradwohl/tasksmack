@@ -272,6 +272,7 @@ void ProcessDetailsPanel::takeSamples(std::span<const Domain::ProcessSample> sam
 
     if (m_SampleIntake.lastVersion != versionBefore)
     {
+        m_Views->m_ActionsView.onSample();
         // The newest generation decides whether the process is still there.
         if (m_SampleIntake.present)
         {

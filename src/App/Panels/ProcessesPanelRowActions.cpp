@@ -127,7 +127,8 @@ void ProcessesPanel::renderRowContextMenu(const Domain::ProcessSnapshot& proc)
     // ID the same whichever it says.
     // One process's state turns Suspend or Resume off where it would do nothing (#4757); a selection's may differ. A
     // frozen table (#928) shows an old state, which an action taken since may have changed: nothing is off there.
-    const char stateCode = m_DisplayFreeze.frozen() ? Domain::UNKNOWN_PROCESS_STATE.code : Detail::actionStateCode(proc);
+    const char stateCode =
+        m_DisplayFreeze.frozen() ? Domain::UNKNOWN_PROCESS_STATE.code : Detail::latestActionStateCode(proc, *m_CachedRenderSnapshots);
     const auto actionItem = [batchCount, actionsIdle, stateCode](Detail::ProcessAction action, const char* icon, const char* shortcut)
     {
         const std::string label =

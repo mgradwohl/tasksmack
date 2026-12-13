@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace App::Detail
 {
@@ -205,6 +206,20 @@ TEST(ProcessActionHelpersTest, APartlySuspendedProcessCanBeSuspendedOrResumed)
     EXPECT_EQ(stateRefusal(ProcessAction::Stop, actionStateCode(process)), nullptr);
     process.displayState = std::string(Domain::processStateName('T'));
     EXPECT_STREQ(stateRefusal(ProcessAction::Stop, actionStateCode(process)), "Already suspended");
+}
+
+// #4757: a row's menu keeps the copy it opened on, but the state it goes by is the newest sample's of that process.
+TEST(ProcessActionHelpersTest, AnOpenMenuGoesByTheNewestSamplesState)
+{
+    Domain::ProcessSnapshot shown;
+    shown.uniqueKey = 7;
+    shown.displayState = "Running";
+    Domain::ProcessSnapshot other = shown;
+    other.uniqueKey = 8;
+    Domain::ProcessSnapshot now = shown;
+    now.displayState = std::string(Domain::processStateName('T'));
+    EXPECT_EQ(latestActionStateCode(shown, std::vector{other, now}), 'T');
+    EXPECT_EQ(latestActionStateCode(shown, std::vector{other}), 'R') << "exited: what the menu shows";
 }
 
 TEST(ProcessActionHelpersTest, OnlyResumeNeedsNoConfirm)

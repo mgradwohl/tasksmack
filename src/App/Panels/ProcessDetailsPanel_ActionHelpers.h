@@ -10,10 +10,12 @@
 #include "Platform/IProcessActions.h"
 #include "Platform/ProcessTypes.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <format>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -71,6 +73,12 @@ inline constexpr std::int32_t REALTIME_PRIORITY_NICE = Domain::Priority::classNi
     return kind == Platform::AuthorizedAction::Kind::SetPriority || kind == Platform::AuthorizedAction::Kind::SetEfficiencyMode;
 }
 
+/// Whether the authorized retry @p kind changes the process's state (#4757): Suspend or Resume.
+[[nodiscard]] constexpr bool changesState(Platform::AuthorizedAction::Kind kind) noexcept
+{
+    return kind == Platform::AuthorizedAction::Kind::Stop || kind == Platform::AuthorizedAction::Kind::Resume;
+}
+
 /// Why @p action can't do anything to a process in state @p stateCode (Domain::processStateCode(), #4757), as its
 /// disabled button's or menu item's tooltip says, or null while it can. Suspend only for one not suspended yet, and
 /// Resume not for one that plainly runs. Any other state leaves Resume on: a process in disk sleep may have a stop
@@ -94,6 +102,15 @@ inline constexpr std::int32_t REALTIME_PRIORITY_NICE = Domain::Priority::classNi
 {
     const char state = Domain::processStateCode(snapshot.displayState);
     return (snapshot.someThreadsSuspended && state != 'T') ? Domain::UNKNOWN_PROCESS_STATE.code : state;
+}
+
+/// actionStateCode() of @p shown as @p latest has it now: a row's menu holds the copy it opened on (#1365), whose state
+/// may have changed since (#4757). @p shown's own when @p latest no longer has the process.
+[[nodiscard]] inline char latestActionStateCode(const Domain::ProcessSnapshot& shown,
+                                                std::span<const Domain::ProcessSnapshot> latest) noexcept
+{
+    const auto now = std::ranges::find(latest, shown.uniqueKey, &Domain::ProcessSnapshot::uniqueKey);
+    return actionStateCode(now != latest.end() ? *now : shown);
 }
 
 /// Whether @p action on one process asks first (#4757). Resume doesn't: it does no harm, and Suspend undoes it.
