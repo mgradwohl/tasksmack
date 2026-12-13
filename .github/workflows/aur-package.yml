@@ -89,14 +89,15 @@ jobs:
 
       - name: Start it
         # Offscreen, with nothing installed but the package's dependencies: it writes one frame and quits by itself.
+        # A release build logs its version only at a lower log level than its own.
         # Not tools/release-smoke-check.sh: that checks this branch's behaviour, and this is a published release's binary.
         run: |
           set -euo pipefail
           version=$(sed -n 's/^pkgver=//p' packaging/aur/PKGBUILD)
           mkdir -p /tmp/aur-config
           status=0
-          SDL_VIDEODRIVER=offscreen TASKSMACK_CONFIG_DIR=/tmp/aur-config TASKSMACK_SCREENSHOT="/tmp/aur.png;after=5" \
-            timeout 60 /usr/bin/TaskSmack > /tmp/aur.log 2>&1 || status=$?
+          SDL_VIDEODRIVER=offscreen TASKSMACK_LOG_LEVEL=debug TASKSMACK_CONFIG_DIR=/tmp/aur-config \
+            TASKSMACK_SCREENSHOT="/tmp/aur.png;after=5" timeout 60 /usr/bin/TaskSmack > /tmp/aur.log 2>&1 || status=$?
           cat /tmp/aur.log
           [[ "$status" -eq 0 ]] || { echo "::error::TaskSmack exited with $status"; exit 1; }
           grep -qF "TaskSmack v$version (Release build)" /tmp/aur.log || { echo "::error::it isn't v$version"; exit 1; }
