@@ -118,11 +118,12 @@ __INSTALL__
     }
     else { Add-Row 'Uninstall entry' 'FAIL' "$arpKey is missing" }
     if ($arp) {
-        # From v0.12.0 (#4455); an older installer writes none of them.
+        # From v0.12.0 (#4455): only an installer whose version says it is older may lack them.
         $extra = "InstallLocation '$($arp.InstallLocation)', QuietUninstallString '$($arp.QuietUninstallString)', EstimatedSize '$($arp.EstimatedSize)' KB"
         $right = $arp.InstallLocation -eq $folder -and $arp.QuietUninstallString -eq "`"$folder\Uninstall.exe`" /S" -and $arp.EstimatedSize -gt 0
-        $none = -not ($arp.InstallLocation -or $arp.QuietUninstallString -or $arp.EstimatedSize)
-        Add-Row 'Install folder, size and silent uninstall command' $(if ($right) { 'PASS' } elseif ($none) { 'SKIP' } else { 'FAIL' }) $(if ($none) { 'none: an installer from before v0.12.0 (#4455)' } else { $extra })
+        $version = ("$($arp.DisplayVersion)" -replace '-.*$') -as [version]
+        $older = $version -and $version -lt [version]'0.12.0'
+        Add-Row 'Install folder, size and silent uninstall command' $(if ($right) { 'PASS' } elseif ($older) { 'SKIP' } else { 'FAIL' }) $(if ($older -and -not $right) { "an installer from before v0.12.0 (#4455): $extra" } else { $extra })
     }
 
     if (-not $runApp) {
