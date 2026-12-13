@@ -714,7 +714,8 @@ TEST_F(ShellLayerDetachTest, AReattachedShellWatchesTheSelectionAndTakesTheNewMo
                 .actions = std::make_unique<TestMocks::MockProcessActions>(),
                 .icons = nullptr,
             };
-        });
+        },
+        [](Core::Event&) {}); // Linux's panel reports its UDP counting status at attach, and there is no application here
     // One generation per model, the seed: the sampler's first sample waits a whole interval after it.
     panels.processes().setSamplingInterval(std::chrono::hours(1), false);
     panels.processDetails().setSelectedPid(PID, START_TICKS);

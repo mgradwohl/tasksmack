@@ -46,7 +46,8 @@ namespace App
 // reverse, so the sessions' feed and the priority changes still outlive the panels that point at them.
 struct ShellPanels::Impl
 {
-    explicit Impl(std::function<ProcessesPanelPlatform()> makeProcessesPlatform) : m_Processes(std::move(makeProcessesPlatform))
+    Impl(std::function<ProcessesPanelPlatform()> makeProcessesPlatform, std::function<void(Core::Event&)> raiseProcessesEvent)
+        : m_Processes(std::move(makeProcessesPlatform), std::move(raiseProcessesEvent))
     {}
 
     // The signed-in sessions, before the Processes panel that shows them, so it outlives it (#3377): the
@@ -75,11 +76,12 @@ struct ShellPanels::Impl
     bool m_LastGpuLogHasData = false;
 };
 
-ShellPanels::ShellPanels() : ShellPanels(std::function<ProcessesPanelPlatform()>{})
+ShellPanels::ShellPanels() : ShellPanels(std::function<ProcessesPanelPlatform()>{}, std::function<void(Core::Event&)>{})
 {}
 
-ShellPanels::ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPlatform)
-    : m_Impl(std::make_unique<Impl>(std::move(makeProcessesPlatform)))
+ShellPanels::ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPlatform,
+                         std::function<void(Core::Event&)> raiseProcessesEvent)
+    : m_Impl(std::make_unique<Impl>(std::move(makeProcessesPlatform), std::move(raiseProcessesEvent)))
 {
     m_Impl->m_Services.setIconView(&m_Impl->m_Processes.iconView());
     m_Impl->m_Startup.setIconView(&m_Impl->m_Processes.iconView());

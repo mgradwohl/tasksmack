@@ -54,8 +54,9 @@ class ShellPanels
     /// The panels, with one icon cache for every tab's program icons (#1800): the Processes panel's.
     ShellPanels();
     /// Test seam (#5015): the Processes panel takes its probe and actions from @p makeProcessesPlatform at each attach
-    /// (ProcessesPanel's own seam), where an empty one is the real platform's.
-    explicit ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPlatform);
+    /// and raises its events through @p raiseProcessesEvent (ProcessesPanel's own seams), where an empty one is the real
+    /// platform's or the application's.
+    ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPlatform, std::function<void(Core::Event&)> raiseProcessesEvent);
     ~ShellPanels();
 
     ShellPanels(const ShellPanels&) = delete;
