@@ -137,9 +137,9 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     #     for mode Folder). A valid signature doesn't make an Uninstall.exe in
     #     a folder standard users can write safe to run elevated (#4660): they could swap the file between the
     #     check and the start, and the genuine one deletes by path, through any junction they planted.
-    #   TaskSmackCleanEnvironment: drops every environment variable but a short list of Windows' own from this process,
-    #     and gives PATH only Windows' folders, before anything is started (#5060). An elevated process's environment
-    #     has what the user set for their account, and Windows PowerShell loads the .NET profiler DLL that
+    #   TaskSmackCleanEnvironment: drops every environment variable but a few names of the account and the machine from
+    #     this process, and sets Windows' own places itself, before it starts any program (#5060). An elevated process's
+    #     environment has what the user set for their account, and Windows PowerShell loads the .NET profiler DLL that
     #     COR_PROFILER_PATH names there. Everything started later, the old uninstaller included, gets the same.
     #   TaskSmackUnregisterOldInstall <folder>: the registry entries the uninstaller would remove: the Uninstall
     #     key, the install folder value, taskmgr.exe's Debugger and the Run value when they name that folder's
@@ -169,7 +169,7 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     ; Each is "name=value", ended by a zero; an empty one ends the list. $4 is its whole length, which $2 may not hold.
     System::Call 'kernel32::lstrlenW(p r1) i .r4'
     IntCmp $4 0 tasksmack_env_done
-    System::Call '*$1(&w1024 .r2)'
+    System::Call 'kernel32::lstrcpynW(w .r2, p r1, i ${NSIS_MAX_STRLEN})'
     ; The name: up to the first "=" past the first character (cmd.exe's hidden "=C:" ones start with one).
     StrCpy $3 1
   tasksmack_env_name:
@@ -180,32 +180,19 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     Goto tasksmack_env_name
   tasksmack_env_named:
     StrCpy $2 $2 $3
-    StrCmp $2 "SystemRoot" tasksmack_env_keep
-    StrCmp $2 "SystemDrive" tasksmack_env_keep
-    StrCmp $2 "windir" tasksmack_env_keep
+    ; Names of the account and the machine, which no program loads code through; the rest is dropped or set below.
     StrCmp $2 "TEMP" tasksmack_env_keep
     StrCmp $2 "TMP" tasksmack_env_keep
     StrCmp $2 "USERPROFILE" tasksmack_env_keep
     StrCmp $2 "APPDATA" tasksmack_env_keep
     StrCmp $2 "LOCALAPPDATA" tasksmack_env_keep
-    StrCmp $2 "ProgramData" tasksmack_env_keep
-    StrCmp $2 "ALLUSERSPROFILE" tasksmack_env_keep
-    StrCmp $2 "PUBLIC" tasksmack_env_keep
-    StrCmp $2 "ProgramFiles" tasksmack_env_keep
-    StrCmp $2 "ProgramFiles(x86)" tasksmack_env_keep
-    StrCmp $2 "ProgramFiles(Arm)" tasksmack_env_keep
-    StrCmp $2 "ProgramW6432" tasksmack_env_keep
-    StrCmp $2 "CommonProgramFiles" tasksmack_env_keep
-    StrCmp $2 "CommonProgramFiles(x86)" tasksmack_env_keep
-    StrCmp $2 "CommonProgramFiles(Arm)" tasksmack_env_keep
-    StrCmp $2 "CommonProgramW6432" tasksmack_env_keep
+    StrCmp $2 "USERNAME" tasksmack_env_keep
+    StrCmp $2 "USERDOMAIN" tasksmack_env_keep
+    StrCmp $2 "COMPUTERNAME" tasksmack_env_keep
     StrCmp $2 "PROCESSOR_ARCHITECTURE" tasksmack_env_keep
     StrCmp $2 "PROCESSOR_ARCHITEW6432" tasksmack_env_keep
     StrCmp $2 "NUMBER_OF_PROCESSORS" tasksmack_env_keep
     StrCmp $2 "OS" tasksmack_env_keep
-    StrCmp $2 "COMPUTERNAME" tasksmack_env_keep
-    StrCmp $2 "USERNAME" tasksmack_env_keep
-    StrCmp $2 "USERDOMAIN" tasksmack_env_keep
     System::Call 'kernel32::SetEnvironmentVariableW(w r2, p 0)'
   tasksmack_env_keep:
     IntOp $4 $4 + 1
@@ -214,7 +201,26 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     Goto tasksmack_env_next
   tasksmack_env_done:
     System::Call 'kernel32::FreeEnvironmentStringsW(p r0)'
+    ; Windows' own places, as Windows gives them and never as the user's variables had them: Windows loads its own DLLs
+    ; through some of these. PATHEXT too: without .EXE in it, PowerShell doesn't wait for icacls (TaskSmackTrustCheck).
+    StrCpy $1 $WINDIR 2
+    System::Call 'kernel32::SetEnvironmentVariableW(w "SystemRoot", w "$WINDIR")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "windir", w "$WINDIR")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "SystemDrive", w "$1")'
     System::Call 'kernel32::SetEnvironmentVariableW(w "PATH", w "$SYSDIR;$WINDIR")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "PATHEXT", w ".COM;.EXE;.BAT;.CMD")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ProgramFiles", w "$PROGRAMFILES32")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ProgramFiles(x86)", w "$PROGRAMFILES32")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ProgramW6432", w "$PROGRAMFILES64")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "CommonProgramFiles", w "$COMMONFILES32")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "CommonProgramFiles(x86)", w "$COMMONFILES32")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "CommonProgramW6432", w "$COMMONFILES64")'
+    ; CSIDL_COMMON_APPDATA, after SystemDrive: Windows keeps that folder's path in terms of it.
+    System::Call 'shell32::SHGetFolderPathW(p 0, i 0x23, p 0, i 0, w .r2) i .r3'
+    StrCmp $3 "0" 0 tasksmack_env_set
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ProgramData", w "$2")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ALLUSERSPROFILE", w "$2")'
+  tasksmack_env_set:
     Pop $5
     Pop $4
     Pop $3
