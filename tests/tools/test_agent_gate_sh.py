@@ -644,7 +644,6 @@ class ClassifyFailureTests(FakeGhCase):
             "Error: cache hit, but C:\\llvm-cache\\LLVM does not exist",
             "write /home/runner/x: No space left on device",
             "gh: API rate limit exceeded for installation",
-            "##[error]The action 'Build fuzzers' has timed out after 15 minutes.",
         ):
             with self.subTest(line=line):
                 result = self.classify(f"job\tstep\t2026-12-08T10:00:00.0Z {line}\n")
@@ -659,7 +658,11 @@ class ClassifyFailureTests(FakeGhCase):
             "95% tests passed, 3 tests failed out of 60",
             "0% tests passed, 10 tests failed out of 10",
             "FAIL: test_it_waits (test_agent_gate_sh.PrGateTests.test_it_waits)",
+            "##[error]The action 'Build fuzzers' has timed out after 15 minutes.",  # rerunning can cost an hour's API calls
             "##[error]The action 'Run fuzzers' has timed out after 30 minutes.",  # can be a parser's own hang
+            # Real whatever the runner or the API limit said as well (#5077)
+            "##[error]The action 'Build fuzzers' has timed out after 15 minutes.\n##[error]The operation was canceled.",
+            "API rate limit exceeded for installation\n##[error]The action 'Build fuzzers' has timed out after 15 minutes.",
             "something nobody has seen before",
         ):
             with self.subTest(line=line):
