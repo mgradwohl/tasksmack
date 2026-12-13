@@ -1824,7 +1824,7 @@ TEST(PipeBrokerTest, ACallWhoseReplyIsCutOffByTheHelperExitingEndsTheSession)
 // --- A UAC prompt left up (#2549; finding 3 of #2520's review) -------------------------------------------
 
 /// A launcher whose first run blocks, as ShellExecuteExW("runas") does while its UAC prompt is up, until
-/// the test answers it (or WAIT passes), and whose later runs say "asked again" at once. Its state is
+/// the test answers it, however long that takes (#4359), and whose later runs say "asked again" at once. Its state is
 /// shared, since the launch thread may outlive the test's broker; answered on scope exit at the latest.
 class PromptUp
 {
@@ -1858,7 +1858,7 @@ class PromptUp
                 return std::unexpected(std::string("asked again"));
             }
             state->shown.set_value();
-            static_cast<void>(state->answered.wait_for(WAIT));
+            state->answered.wait();
             auto result = state->approved
                             ? state->approved(pipeName, stopToken)
                             : std::expected<UniqueHandle, std::string>(std::unexpected(std::string("the UAC prompt was dismissed")));
@@ -1980,7 +1980,13 @@ TEST(PipeBrokerTest, TheDestructorDoesntWaitForAPrompt)
     auto broker = std::make_unique<PipeBroker>(prompt.launcher());
     auto connecting = std::async(std::launch::async, [raw = broker.get()] { return raw->connectWithin({}, 60s); });
     ASSERT_TRUE(prompt.shown());
-    broker.reset(); // never returns if it waits for the launch: the prompt isn't answered until below
+    const auto destroying = std::async(std::launch::async, [&broker] { broker.reset(); });
+    const bool destroyed = destroying.wait_for(WAIT) == std::future_status::ready;
+    if (!destroyed)
+    {
+        prompt.answer(); // it is waiting for the launch: let it go, or this test would never end
+    }
+    ASSERT_TRUE(destroyed) << "the destructor waited for the prompt";
     ASSERT_EQ(connecting.wait_for(WAIT), std::future_status::ready);
     EXPECT_EQ(connecting.get().error_or(""), "cancelled");
     // The launch thread outlives the broker; answered, it returns and lets go of what it shares.
