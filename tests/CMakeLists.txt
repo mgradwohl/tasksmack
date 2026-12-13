@@ -476,6 +476,11 @@ add_test(NAME ClangFloorScript COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOU
 add_test(NAME NsisUpgradeStep COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_nsis_upgrade.py)
 set_tests_properties(NsisUpgradeStep PROPERTIES TIMEOUT 180)
 
+# The installer's Installed apps entry has its folder, size and silent uninstall command (#4455). Pure Python, on every
+# platform, no makensis.
+add_test(NAME NsisArpEntry COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_nsis_arp.py)
+set_tests_properties(NsisArpEntry PROPERTIES TIMEOUT 60)
+
 # The installer is a Unicode NSIS target and has no Add-to-PATH option (#4300): CPACK_NSIS_DEFINES starts with
 # `Unicode true` and CPACK_NSIS_MODIFY_PATH is gone. Pure Python, on every platform.
 add_test(NAME NsisUnicodeScript COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_nsis_unicode.py)

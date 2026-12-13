@@ -117,6 +117,14 @@ __INSTALL__
         }
     }
     else { Add-Row 'Uninstall entry' 'FAIL' "$arpKey is missing" }
+    if ($arp) {
+        # From v0.12.0 (#4455): only an installer whose version says it is older may lack them.
+        $extra = "InstallLocation '$($arp.InstallLocation)', QuietUninstallString '$($arp.QuietUninstallString)', EstimatedSize '$($arp.EstimatedSize)' KB"
+        $right = $arp.InstallLocation -eq $folder -and $arp.QuietUninstallString -eq "`"$folder\Uninstall.exe`" /S" -and $arp.EstimatedSize -gt 0
+        $version = ("$($arp.DisplayVersion)" -replace '-.*$') -as [version]
+        $older = $version -and $version -lt [version]'0.12.0'
+        Add-Row 'Install folder, size and silent uninstall command' $(if ($right) { 'PASS' } elseif ($older) { 'SKIP' } else { 'FAIL' }) $(if ($older -and -not $right) { "an installer from before v0.12.0 (#4455): $extra" } else { $extra })
+    }
 
     if (-not $runApp) {
         Add-Row 'Runs' 'SKIP' "SandboxTest.ps1's Sandbox has no vGPU, so TaskSmack can't start there (#4875); the check without -WinGet runs it"
