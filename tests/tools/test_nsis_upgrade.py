@@ -753,7 +753,8 @@ class TrustScriptTest(unittest.TestCase):
     and signatures (#4659: it deletes nothing), needs no elevation and installs nothing."""
 
     def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="tasksmack-trust-"))
+        # Its full name: CI's %TEMP% is a short one (C:\Users\RUNNER~1\...), which CanLock and Lock refuse (#5096).
+        self.root = Path(tempfile.mkdtemp(prefix="tasksmack-trust-")).resolve()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
 
     def script(self, mode: str, path: Path | str) -> subprocess.CompletedProcess[str]:
