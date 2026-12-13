@@ -21,6 +21,7 @@
 #include "Platform/Windows/WindowsProcessProbe.h"
 #include "Platform/Windows/WindowsProcessProbeMath.h"
 #include "Platform/Windows/WindowsProcessSnapshotSize.h"
+#include "Platform/Windows/WindowsServiceConfig.h"
 #include "Platform/Windows/WindowsSocketTables.h"
 
 #include <gtest/gtest.h>
@@ -105,6 +106,9 @@ struct FakeProcess
     LONGLONG createTime = 133'000'000'000'000'000;
     std::wstring name = L"app.exe";
     std::vector<DWORD> threadIds;
+    DWORD parentPid = 0;
+    ULONG sessionId = 0;
+    std::wstring directory = L"\\Device\\HarddiskVolume3\\Windows\\System32"; ///< Where its program is
 };
 
 struct FakeTcpRow
@@ -127,6 +131,12 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     bool activeGroupsOverrun = false;  ///< Claims one more active group than the buffer holds
     bool nameOutsideSnapshot = false;  ///< Image names point outside the snapshot buffer
     std::uint32_t buildNumber = 19045; // Before threads span groups by default
+    // Services (#4786): the one service there is, its process and the account it is set to run as
+    DWORD servicePid = 0;
+    std::wstring serviceAccount = L"CORP\\backup";
+    int serviceLists = 0;
+    bool failNameLookup = false;
+    int nameLookups = 0;
     // Token
     bool elevated = false;
     bool failOpenToken = false;
@@ -214,8 +224,40 @@ HANDLE newHandle()
 
 // --- System ---------------------------------------------------------------------------------
 
-LONG NTAPI fakeNtQuerySystemInformation(ULONG /*infoClass*/, PVOID buffer, ULONG length, PULONG returnLength)
+/// SystemProcessIdInformation: the path of a process's program, by its ID.
+LONG fakeProcessPath(PVOID buffer)
 {
+    struct
+    {
+        HANDLE processId;
+        UNICODE_STRING imageName;
+    } information{};
+    std::memcpy(&information, buffer, sizeof(information));
+    const auto pid = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(information.processId));
+    const auto process = std::ranges::find(fake().processes, pid, &FakeProcess::pid);
+    if (process == fake().processes.end())
+    {
+        return STATUS_ACCESS_DENIED_NT;
+    }
+    const std::wstring path = process->directory + L"\\" + process->name;
+    information.imageName.Length = static_cast<USHORT>(path.size() * sizeof(wchar_t));
+    std::memcpy(information.imageName.Buffer, path.data(), information.imageName.Length);
+    std::memcpy(buffer, &information, sizeof(information));
+    return 0;
+}
+
+std::wstring fakeSystemDirectory() // NOLINT(modernize-use-string-view) - the table's signature
+{
+    return L"\\Device\\HarddiskVolume3\\Windows\\System32";
+}
+
+LONG NTAPI fakeNtQuerySystemInformation(ULONG infoClass, PVOID buffer, ULONG length, PULONG returnLength)
+{
+    constexpr ULONG PROCESS_ID_INFORMATION = 88;
+    if (infoClass == PROCESS_ID_INFORMATION)
+    {
+        return fakeProcessPath(buffer);
+    }
     ++fake().snapshotQueries;
     fake().snapshotLengths.push_back(length);
     if (fake().failSnapshot)
@@ -253,6 +295,12 @@ LONG NTAPI fakeNtQuerySystemInformation(ULONG /*infoClass*/, PVOID buffer, ULONG
         std::memcpy(&info.Reserved1[CREATE_TIME_IN_RESERVED1], &p.createTime, sizeof(p.createTime));
         info.BasePriority = 8;
         info.UniqueProcessId = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(p.pid));
+        // The parent's PID follows the process's own; some SDKs call the field Reserved2.
+        const auto parent = static_cast<std::uintptr_t>(p.parentPid);
+        std::memcpy(reinterpret_cast<std::byte*>(&info) + offsetof(SYSTEM_PROCESS_INFORMATION, UniqueProcessId) + sizeof(HANDLE),
+                    &parent,
+                    sizeof(parent));
+        info.SessionId = p.sessionId;
         std::size_t at = offset + sizeof(SYSTEM_PROCESS_INFORMATION);
         for (const DWORD tid : p.threadIds)
         {
@@ -394,6 +442,14 @@ BOOL WINAPI fakeLookupAccountSidW(
     std::memcpy(name, fake().user.c_str(), (fake().user.size() + 1) * sizeof(wchar_t));
     std::memcpy(domain, fake().domain.c_str(), (fake().domain.size() + 1) * sizeof(wchar_t));
     return TRUE;
+}
+
+BOOL WINAPI fakeLookupAccountNameW(
+    LPCWSTR /*system*/, LPCWSTR /*name*/, PSID sid, LPDWORD sidSize, LPWSTR /*domain*/, LPDWORD /*domainLength*/, PSID_NAME_USE use)
+{
+    ++fake().nameLookups;
+    *use = SidTypeUser;
+    return fake().failNameLookup ? FALSE : CreateWellKnownSid(WinBuiltinUsersSid, nullptr, sid, sidSize);
 }
 
 // --- Process --------------------------------------------------------------------------------
@@ -755,12 +811,14 @@ WindowsProcessProbeFunctions fakeFunctions()
                 .windowsBuildNumber = &fakeWindowsBuildNumber,
                 .steadyNow = &fakeSteadyNow,
                 .nativeMachine = &fakeNativeMachine,
+                .kernelSystemDirectory = &fakeSystemDirectory,
             },
         .token =
             {
                 .openProcessToken = &fakeOpenProcessToken,
                 .getTokenInformation = &fakeGetTokenInformation,
                 .lookupAccountSidW = &fakeLookupAccountSidW,
+                .lookupAccountNameW = &fakeLookupAccountNameW,
             },
         .process =
             {
@@ -780,6 +838,66 @@ WindowsProcessProbeFunctions fakeFunctions()
                 .processMachine = &fakeProcessMachine,
             },
     };
+}
+
+SC_HANDLE WINAPI fakeOpenSCManager(LPCWSTR /*machine*/, LPCWSTR /*database*/, DWORD /*access*/)
+{
+    return reinterpret_cast<SC_HANDLE>(std::uintptr_t{1});
+}
+
+SC_HANDLE WINAPI fakeOpenService(SC_HANDLE /*scm*/, LPCWSTR /*name*/, DWORD /*access*/)
+{
+    return reinterpret_cast<SC_HANDLE>(std::uintptr_t{2});
+}
+
+BOOL WINAPI fakeCloseServiceHandle(SC_HANDLE /*handle*/)
+{
+    return TRUE;
+}
+
+BOOL WINAPI fakeQueryServiceConfig(SC_HANDLE /*service*/, LPQUERY_SERVICE_CONFIGW config, DWORD /*size*/, LPDWORD /*needed*/)
+{
+    *config = {};
+    config->lpServiceStartName = fake().serviceAccount.data();
+    return TRUE;
+}
+
+BOOL WINAPI fakeEnumServices(SC_HANDLE /*scm*/,
+                             SC_ENUM_TYPE /*info*/,
+                             DWORD /*type*/,
+                             DWORD /*state*/,
+                             LPBYTE buffer,
+                             DWORD /*size*/,
+                             LPDWORD needed,
+                             LPDWORD returned,
+                             LPDWORD /*resume*/,
+                             LPCWSTR /*group*/)
+{
+    ++fake().serviceLists;
+    static std::wstring name = L"Backup";
+    ENUM_SERVICE_STATUS_PROCESSW service{};
+    service.lpServiceName = name.data();
+    service.ServiceStatusProcess.dwProcessId = fake().servicePid;
+    service.ServiceStatusProcess.dwCurrentState = SERVICE_RUNNING;
+    std::memcpy(buffer, &service, sizeof(service));
+    *needed = 0;
+    *returned = 1;
+    return TRUE;
+}
+
+/// fakeFunctions() with a Service Control Manager, and no process that can be opened.
+WindowsProcessProbeFunctions refusedFunctions()
+{
+    fake().failOpenProcess = true;
+    WindowsProcessProbeFunctions functions = fakeFunctions();
+    functions.services = Windows::ServiceConfigFunctions{
+        .openService = &fakeOpenService,
+        .queryServiceConfig = &fakeQueryServiceConfig,
+        .closeServiceHandle = &fakeCloseServiceHandle,
+        .openSCManager = &fakeOpenSCManager,
+        .enumServicesStatusEx = &fakeEnumServices,
+    };
+    return functions;
 }
 
 class WindowsProcessProbeSeamTest : public ::testing::Test
@@ -817,6 +935,125 @@ class WindowsProcessProbeSeamTest : public ::testing::Test
         fake().rows6 = {{.localPort = 4, .pid = 20, .bytesIn = 400, .bytesOut = 40}, {.state = MIB_TCP_STATE_TIME_WAIT, .localPort = 5}};
     }
 };
+
+// --- Owners worked out (#4786) ----------------------------------------------------------------
+
+TEST_F(WindowsProcessProbeSeamTest, AServicesProcessThatCantBeOpenedHasItsServicesAccount)
+{
+    fake().servicePid = PID;
+    fake().user = L"backup"; // The account's SID, named
+    fake().domain = L"CORP";
+    WindowsProcessProbe probe(refusedFunctions());
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_EQ(process.user, "backup");
+        EXPECT_EQ(process.userDomain, "CORP");
+        EXPECT_TRUE(process.userInferred);
+    }
+    EXPECT_EQ(fake().serviceLists, 1) << "kept, not worked out each sample";
+}
+
+TEST_F(WindowsProcessProbeSeamTest, AServicesAccountThatCantBeFoundIsLookedUpSeldom)
+{
+    // Each look can wait seconds for a domain controller, and delays the sample.
+    fake().servicePid = PID;
+    fake().failNameLookup = true;
+    WindowsProcessProbe probe(refusedFunctions());
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        EXPECT_TRUE(find(probe.enumerate()).user.empty());
+    }
+    EXPECT_EQ(fake().nameLookups, 1);
+
+    fake().failNameLookup = false;
+    fake().user = L"backup";
+    fake().now += std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS};
+    EXPECT_EQ(find(probe.enumerate()).user, "backup");
+    EXPECT_EQ(fake().nameLookups, 2);
+}
+
+TEST_F(WindowsProcessProbeSeamTest, AnAccountReadFromTheProcessReplacesTheOneWorkedOut)
+{
+    fake().servicePid = PID;
+    fake().user = L"backup";
+    WindowsProcessProbe probe(refusedFunctions());
+    EXPECT_TRUE(find(probe.enumerate()).userInferred);
+
+    fake().failOpenProcess = false;
+    fake().failOpenToken = true; // Opened, but its token refused: still the one worked out
+    fake().now += std::chrono::hours{1};
+    EXPECT_EQ(find(probe.enumerate()).user, "backup");
+
+    fake().failOpenToken = false;
+    fake().user = L"alice";
+    fake().now += std::chrono::hours{1};
+    const ProcessCounters process = find(probe.enumerate());
+    EXPECT_EQ(process.user, "alice");
+    EXPECT_EQ(process.userDomain, "PC");
+    EXPECT_FALSE(process.userInferred);
+}
+
+TEST_F(WindowsProcessProbeSeamTest, AProcessThatCanBeReadIsNeverWorkedOut)
+{
+    fake().servicePid = PID;
+    const WindowsProcessProbeFunctions functions = refusedFunctions();
+    fake().failOpenProcess = false;
+    WindowsProcessProbe probe(functions);
+    const ProcessCounters process = find(probe.enumerate());
+    EXPECT_EQ(process.user, "alice");
+    EXPECT_FALSE(process.userInferred);
+    EXPECT_EQ(fake().serviceLists, 0);
+}
+
+TEST_F(WindowsProcessProbeSeamTest, AProcessWithNoServiceIsLookedAtInItsFirstSamplesThenSeldom)
+{
+    WindowsProcessProbe probe(refusedFunctions());
+    for (int sample = 0; sample < 6; ++sample)
+    {
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_TRUE(process.user.empty());
+        EXPECT_FALSE(process.userInferred);
+    }
+    EXPECT_EQ(fake().serviceLists, 3);
+
+    fake().servicePid = PID;
+    fake().user = L"backup";
+    fake().now += std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS};
+    EXPECT_EQ(find(probe.enumerate()).user, "backup");
+    EXPECT_EQ(fake().serviceLists, 4);
+}
+
+TEST_F(WindowsProcessProbeSeamTest, DwmIsNamedByItsSessionOnlyWhenWinlogonStartedIt)
+{
+    constexpr DWORD WINLOGON_PID = 500;
+    fake().user = L"DWM-1";
+    fake().domain = L"Window Manager";
+    fake().processes = {
+        {.pid = PID, .name = L"dwm.exe", .threadIds = {}, .parentPid = WINLOGON_PID, .sessionId = 1},
+        {.pid = WINLOGON_PID, .name = L"winlogon.exe", .threadIds = {}, .sessionId = 1},
+    };
+    {
+        WindowsProcessProbe probe(refusedFunctions());
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_EQ(process.user, "DWM-1");
+        EXPECT_EQ(process.userDomain, "Window Manager");
+        EXPECT_TRUE(process.userInferred);
+    }
+    // A later process that got the parent's number isn't the parent.
+    fake().processes[1].createTime = fake().processes[0].createTime + 1;
+    EXPECT_TRUE(find(WindowsProcessProbe(refusedFunctions()).enumerate()).user.empty());
+
+    fake().processes[1] = {.pid = WINLOGON_PID, .name = L"explorer.exe", .threadIds = {}, .sessionId = 1};
+    EXPECT_TRUE(find(WindowsProcessProbe(refusedFunctions()).enumerate()).user.empty());
+
+    // Another user's programs, named as Windows' are: the parent alone, then both.
+    const std::wstring elsewhere = L"\\Device\\HarddiskVolume3\\Users\\eve";
+    fake().processes[1] = {.pid = WINLOGON_PID, .name = L"winlogon.exe", .threadIds = {}, .sessionId = 1, .directory = elsewhere};
+    EXPECT_TRUE(find(WindowsProcessProbe(refusedFunctions()).enumerate()).user.empty());
+    fake().processes[0].directory = elsewhere;
+    EXPECT_TRUE(find(WindowsProcessProbe(refusedFunctions()).enumerate()).user.empty());
+}
 
 // --- Per-process details ----------------------------------------------------------------------
 

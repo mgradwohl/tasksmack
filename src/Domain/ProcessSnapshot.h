@@ -156,6 +156,8 @@ struct ProcessSnapshot
     // A top-level window has stopped answering its messages (Windows, #3084): `status` then says
     // "Not responding" (processStatusText()). Always false on Linux.
     bool notResponding = false;
+    // Windows: `user` was worked out from the process's service or session, not read from it (#4786).
+    bool userInferred = false;
     // Its CPU time is the CPUs' idle time, not work: Windows' System Idle Process (PID 0,
     // Platform::ProcessCounters::cpuTimeIsIdle). Its CPU % is shown muted and with no meter, so a mostly idle
     // machine doesn't read as one at 90% load (#4753). Always false on Linux.

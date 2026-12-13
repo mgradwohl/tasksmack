@@ -133,15 +133,20 @@ inline constexpr const char* UNSUPPORTED_CELL_REASON = "Not available on this sy
 
 /// Tooltip of a User cell no account could be read for (#4754). On Windows, a standard user can't open the token of
 /// another account's process (SYSTEM, the service accounts, DWM-1), and nothing else it may call names that account:
-/// WTSEnumerateProcessesExW leaves the same processes' SIDs out unelevated. Administrator rights read them all but a
-/// protected process's.
+/// WTSEnumerateProcessesExW leaves the same processes' SIDs out unelevated. A service's, DWM's and the font driver's are
+/// worked out instead (USER_INFERRED_CELL_REASON, #4786). Administrator rights read them all but a protected process's.
 #ifdef _WIN32
 inline constexpr const char* USER_UNREADABLE_CELL_REASON =
-    "Not available: Windows lets TaskSmack read which account runs another account's process (SYSTEM, a service's, "
-    "DWM's) only with administrator rights, and a protected process's not at all.";
+    "Not available: Windows lets TaskSmack read which account runs another account's process only with administrator "
+    "rights, and a protected process's not at all.";
 #else
 inline constexpr const char* USER_UNREADABLE_CELL_REASON = "Not available: the account this process runs as could not be read.";
 #endif
+
+/// Tooltip of a User cell whose account was worked out, not read (#4786, Windows).
+inline constexpr const char* USER_INFERRED_CELL_REASON =
+    "Windows doesn't let TaskSmack read this process's account. This is the one its service is set to run as, or the one "
+    "Windows runs this program as.";
 
 /// Tooltip of a Private cell where the probe doesn't fill it (#1879): on Windows a process's private
 /// bytes are its commit charge, which the Virtual column already shows.

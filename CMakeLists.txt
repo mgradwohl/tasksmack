@@ -432,6 +432,7 @@ set(PLATFORM_SOURCES_WINDOWS
     src/Platform/Windows/WindowsBootPerformance.cpp
     src/Platform/Windows/WindowsPlatformSecurity.cpp
     src/Platform/Windows/WindowsThermalZones.cpp
+    src/Platform/Windows/WindowsInferredOwner.cpp # the account of a process Windows won't let us read (#4786)
     src/Platform/Windows/WindowsDeviceSensors.cpp # the disks' and batteries' own temperatures (#4893)
     src/Platform/Windows/WindowsNetworkAdapters.cpp
     src/Platform/Windows/WindowsPublicIp.cpp
@@ -750,6 +751,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsScheduledTasks.h
         src/Platform/Windows/WindowsServiceProbe.h
         src/Platform/Windows/WindowsServiceConfig.h
+        src/Platform/Windows/WindowsInferredOwner.h
         src/Platform/Windows/WindowsServiceActions.h
         src/Platform/Windows/WinString.h
         src/Platform/Windows/OrdinalCase.h
