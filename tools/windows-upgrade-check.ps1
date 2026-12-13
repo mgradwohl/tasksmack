@@ -38,6 +38,13 @@
     6. Its Uninstall.exe, with /S. Then the install folder, the Uninstall key, the app's own registry key,
        App Paths, the Start menu entries and the Run value are gone, and the uninstall mark is written;
        %APPDATA%\TaskSmack\config.toml, the user's, is kept with v0.8.0's settings.
+    7. A folder of the user's own choice (#5096), <system drive>\TaskSmack custom:
+       - The previous installer with /D=, then Users given Modify on the folder, as one made by a TaskSmack from
+         before the installer locked it would have. This run's installer, with no /D=, must go to the same folder
+         and replace it: only administrators can change the new one and what it holds, which is exactly the new
+         .zip's files, and the old files are beside it, unchanged, in "<folder>.old-<guid>". The TaskSmack.exe
+         there starts; its uninstaller takes the folder away and leaves the old files.
+       - This run's installer with /D= into an empty folder Users can change: the same, with nothing left beside.
 
     Mesa's llvmpipe DLLs go beside the installed exe for each launch only, and are deleted after it, so
     the install folder holds only what an installer put there. Appends a summary to
@@ -200,6 +207,39 @@ function Test-FixtureConfig([string[]]$Lines, [object[]]$Settings) {
     return , $problems.ToArray()
 }
 
+# The files of two Get-FileTree trees that are in only one of them, or differ.
+function Get-TreeDifferences([hashtable]$Before, [hashtable]$After) {
+    return , @(@($Before.Keys) + @($After.Keys) | Sort-Object -Unique | Where-Object { $After[$_] -ne $Before[$_] })
+}
+
+# The accounts other than SYSTEM, Administrators and TrustedInstaller that $Path's own permissions let change it,
+# delete it or change its permissions, its owner among them, as "<path>: <SID>". Not the installer's own check
+# (cmake/nsis/TaskSmackUninstallerTrust.ps1) asked again: this one only reads the entries Windows lists.
+function Get-OthersWhoCanChange([string]$Path) {
+    $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    # WriteData/CreateFiles, AppendData/CreateDirectories, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
+    # WriteAttributes, Delete, ChangePermissions, TakeOwnership, GENERIC_ALL and GENERIC_WRITE.
+    $changes = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    $acl = Get-Acl -LiteralPath $Path
+    $sid = [System.Security.Principal.SecurityIdentifier]
+    $others = @()
+    $owner = $acl.GetOwner($sid).Value
+    if ($owner -notin $trusted) { $others += "${Path}: $owner (its owner)" }
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+        if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -in $trusted) { continue }
+        if ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { continue }  # only for what is made in it
+        if (([int]$rule.FileSystemRights -band $changes) -ne 0) { $others += "${Path}: $($rule.IdentityReference.Value)" }
+    }
+    return , @($others | Select-Object -Unique)
+}
+
+# Get-OthersWhoCanChange for a folder and everything in it.
+function Get-OthersWhoCanChangeTree([string]$Dir) {
+    $others = @()
+    foreach ($item in @(Get-Item -LiteralPath $Dir -Force) + @(Get-ChildItem -LiteralPath $Dir -Recurse -Force)) { $others += Get-OthersWhoCanChange $item.FullName }
+    return , $others
+}
+
 # tools/test-windows-upgrade-check.ps1 loads the functions above from this script's AST; nothing below runs there.
 
 # Every TaskSmack Programs and Features entry: an Uninstall key named TaskSmack or with TaskSmack in its
@@ -237,9 +277,10 @@ function Get-AppPath {
     return $null
 }
 
-# Runs an installer or uninstaller with /S and waits for it; throws unless it exits 0 in time.
-function Invoke-Silently([string]$Path, [string]$What, [int]$TimeoutSeconds = 240) {
-    $proc = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru
+# Runs an installer or uninstaller with /S and waits for it; throws unless it exits 0 in time. $Folder is the
+# installer's /D=: last, and never quoted, as NSIS reads it.
+function Invoke-Silently([string]$Path, [string]$What, [int]$TimeoutSeconds = 240, [string]$Folder = '') {
+    $proc = Start-Process -FilePath $Path -ArgumentList "/S$(if ($Folder) { " /D=$Folder" })" -PassThru
     $null = $proc.Handle  # keep the handle, or ExitCode is empty once it has gone
     if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) { throw "$What didn't finish within $TimeoutSeconds s." }
     if ($proc.ExitCode -ne 0) { throw "$What exited with $($proc.ExitCode)." }
@@ -298,6 +339,36 @@ function Invoke-HeadlessLaunch([string]$Exe, [string]$Label, [string]$LogDir, [s
 function Get-ShortcutTarget([string]$Path) {
     $shell = New-Object -ComObject WScript.Shell
     try { return $shell.CreateShortcut($Path).TargetPath } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+}
+
+# What is wrong with the one Programs and Features entry there should be, for $Version in $Dir.
+function Get-CustomEntryProblems([string]$Version, [string]$Dir) {
+    $entries = @(Get-UninstallEntries)
+    if ($entries.Count -ne 1) { return , @("expected one Programs and Features entry, found $($entries.Count): $(($entries | ForEach-Object Name) -join ', ')") }
+    $problems = @()
+    if ("$($entries[0].GetValue('DisplayVersion'))" -ne $Version) { $problems += "its DisplayVersion is $($entries[0].GetValue('DisplayVersion')), not $Version" }
+    $command = "$($entries[0].GetValue('UninstallString'))".Trim('"')
+    if ($command -ne (Join-Path $Dir 'Uninstall.exe')) { $problems += "its UninstallString is $command, not $Dir\Uninstall.exe" }
+    return , $problems
+}
+
+# The folders a replaced install folder's old files were moved to, beside it.
+function Get-OldFolders([string]$Dir) {
+    return , @(Get-ChildItem -LiteralPath (Split-Path -Parent $Dir) -Directory -Force | Where-Object { $_.Name -like "$(Split-Path -Leaf $Dir).old-*" } | ForEach-Object FullName)
+}
+
+# Runs $Dir's Uninstall.exe and waits for the folder and the Programs and Features entry to go; returns what is left.
+function Invoke-CustomUninstall([string]$Dir) {
+    Invoke-Silently (Join-Path $Dir 'Uninstall.exe') "Uninstall.exe in $Dir" 120
+    $deadline = (Get-Date).AddSeconds(120)
+    do {
+        $left = @()
+        if (Test-Path -LiteralPath $Dir) { $left += "$Dir still holds: $((Get-ChildItem -LiteralPath $Dir -Recurse -Force | ForEach-Object FullName) -join ', ')" }
+        if (@(Get-UninstallEntries).Count) { $left += 'the Programs and Features entry is still there' }
+        if (-not $left.Count) { break }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    return , $left
 }
 
 $summary = [System.Collections.Generic.List[string]]::new()
@@ -454,6 +525,54 @@ try {
         Start-Sleep -Seconds 2
     } while ((Get-Date) -lt $deadline)
     Add-Result 'Uninstall' $left "$installDir, the Uninstall key, the app's registry key, the Start menu entries and the Run value are gone; the uninstall mark is written; $configFile is kept with v0.8.0's settings"
+
+    # 7. A folder of the user's own choice (#5096), with a space in it: /D= isn't quoted.
+    $customDir = Join-Path "$env:SystemDrive\" 'TaskSmack custom'
+    $customExe = Join-Path $customDir 'TaskSmack.exe'
+    $problems = @(@($customDir) + (Get-OldFolders $customDir) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { "$_ exists" })
+    Add-Result 'Custom folder: clean runner' $problems "no $customDir before the install"
+
+    Invoke-Silently $PreviousInstaller "The $previousVersion installer, in $customDir," -Folder $customDir
+    $problems = Get-CustomEntryProblems $previousVersion $customDir
+    if (-not (Test-Path -LiteralPath $customExe -PathType Leaf)) { $problems += "no TaskSmack.exe in $customDir" }
+    Add-Result "Custom folder: install $previousVersion" $problems "one entry, $previousVersion, in $customDir"
+    $customPrevious = Get-FileTree $customDir
+    & icacls.exe $customDir /grant '*S-1-5-32-545:(OI)(CI)M' /T /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls couldn't give Users Modify on $customDir (exit code $LASTEXITCODE)." }
+    $problems = @(if (-not (Get-OthersWhoCanChangeTree $customDir).Count) { "Users still can't change $customDir, so the next check would prove nothing" })
+    Add-Result 'Custom folder: Users can change it' $problems 'Modify granted to Users, as in a folder from before the installer locked it'
+
+    Invoke-Silently $Installer "The $newVersion installer, over $previousVersion in $customDir,"
+    $problems = Get-CustomEntryProblems $newVersion $customDir
+    $problems += Compare-InstalledTree $newTree (Get-FileTree $customDir) $customPrevious
+    Add-Result 'Custom folder: files after the upgrade' $problems "one entry, $newVersion, still in $customDir, with exactly the new .zip's files and Uninstall.exe"
+    Add-Result 'Custom folder: permissions after the upgrade' (Get-OthersWhoCanChangeTree $customDir) "only administrators can change $customDir or anything in it"
+    $oldFolders = Get-OldFolders $customDir
+    $problems = @()
+    if ($oldFolders.Count -ne 1) { $problems += "expected one folder with the old files beside $customDir, found $($oldFolders.Count): $($oldFolders -join ', ')" }
+    else {
+        $changed = Get-TreeDifferences $customPrevious (Get-FileTree $oldFolders[0])
+        if ($changed.Count) { $problems += "$($oldFolders[0]) doesn't hold $previousVersion's files as they were: $($changed -join ', ')" }
+    }
+    Add-Result 'Custom folder: the old files' $problems "$previousVersion's $($customPrevious.Count) files are unchanged in $($oldFolders -join ', ')"
+    $problems = Invoke-HeadlessLaunch -Exe $customExe -Label "custom-$newVersion" -LogDir $logDir -Strict
+    Add-Result "Custom folder: start $newVersion" $problems 'it started headless and quit by itself with exit code 0'
+    $problems = Invoke-CustomUninstall $customDir
+    $changed = Get-TreeDifferences $customPrevious (Get-FileTree $oldFolders[0])
+    if ($changed.Count) { $problems += "it also deleted or changed files in $($oldFolders[0]), which it must not touch: $($changed -join ', ')" }
+    Add-Result 'Custom folder: uninstall' $problems "$customDir and its entry are gone; the $($customPrevious.Count) old files are still unchanged"
+    Remove-Item -LiteralPath $oldFolders[0] -Recurse -Force
+
+    New-Item -ItemType Directory -Path $customDir | Out-Null
+    & icacls.exe $customDir /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls couldn't give Users Modify on $customDir (exit code $LASTEXITCODE)." }
+    Invoke-Silently $Installer "The $newVersion installer, in $customDir, empty," -Folder $customDir
+    $problems = Get-CustomEntryProblems $newVersion $customDir
+    $problems += Compare-InstalledTree $newTree (Get-FileTree $customDir) @{}
+    $problems += @((Get-OthersWhoCanChangeTree $customDir) | ForEach-Object { "$_ can change it" })
+    $problems += @((Get-OldFolders $customDir) | ForEach-Object { "$_ was left beside it, though the folder was empty" })
+    Add-Result 'Custom folder: first install into an empty folder Users can change' $problems "one entry, $newVersion, with exactly the new .zip's files; only administrators can change them; nothing left beside it"
+    Add-Result 'Custom folder: uninstall the first install' (Invoke-CustomUninstall $customDir) "$customDir and its entry are gone"
 } catch {
     if (-not $failure) {
         $failure = $_.Exception.Message
@@ -467,4 +586,4 @@ try {
     else { $text | ForEach-Object { Write-Host $_ } }
 }
 if ($failure) { exit 1 }
-Write-Host "Upgraded $previousVersion to $newVersion in place, started it, and uninstalled it cleanly."
+Write-Host "Upgraded $previousVersion to $newVersion in place, in Program Files and in a custom folder, started it, and uninstalled it cleanly."
