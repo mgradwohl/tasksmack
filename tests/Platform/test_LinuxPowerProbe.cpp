@@ -829,7 +829,8 @@ TEST_F(LinuxPowerProbeMultiPackTest, APackWithoutAFullCapacityDoesntInflateTheCh
     const auto counters = probe.read();
 
     EXPECT_EQ(counters.chargePercent, -1);
-    EXPECT_DOUBLE_EQ(counters.chargeNowWh, 0.0);
+    EXPECT_DOUBLE_EQ(counters.chargeNowWh, 50.0); // what's left needs no full capacity (#4054)
+    EXPECT_TRUE(counters.gaveCharge);
     EXPECT_EQ(counters.timeToEmptySec, 0ULL);
     // The capacity rows describe BAT1, the one pack that reports both
     EXPECT_DOUBLE_EQ(counters.chargeDesignWh, 50.0);
