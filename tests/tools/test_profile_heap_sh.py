@@ -66,12 +66,16 @@ STUB_HEAPTRACK_RUNNING_THE_APP = textwrap.dedent(
     exit $?
     """
 )
-# The real mkdir, held up for a second once it has said it's running: a foreground setup command to interrupt.
+# The real mkdir, held once it has said it's running until the test lets it go (30 s at most): a foreground setup
+# command to interrupt, however late the signal comes.
 STUB_SLOW_MKDIR = textwrap.dedent(
     """\
     #!/usr/bin/env bash
     : > "$STUB_MKDIR_STARTED"
-    sleep 1
+    for ((i = 0; i < 600; i++)); do
+        [[ -e "$STUB_MKDIR_RELEASE" ]] && break
+        sleep 0.05
+    done
     exec "$REAL_MKDIR" "$@"
     """
 )
@@ -286,14 +290,17 @@ class ProfileHeapDurationTest(unittest.TestCase):
         (bin_dir / "mkdir").write_text(STUB_SLOW_MKDIR, encoding="utf-8")
         (bin_dir / "mkdir").chmod(0o755)
         started = self.root / "mkdir-started"
+        release = self.root / "mkdir-release"
         heaptrack_started = self.root / "heaptrack-started"
         process = self.start_and_interrupt(
             started,
             PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}",
             REAL_MKDIR=shutil.which("mkdir"),
             STUB_MKDIR_STARTED=str(started),
+            STUB_MKDIR_RELEASE=str(release),
             STUB_HEAPTRACK_STARTED=str(heaptrack_started),
         )
+        release.touch()  # only now can mkdir end, so the signal came while it ran
         _, stderr = process.communicate(timeout=60)
         self.assertEqual(process.returncode, 130, stderr)
         self.assertIn("interrupted (Ctrl+C) before the capture started", stderr)
