@@ -859,6 +859,7 @@ set(COMMON_TEST_SOURCES
     Domain/test_ConnectionsModelAllocationFailure.cpp # ConnectionsModel under allocation failure (#3400)
     Domain/test_ProcessModelAllocationFailure.cpp
     Domain/test_StorageModel.cpp
+    Domain/test_AlertWatch.cpp  # when an alert starts and ends (#3078)
     Domain/test_StartupModel.cpp
     Domain/test_StartupImpact.cpp  # the Startup impact rating and its thresholds (#3073)
     Domain/test_SensorModel.cpp
