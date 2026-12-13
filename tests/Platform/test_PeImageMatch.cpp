@@ -1377,6 +1377,13 @@ TEST(PeImageMatchTest, ATlsDirectoryTheFileCantBackIsUnreadable)
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_EQ(result.why, "its TLS index is outside its image");
 
+    // #5044: with an ImageBase of 0, the end of an index this near 2^64 wraps round to a small offset.
+    auto wrapping = withTls(makeFile(), TLS_RVA, ~std::uint64_t{0} - 3);
+    put64(wrapping, OPTIONAL + 24, 0);
+    result = compare(wrapping, mapImage(wrapping, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its TLS index is outside its image");
+
     auto missing = makeFile();
     directory(missing, 9, 0x9000, 40);
     result = compare(missing, mapImage(missing, PREFERRED_BASE), PREFERRED_BASE);
@@ -1438,6 +1445,17 @@ TEST(PeImageMatchTest, ALoadConfigurationTheFileCantBackIsUnreadable)
             {
                 auto file = withLoadConfig(makeFile(), 0xF8);
                 put64(file, rawOf(DVRT_CONFIG_RVA) + 0x78, PREFERRED_BASE - 0x10000);
+                return file;
+            },
+            "its load configuration points outside its image",
+        },
+        {
+            "a pointer whose end wraps round (#5044)",
+            []
+            {
+                auto file = withLoadConfig(makeFile(), 0xF8);
+                put64(file, OPTIONAL + 24, 0);
+                put64(file, rawOf(DVRT_CONFIG_RVA) + 0x70, ~std::uint64_t{0} - 3);
                 return file;
             },
             "its load configuration points outside its image",

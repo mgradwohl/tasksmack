@@ -1060,13 +1060,19 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
     {
         tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size(), .patchable = patchable});
     };
+    // Subtracted, not added up: with an ImageBase of 0, a VA near 2^64 would wrap round to a small end (#5044).
+    const auto inImage = [&layout](std::uint64_t va, std::uint64_t width)
+    {
+        return va >= layout.preferredBase && va - layout.preferredBase < layout.sizeOfImage &&
+               layout.sizeOfImage - (va - layout.preferredBase) >= width;
+    };
     const auto pointerAt = [&](std::uint64_t va, SlotKind kind) -> std::optional<Unreadable>
     {
         if (va == 0)
         {
             return std::nullopt;
         }
-        if (va < layout.preferredBase || va - layout.preferredBase + layout.pointerSize > layout.sizeOfImage)
+        if (!inImage(va, layout.pointerSize))
         {
             return Unreadable{.why = "its load configuration points outside its image"};
         }
@@ -1218,7 +1224,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         const std::uint64_t index = readLe(*bytes, layout.pe32Plus ? 16 : 8, layout.pointerSize);
         if (index != 0)
         {
-            if (index < layout.preferredBase || index - layout.preferredBase + 4 > layout.sizeOfImage)
+            if (!inImage(index, 4))
             {
                 return std::unexpected(Unreadable{.why = "its TLS index is outside its image"});
             }
