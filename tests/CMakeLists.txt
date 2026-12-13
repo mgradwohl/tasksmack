@@ -476,6 +476,11 @@ add_test(NAME ClangFloorScript COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOU
 add_test(NAME NsisUpgradeStep COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_nsis_upgrade.py)
 set_tests_properties(NsisUpgradeStep PROPERTIES TIMEOUT 180)
 
+# The uninstaller's "also remove my settings" lines (#4115), run against fakes: the box, /REMOVESETTINGS, upgrades and
+# moves, and a TaskSmack.exe that isn't safe to run or refuses. Pure Python, on every platform, no makensis.
+add_test(NAME NsisRemoveSettings COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_nsis_remove_settings.py)
+set_tests_properties(NsisRemoveSettings PROPERTIES TIMEOUT 60)
+
 # The installer is a Unicode NSIS target and has no Add-to-PATH option (#4300): CPACK_NSIS_DEFINES starts with
 # `Unicode true` and CPACK_NSIS_MODIFY_PATH is gone. Pure Python, on every platform.
 add_test(NAME NsisUnicodeScript COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_nsis_unicode.py)
@@ -1224,6 +1229,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_DllSearchPolicy.cpp  # where TaskSmack.exe lets a DLL loaded by name come from, elevated or not (#3897)
     Platform/test_SdlEnvironment.cpp  # the SDL variables an elevated TaskSmack.exe removes, through a fake environment and this process's (#4103)
     Platform/test_PinnedFolder.cpp  # the handed-over config folder: every open relative to its held handle, through fakes and in a temp folder (#3774)
+    Platform/test_WindowsSettingsRemoval.cpp  # the uninstaller's "also remove my settings", in a temp folder that stands for a profile (#4115)
     Platform/test_HandleRelativeFile.cpp  # opens, renames and deletes relative to a held folder handle, through fakes and in a temp folder (#4143)
     Platform/test_WindowsDumpFolder.cpp  # an elevated dump's held folder: junctions refused, and who can read it, on temp folders with explicit SDDL (#4164)
     Platform/test_WindowsFactory.cpp  # every Windows factory product is the Windows one, with Windows' capabilities (#3676)
