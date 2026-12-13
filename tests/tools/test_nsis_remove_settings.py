@@ -58,7 +58,6 @@ class Uninstaller:
         self.stack: list[str] = []
         self.checked: list[tuple[str, str]] = []
         self.ran: list[str] = []
-        self.deleted_keys: list[str] = []
         self.mark = False
         self.messages: list[str] = []
         self.run()
@@ -111,10 +110,7 @@ class Uninstaller:
             elif op == "nsExec::ExecToStack":
                 self.ran.append(self.value(args[-1]))
                 self.stack += [self.answer[1], self.answer[0]]
-            elif op == "DeleteRegValue" and args == ["HKCU", KEY, "Uninstalled"]:
-                self.mark = False
-            elif op == "DeleteRegKey" and args[:2] == ["/ifempty", "HKCU"]:  # never a recursive delete
-                self.deleted_keys.append(args[2])
+            # No registry delete is known: TaskSmack.exe does it, through handles a registry link can't redirect.
             elif op == "WriteRegDWORD" and args == ["HKCU", KEY, "Uninstalled", "1"]:
                 self.mark = True
             elif op == "DetailPrint":
@@ -132,12 +128,11 @@ class RemoveSettingsTest(unittest.TestCase):
     def assert_removed(self, run: Uninstaller) -> None:
         self.assertEqual(run.checked, [("Uninstaller", EXE)], "checked before it runs elevated")
         self.assertEqual(run.ran, [f'"{EXE}" --remove-settings'])
-        self.assertEqual(run.deleted_keys, [KEY])
         self.assertFalse(run.mark)
         self.assertEqual(run.messages, [])
 
     def assert_kept(self, run: Uninstaller, mark: bool) -> None:
-        self.assertEqual((run.checked, run.ran, run.deleted_keys), ([], [], []))
+        self.assertEqual((run.checked, run.ran), ([], []))
         self.assertEqual(run.mark, mark)
 
     def test_the_settings_stay_unless_asked(self) -> None:
@@ -151,6 +146,13 @@ class RemoveSettingsTest(unittest.TestCase):
         self.assert_removed(Uninstaller(SILENT + " /REMOVESETTINGS"))
         self.assert_kept(Uninstaller(r'"C:\Temp\Un_A.exe" /REMOVESETTINGS'), mark=True)
 
+    def test_only_the_whole_switch_counts(self) -> None:
+        self.assert_removed(Uninstaller(r'"C:\Temp\Un_A.exe" /REMOVESETTINGS /S'))
+        self.assert_removed(Uninstaller(SILENT + r" /REMOVESETTINGS _?=C:\Program Files\TaskSmack"))
+        for other in ("/REMOVESETTINGS_BACKUP", "/REMOVESETTINGS=0", "/X/REMOVESETTINGS", "/REMOVESETTING", "REMOVESETTINGS"):
+            with self.subTest(other=other):
+                self.assert_kept(Uninstaller(f"{SILENT} {other}"), mark=True)
+
     def test_an_upgrade_or_a_move_never_removes_them(self) -> None:
         for flag in ("/TASKSMACK_UPGRADE", "/TASKSMACK_MOVE"):
             for cmdline in (f"{SILENT} {flag} /REMOVESETTINGS", f"{SILENT} /REMOVESETTINGS {flag}"):
@@ -160,7 +162,6 @@ class RemoveSettingsTest(unittest.TestCase):
     def test_an_exe_others_can_change_is_never_run(self) -> None:
         run = Uninstaller(ticked=True, trusted=False)
         self.assertEqual(run.ran, [])
-        self.assertEqual(run.deleted_keys, [])
         self.assertTrue(run.mark, "the settings are still there, so a later install must forget the two")
         self.assertIn("can change it", run.messages[0])
 
@@ -168,7 +169,6 @@ class RemoveSettingsTest(unittest.TestCase):
         for answer, shown in ((("1", "TaskSmack is running"), "TaskSmack is running"), (("timeout", ""), "timeout")):
             with self.subTest(answer=answer):
                 run = Uninstaller(ticked=True, answer=answer)
-                self.assertEqual(run.deleted_keys, [])
                 self.assertTrue(run.mark)
                 self.assertIn(shown, run.messages[0])
 

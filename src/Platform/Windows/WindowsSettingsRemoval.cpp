@@ -7,6 +7,7 @@
 #include "Platform/Windows/OrdinalCase.h"
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
+#include "Platform/Windows/WindowsStartAtLogin.h"
 
 #include <array>
 #include <cstddef>
@@ -298,7 +299,54 @@ void removeElevatedLog(const Folders& folders)
     return {};
 }
 
+/// @p name in @p parent, opened as itself; empty when it isn't there, can't be opened or is a registry link.
+[[nodiscard]] UniqueRegistryKey openPlainKey(HKEY parent, const std::wstring& name, REGSAM access)
+{
+    UniqueRegistryKey key;
+    if (RegOpenKeyExW(parent, name.c_str(), REG_OPTION_OPEN_LINK, access | KEY_QUERY_VALUE, key.put()) != ERROR_SUCCESS)
+    {
+        return {};
+    }
+    // A link is a key with this one value, and Windows lets no other key have it.
+    if (RegQueryValueExW(key.get(), L"SymbolicLinkValue", nullptr, nullptr, nullptr, nullptr) != ERROR_FILE_NOT_FOUND)
+    {
+        return {};
+    }
+    return key;
+}
+
 } // namespace
+
+void removeUninstallMark(HKEY root, std::wstring_view keyPath)
+{
+    UniqueRegistryKey held;
+    while (!keyPath.empty())
+    {
+        const std::size_t separator = keyPath.find(L'\\');
+        const bool last = separator == std::wstring_view::npos;
+        UniqueRegistryKey next =
+            openPlainKey(held ? held.get() : root, std::wstring(keyPath.substr(0, separator)), last ? KEY_SET_VALUE | DELETE : 0);
+        if (!next)
+        {
+            return;
+        }
+        held = std::move(next);
+        keyPath = last ? std::wstring_view{} : keyPath.substr(separator + 1);
+    }
+    if (!held)
+    {
+        return;
+    }
+    RegDeleteValueW(held.get(), UNINSTALL_MARK_VALUE);
+    DWORD keys = 0;
+    DWORD values = 0;
+    if (RegQueryInfoKeyW(held.get(), nullptr, nullptr, nullptr, &keys, nullptr, nullptr, &values, nullptr, nullptr, nullptr, nullptr) ==
+            ERROR_SUCCESS &&
+        keys == 0 && values == 0)
+    {
+        RegDeleteKeyExW(held.get(), L"", 0, 0); // an empty name is the held key itself
+    }
+}
 
 std::expected<void, std::string> removeSettings(const Folders& folders, ElevatedRestart::OwnerAcceptableFn ownerAcceptable)
 {
@@ -321,12 +369,17 @@ std::expected<void, std::string> removeThisAccountsSettings()
     }
     std::error_code error;
     const std::filesystem::path temp = std::filesystem::temp_directory_path(error);
-    return removeSettings({
+    auto removed = removeSettings({
         .roaming = *roaming,
         .profile = std::move(*profile),
         .temp = error ? std::nullopt : std::optional(temp),
         .programData = ElevatedRestart::knownFolder(FOLDERID_ProgramData),
     });
+    if (removed.has_value())
+    {
+        removeUninstallMark(HKEY_CURRENT_USER, UNINSTALL_MARK_KEY);
+    }
+    return removed;
 }
 
 bool isRequested(std::span<const std::string> arguments) noexcept

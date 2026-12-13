@@ -10,6 +10,8 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
+#include <cstring>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -233,6 +235,126 @@ TEST_F(WindowsSettingsRemovalTest, AnElevatedLogFolderAUserMadeIsLeftAlone)
     EXPECT_TRUE(removeSettings(m_Folders, &acceptOwner).has_value());
     // An elevated test run (CI's) makes the folder as Administrators, and then it goes, when nothing holds it.
     EXPECT_TRUE(administrators || std::filesystem::exists(log));
+}
+
+/// Keys of this test's own in HKEY_CURRENT_USER\\Software, never TaskSmack's.
+class WindowsUninstallMarkRemovalTest : public ::testing::Test
+{
+  protected:
+    static constexpr const wchar_t* MARK = L"Uninstalled";
+
+    void TearDown() override
+    {
+        deleteLink(m_Key + L"\\link");
+        RegDeleteTreeW(HKEY_CURRENT_USER, m_Key.c_str());
+    }
+
+    /// The key @p path, made with the mark and another value if asked; it is closed again.
+    static void make(const std::wstring& path, bool another = false)
+    {
+        UniqueRegistryKey key;
+        ASSERT_EQ(RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, key.put(), nullptr),
+                  ERROR_SUCCESS);
+        const DWORD one = 1;
+        ASSERT_EQ(RegSetValueExW(key.get(), MARK, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), sizeof(one)), ERROR_SUCCESS);
+        if (another)
+        {
+            ASSERT_EQ(RegSetValueExW(key.get(), L"Other", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), sizeof(one)), ERROR_SUCCESS);
+        }
+    }
+
+    /// The key @p path made a registry link to this user's key @p target.
+    static void makeLink(const std::wstring& path, const std::wstring& target)
+    {
+        UniqueRegistryKey user;
+        ASSERT_EQ(RegOpenKeyExW(HKEY_CURRENT_USER, target.c_str(), 0, KEY_QUERY_VALUE, user.put()), ERROR_SUCCESS);
+        std::array<std::byte, 1024> buffer{};
+        ULONG needed = 0;
+        using NtQueryKeyFn = LONG(NTAPI*)(HANDLE, int, PVOID, ULONG, PULONG);
+        const auto ntQueryKey = reinterpret_cast<NtQueryKeyFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryKey"));
+        ASSERT_NE(ntQueryKey, nullptr);
+        constexpr int KEY_NAME_INFORMATION_CLASS = 3; // a ULONG length in bytes, then the full path
+        ASSERT_EQ(ntQueryKey(user.get(), KEY_NAME_INFORMATION_CLASS, buffer.data(), static_cast<ULONG>(buffer.size()), &needed), 0);
+        ULONG bytes = 0;
+        std::memcpy(&bytes, buffer.data(), sizeof(bytes));
+        UniqueRegistryKey link;
+        ASSERT_EQ(RegCreateKeyExW(HKEY_CURRENT_USER,
+                                  path.c_str(),
+                                  0,
+                                  nullptr,
+                                  REG_OPTION_CREATE_LINK | REG_OPTION_VOLATILE,
+                                  KEY_SET_VALUE | KEY_CREATE_LINK,
+                                  nullptr,
+                                  link.put(),
+                                  nullptr),
+                  ERROR_SUCCESS);
+        ASSERT_EQ(RegSetValueExW(
+                      link.get(), L"SymbolicLinkValue", 0, REG_LINK, reinterpret_cast<const BYTE*>(buffer.data() + sizeof(bytes)), bytes),
+                  ERROR_SUCCESS);
+    }
+
+    /// The link itself, not what it names.
+    static void deleteLink(const std::wstring& path)
+    {
+        UniqueRegistryKey link;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), REG_OPTION_OPEN_LINK, DELETE, link.put()) == ERROR_SUCCESS)
+        {
+            RegDeleteKeyExW(link.get(), L"", 0, 0);
+        }
+    }
+
+    [[nodiscard]] static bool hasValue(const std::wstring& path, const wchar_t* value)
+    {
+        return RegGetValueW(HKEY_CURRENT_USER, path.c_str(), value, RRF_RT_REG_DWORD, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
+    }
+
+    [[nodiscard]] static bool exists(const std::wstring& path)
+    {
+        UniqueRegistryKey key;
+        return RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_QUERY_VALUE, key.put()) == ERROR_SUCCESS;
+    }
+
+    std::wstring m_Key = std::format(L"Software\\TaskSmackTests-mark-{}-{}", GetCurrentProcessId(), GetTickCount64());
+};
+
+TEST_F(WindowsUninstallMarkRemovalTest, TheMarkGoesAndTheKeyOnceItIsEmpty)
+{
+    make(m_Key);
+    removeUninstallMark(HKEY_CURRENT_USER, m_Key);
+    EXPECT_FALSE(exists(m_Key));
+    removeUninstallMark(HKEY_CURRENT_USER, m_Key); // nothing there
+    removeUninstallMark(HKEY_CURRENT_USER, L"");
+    EXPECT_TRUE(exists(L"Software"));
+}
+
+TEST_F(WindowsUninstallMarkRemovalTest, AKeyWithAnythingElseInItStays)
+{
+    make(m_Key, true);
+    removeUninstallMark(HKEY_CURRENT_USER, m_Key);
+    EXPECT_FALSE(hasValue(m_Key, MARK));
+    EXPECT_TRUE(hasValue(m_Key, L"Other"));
+
+    make(m_Key + L"\\parent");
+    make(m_Key + L"\\parent\\child");
+    removeUninstallMark(HKEY_CURRENT_USER, m_Key + L"\\parent");
+    EXPECT_FALSE(hasValue(m_Key + L"\\parent", MARK));
+    EXPECT_TRUE(hasValue(m_Key + L"\\parent\\child", MARK));
+}
+
+// The user can plant a link at either key; the elevated delete must not reach what it names.
+TEST_F(WindowsUninstallMarkRemovalTest, ARegistryLinkIsNeverFollowed)
+{
+    const std::wstring victim = m_Key + L"\\victim";
+    make(victim);
+    make(victim + L"\\TaskSmack");
+    ASSERT_NO_FATAL_FAILURE(makeLink(m_Key + L"\\link", victim));
+    ASSERT_TRUE(hasValue(m_Key + L"\\link", MARK)) << "the link works, so a plain delete would follow it";
+
+    removeUninstallMark(HKEY_CURRENT_USER, m_Key + L"\\link");
+    removeUninstallMark(HKEY_CURRENT_USER, m_Key + L"\\link\\TaskSmack");
+
+    EXPECT_TRUE(hasValue(victim, MARK));
+    EXPECT_TRUE(hasValue(victim + L"\\TaskSmack", MARK));
 }
 
 TEST(WindowsSettingsRemovalArgumentTest, OnlyTheOneArgumentAsksForIt)

@@ -312,7 +312,8 @@ endif()
 # --remove-settings before it is deleted: the uninstaller is elevated and the folder is the user's, where a delete by path
 # follows any junction planted there, so it deletes only through the folders it holds open
 # (src/Platform/Windows/WindowsSettingsRemoval.h). It is started only when no one but an administrator can change it, as
-# the old Uninstall.exe is (#4660). Once the settings are gone, so is HKCU\Software\TaskSmack, and no uninstall mark is
+# the old Uninstall.exe is (#4660). Once the settings are gone, so is HKCU\Software\TaskSmack (TaskSmack.exe deletes
+# that too: a delete by path from here could be turned on another key by a registry link), and no uninstall mark is
 # written below: there is nothing for a later install to turn back on. If they can't be removed (TaskSmack's answer, in
 # the log, says why) the uninstall goes on and the mark is written. Never on an upgrade or a move. The account is the one
 # the uninstaller runs as. CPack's template has no hook for the confirm page, so the macro that
@@ -392,7 +393,10 @@ tasksmack_settings_scan:
   StrCmp $1 "/TASKSMACK_UPGRADE" tasksmack_settings_done
   StrCpy $1 $CMDLINE 15 $2
   StrCmp $1 "/TASKSMACK_MOVE" tasksmack_settings_done
-  StrCmp $1 "/REMOVESETTINGS" 0 tasksmack_settings_next
+  ; The whole argument: after a space, and before one or the end.
+  StrCpy $1 $CMDLINE 17 $2
+  StrCmp $1 " /REMOVESETTINGS" +2
+  StrCmp $1 " /REMOVESETTINGS " 0 tasksmack_settings_next
   IfSilent 0 tasksmack_settings_next
   StrCpy $0 "1"
 tasksmack_settings_next:
@@ -413,10 +417,6 @@ tasksmack_settings_scanned:
   StrCmp $1 "" 0 +2
   StrCpy $1 "TaskSmack.exe answered $0"
   StrCmp $0 "0" 0 tasksmack_settings_failed
-  ; The one value TaskSmack keeps there, then the key if nothing else is in it: an elevated recursive delete in the
-  ; user's own hive could be turned on another key by a registry link.
-  DeleteRegValue HKCU "Software\TaskSmack" "Uninstalled"
-  DeleteRegKey /ifempty HKCU "Software\TaskSmack"
   StrCpy $TaskSmackSettingsRemoved "1"
   DetailPrint "Removed this account's TaskSmack settings and themes."
   Goto tasksmack_settings_done

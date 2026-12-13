@@ -41,7 +41,13 @@ struct Folders
 removeSettings(const Folders& folders,
                ElevatedRestart::OwnerAcceptableFn ownerAcceptable = &ElevatedRestart::ownerIsOwnAccountOrAdministrators);
 
-/// removeSettings() for the account this process runs as.
+/// Deletes the uninstall mark (#3276), a value of @p keyPath under @p root, then that key if nothing else is in it. The
+/// user can change these keys and this runs elevated, so each one on the way is opened as itself, never the key a
+/// registry link names, and the value and the key are deleted through that handle. A link, or a key that can't be
+/// opened, leaves everything: a mark that stays does no harm.
+void removeUninstallMark(HKEY root, std::wstring_view keyPath);
+
+/// removeSettings() for the account this process runs as, then its uninstall mark: there is nothing left to forget.
 [[nodiscard]] std::expected<void, std::string> removeThisAccountsSettings();
 
 /// Whether the command line @p arguments, the program's path first, is REMOVE_SETTINGS_ARGUMENT and nothing else.
