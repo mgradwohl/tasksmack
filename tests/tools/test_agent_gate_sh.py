@@ -660,6 +660,9 @@ class ClassifyFailureTests(FakeGhCase):
             "FAIL: test_it_waits (test_agent_gate_sh.PrGateTests.test_it_waits)",
             "##[error]The action 'Build fuzzers' has timed out after 15 minutes.",  # rerunning can cost an hour's API calls
             "##[error]The action 'Run fuzzers' has timed out after 30 minutes.",  # can be a parser's own hang
+            # Real whatever the runner or the API limit said as well (#5077)
+            "##[error]The action 'Build fuzzers' has timed out after 15 minutes.\n##[error]The operation was canceled.",
+            "API rate limit exceeded for installation\n##[error]The action 'Build fuzzers' has timed out after 15 minutes.",
             "something nobody has seen before",
         ):
             with self.subTest(line=line):

@@ -19,6 +19,9 @@ real [0-9]+% tests passed, [1-9][0-9]* tests failed
 real : (fatal )?error:[ ]
 # ninja
 real (^|[[:space:]])FAILED:[ ]
+# ClusterFuzzLite's steps timing out. The build's can be its artifact lookup paging without end, which a rerun could
+# repeat, using up every workflow's API calls for another hour (#5077); the run's can be a parser's own hang.
+real The action '(Build|Run) fuzzers' has timed out
 
 # Infrastructure: what the runner, the network or a cache does on its own.
 infra The runner has received a shutdown signal
@@ -34,5 +37,3 @@ infra Failed to download action|Unable to download artifact|Unable to resolve ac
 infra E: Failed to fetch|Hash Sum mismatch|Mirror sync in progress
 infra cache hit, but .* does not exist
 infra fatal: unable to access .*(The requested URL returned error: 5|Could not resolve|timed out)
-# No pattern for ClusterFuzzLite's "Build fuzzers" timing out: it can be the artifact lookup paging without end, and a
-# rerun could use up every workflow's API calls for another hour (#5077).
