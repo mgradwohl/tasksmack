@@ -623,6 +623,7 @@ set(TASKSMACK_HEADERS
     src/Domain/GPUSnapshot.h
     src/Domain/GPUModel.h
     src/Domain/StartupModel.h
+    src/Domain/AlertWatch.h
     src/Domain/StartupImpact.h
     src/Domain/ServiceModel.h
     src/Domain/SensorModel.h

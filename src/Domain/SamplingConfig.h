@@ -471,4 +471,8 @@ template<typename T> [[nodiscard]] constexpr T clampChartTauMsMax(T value) noexc
     return std::clamp(value, static_cast<T>(CHART_TAU_MS_MAX_BOUND), static_cast<T>(CHART_TAU_MS_MAX_MAX));
 }
 
+/// The longest time between two readings that still counts as the value staying where it was, for an alert's duration
+/// (#3078): three of the slowest refresh intervals. Longer, the machine slept or sampling stalled.
+inline constexpr int ALERT_MAX_READING_GAP_MS = 3 * REFRESH_INTERVAL_MAX_MS;
+
 } // namespace Domain::Sampling
