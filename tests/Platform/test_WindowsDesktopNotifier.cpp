@@ -2,8 +2,10 @@
 /// @brief An alert's notification on Windows (#5109): WindowsDesktopNotifier against a fake Shell_NotifyIconW, so nothing
 /// shows on this machine's taskbar. The icon is added once, given its text, and taken away when the notification is
 /// clicked, dismissed or times out and with the notifier; the texts are cut to what Windows takes.
+/// Plus a CiRealSystem test that shows two on the runner's own taskbar.
 
 #include "Platform/Windows/WindowsDesktopNotifier.h"
+#include "Support/CiRealSystem.h"
 
 #include <gtest/gtest.h>
 
@@ -194,6 +196,23 @@ TEST(WindowsNotificationTextTest, CutsWhatDoesNotFit)
     EXPECT_EQ(notificationText(std::string(400, 'x'), 256).size(), 255U);
 }
 
+/// The real taskbar, on a CI runner only: it takes a notification, then another on the same icon.
+class CiRealSystemDesktopNotifierTest : public TestSupport::CiRealSystemTest
+{};
+
+TEST_F(CiRealSystemDesktopNotifierTest, TheTaskbarTakesANotification)
+{
+    if (FindWindowW(L"Shell_TrayWnd", nullptr) == nullptr)
+    {
+        GTEST_SKIP() << "this session has no taskbar";
+    }
+    WindowsDesktopNotifier notifier;
+    for (const char* title : {"TaskSmack test", "TaskSmack test again"})
+    {
+        const auto shown = notifier.notify({.title = title, .text = "From TaskSmack's tests"});
+        EXPECT_TRUE(shown.has_value()) << shown.error();
+    }
+}
 } // namespace
 } // namespace Platform::Windows
 // NOLINTEND(misc-include-cleaner)

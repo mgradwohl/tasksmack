@@ -15,7 +15,6 @@
 #include "Platform/ITaskManagerReplacement.h"
 #include "Platform/IUdpTrafficCollector.h"
 // NOLINTEND(misc-include-cleaner)
-#include "Platform/IDesktopNotifier.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IElevatedRestart.h"
 #include "Platform/IPrivilegedBroker.h"

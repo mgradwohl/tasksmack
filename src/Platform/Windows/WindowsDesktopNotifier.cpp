@@ -326,8 +326,15 @@ std::expected<void, std::string> WindowsDesktopNotifier::notify(const DesktopNot
     // A title is 63 characters at most, and a long process name fills it: then the text starts with all of it.
     constexpr std::size_t TITLE_SIZE = std::extent_v<decltype(NOTIFYICONDATAW::szInfoTitle)>;
     const bool titleCut = WinString::utf8ToWide(notification.title).size() >= TITLE_SIZE;
-    const std::string body =
-        titleOnly ? notification.title : (titleCut ? notification.title + "\n" + notification.text : notification.text);
+    std::string body = notification.text;
+    if (titleOnly)
+    {
+        body = notification.title;
+    }
+    else if (titleCut)
+    {
+        body = notification.title + "\n" + notification.text;
+    }
     const IconText text{
         .title = titleOnly ? std::wstring{} : notificationText(notification.title, TITLE_SIZE),
         .text = notificationText(body, std::extent_v<decltype(NOTIFYICONDATAW::szInfo)>),
