@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Core/Event.h"
 #include "MainTabId.h"
 #include "Panel.h"
 
@@ -78,6 +79,9 @@ class PanelTabs
         // nor ShellLayer reaching its config save after this (#1124).
         for (const auto& tab : m_Tabs | std::views::reverse)
         {
+            // Looked up here, not in the handlers: clang 23 miscompiles a catch with a branch in it for Windows ARM64,
+            // where the report got a bad pointer and the loop went on at a bad address (#5047).
+            const std::string_view name = mainTabName(tab.id);
             try
             {
                 const auto stopping = std::chrono::steady_clock::now();
@@ -86,18 +90,17 @@ class PanelTabs
                 // could be a sampler mid-sample or a worker that isn't one.
                 if (const auto took = std::chrono::steady_clock::now() - stopping; took >= SLOW_PANEL_STOP)
                 {
-                    spdlog::info("Exit: the {} panel stopped in {} ms",
-                                 mainTabName(tab.id),
-                                 std::chrono::duration_cast<std::chrono::milliseconds>(took).count());
+                    spdlog::info(
+                        "Exit: the {} panel stopped in {} ms", name, std::chrono::duration_cast<std::chrono::milliseconds>(took).count());
                 }
             }
             catch (const std::exception& e)
             {
-                logDetachFailure(mainTabName(tab.id), e.what());
+                logDetachFailure(name, e.what());
             }
             catch (...)
             {
-                logDetachFailure(mainTabName(tab.id), "unknown exception");
+                logDetachFailure(name, "unknown exception");
             }
         }
     }
