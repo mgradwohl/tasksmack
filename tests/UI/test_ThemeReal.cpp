@@ -58,10 +58,10 @@ TEST_F(ThemeRealTest, DiscoversTheBundledThemes)
     const auto& themes = Theme::get().discoveredThemes();
     ASSERT_GE(themes.size(), 2U);
     bool foundMocha = false;
-    for (std::size_t i = 0; i < themes.size(); ++i)
+    for (const DiscoveredTheme& theme : themes)
     {
-        EXPECT_FALSE(themes[i].name.empty()) << i;
-        foundMocha = foundMocha || themes[i].id == "mocha";
+        EXPECT_FALSE(theme.name.empty()) << theme.id;
+        foundMocha = foundMocha || theme.id == "mocha";
     }
     EXPECT_TRUE(foundMocha);
 }

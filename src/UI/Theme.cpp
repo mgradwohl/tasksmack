@@ -13,7 +13,6 @@
 #include <implot.h>
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -32,9 +31,9 @@ namespace
 constexpr std::string_view FALLBACK_THEME_ID = "fallback";
 
 /// Whether @p themes is only the built-in fallback, no theme file loaded yet.
-[[nodiscard]] bool isOnlyFallback(const std::vector<DiscoveredTheme>& themes) noexcept
+[[nodiscard]] bool isOnlyFallback(const std::vector<LoadedTheme>& themes) noexcept
 {
-    return themes.size() == 1 && themes.front().id == FALLBACK_THEME_ID;
+    return themes.size() == 1 && themes.front().info.id == FALLBACK_THEME_ID;
 }
 
 } // namespace
@@ -64,21 +63,20 @@ void Theme::loadDefaultFallbackTheme()
     fallbackInfo.name = "Fallback";
     fallbackInfo.description = "Built-in fallback theme";
 
-    m_DiscoveredThemes.push_back(std::move(fallbackInfo));
-    m_LoadedSchemes.push_back(std::move(fallback));
+    m_Themes.push_back(LoadedTheme{.info = std::move(fallbackInfo), .scheme = std::move(fallback)});
 }
 
 void Theme::loadThemes(const std::filesystem::path& themesDir)
 {
     spdlog::info("Loading themes from: {}", Core::pathToUtf8(themesDir));
 
-    const auto discovered = ThemeLoader::discoverThemes(themesDir);
+    std::vector<LoadedTheme> loaded = ThemeLoader::loadDirectory(themesDir);
 
-    if (discovered.empty())
+    if (loaded.empty())
     {
         // Keep what is loaded. Only when that is the lone fallback is it worth a warning: an empty user folder
         // (Settings' Open Themes Folder makes one) beside the built-ins is normal, so it is info, not a warning (#4427).
-        if (isOnlyFallback(m_DiscoveredThemes))
+        if (isOnlyFallback(m_Themes))
         {
             spdlog::warn("No themes found in {}, using fallback", Core::pathToUtf8(themesDir));
         }
@@ -88,73 +86,33 @@ void Theme::loadThemes(const std::filesystem::path& themesDir)
         }
         return;
     }
-
-    // Load into temporary buffers so the existing (fallback) scheme remains available
-    // while parsing themes (useful for defaults/error colors).
-    std::vector<DiscoveredTheme> discoveredThemes;
-    std::vector<ColorScheme> loadedSchemes;
-    discoveredThemes.reserve(discovered.size());
-    loadedSchemes.reserve(discovered.size());
-
-    for (const auto& info : discovered)
-    {
-        if (auto scheme = ThemeLoader::loadTheme(info.path))
-        {
-            discoveredThemes.push_back(DiscoveredTheme{
-                .id = info.id,
-                .name = info.name,
-                .description = info.description,
-                .path = info.path,
-            });
-            loadedSchemes.push_back(std::move(*scheme));
-        }
-    }
-    adoptThemes(std::move(discoveredThemes), std::move(loadedSchemes), themesDir);
+    adoptThemes(std::move(loaded), themesDir);
 }
 
 void Theme::loadThemes(const std::vector<ThemeSource>& sources, const std::filesystem::path& themesDir)
 {
     spdlog::info("Loading themes from: {}", Core::pathToUtf8(themesDir));
-    std::vector<DiscoveredTheme> discoveredThemes;
-    std::vector<ColorScheme> loadedSchemes;
+    std::vector<LoadedTheme> loaded;
     for (const ThemeSource& source : sources)
     {
-        const auto info = ThemeLoader::loadThemeInfoFromString(source.text, source.path);
-        auto scheme = info.has_value() ? ThemeLoader::loadThemeFromString(source.text, Core::pathToUtf8(source.path)) : std::nullopt;
-        if (info.has_value() && scheme.has_value())
+        auto theme = ThemeLoader::loadFromString(source.text, source.path);
+        if (theme.has_value())
         {
-            discoveredThemes.push_back(DiscoveredTheme{
-                .id = info->id,
-                .name = info->name,
-                .description = info->description,
-                .path = info->path,
-            });
-            loadedSchemes.push_back(std::move(*scheme));
+            loaded.push_back(std::move(*theme));
+        }
+        else
+        {
+            spdlog::error("{}", theme.error());
         }
     }
-    // Sorted by name, as discoverThemes() sorts what it finds.
-    std::vector<std::size_t> order(discoveredThemes.size());
-    for (std::size_t i = 0; i < order.size(); ++i)
-    {
-        order[i] = i;
-    }
-    std::ranges::sort(order,
-                      [&discoveredThemes](std::size_t a, std::size_t b) { return discoveredThemes[a].name < discoveredThemes[b].name; });
-    std::vector<DiscoveredTheme> sortedThemes;
-    std::vector<ColorScheme> sortedSchemes;
-    for (const std::size_t i : order)
-    {
-        sortedThemes.push_back(std::move(discoveredThemes[i]));
-        sortedSchemes.push_back(std::move(loadedSchemes[i]));
-    }
-    adoptThemes(std::move(sortedThemes), std::move(sortedSchemes), themesDir);
+    // Sorted by name, as ThemeLoader::loadDirectory() sorts what it finds.
+    ThemeCatalog::sortByName(loaded, &LoadedTheme::info);
+    adoptThemes(std::move(loaded), themesDir);
 }
 
-void Theme::adoptThemes(std::vector<DiscoveredTheme> discoveredThemes,
-                        std::vector<ColorScheme> loadedSchemes,
-                        const std::filesystem::path& themesDir)
+void Theme::adoptThemes(std::vector<LoadedTheme> loaded, const std::filesystem::path& themesDir)
 {
-    if (loadedSchemes.empty())
+    if (loaded.empty())
     {
         // Keep whatever is already loaded: the built-in fallback from the constructor, or the
         // built-in themes when this was the user directory. Appending another fallback here
@@ -163,34 +121,33 @@ void Theme::adoptThemes(std::vector<DiscoveredTheme> discoveredThemes,
         return;
     }
 
-    const std::string currentId = m_DiscoveredThemes.empty() ? std::string{} : m_DiscoveredThemes[m_CurrentThemeIndex].id;
-    if (isOnlyFallback(m_DiscoveredThemes))
+    const std::string currentId = m_Themes.empty() ? std::string{} : m_Themes[m_CurrentThemeIndex].info.id;
+    if (isOnlyFallback(m_Themes))
     {
-        m_DiscoveredThemes = std::move(discoveredThemes);
-        m_LoadedSchemes = std::move(loadedSchemes);
+        m_Themes = std::move(loaded);
     }
     else
     {
         // A later directory (the user's) is layered over what is loaded, overriding by id (#1127).
-        ThemeCatalog::mergeById(m_DiscoveredThemes, m_LoadedSchemes, std::move(discoveredThemes), std::move(loadedSchemes));
+        ThemeCatalog::mergeById(m_Themes, std::move(loaded), &LoadedTheme::info);
     }
 
     // Keep the current theme if it is still loaded; otherwise prefer arctic-fire, then the first.
-    m_CurrentThemeIndex = ThemeCatalog::indexOfId(m_DiscoveredThemes, currentId)
-                              .or_else([this] { return ThemeCatalog::indexOfId(m_DiscoveredThemes, "arctic-fire"); })
+    m_CurrentThemeIndex = ThemeCatalog::indexOfId(m_Themes, currentId, &LoadedTheme::info)
+                              .or_else([this] { return ThemeCatalog::indexOfId(m_Themes, "arctic-fire", &LoadedTheme::info); })
                               .value_or(0);
 
-    spdlog::info("Loaded {} themes, current: {}", m_LoadedSchemes.size(), m_DiscoveredThemes[m_CurrentThemeIndex].name);
+    spdlog::info("Loaded {} themes, current: {}", m_Themes.size(), m_Themes[m_CurrentThemeIndex].info.name);
 }
 
 auto Theme::currentThemeId() const -> const std::string&
 {
-    return m_DiscoveredThemes[m_CurrentThemeIndex].id;
+    return m_Themes[m_CurrentThemeIndex].info.id;
 }
 
 void Theme::setTheme(std::size_t index)
 {
-    if (index >= m_LoadedSchemes.size())
+    if (index >= m_Themes.size())
     {
         spdlog::warn("Invalid theme index: {}", index);
         return;
@@ -219,7 +176,7 @@ auto Theme::applyPendingStyleChanges() -> bool
     const std::size_t index = m_PendingThemeIndex.value();
     m_PendingThemeIndex.reset();
 
-    if (index >= m_LoadedSchemes.size())
+    if (index >= m_Themes.size())
     {
         spdlog::warn("Pending theme index out of range: {}", index);
         return false;
@@ -233,13 +190,10 @@ auto Theme::applyPendingStyleChanges() -> bool
 
 void Theme::setThemeById(std::string_view id)
 {
-    for (std::size_t i = 0; i < m_DiscoveredThemes.size(); ++i)
+    if (const auto index = ThemeCatalog::indexOfId(m_Themes, id, &LoadedTheme::info))
     {
-        if (m_DiscoveredThemes[i].id == id)
-        {
-            setTheme(i);
-            return;
-        }
+        setTheme(*index);
+        return;
     }
     spdlog::warn("Theme not found: {}", id);
 }
@@ -254,8 +208,7 @@ void Theme::applyImGuiStyle() const
     constexpr float LIGHT_THRESHOLD = 0.5F;
     const bool isLightTheme = luminance > LIGHT_THRESHOLD;
 
-    spdlog::info(
-        "Applying theme '{}' (luminance={:.2f}, isLight={})", m_DiscoveredThemes[m_CurrentThemeIndex].name, luminance, isLightTheme);
+    spdlog::info("Applying theme '{}' (luminance={:.2f}, isLight={})", m_Themes[m_CurrentThemeIndex].info.name, luminance, isLightTheme);
 
     // Reset to appropriate base style first to ensure ALL color indices are initialized
     // This is critical because ImGui has more color indices than we explicitly set
@@ -457,7 +410,7 @@ auto Theme::styleScale() const -> float
 
 auto Theme::scheme() const -> const ColorScheme&
 {
-    return m_LoadedSchemes[m_CurrentThemeIndex];
+    return m_Themes[m_CurrentThemeIndex].scheme;
 }
 
 auto Theme::accentColor(std::size_t index) const -> ImVec4

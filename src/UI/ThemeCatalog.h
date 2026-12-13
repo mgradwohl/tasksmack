@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <numeric>
 #include <optional>
 #include <string_view>
@@ -14,10 +15,12 @@
 namespace UI::ThemeCatalog
 {
 
-/// Index of the theme with `id` in `themes`, if any.
-template<typename Info> [[nodiscard]] std::optional<std::size_t> indexOfId(const std::vector<Info>& themes, std::string_view id)
+/// Index of the theme with `id` in `themes`, if any. @p proj gives an item's metadata (its `id` and `name`): the
+/// item itself by default, `&LoadedTheme::info` for Theme's list.
+template<typename Item, typename Proj = std::identity>
+[[nodiscard]] std::optional<std::size_t> indexOfId(const std::vector<Item>& themes, std::string_view id, Proj proj = {})
 {
-    const auto it = std::ranges::find_if(themes, [id](const Info& theme) { return theme.id == id; });
+    const auto it = std::ranges::find_if(themes, [id, &proj](const Item& theme) { return std::invoke(proj, theme).id == id; });
     if (it == themes.end())
     {
         return std::nullopt;
@@ -25,42 +28,43 @@ template<typename Info> [[nodiscard]] std::optional<std::size_t> indexOfId(const
     return static_cast<std::size_t>(it - themes.begin());
 }
 
-/// Merges `incoming` themes (and their parallel `incomingSchemes`) into `themes`/`schemes`: a theme
-/// whose id is already present replaces it, any other is added. The result is sorted by name, as
-/// discovery sorts a single directory. User themes are layered over the built-ins this way instead of
-/// replacing the whole list, which hid every built-in theme as soon as one user theme existed (#1127).
-template<typename Info, typename Scheme>
-void mergeById(std::vector<Info>& themes, std::vector<Scheme>& schemes, std::vector<Info> incoming, std::vector<Scheme> incomingSchemes)
+/// Sorts @p themes by name, stably, as discovery sorts a single directory. @p proj gives an item's metadata, as for
+/// indexOfId(). It sorts a list of indexes and then moves each theme once, into its place, instead of swapping whole
+/// themes: each holds a ColorScheme of about 150 colours, and sorting them in place sent clang-tidy's static analyzer
+/// past 9 GB on the file that did it (#4429).
+template<typename Item, typename Proj = std::identity> void sortByName(std::vector<Item>& themes, Proj proj = {})
 {
-    for (std::size_t i = 0; i < incoming.size() && i < incomingSchemes.size(); ++i)
+    std::vector<std::size_t> order(themes.size());
+    std::ranges::iota(order, std::size_t{0});
+    std::ranges::stable_sort(
+        order, {}, [&themes, &proj](std::size_t index) -> const auto& { return std::invoke(proj, themes[index]).name; });
+    std::vector<Item> sorted;
+    sorted.reserve(themes.size());
+    for (const std::size_t index : order)
     {
-        if (const auto existing = indexOfId(themes, incoming[i].id))
+        sorted.push_back(std::move(themes[index]));
+    }
+    themes = std::move(sorted);
+}
+
+/// Merges `incoming` themes into `themes`: a theme whose id is already present replaces it, any other is added. The
+/// result is sorted by name, stably, as discovery sorts a single directory. User themes are layered over the
+/// built-ins this way instead of replacing the whole list, which hid every built-in theme as soon as one user theme
+/// existed (#1127). One list of whole themes, so no second list can fall out of step with it (#4429).
+template<typename Item, typename Proj = std::identity> void mergeById(std::vector<Item>& themes, std::vector<Item> incoming, Proj proj = {})
+{
+    for (Item& theme : incoming)
+    {
+        if (const auto existing = indexOfId(themes, std::invoke(proj, theme).id, proj))
         {
-            themes[*existing] = std::move(incoming[i]);
-            schemes[*existing] = std::move(incomingSchemes[i]);
+            themes[*existing] = std::move(theme);
         }
         else
         {
-            themes.push_back(std::move(incoming[i]));
-            schemes.push_back(std::move(incomingSchemes[i]));
+            themes.push_back(std::move(theme));
         }
     }
-
-    std::vector<std::size_t> order(themes.size());
-    std::ranges::iota(order, std::size_t{0});
-    std::ranges::stable_sort(order, [&themes](std::size_t a, std::size_t b) { return themes[a].name < themes[b].name; });
-
-    std::vector<Info> sortedThemes;
-    std::vector<Scheme> sortedSchemes;
-    sortedThemes.reserve(themes.size());
-    sortedSchemes.reserve(schemes.size());
-    for (const std::size_t index : order)
-    {
-        sortedThemes.push_back(std::move(themes[index]));
-        sortedSchemes.push_back(std::move(schemes[index]));
-    }
-    themes = std::move(sortedThemes);
-    schemes = std::move(sortedSchemes);
+    sortByName(themes, proj);
 }
 
 } // namespace UI::ThemeCatalog

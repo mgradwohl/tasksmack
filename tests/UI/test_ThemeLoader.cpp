@@ -461,6 +461,78 @@ class ThemeLoaderDiscoveryTest : public ::testing::Test
     }
 };
 
+// #4429: a directory load returns each theme's metadata with its colours, from one read and one parse of its file,
+// sorted by name as discoverThemes() sorts; a file that isn't valid TOML is left out of both.
+TEST_F(ThemeLoaderDiscoveryTest, LoadDirectoryReturnsEachThemesMetadataWithItsColours)
+{
+    createThemeFile("zulu.toml", R"(
+[meta]
+name = "Alpha Theme"
+description = "Named first, filed last"
+
+[semantic]
+text_error = "#FF0000"
+)");
+    createThemeFile("alpha.toml", R"(
+[meta]
+name = "Zulu Theme"
+
+[semantic]
+text_error = "#00FF00"
+)");
+    createThemeFile("broken.toml", "[meta\nname = ");
+
+    const std::vector<LoadedTheme> themes = ThemeLoader::loadDirectory(m_TempDir);
+    ASSERT_EQ(themes.size(), 2U);
+    EXPECT_EQ(themes[0].info.id, "zulu");
+    EXPECT_EQ(themes[0].info.name, "Alpha Theme");
+    EXPECT_EQ(themes[0].info.description, "Named first, filed last");
+    EXPECT_EQ(themes[0].info.path, m_TempDir / "zulu.toml");
+    EXPECT_EQ(themes[0].scheme.name, "Alpha Theme");
+    EXPECT_FLOAT_EQ(themes[0].scheme.textError.x, 1.0F);
+    EXPECT_FLOAT_EQ(themes[0].scheme.textError.y, 0.0F);
+    EXPECT_EQ(themes[1].info.id, "alpha");
+    EXPECT_EQ(themes[1].scheme.name, "Zulu Theme");
+    EXPECT_FLOAT_EQ(themes[1].scheme.textError.y, 1.0F);
+}
+
+TEST_F(ThemeLoaderDiscoveryTest, LoadDirectoryOfAMissingFolderIsEmpty)
+{
+    EXPECT_TRUE(ThemeLoader::loadDirectory(m_TempDir / "nonexistent").empty());
+}
+
+// loadFromString() gives what the two separate reads gave: discoverThemes()'s metadata and loadTheme()'s colours.
+TEST_F(ThemeLoaderDiscoveryTest, LoadFromStringMatchesTheMetadataAndTheColoursReadApart)
+{
+    const std::string toml = R"(
+[meta]
+name = "Same Theme"
+description = "Read both ways"
+
+[semantic]
+text_error = "#336699"
+)";
+    createThemeFile("same.toml", toml);
+
+    const auto whole = ThemeLoader::loadFromString(toml, m_TempDir / "same.toml");
+    const auto info = ThemeLoader::loadThemeInfo(m_TempDir / "same.toml");
+    const auto scheme = ThemeLoader::loadTheme(m_TempDir / "same.toml");
+    ASSERT_TRUE(whole.has_value());
+    ASSERT_TRUE(info.has_value());
+    ASSERT_TRUE(scheme.has_value());
+    EXPECT_EQ(whole->info.id, info->id);
+    EXPECT_EQ(whole->info.name, info->name);
+    EXPECT_EQ(whole->info.description, info->description);
+    EXPECT_EQ(whole->info.path, info->path);
+    EXPECT_EQ(whole->scheme.name, scheme->name);
+    EXPECT_FLOAT_EQ(whole->scheme.textError.x, scheme->textError.x);
+    EXPECT_FLOAT_EQ(whole->scheme.textError.y, scheme->textError.y);
+    EXPECT_FLOAT_EQ(whole->scheme.textError.z, scheme->textError.z);
+    const auto bad = ThemeLoader::loadFromString("[meta\nname = ", m_TempDir / "bad.toml");
+    ASSERT_FALSE(bad.has_value());
+    EXPECT_NE(bad.error().find("bad.toml"), std::string::npos) << bad.error(); // The reason names the file
+}
+
 TEST_F(ThemeLoaderDiscoveryTest, DiscoverThemes_EmptyDirectory)
 {
     auto themes = ThemeLoader::discoverThemes(m_TempDir);
