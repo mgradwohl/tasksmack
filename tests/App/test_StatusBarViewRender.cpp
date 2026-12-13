@@ -170,6 +170,7 @@ TEST_F(StatusBarViewRenderTest, TheAlertsButtonListsThem)
     EXPECT_EQ(m_LastAction, StatusBarAction::None);
     const ImGuiWindow* bar = ImGui::FindWindowByName("##StatusBar");
     ASSERT_NE(bar, nullptr);
+    EXPECT_EQ(bar->Flags & ImGuiWindowFlags_NoNav, 0) << "the keyboard must reach it under the custom title bar too";
     ImGui::ActivateItemByID(ImHashStr("###Alerts", 0, bar->ID));
     static_cast<void>(frame());
     EXPECT_EQ(m_LastAction, StatusBarAction::Alerts);
