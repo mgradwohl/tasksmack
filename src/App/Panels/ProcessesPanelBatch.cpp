@@ -12,7 +12,6 @@
 #include "App/Panels/ProcessSelection.h"
 #include "App/Panels/ProcessesPanel.h"
 #include "App/Panels/ProcessesPanelActions.h"
-#include "App/Panels/RefusalOffer.h"
 #include "App/Panels/RunTaskDialog.h"
 #include "App/Panels/RunTaskHistory.h"
 #include "App/UserConfig.h"
