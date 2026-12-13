@@ -1141,6 +1141,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
     if (layout.dynamicTable.has_value())
     {
         fixed.push_back(*layout.dynamicTable);
+        fixed.insert(fixed.end(), layout.dynamicPlacing.begin(), layout.dynamicPlacing.end());
     }
     fixed.insert(fixed.end(), skipped.begin(), skipped.end());
     const auto isSlot = [&slots, &layout](std::uint64_t rva)
@@ -1713,7 +1714,8 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     }
     // Where its dynamic relocations say Windows may patch it, those bytes alone are skipped. A table this can't read
     // leaves a mismatch anywhere unreadable, not changed, as before it was read.
-    if (std::expected<void, Unreadable> dynamic = dynamicRelocations(*layout, file); !dynamic.has_value())
+    const std::expected<void, Unreadable> dynamic = dynamicRelocations(*layout, file);
+    if (!dynamic.has_value())
     {
         layout->patches.clear();
         layout->patchedBy = std::format("dynamic relocations: {}", dynamic.error().why);
@@ -1728,7 +1730,13 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     // An ARM64X image is mapped as its file is, or, in an emulated x64 process, with every one of its ARM64X fixups
     // applied, its entry point and load configuration among them: then it is compared with its file changed the same way.
     ReadAt view = file;
-    if (runsEmulated(*layout, u16(mappedHeaders, layout->machineAt)))
+    std::vector<Range> emulatedFixups;
+    const std::uint16_t mappedMachine = u16(mappedHeaders, layout->machineAt);
+    if (!dynamic.has_value() && mappedMachine != layout->machine)
+    {
+        return unreadable(std::format("it may run as emulated x64, and {}", dynamic.error().why));
+    }
+    if (runsEmulated(*layout, mappedMachine))
     {
         std::expected<ReadAt, Unreadable> emulated = emulatedView(*layout, file);
         if (!emulated.has_value())
@@ -1749,6 +1757,13 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         changed->patches = std::move(layout->patches);
         changed->patchedBy = std::move(layout->patchedBy);
         changed->dynamicTable = layout->dynamicTable;
+        changed->dynamicPlacing = std::move(layout->dynamicPlacing);
+        emulatedFixups.reserve(layout->arm64x.size());
+        for (const Arm64xFixup& fixup : layout->arm64x)
+        {
+            emulatedFixups.push_back({.begin = fixup.rva, .end = fixup.rva + fixup.width});
+        }
+        emulatedFixups = sortedAndMerged(std::move(emulatedFixups));
         layout = std::move(changed);
     }
     // An Any CPU .NET image a 64-bit process runs: its PE32 headers are converted to PE32+ in memory (#5020), so they
@@ -1813,6 +1828,13 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
             return unreadable(std::move(read.error().why));
         }
         fixups = std::move(*read);
+        // Which of the two Windows applies first isn't known, and nothing measured has both at one place.
+        if (std::ranges::any_of(fixups,
+                                [&emulatedFixups](const Fixup& fixup)
+                                { return overlapsAny(emulatedFixups, {.begin = fixup.rva, .end = fixup.rva + fixup.width}); }))
+        {
+            return unreadable("it runs as emulated x64, and an ARM64X fixup changes a relocated value");
+        }
     }
     // So, where Cygwin's or MSYS2's runtime applies pseudo-relocations, are those bytes alone (#4988), once what else
     // is skipped or relocated is known: the list must lie outside all of it. A list this can't find or read leaves a

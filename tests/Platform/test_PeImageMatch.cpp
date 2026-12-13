@@ -1031,6 +1031,58 @@ TEST(PeImageMatchTest, AnEmulatedViewThatCantBeWorkedOutIsUnreadable)
     EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
 }
 
+// Whether Windows relocates a value before or after it applies a fixup there isn't known.
+TEST(PeImageMatchTest, AnArm64xFixupOfARelocatedValueIsUnreadableWhereItIsRelocated)
+{
+    const auto file = withEmulatedView(valueFixup(FIXUP_RVA - TEXT_RVA, 0x40005678, 4));
+    auto mapped = file;
+    put16(mapped, NT + 4, MACHINE_ARM64);
+    put32(mapped, OPTIONAL + 16, EC_ENTRY_POINT);
+    directory(mapped, 10, EC_CONFIG_RVA, EC_CONFIG_SIZE);
+    put32(mapped, rawOf(FIXUP_RVA), 0x40005678);
+    const auto inPlace = compare(file, mapImage(mapped, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(inPlace.verdict, Verdict::Matches) << inPlace.why;
+    const auto moved = compare(file, mapImage(mapped, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(moved.verdict, Verdict::Unreadable);
+    EXPECT_EQ(moved.why, "it runs as emulated x64, and an ARM64X fixup changes a relocated value");
+    const auto native = compare(file, mapImage(file, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(native.verdict, Verdict::Matches) << native.why;
+}
+
+// With a table this can't read, another machine may be the emulated view's: not known, so not a change.
+TEST(PeImageMatchTest, AnotherMachineWithATableThatCantBeReadIsUnreadable)
+{
+    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_RF_PROLOGUE, relocBlock(0, words({0x0040, 0})))));
+    auto image = mapImage(file, PREFERRED_BASE);
+    put16(image, NT + 4, MACHINE_ARM64);
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "it may run as emulated x64, and it has a dynamic relocation of a kind this can't size (1)");
+}
+
+// The file's own load configuration places the fixups, though an emulated process has another one.
+TEST(PeImageMatchTest, APseudoRelocationCantHideWhatPlacesAnEmulatedImagesFixups)
+{
+    constexpr std::uint32_t NAME_RVA = RDATA_RVA + 0x90;
+    constexpr std::uint32_t LIST_RVA = RDATA_RVA + 0x1E8;
+    constexpr std::uint32_t SLOT_RVA = IAT_RVA + 8;
+    constexpr std::uint32_t PLACE_RVA = DVRT_CONFIG_RVA + 0xE0;
+    auto file = withEmulatedView();
+    put64(file, rawOf(EC_CONFIG_RVA) + 0x70, 0); // the list lies where its slot would
+    put32(file, rawOf(IMPORTS_RVA) + 12, NAME_RVA);
+    const std::string_view module = "msys-2.0.dll";
+    for (std::size_t i = 0; i <= module.size(); ++i)
+    {
+        file[rawOf(NAME_RVA) + i] = i < module.size() ? static_cast<std::byte>(module[i]) : std::byte{0};
+    }
+    std::ranges::copy(dwords({0, 0, 1, SLOT_RVA, PLACE_RVA, 16}), file.begin() + static_cast<std::ptrdiff_t>(rawOf(LIST_RVA)));
+    auto image = emulatedImage(file, PREFERRED_BASE);
+    image[PLACE_RVA] ^= std::byte{0xFF};
+    const auto result = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("pseudo-relocation"), std::string::npos) << result.why;
+}
+
 // A delta's sign and scale (bits 14 and 15 of its record), and an 8-byte value.
 TEST(PeImageMatchTest, EveryKindOfArm64xFixupIsAppliedAsWindowsDoes)
 {
