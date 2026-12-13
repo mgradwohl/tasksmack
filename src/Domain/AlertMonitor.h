@@ -97,7 +97,7 @@ struct AlertRecord
     AlertKind kind = AlertKind::Cpu;
     int threshold = 0; ///< As set when it started
     int holdSeconds = 0;
-    double peak = 0.0;                   ///< The highest reading by its start, and once it has ended, of all of it
+    double peak = 0.0;                   ///< The highest reading so far: in the wait before it started, and since
     std::int64_t startedAt = 0;          ///< Unix seconds
     std::optional<std::int64_t> endedAt; ///< None while it lasts
     /// The process, for ProcessCpu.
@@ -152,6 +152,10 @@ class AlertMonitor
     /// The published list to change and commit() as the next generation.
     [[nodiscard]] std::shared_ptr<AlertPublication> nextLocked() const TS_REQUIRES(m_Mutex);
     void commitLocked(std::shared_ptr<AlertPublication> next) TS_REQUIRES(m_Mutex);
+    /// Publishes the list again when an alert of @p kind that is on has a new highest reading, by @p peakOf.
+    /// @return Whether it did.
+    bool publishRaisedPeaksLocked(AlertKind kind, const std::function<std::optional<double>(const AlertRecord&)>& peakOf)
+        TS_REQUIRES(m_Mutex);
 
     WallClock m_UnixSeconds;
     std::mutex m_Mutex; ///< The samplers' threads and setSettings(), one at a time
