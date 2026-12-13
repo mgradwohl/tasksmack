@@ -30,7 +30,7 @@ function Get-ScriptFunctions([string]$Script, [string[]]$Names) {
 foreach ($definition in @(Get-ScriptFunctions 'fetch-previous-windows-release.ps1' @('ConvertTo-ReleaseVersion', 'Select-PreviousRelease',
         'Get-WindowsInstallerNames', 'Test-AgainstSha256Sums', 'Get-CosignIdentity')) +
     @(Get-ScriptFunctions 'windows-upgrade-check.ps1' @('Get-InstallerVersion', 'Get-FileTree', 'Compare-InstalledTree',
-            'Get-WingetEntry', 'Get-TomlValue', 'Test-FixtureConfig', 'Get-FixtureSettings'))) {
+            'Test-UninstallValues', 'Get-WingetEntry', 'Get-TomlValue', 'Test-FixtureConfig', 'Get-FixtureSettings'))) {
     . $definition
 }
 
@@ -133,6 +133,14 @@ try {
 Assert-True ((Get-InstallerVersion 'C:\x\TaskSmack-0.10.0-win64.exe') -eq '0.10.0') 'The x64 installer name should give 0.10.0'
 Assert-True ((Get-InstallerVersion 'TaskSmack-0.11.0-windows-arm64.exe') -eq '0.11.0') 'The ARM64 installer name should give 0.11.0'
 Assert-True ($null -eq (Get-InstallerVersion 'TaskSmack-0.11.0-win64.zip')) 'A .zip is no installer'
+
+# The values the installer adds to its Programs and Features entry (#4455).
+$values = @{ InstallLocation = 'C:\P\TaskSmack'; QuietUninstallString = '"C:\P\TaskSmack\Uninstall.exe" /S'; EstimatedSize = 20000 }
+Assert-True ((Test-UninstallValues $values 'C:\P\TaskSmack' (20100 * 1KB)).Count -eq 0) "A right entry was refused: $((Test-UninstallValues $values 'C:\P\TaskSmack' (20100 * 1KB)) -join '; ')"
+$problems = Test-UninstallValues @{} 'C:\P\TaskSmack' (20100 * 1KB)
+Assert-True ($problems.Count -eq 3) "An entry without the values should have three problems: $($problems -join '; ')"
+$problems = Test-UninstallValues @{ InstallLocation = 'C:\P\TaskSmack'; QuietUninstallString = 'C:\P\TaskSmack\Uninstall.exe'; EstimatedSize = 20 } 'C:\P\TaskSmack' (20100 * 1KB)
+Assert-True ($problems.Count -eq 2 -and $problems[0] -match 'QuietUninstallString' -and $problems[1] -match 'EstimatedSize is 20 KB') "A command without /S and a wrong size weren't named: $($problems -join '; ')"
 
 # The winget manifest's AppsAndFeaturesEntries, from the real template.
 $manifest = Join-Path $PSScriptRoot '..\packaging\winget\TaskSmack.TaskSmack.installer.yaml'
