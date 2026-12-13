@@ -10,7 +10,6 @@
 #ifdef TASKSMACK_HAS_SDBUS
 
 #include "FakeSystemBus.h"
-#include "Platform/IDesktopNotifier.h"
 #include "Support/ScopedEnv.h"
 
 #include <cstdint>
@@ -40,8 +39,8 @@ TEST(LinuxDesktopNotifierTest, MarkupCharactersBecomeEntities)
 
 using ::TestSupport::FakeSystemBus;
 
-constexpr const char* SERVICE = "org.freedesktop.Notifications";
-constexpr const char* OBJECT = "/org/freedesktop/Notifications";
+constexpr const char* NOTIFICATION_SERVICE = "org.freedesktop.Notifications";
+constexpr const char* NOTIFICATION_OBJECT = "/org/freedesktop/Notifications";
 
 /// What one Notify call asked for.
 struct Shown
@@ -66,12 +65,12 @@ class LinuxDesktopNotifierBusTest : public ::testing::Test
     /// A notification service on the private bus, with @p capability as its one capability; every Notify is kept.
     void serve(const char* capability)
     {
-        m_Bus.addRawMethod(OBJECT,
-                           SERVICE,
+        m_Bus.addRawMethod(NOTIFICATION_OBJECT,
+                           NOTIFICATION_SERVICE,
                            "GetCapabilities",
                            [capability](sd_bus_message* call) -> int { return sd_bus_reply_method_return(call, "as", 1, capability); });
-        m_Bus.addRawMethod(OBJECT,
-                           SERVICE,
+        m_Bus.addRawMethod(NOTIFICATION_OBJECT,
+                           NOTIFICATION_SERVICE,
                            "Notify",
                            [this](sd_bus_message* call) -> int
                            {
@@ -120,7 +119,7 @@ class LinuxDesktopNotifierBusTest : public ::testing::Test
 TEST_F(LinuxDesktopNotifierBusTest, TheServiceIsAskedToShowIt)
 {
     serve("body");
-    ASSERT_EQ(sendOver(SERVICE), "");
+    ASSERT_EQ(sendOver(NOTIFICATION_SERVICE), "");
     const std::scoped_lock lock(m_Mutex);
     ASSERT_EQ(m_Shown.size(), 1U);
     EXPECT_EQ(m_Shown[0].appName, "TaskSmack");
@@ -132,7 +131,7 @@ TEST_F(LinuxDesktopNotifierBusTest, TheServiceIsAskedToShowIt)
 TEST_F(LinuxDesktopNotifierBusTest, TheTextIsEscapedForAServiceThatReadsMarkup)
 {
     serve("body-markup");
-    ASSERT_EQ(sendOver(SERVICE), "");
+    ASSERT_EQ(sendOver(NOTIFICATION_SERVICE), "");
     const std::scoped_lock lock(m_Mutex);
     ASSERT_EQ(m_Shown.size(), 1U);
     EXPECT_EQ(m_Shown[0].title, "R&D (42): CPU at or over 50% for 1m") << "a title is never markup";
@@ -143,12 +142,12 @@ TEST_F(LinuxDesktopNotifierBusTest, TheTextIsEscapedForAServiceThatReadsMarkup)
 TEST_F(LinuxDesktopNotifierBusTest, AServiceThatRefusesTheCapabilitiesQuestionStillShowsIt)
 {
     serve("body");
-    m_Bus.addRawMethod(OBJECT,
-                       SERVICE,
+    m_Bus.addRawMethod(NOTIFICATION_OBJECT,
+                       NOTIFICATION_SERVICE,
                        "GetCapabilities",
                        [](sd_bus_message* call) -> int
                        { return sd_bus_reply_method_errorf(call, "org.freedesktop.DBus.Error.Failed", "no"); });
-    ASSERT_EQ(sendOver(SERVICE), "");
+    ASSERT_EQ(sendOver(NOTIFICATION_SERVICE), "");
     const std::scoped_lock lock(m_Mutex);
     ASSERT_EQ(m_Shown.size(), 1U);
     EXPECT_EQ(m_Shown[0].text, "Highest: 97% &lt;now&gt;");

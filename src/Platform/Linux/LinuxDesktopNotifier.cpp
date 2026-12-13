@@ -24,8 +24,8 @@ namespace Platform
 namespace
 {
 
-constexpr const char* SERVICE = "org.freedesktop.Notifications";
-constexpr const char* OBJECT = "/org/freedesktop/Notifications";
+constexpr const char* NOTIFY_SERVICE = "org.freedesktop.Notifications";
+constexpr const char* NOTIFY_OBJECT = "/org/freedesktop/Notifications";
 constexpr const char* LAUNCHER = "app.tasksmack.TaskSmack"; // the installed launcher's name, and its icon's
 constexpr std::int32_t DEFAULT_TIMEOUT = -1;                // the desktop's own
 
@@ -41,7 +41,7 @@ constexpr std::uint64_t NOTIFY_TIMEOUT_USEC = 5'000'000;
     Bus::BusError error;
     Bus::Message reply;
     Bus::MallocStrv capabilities;
-    if (sd_bus_call_method(bus, SERVICE, OBJECT, SERVICE, "GetCapabilities", error.get(), reply.out(), "") < 0 ||
+    if (sd_bus_call_method(bus, NOTIFY_SERVICE, NOTIFY_OBJECT, NOTIFY_SERVICE, "GetCapabilities", error.get(), reply.out(), "") < 0 ||
         sd_bus_message_read_strv(reply.get(), capabilities.out()) < 0)
     {
         return true;
@@ -73,9 +73,9 @@ std::expected<void, std::string> LinuxDesktopNotifier::notify(const DesktopNotif
     Bus::BusError error;
     // Notify(app name, replaces id, icon, title, body, actions, hints, timeout): none replaced, no actions.
     if (const int result = sd_bus_call_method(bus.get(),
-                                              SERVICE,
-                                              OBJECT,
-                                              SERVICE,
+                                              NOTIFY_SERVICE,
+                                              NOTIFY_OBJECT,
+                                              NOTIFY_SERVICE,
                                               "Notify",
                                               error.get(),
                                               nullptr,
