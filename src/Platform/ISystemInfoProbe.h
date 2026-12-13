@@ -747,10 +747,10 @@ class ISystemInfoProbe
     virtual ~ISystemInfoProbe() = default;
 
     ISystemInfoProbe() = default;
-    ISystemInfoProbe(const ISystemInfoProbe&) = default;
-    ISystemInfoProbe& operator=(const ISystemInfoProbe&) = default;
-    ISystemInfoProbe(ISystemInfoProbe&&) = default;
-    ISystemInfoProbe& operator=(ISystemInfoProbe&&) = default;
+    ISystemInfoProbe(const ISystemInfoProbe&) = delete;
+    ISystemInfoProbe& operator=(const ISystemInfoProbe&) = delete;
+    ISystemInfoProbe(ISystemInfoProbe&&) = delete;
+    ISystemInfoProbe& operator=(ISystemInfoProbe&&) = delete;
 
     [[nodiscard]] virtual SystemInfoCapabilities capabilities() const = 0;
 

@@ -8,6 +8,7 @@
 /// re-reads running on the ts-battery-read worker, so a battery device that stalls never delays a
 /// sample (#2731); and a re-read that throws, contained by that worker's Domain::Worker (#3343).
 
+#include "BatteryReadCases.h"
 #include "Platform/PowerTypes.h"
 #include "Platform/ThreadName.h"
 #include "Platform/Windows/WindowsBatteryInfo.h"
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -603,6 +605,57 @@ TEST_F(WindowsBatteryInfoTest, ProbeSumsTwoBatteriesStatusAndKeepsTheFirstOnesVo
     EXPECT_DOUBLE_EQ(counters.chargeNowWh, 57.872) << "37.872 Wh + 20 Wh";
     EXPECT_EQ(counters.voltageNowMv, 11'400U) << "the first battery's, as Linux takes the first pack's";
     EXPECT_EQ(fake().statusQueries, 4) << "one per battery: the seed and this sample";
+}
+
+// #4054: the shared battery-read table (tests/Platform/BatteryReadCases.h), written as the battery driver's replies:
+// capacities in mWh, the rate in mW and negative while discharging, the voltage in mV, and the driver's "unknown" for a
+// value the case's battery doesn't report, whose capability must be off. The state is GetSystemPowerStatus's. The Linux
+// probe's test feeds the same cases to its sysfs fake.
+TEST_F(WindowsBatteryInfoTest, TheSharedBatteryReadCasesReadTheSameOnWindows)
+{
+    const auto milli = [](double value)
+    {
+        return static_cast<ULONG>(std::llround(value * 1'000.0));
+    };
+    for (const ::TestSupport::BatteryRead::Case& c : ::TestSupport::BatteryRead::CASES)
+    {
+        SCOPED_TRACE(std::string(c.name));
+        fake() = FakeBattery{};
+        const auto rate = static_cast<LONG>(milli(c.rateW));
+        const LONG signedRate = c.state == BatteryState::Discharging ? -rate : rate;
+        fake().rate = c.reportsRate ? signedRate : static_cast<LONG>(BATTERY_UNKNOWN_RATE);
+        fake().capacity = c.reportsCharge ? milli(c.remainingWh) : BATTERY_UNKNOWN_CAPACITY;
+        fake().fullCharged = c.reportsCharge ? milli(c.fullWh) : BATTERY_UNKNOWN_CAPACITY;
+        fake().voltage = c.reportsVoltage ? static_cast<ULONG>(c.voltageMv) : BATTERY_UNKNOWN_VOLTAGE;
+        fake().acLineStatus = c.state == BatteryState::Discharging ? 0 : 1;
+        fake().batteryFlag = c.state == BatteryState::Charging ? BATTERY_FLAG_CHARGING : BATTERY_FLAG_HIGH;
+        fake().batteryLifePercent = c.state == BatteryState::Full ? 100 : 70;
+
+        WindowsPowerProbe probe(fakes(), &fakeGetSystemPowerStatus);
+        const PowerCounters counters = probe.read();
+        const PowerCapabilities caps = probe.capabilities();
+        EXPECT_EQ(caps.hasPowerRate, c.reportsRate);
+        EXPECT_EQ(caps.hasChargeCapacity, c.reportsCharge);
+        EXPECT_EQ(caps.hasVoltage, c.reportsVoltage);
+        EXPECT_EQ(counters.state, c.state);
+        EXPECT_NEAR(counters.powerNowW, c.expectedPowerNowW, 1e-6);
+        EXPECT_NEAR(counters.chargeNowWh, c.expectedChargeNowWh, 1e-6);
+        EXPECT_EQ(counters.voltageNowMv, c.expectedVoltageMv);
+    }
+}
+
+// #4054: as on Linux, a first battery that gives no voltage doesn't leave the system's at 0 while the second gives one,
+// and one that charges while the other discharges nets out as the sign says.
+TEST_F(WindowsBatteryInfoTest, TheVoltageIsTheFirstReportingBatterysAndOppositeRatesNetOut)
+{
+    fake().paths.emplace_back(LR"(\\?\acpi#pnp0c0a#2#{72631e54-78a4-11d0-bcf7-00aa00b7b32a})");
+    fake().voltage = BATTERY_UNKNOWN_VOLTAGE;
+    fake().rate = 5'000; // 5 W going in; the second gives out 3 W
+    WindowsPowerProbe probe(fakes(), &fakeGetSystemPowerStatus);
+    const PowerCounters counters = probe.read();
+    EXPECT_EQ(counters.voltageNowMv, 12'000U);
+    EXPECT_TRUE(probe.capabilities().hasVoltage);
+    EXPECT_DOUBLE_EQ(counters.powerNowW, -2.0);
 }
 
 TEST_F(WindowsBatteryInfoTest, ProbeUnknownStatusValuesAreNotOffered)

@@ -97,10 +97,10 @@ class IProcessThreadsReader
     virtual ~IProcessThreadsReader() = default;
 
     IProcessThreadsReader() = default;
-    IProcessThreadsReader(const IProcessThreadsReader&) = default;
-    IProcessThreadsReader& operator=(const IProcessThreadsReader&) = default;
-    IProcessThreadsReader(IProcessThreadsReader&&) = default;
-    IProcessThreadsReader& operator=(IProcessThreadsReader&&) = default;
+    IProcessThreadsReader(const IProcessThreadsReader&) = delete;
+    IProcessThreadsReader& operator=(const IProcessThreadsReader&) = delete;
+    IProcessThreadsReader(IProcessThreadsReader&&) = delete;
+    IProcessThreadsReader& operator=(IProcessThreadsReader&&) = delete;
 
     /// Whether this run can list a process's threads at all. When false the UI hides the Threads
     /// section and readThreads() only ever returns Unsupported.

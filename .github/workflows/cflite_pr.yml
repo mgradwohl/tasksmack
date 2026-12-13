@@ -111,6 +111,10 @@ jobs:
           language: c++
           github-token: ${{ secrets.GITHUB_TOKEN }}
           sanitizer: ${{ matrix.sanitizer }}
+          # Skips looking for a coverage report, which nothing here publishes: without one every target is kept
+          # anyway. The lookup reads the repository's whole artifact list and, when that shrinks meanwhile, never
+          # stops, which used up every workflow's API calls for the hour (#5077).
+          keep-unaffected-fuzz-targets: true
 
       - name: Run fuzzers
         timeout-minutes: 30

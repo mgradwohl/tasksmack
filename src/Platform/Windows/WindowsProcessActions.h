@@ -191,8 +191,8 @@ class WindowsProcessActions : public IProcessActions
 
     WindowsProcessActions(const WindowsProcessActions&) = delete;
     WindowsProcessActions& operator=(const WindowsProcessActions&) = delete;
-    WindowsProcessActions(WindowsProcessActions&&) = default;
-    WindowsProcessActions& operator=(WindowsProcessActions&&) = default;
+    WindowsProcessActions(WindowsProcessActions&&) = delete;
+    WindowsProcessActions& operator=(WindowsProcessActions&&) = delete;
 
     [[nodiscard]] ProcessActionCapabilities actionCapabilities() const override;
     [[nodiscard]] ProcessActionResult terminate(const ProcessTarget& target) override;

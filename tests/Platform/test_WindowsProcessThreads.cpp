@@ -5,6 +5,7 @@
 
 #include "Platform/IProcessActions.h"
 #include "Platform/IProcessThreads.h"
+#include "Platform/Windows/WindowsProcessSnapshot.h"
 #include "Platform/Windows/WindowsProcessSnapshotSize.h"
 #include "Platform/Windows/WindowsProcessThreads.h"
 #include "Platform/Windows/WindowsProcessThreadsMath.h"
@@ -76,7 +77,7 @@ struct FakeProcess
         entry.UniqueProcessId = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(process.pid));
         std::memcpy(&bytes[offset], &entry, sizeof(entry));
         const auto createTime = static_cast<LONGLONG>(process.createTime);
-        std::memcpy(&bytes[offset + PROCESS_CREATE_TIME_OFFSET], &createTime, sizeof(createTime));
+        std::memcpy(&bytes[offset + offsetof(SystemProcessInfo, createTime)], &createTime, sizeof(createTime));
         for (std::size_t t = 0; t < process.threads.size(); ++t)
         {
             const FakeThread& thread = process.threads[t];
@@ -466,7 +467,7 @@ TEST_F(WindowsProcessThreadsReaderTest, TheSnapshotGrowsUntilItFits)
     FakeWin::mismatches = 10; // the list keeps outgrowing the buffer: given up on, not looped on
     const ThreadsReadResult result = reader.readThreads(TARGET);
     EXPECT_EQ(result.status, ThreadsReadStatus::Failed);
-    EXPECT_EQ(FakeWin::processQueries, 4);
+    EXPECT_EQ(FakeWin::processQueries, 5) << "4 MiB, the size the read above left, to the 64 MiB ceiling";
 }
 
 // #4277: a desktop's 618 KiB snapshot fits the first buffer, and a bigger one is queried twice only on the first
@@ -490,7 +491,7 @@ TEST_F(WindowsProcessThreadsReaderTest, TheFirstReadFitsADesktopSnapshotAndALate
     EXPECT_EQ(FakeWin::processQueries, 1) << "the next read starts from the size the first one learned";
 }
 
-// #4277 review: a snapshot that never fits fails each read after 4 tries, never grows the buffer past the ceiling,
+// #4277 review: a snapshot that never fits fails each read after 6 tries, never grows the buffer past the ceiling,
 // and leaves no bigger buffer behind, so read after failed read on one reader starts from the same size.
 TEST_F(WindowsProcessThreadsReaderTest, ASnapshotThatNeverFitsFailsEachReadWithinTheCeilingAndKeepsNoBiggerBuffer)
 {
@@ -506,7 +507,7 @@ TEST_F(WindowsProcessThreadsReaderTest, ASnapshotThatNeverFitsFailsEachReadWithi
     {
         FakeWin::processLengths.clear();
         EXPECT_EQ(reader.readThreads(TARGET).status, ThreadsReadStatus::Failed);
-        ASSERT_EQ(FakeWin::processLengths.size(), 4U) << "read " << read;
+        ASSERT_EQ(FakeWin::processLengths.size(), 6U) << "read " << read;
         EXPECT_EQ(FakeWin::processLengths.front(), PROCESS_SNAPSHOT_INITIAL_BYTES) << "read " << read << " starts where none worked";
         EXPECT_LE(std::ranges::max(FakeWin::processLengths), PROCESS_SNAPSHOT_MAX_BYTES);
     }

@@ -13,10 +13,10 @@ class IPathProvider
     virtual ~IPathProvider() = default;
 
     IPathProvider() = default;
-    IPathProvider(const IPathProvider&) = default;
-    IPathProvider& operator=(const IPathProvider&) = default;
-    IPathProvider(IPathProvider&&) = default;
-    IPathProvider& operator=(IPathProvider&&) = default;
+    IPathProvider(const IPathProvider&) = delete;
+    IPathProvider& operator=(const IPathProvider&) = delete;
+    IPathProvider(IPathProvider&&) = delete;
+    IPathProvider& operator=(IPathProvider&&) = delete;
 
     /// Get the directory containing the current executable.
     [[nodiscard]] virtual std::filesystem::path getExecutableDir() const = 0;

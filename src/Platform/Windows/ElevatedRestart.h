@@ -26,6 +26,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <shtypes.h> // REFKNOWNFOLDERID
 // clang-format on
 
 #include "Platform/IElevatedRestart.h"
@@ -99,6 +100,9 @@ struct WaitFunctions
                                          const WaitFunctions& functions = {},
                                          const HandoffProgress& onProgress = {},
                                          DWORD progressEveryMs = HANDOFF_PROGRESS_EVERY_MS);
+
+/// Known folder @p id's path (SHGetKnownFolderPath, never the environment); nullopt when it can't be read.
+[[nodiscard]] std::optional<std::filesystem::path> knownFolder(REFKNOWNFOLDERID id);
 
 /// The file's hard-link count, opened without following a link; nullopt when it can't be read.
 [[nodiscard]] std::optional<DWORD> linkCountOf(const std::wstring& path);

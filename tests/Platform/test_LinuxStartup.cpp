@@ -671,6 +671,13 @@ TEST_F(LinuxStartupTest, ListsTheCronJobsReadOnly)
     const std::filesystem::path cronD = cronDir / "backup";
     writeText(etcCrontab, "SHELL=/bin/sh\n17 * * * * root cd / && run-parts /etc/cron.hourly\n");
     writeText(cronD, "# nightly\n@reboot backup /nonexistent/backup --resume\n");
+    for (const std::filesystem::path& table : {etcCrontab, cronD})
+    {
+        // 0644 whatever the umask: cron ignores a table its group can write, as a umask of 0002 makes them
+        std::filesystem::permissions(table,
+                                     std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+                                         std::filesystem::perms::group_read | std::filesystem::perms::others_read);
+    }
     for (const char* skipped : {"backup~", "backup.bak", "backup.dpkg-old", ".placeholder"})
     {
         writeText(cronDir / skipped, "@reboot root /bin/sh\n"); // package leftovers and hidden files: cron skips them

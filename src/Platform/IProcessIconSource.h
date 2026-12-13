@@ -30,10 +30,10 @@ class IProcessIconSource
     virtual ~IProcessIconSource() = default;
 
     IProcessIconSource() = default;
-    IProcessIconSource(const IProcessIconSource&) = default;
-    IProcessIconSource& operator=(const IProcessIconSource&) = default;
-    IProcessIconSource(IProcessIconSource&&) = default;
-    IProcessIconSource& operator=(IProcessIconSource&&) = default;
+    IProcessIconSource(const IProcessIconSource&) = delete;
+    IProcessIconSource& operator=(const IProcessIconSource&) = delete;
+    IProcessIconSource(IProcessIconSource&&) = delete;
+    IProcessIconSource& operator=(IProcessIconSource&&) = delete;
 
     /// The full path, UTF-8, of the executable process @p pid runs. Empty when it can't be read: the
     /// process exited, or TaskSmack may not open it (another user's process without the rights).

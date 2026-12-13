@@ -29,8 +29,8 @@ class LinuxDiskProbe : public IDiskProbe
 
     LinuxDiskProbe(const LinuxDiskProbe&) = delete;
     LinuxDiskProbe& operator=(const LinuxDiskProbe&) = delete;
-    LinuxDiskProbe(LinuxDiskProbe&&) noexcept = default;
-    LinuxDiskProbe& operator=(LinuxDiskProbe&&) noexcept = default;
+    LinuxDiskProbe(LinuxDiskProbe&&) = delete;
+    LinuxDiskProbe& operator=(LinuxDiskProbe&&) = delete;
 
     [[nodiscard]] SystemDiskCounters read() override;
     [[nodiscard]] DiskCapabilities capabilities() const override;
