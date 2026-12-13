@@ -23,7 +23,9 @@
       it holds something an install doesn't put there, it or a folder above it is a link or junction, or a
       folder above it isn't admin-only, so the folder itself could be replaced. Changes nothing (#4669).
     -Mode Replace: Lock for a folder CanLock answered 2 for: never left as it is, even if it looks admin-only by now.
-      Whoever can change its permissions could make it look so for a moment (#5096).
+      Whoever can change its permissions could make it look so for a moment (#5096). A folder Administrators own,
+      made to look so before CanLock first sees it, is still taken as admin-only: its permissions can't show that
+      someone has it open.
     -Mode Lock: leaves an admin-only install folder at -Path, as Program Files is, or exits 1 and says why. The
       folder that is there is never taken over (#5096): its permissions can be changed, but whoever opened it, or
       something in it, before that keeps the access they were given. A new folder is made beside it, owned by
