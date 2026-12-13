@@ -207,6 +207,11 @@ function Test-FixtureConfig([string[]]$Lines, [object[]]$Settings) {
     return , $problems.ToArray()
 }
 
+# The files of two Get-FileTree trees that are in only one of them, or differ.
+function Get-TreeDifferences([hashtable]$Before, [hashtable]$After) {
+    return , @(@($Before.Keys) + @($After.Keys) | Sort-Object -Unique | Where-Object { $After[$_] -ne $Before[$_] })
+}
+
 # The accounts other than SYSTEM, Administrators and TrustedInstaller that $Path's own permissions let change it,
 # delete it or change its permissions, its owner among them, as "<path>: <SID>". Not the installer's own check
 # (cmake/nsis/TaskSmackUninstallerTrust.ps1) asked again: this one only reads the entries Windows lists.
@@ -546,16 +551,16 @@ try {
     $problems = @()
     if ($oldFolders.Count -ne 1) { $problems += "expected one folder with the old files beside $customDir, found $($oldFolders.Count): $($oldFolders -join ', ')" }
     else {
-        $oldTree = Get-FileTree $oldFolders[0]
-        $changed = @(@($customPrevious.Keys) + @($oldTree.Keys) | Sort-Object -Unique | Where-Object { $oldTree[$_] -ne $customPrevious[$_] })
+        $changed = Get-TreeDifferences $customPrevious (Get-FileTree $oldFolders[0])
         if ($changed.Count) { $problems += "$($oldFolders[0]) doesn't hold $previousVersion's files as they were: $($changed -join ', ')" }
     }
     Add-Result 'Custom folder: the old files' $problems "$previousVersion's $($customPrevious.Count) files are unchanged in $($oldFolders -join ', ')"
     $problems = Invoke-HeadlessLaunch -Exe $customExe -Label "custom-$newVersion" -LogDir $logDir -Strict
     Add-Result "Custom folder: start $newVersion" $problems 'it started headless and quit by itself with exit code 0'
     $problems = Invoke-CustomUninstall $customDir
-    if (-not (Test-Path -LiteralPath $oldFolders[0])) { $problems += "it also deleted $($oldFolders[0]), which it must not touch" }
-    Add-Result 'Custom folder: uninstall' $problems "$customDir and its entry are gone; the old files were left alone"
+    $changed = Get-TreeDifferences $customPrevious (Get-FileTree $oldFolders[0])
+    if ($changed.Count) { $problems += "it also deleted or changed files in $($oldFolders[0]), which it must not touch: $($changed -join ', ')" }
+    Add-Result 'Custom folder: uninstall' $problems "$customDir and its entry are gone; the $($customPrevious.Count) old files are still unchanged"
     Remove-Item -LiteralPath $oldFolders[0] -Recurse -Force
 
     New-Item -ItemType Directory -Path $customDir | Out-Null

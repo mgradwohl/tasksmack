@@ -30,7 +30,7 @@ function Get-ScriptFunctions([string]$Script, [string[]]$Names) {
 foreach ($definition in @(Get-ScriptFunctions 'fetch-previous-windows-release.ps1' @('ConvertTo-ReleaseVersion', 'Select-PreviousRelease',
         'Get-WindowsInstallerNames', 'Test-AgainstSha256Sums', 'Get-CosignIdentity')) +
     @(Get-ScriptFunctions 'windows-upgrade-check.ps1' @('Get-InstallerVersion', 'Get-FileTree', 'Compare-InstalledTree',
-            'Get-OthersWhoCanChange', 'Get-OthersWhoCanChangeTree', 'Test-UninstallValues', 'Get-WingetEntry', 'Get-TomlValue', 'Test-FixtureConfig', 'Get-FixtureSettings'))) {
+            'Get-TreeDifferences', 'Get-OthersWhoCanChange', 'Get-OthersWhoCanChangeTree', 'Test-UninstallValues', 'Get-WingetEntry', 'Get-TomlValue', 'Test-FixtureConfig', 'Get-FixtureSettings'))) {
     . $definition
 }
 
@@ -123,6 +123,12 @@ try {
     $files = Get-FileTree $tree
     Assert-True ((($files.Keys | Sort-Object) -join ',') -eq '.hidden,share\themes\x.toml,TaskSmack.exe') "Get-FileTree listed $(($files.Keys | Sort-Object) -join ',')"
     Assert-True ((Get-FileTree (Join-Path $scratch 'missing')).Count -eq 0) 'A missing folder should list no files'
+
+    # The old files beside a replaced folder: unchanged, then one deleted, one changed and one added (#5096).
+    Assert-True ((Get-TreeDifferences $previous $previous.Clone()).Count -eq 0) 'The same files were called different'
+    $after = $previous.Clone(); $after.Remove('old.dll'); $after['TaskSmack.exe'] = 'X'; $after['new.txt'] = 'Y'
+    Assert-True (((Get-TreeDifferences $previous $after) -join ',') -eq 'new.txt,old.dll,TaskSmack.exe') "Expected three differences, got $((Get-TreeDifferences $previous $after) -join ', ')"
+    Assert-True ((Get-TreeDifferences $previous @{}).Count -eq $previous.Count) 'An emptied or deleted folder should differ in every file'
 
     # Who can change a folder and what it holds (#5096). Its owner is this user here, so only the entries' lines count.
     $locked = Join-Path $scratch 'locked'
