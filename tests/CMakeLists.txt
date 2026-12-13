@@ -1023,6 +1023,7 @@ set(COMMON_TEST_SOURCES
     App/test_UserConfigPersistence.cpp
     App/test_NonAsciiRoundTrips.cpp
     App/test_InstanceLock.cpp
+    App/test_StartupSequence.cpp  # the order main.cpp starts in (#4362)
     App/test_LinuxHeldFolder.cpp  # root for a user's held config folder (#4167, #4257); Linux only, guarded
     App/test_DebugLogFile.cpp
     App/test_PanelTabs.cpp

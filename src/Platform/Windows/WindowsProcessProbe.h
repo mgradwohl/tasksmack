@@ -305,6 +305,7 @@ class WindowsProcessProbe : public IProcessProbe
     // so the tracker is mutable and guarded: one lock covers both table walks and the prune.
     mutable std::mutex m_EStatsEnableMutex;
     mutable EStatsEnableTracker m_EStatsEnabled; // Guarded by m_EStatsEnableMutex
+    mutable std::vector<std::byte> m_TcpTable;   // Reused by each walk, as it grows to fit; guarded by m_EStatsEnableMutex
 
     // Resolved by detectNetworkCounters(). A null IPv6 pair skips IPv6 (#1100).
     WindowsProcessProbeFunctions::TcpEStats m_EStats;
@@ -431,13 +432,19 @@ class WindowsProcessProbe : public IProcessProbe
     /// Walk one address family's TCP table, appending each ESTABLISHED connection's EStats read to
     /// reads and tallying the Set/Get results into counts (debug line and #1161 detection).
     /// Returns false if the table could not be read this time: the walk is then incomplete
-    /// (#1256). A family whose EStats functions are unavailable is not walked and returns true.
+    /// (#1256). A family whose EStats functions are unavailable is not walked and returns true, as does
+    /// one this machine doesn't run (#4377).
     /// @param enabled The enable tracker (#1418), passed in so the caller's m_EStatsEnableMutex
     ///                lock visibly covers every use of it.
-    [[nodiscard]] bool
-    collectTcp4Reads(EStatsEnableTracker& enabled, std::vector<EStatsConnectionRead>& reads, EStatsSampleCounts& counts) const;
-    [[nodiscard]] bool
-    collectTcp6Reads(EStatsEnableTracker& enabled, std::vector<EStatsConnectionRead>& reads, EStatsSampleCounts& counts) const;
+    /// @param table The buffer the table is copied into (m_TcpTable), passed in for the same reason.
+    [[nodiscard]] bool collectTcp4Reads(EStatsEnableTracker& enabled,
+                                        std::vector<std::byte>& table,
+                                        std::vector<EStatsConnectionRead>& reads,
+                                        EStatsSampleCounts& counts) const;
+    [[nodiscard]] bool collectTcp6Reads(EStatsEnableTracker& enabled,
+                                        std::vector<std::byte>& table,
+                                        std::vector<EStatsConnectionRead>& reads,
+                                        EStatsSampleCounts& counts) const;
 
     /// Log the periodic EStats debug line and, until a real sample has, decide whether EStats
     /// works (#1161). Returns false if this sample proved it unusable (network counters now off).
