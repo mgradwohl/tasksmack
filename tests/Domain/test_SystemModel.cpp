@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -2952,6 +2953,44 @@ TEST(SystemModelTest, BatteryChargeHistoryHoldsTheChargeAndNaNForAnUnreadCharge)
     ASSERT_EQ(chargeHist.size(), 2U);
     EXPECT_DOUBLE_EQ(chargeHist[0], 75.0F);
     EXPECT_TRUE(std::isnan(chargeHist[1]));
+}
+
+TEST(SystemModelTest, ABatterysUnreportedValuesAreNoneAndAnEmptyBatteryIsZero)
+{
+    // #4054: the probe's -1 (a percentage) and 0 (a time) mean "not reported"; the snapshot holds no value for them.
+    // A charge or a health of 0 % is a reading.
+    auto sysProbe = std::make_unique<MockSystemProbe>();
+    sysProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), makeMemoryCounters(1024, 512)));
+    auto powerProbe = std::make_unique<MockPowerProbe>();
+    auto* rawPowerProbe = powerProbe.get();
+    powerProbe->setCapabilities({.hasBattery = true});
+    Platform::PowerCounters counters;
+    counters.chargePercent = -1;
+    counters.healthPercent = -1;
+    counters.timeToEmptySec = 0;
+    counters.timeToFullSec = 0;
+    powerProbe->setCounters(counters);
+
+    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    model.refresh();
+    const Domain::PowerStatus unreported = model.snapshot().power;
+    ASSERT_TRUE(unreported.hasBattery);
+    EXPECT_EQ(unreported.chargePercent, std::nullopt);
+    EXPECT_EQ(unreported.healthPercent, std::nullopt);
+    EXPECT_EQ(unreported.timeToEmptySec, std::nullopt);
+    EXPECT_EQ(unreported.timeToFullSec, std::nullopt);
+
+    counters.chargePercent = 0;
+    counters.healthPercent = 0;
+    counters.timeToEmptySec = 1;
+    counters.timeToFullSec = 1;
+    rawPowerProbe->setCounters(counters);
+    model.refresh();
+    const Domain::PowerStatus lowest = model.snapshot().power;
+    EXPECT_EQ(lowest.chargePercent, 0);
+    EXPECT_EQ(lowest.healthPercent, 0);
+    EXPECT_EQ(lowest.timeToEmptySec, 1U);
+    EXPECT_EQ(lowest.timeToFullSec, 1U);
 }
 
 TEST(SystemModelTest, ABatteryInsertedAfterStartIsShown)

@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,18 +44,18 @@ struct PowerStatus
     bool isFull = false;
     bool isNotCharging = false; // Plugged in but held below full (#1158)
 
-    // Charge percentage (0-100, or -1 if unavailable)
-    int chargePercent = -1;
+    // Charge percentage, 0-100; none when the battery didn't report it
+    std::optional<int> chargePercent;
 
     // Power consumption in watts (positive = consuming, negative = charging)
     double powerWatts = 0.0;
 
-    // Battery health (0-100, or -1 if unavailable)
-    int healthPercent = -1;
+    // Battery health, 0-100; none when it can't be worked out
+    std::optional<int> healthPercent;
 
-    // Time remaining in seconds (0 if unavailable)
-    std::uint64_t timeToEmptySec = 0;
-    std::uint64_t timeToFullSec = 0;
+    // Time remaining in seconds, never 0: none when there's no estimate
+    std::optional<std::uint64_t> timeToEmptySec;
+    std::optional<std::uint64_t> timeToFullSec;
 
     // Battery details
     std::string technology;
