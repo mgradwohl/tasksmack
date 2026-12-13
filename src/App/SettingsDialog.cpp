@@ -55,6 +55,8 @@ constexpr const char* FONT_SIZE_LABEL = "Font size";
 constexpr const char* INTERFACE_SCALE_LABEL = "Interface scale";
 constexpr const char* REFRESH_LABEL = "Update interval";
 constexpr const char* HISTORY_LABEL = "History length";
+constexpr const char* ALERT_LIMIT_TEXT = "at or over";
+constexpr const char* ALERT_HOLD_TEXT = "for";
 #ifndef _WIN32
 constexpr const char* NATIVE_DECORATIONS_LABEL = "Use native window decorations instead of the custom title bar";
 #endif
@@ -104,14 +106,17 @@ constexpr const char* NATIVE_DECORATIONS_LABEL = "Use native window decorations 
 }
 
 /// The Alerts section (#3078): for each, a switch, and "at or over [90] % for [60] s". The two numbers are disabled
-/// while it is off; one out of range is brought in when the field is left.
-void renderAlerts(Domain::AlertSettings& alerts)
+/// while it is off; one out of range is brought in when the field is left. Where a row would be wider than
+/// @p maxRowWidth (large text in a small window) the condition goes under the switch, on one line or two, so every field
+/// stays in reach.
+void renderAlerts(Domain::AlertSettings& alerts, float maxRowWidth)
 {
     (void) UI::Widgets::sectionHeader(ICON_FA_TRIANGLE_EXCLAMATION, "Alerts");
     ImGui::Separator();
     ImGui::Spacing();
 
     const ImGuiStyle& style = ImGui::GetStyle();
+    const float spacing = style.ItemSpacing.x;
     float widestName = 0.0F;
     float widestUnit = 0.0F;
     for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
@@ -121,7 +126,26 @@ void renderAlerts(Domain::AlertSettings& alerts)
         widestUnit = std::max(widestUnit, ImGui::CalcTextSize(AlertText::kindUnit(kind)).x);
     }
     const float numberWidth = ImGui::CalcTextSize("0000").x + (style.FramePadding.x * 2.0F);
-    const float numbersX = ImGui::GetCursorPosX() + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + widestName + style.ItemSpacing.x;
+    const float limitWidth = ImGui::CalcTextSize(ALERT_LIMIT_TEXT).x + spacing + numberWidth + spacing + widestUnit;
+    const float holdWidth = ImGui::CalcTextSize(ALERT_HOLD_TEXT).x + spacing + numberWidth + spacing + ImGui::CalcTextSize("s").x;
+    const float indent = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x; // where the switch's name starts
+    const bool besideName = indent + widestName + spacing + limitWidth + spacing + holdWidth <= maxRowWidth;
+    const bool holdBesideLimit = besideName || indent + limitWidth + spacing + holdWidth <= maxRowWidth;
+    const float limitX = ImGui::GetCursorPosX() + indent + (besideName ? widestName + spacing : 0.0F);
+    const float holdX = holdBesideLimit ? limitX + limitWidth + spacing : limitX;
+    /// The next item goes at @p x: on this line when @p sameLine, else on a new one.
+    const auto placeAt = [](float x, bool sameLine)
+    {
+        if (sameLine)
+        {
+            ImGui::SameLine(x);
+        }
+        else
+        {
+            ImGui::SetCursorPosX(x);
+            ImGui::AlignTextToFramePadding();
+        }
+    };
     for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
     {
         const auto kind = static_cast<Domain::AlertKind>(index);
@@ -129,17 +153,16 @@ void renderAlerts(Domain::AlertSettings& alerts)
         ImGui::PushID(static_cast<int>(index));
         UI::Widgets::outlinedCheckbox(AlertText::kindName(kind), &alert.enabled);
         ImGui::BeginDisabled(!alert.enabled);
-        ImGui::SameLine(numbersX);
-        ImGui::TextUnformatted("at or over");
+        placeAt(limitX, besideName);
+        ImGui::TextUnformatted(ALERT_LIMIT_TEXT);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(numberWidth);
         ImGui::InputInt(ALERT_THRESHOLD_ID, &alert.threshold, 0, 0);
         bool left = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine();
-        const float unitX = ImGui::GetCursorPosX();
         ImGui::TextUnformatted(AlertText::kindUnit(kind));
-        ImGui::SameLine(unitX + widestUnit + style.ItemSpacing.x);
-        ImGui::TextUnformatted("for");
+        placeAt(holdX, holdBesideLimit);
+        ImGui::TextUnformatted(ALERT_HOLD_TEXT);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(numberWidth);
         ImGui::InputInt(ALERT_SECONDS_ID, &alert.holdSeconds, 0, 0);
@@ -153,7 +176,9 @@ void renderAlerts(Domain::AlertSettings& alerts)
             alerts = clampedAlerts(alerts);
         }
     }
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + maxRowWidth);
     ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", ALERTS_NOTE);
+    ImGui::PopTextWrapPos();
 }
 
 } // namespace
@@ -665,7 +690,7 @@ Action render(State& state)
 
         UI::Widgets::sectionGap();
 
-        renderAlerts(state.alerts);
+        renderAlerts(state.alerts, UI::DialogMetrics::computeDialogMaxExtent(viewport->WorkSize.x) - rowSurrounding);
         UI::Widgets::sectionGap();
 
         // ========================================
