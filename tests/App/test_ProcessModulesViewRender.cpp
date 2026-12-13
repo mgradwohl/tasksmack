@@ -189,8 +189,9 @@ class ProcessModulesViewRenderTest : public ::testing::Test
         ImGui::DestroyContext(m_Context);
     }
 
-    /// Renders one frame of @p view with its header held @p open, and returns all the text it drew.
-    static std::string renderAndCapture(ProcessModulesView& view, bool hasModules, bool open = true)
+    /// Renders one frame of @p view with its header held @p open (none: as the user left it), and returns all the
+    /// text it drew.
+    static std::string renderAndCapture(ProcessModulesView& view, bool hasModules, std::optional<bool> open = true)
     {
         std::string captured;
         ImGui::NewFrame();
@@ -198,7 +199,10 @@ class ProcessModulesViewRenderTest : public ::testing::Test
         ImGui::SetNextWindowSize(ImVec2(1200.0F, 800.0F));
         ImGui::Begin("Details", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
         ImGui::LogToBuffer();
-        ImGui::SetNextItemOpen(open, ImGuiCond_Always);
+        if (open.has_value())
+        {
+            ImGui::SetNextItemOpen(*open, ImGuiCond_Always);
+        }
         view.render(hasModules);
         captured = GImGui->LogBuffer.c_str();
         ImGui::LogFinish();
@@ -280,7 +284,7 @@ TEST_F(ProcessModulesViewRenderTest, PopulatedShowsTheCountColumnsAndRows)
 }
 
 // #4033: the open section's Copy puts every row on the clipboard in the order shown, tab-separated under the column
-// names. Pressing it leaves the section open, and there is no button with nothing to copy.
+// names. There is no button with nothing to copy.
 TEST_F(ProcessModulesViewRenderTest, CopyPutsEveryRowOnTheClipboard)
 {
     const std::string expected = "NAME\tVERSION\tBASE\tSIZE\tPATH\n"
@@ -314,10 +318,47 @@ TEST_F(ProcessModulesViewRenderTest, CopyPutsEveryRowOnTheClipboard)
     EXPECT_TRUE(copied.starts_with(expected)) << copied;
     EXPECT_TRUE(copied.contains("\nntdll.dll\t10.0.26100.1\t0x7FF8A1B20000\t")) << copied;
     EXPECT_TRUE(copied.contains("\t/usr/lib/libgone.so\n")) << copied;
-    EXPECT_TRUE(renderAndCapture(view, true).contains("ntdll.dll")) << "still open";
 
     view.applyResult(sampleModules(false)); // Linux: no Version column on screen, so none in the copy
     EXPECT_TRUE(view.copyText().starts_with("NAME\tBASE\tSIZE\tPATH\n")) << view.copyText();
+}
+
+// #4033: the button lies over the header, which takes clicks of its own. A real click on it copies and leaves the
+// section open; one elsewhere on the header still closes it.
+TEST_F(ProcessModulesViewRenderTest, ClickingCopyDoesNotCloseTheSection)
+{
+    ProcessModulesView view;
+    view.applyResult(sampleModules());
+    const auto frame = [&view]
+    {
+        return renderAndCapture(view, true, std::nullopt);
+    };
+    static_cast<void>(renderAndCapture(view, true)); // opened once, then left to the clicks
+    ASSERT_TRUE(frame().contains("ntdll.dll"));
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float headerMiddle = style.WindowPadding.y + (ImGui::GetFrameHeight() * 0.5F);
+    const auto click = [&frame](float x, float y)
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(x, y);
+        static_cast<void>(frame());
+        static_cast<void>(frame()); // an overlapped item gives up its hover a frame later
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        static_cast<void>(frame());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        static_cast<void>(frame());
+        static_cast<void>(frame());
+    };
+    ImGui::SetClipboardText("");
+    click(ImGui::GetIO().DisplaySize.x - style.WindowPadding.x - 10.0F, headerMiddle);
+    EXPECT_EQ(std::string(ImGui::GetClipboardText()), view.copyText());
+    EXPECT_TRUE(frame().contains("ntdll.dll")) << "still open";
+
+    ImGui::SetClipboardText("");
+    click(ImGui::GetIO().DisplaySize.x * 0.5F, headerMiddle);
+    EXPECT_STREQ(ImGui::GetClipboardText(), "");
+    EXPECT_FALSE(frame().contains("ntdll.dll")) << "the rest of the header still closes it";
 }
 
 // #2403: a list the administrator helper cut to fit its reply says so, and a whole one doesn't.
