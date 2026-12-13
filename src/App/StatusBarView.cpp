@@ -51,12 +51,13 @@ Action render(const Input& input)
 
     // When native OS decorations replace the custom title bar (see #745), TitleBarLayer is
     // skipped and this status bar becomes the only place Settings/Help can be reached -- keep
-    // it keyboard-navigable in that mode so those buttons stay reachable without a mouse.
+    // it keyboard-navigable in that mode so those buttons stay reachable without a mouse. And while the alerts'
+    // button is there (#3078): it is the only way to their list.
     const bool showStatusBarControls = input.showControls;
     Action action = Action::None;
     ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
-    if (!showStatusBarControls)
+    if (!showStatusBarControls && input.alerts == nullptr)
     {
         windowFlags |= ImGuiWindowFlags_NoNav;
     }
@@ -123,6 +124,22 @@ Action render(const Input& input)
                 ImGui::BeginTooltip();
                 ImGui::TextWrapped("%s", tooltip.c_str());
                 ImGui::EndTooltip();
+            }
+            ImGui::SameLine();
+        }
+
+        // An alert that is on, or this session's past ones (#3078): a click lists them.
+        if (input.alerts != nullptr)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, input.alertActive ? theme.scheme().textWarning : theme.scheme().textMuted);
+            if (ImGui::SmallButton(input.alerts))
+            {
+                action = Action::Alerts;
+            }
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("This session's alerts");
             }
             ImGui::SameLine();
         }

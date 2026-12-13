@@ -183,6 +183,32 @@ TEST_F(AlertMonitorTest, AProcessAlertNamesTheProcessAndSaysItExited)
     EXPECT_TRUE(gone->processExited);
 }
 
+// The list shows an alert's highest reading so far while it lasts, and is published again only when that rises.
+TEST_F(AlertMonitorTest, AnAlertsHighestReadingIsKeptUpWhileItLasts)
+{
+    turnOn(AlertKind::Cpu, 90, 5);
+    static_cast<void>(feed(AlertKind::Cpu, 0, 5, 91.0));
+    EXPECT_EQ(feed(AlertKind::Cpu, 6, 20, 100.0), 1) << "the first 100% is new, the rest are not";
+    EXPECT_EQ(feed(AlertKind::Cpu, 21, 30, 95.0), 0);
+    EXPECT_DOUBLE_EQ(m_Monitor.publication()->records[0].peak, 100.0);
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
+
+    turnOn(AlertKind::ProcessCpu, 50, 5);
+    static_cast<void>(feedProcesses(0, 5, {process(42, 20, "busy", 55.0), process(43, 30, "other", 60.0)}));
+    EXPECT_EQ(feedProcesses(6, 10, {process(42, 20, "busy", 80.0), process(43, 30, "other", 60.0)}), 1);
+    // One exits as the other rises: both are in the one change.
+    EXPECT_EQ(feedProcesses(11, 11, {process(42, 20, "busy", 90.0)}), 1);
+    const std::shared_ptr<const AlertPublication> list = m_Monitor.publication();
+    const auto busy = std::ranges::find(list->records, 42, &AlertRecord::pid);
+    const auto other = std::ranges::find(list->records, 43, &AlertRecord::pid);
+    ASSERT_NE(busy, list->records.end());
+    ASSERT_NE(other, list->records.end());
+    EXPECT_DOUBLE_EQ(busy->peak, 90.0);
+    EXPECT_EQ(busy->endedAt, std::nullopt);
+    EXPECT_DOUBLE_EQ(other->peak, 60.0);
+    EXPECT_TRUE(other->processExited);
+}
+
 TEST_F(AlertMonitorTest, TurningAnAlertOffKeepsItsPeak)
 {
     turnOn(AlertKind::Cpu, 90, 5);

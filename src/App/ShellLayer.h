@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AlertsDialog.h"
 #include "BackgroundOpen.h"
 #include "Core/Layer.h"
 #include "FpsCounter.h"
@@ -266,6 +267,11 @@ class ShellLayer : public Core::Layer
     // Why config.toml couldn't be used (#4318), copied from UserConfig only when its version moves.
     std::uint64_t m_ConfigProblemVersion = 0;
     std::string m_ConfigProblem;
+
+    // The alerts (#3078): their list, and the status bar button's label, made again when the list changes.
+    AlertsDialog::State m_AlertsDialog;
+    std::string m_AlertsLabel;
+    std::uint64_t m_AlertsLabelVersion = 0;
 
     // Set by a ShowProcessDetailsEvent (#1209): the next tab bar selects the Process Details tab.
     /// What the exit needs from the window before it goes (#4590): the settings captured from the app, the window's

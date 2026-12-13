@@ -194,6 +194,8 @@ set(TASKSMACK_SOURCES
     src/UI/IconLoader.cpp
     src/UI/IconTextureCache.cpp
     src/App/AboutDialog.cpp
+    src/App/AlertText.cpp
+    src/App/AlertsDialog.cpp
     src/App/AboutLayer.cpp
     src/App/DebugLogFile.cpp # tasksmack-debug.log: TEMP's, or %ProgramData%\TaskSmack\Logs when elevated (#4105)
     src/App/DemoLayer.cpp

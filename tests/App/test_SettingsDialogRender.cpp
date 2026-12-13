@@ -7,6 +7,7 @@
 #include "App/SettingsDialog.h"
 #include "App/SettingsLayerDetail.h"
 #include "App/UserConfig.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/StartAtLogin.h"
 #include "UI/DialogMetrics.h"
 #include "UI/Theme.h"
@@ -483,6 +484,82 @@ TEST_F(SettingsDialogRenderTest, AboutIsReportedAndClosesSettings)
     pressInBody(SettingsDialog::ABOUT_LABEL);
     EXPECT_EQ(runFrame().action, SettingsAction::OpenAbout);
     EXPECT_FALSE(settle().open);
+}
+
+// #3078: each alert's checkbox edits the state, under its kind's ID; loaded from the settings, and Reset puts them off.
+TEST_F(SettingsDialogRenderTest, TheAlertsAreLoadedEditedAndReset)
+{
+    using Domain::AlertKind;
+    UserSettings stored;
+    stored.alerts[AlertKind::Memory] = {.enabled = true, .threshold = 70, .holdSeconds = 15};
+    SettingsDialog::load(m_State, stored, themes());
+    EXPECT_EQ(m_State.alerts, stored.alerts);
+    ASSERT_TRUE(openAndSettle().open);
+    const ImGuiWindow* window = body();
+    ASSERT_NE(window, nullptr);
+    const int kind = static_cast<int>(AlertKind::ProcessCpu);
+    const ImGuiID row = ImHashData(&kind, sizeof(kind), window->ID);
+    ImGui::ActivateItemByID(ImHashStr("One process's CPU", 0, row));
+    static_cast<void>(runFrame());
+    EXPECT_TRUE(m_State.alerts[AlertKind::ProcessCpu].enabled);
+    EXPECT_FALSE(m_State.alerts[AlertKind::Cpu].enabled);
+
+    const std::string text = runFrameText();
+    EXPECT_TRUE(text.contains("at or over")) << text;
+    EXPECT_TRUE(text.contains(SettingsDialog::ALERTS_NOTE)) << text;
+
+    SettingsDialog::resetToDefaults(m_State);
+    EXPECT_EQ(m_State.alerts, Domain::AlertSettings{});
+}
+
+// Review of #5108: with text doubled in a 480x320 window the whole rule didn't fit on a line, and the body doesn't
+// scroll sideways, so the seconds were out of reach.
+TEST_F(SettingsDialogRenderTest, EveryAlertFieldIsInsideASmallWindowWithLargeText)
+{
+    for (Domain::AlertSetting& alert : m_State.alerts.byKind)
+    {
+        alert.enabled = true;
+    }
+    for (const bool small : {false, true})
+    {
+        SCOPED_TRACE(small);
+        if (small)
+        {
+            ImGui::GetIO().DisplaySize = ImVec2(480.0F, 320.0F);
+            ImGui::GetStyle().FontScaleMain = 2.0F;
+        }
+        ASSERT_TRUE(openAndSettle().open);
+        for (int kind = 0; kind < static_cast<int>(Domain::ALERT_KIND_COUNT); ++kind)
+        {
+            for (const char* field : {SettingsDialog::ALERT_THRESHOLD_ID, SettingsDialog::ALERT_SECONDS_ID})
+            {
+                const ImGuiWindow* window = body();
+                ASSERT_NE(window, nullptr);
+                const ImGuiID id = ImHashStr(field, 0, ImHashData(&kind, sizeof(kind), window->ID));
+                ImGui::ActivateItemByID(id);
+                static_cast<void>(runFrame());
+                static_cast<void>(runFrame());
+                ASSERT_EQ(GImGui->NavId, id) << field << " of kind " << kind << " wasn't drawn";
+                ImGuiWindow* drawn = ImGui::FindWindowByID(window->ID);
+                ASSERT_NE(drawn, nullptr);
+                const ImRect bounds = ImGui::WindowRectRelToAbs(drawn, drawn->NavRectRel[ImGuiNavLayer_Main]);
+                EXPECT_GE(bounds.Min.x, drawn->InnerRect.Min.x) << field << " of kind " << kind;
+                EXPECT_LE(bounds.Max.x, drawn->InnerRect.Max.x) << field << " of kind " << kind;
+            }
+        }
+    }
+}
+
+TEST(SettingsDialogStateTest, AnAlertsNumbersAreBroughtInsideWhatIsOffered)
+{
+    using Domain::AlertKind;
+    Domain::AlertSettings typed;
+    typed[AlertKind::Cpu] = {.enabled = true, .threshold = 0, .holdSeconds = 0};
+    typed[AlertKind::CpuTemperature] = {.enabled = true, .threshold = 500, .holdSeconds = 100000};
+    const Domain::AlertSettings saved = SettingsDialog::clampedAlerts(typed);
+    EXPECT_EQ(saved[AlertKind::Cpu], (Domain::AlertSetting{.enabled = true, .threshold = 1, .holdSeconds = 1}));
+    EXPECT_EQ(saved[AlertKind::CpuTemperature], (Domain::AlertSetting{.enabled = true, .threshold = 120, .holdSeconds = 3600}));
+    EXPECT_EQ(saved[AlertKind::Memory], typed[AlertKind::Memory]);
 }
 
 TEST_F(SettingsDialogRenderTest, TheLimitedDataNoticeCheckboxEditsTheState)

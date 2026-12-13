@@ -1136,6 +1136,7 @@ set(COMMON_TEST_SOURCES
     App/test_ProcessAffinityDialog.cpp
     App/test_ProcessSchedPolicyDialog.cpp  # Set scheduling policy (#3086)
     App/test_AboutDialogRender.cpp
+    App/test_AlertsView.cpp  # the alerts' words and list (#3078)
     App/test_AccessNoticeDialogRender.cpp  # Standard or Administrator, headless (#2728)
     App/test_ElevationNoticeLayer.cpp  # the notice's layer: Restart as administrator through a fake restart (#2728)
     App/test_HelpContent.cpp
@@ -1571,6 +1572,8 @@ add_executable(TaskSmackTests
     ${CMAKE_SOURCE_DIR}/src/App/MainTabBarView.cpp
     # The status bar (#1547), run headless (test_StatusBarViewRender.cpp)
     ${CMAKE_SOURCE_DIR}/src/App/StatusBarView.cpp
+    ${CMAKE_SOURCE_DIR}/src/App/AlertText.cpp
+    ${CMAKE_SOURCE_DIR}/src/App/AlertsDialog.cpp
     # The shell's frame (#1547): the main window, tab bar and status bar over the panels, drawn
     # headless with a fake host (test_ShellLayerRender.cpp), and what it pulls in
     ${CMAKE_SOURCE_DIR}/src/App/ShellLayer.cpp

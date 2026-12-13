@@ -4,6 +4,7 @@
 #include "App/TaskManagerReplacementController.h"
 #include "App/TaskManagerReplacementRows.h"
 #include "App/UserConfig.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/StartAtLogin.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
@@ -34,6 +35,10 @@ inline constexpr const char* RESET_LABEL = ICON_FA_ROTATE_LEFT "  Reset to defau
 inline constexpr const char* PRIVILEGE_NOTICE_LABEL = "Show limited-data notice";
 inline constexpr const char* PROCESS_ICONS_LABEL = "Show process icons";                 // #1800
 inline constexpr const char* HIGHLIGHT_NEW_LABEL = "Highlight new and exited processes"; // #3060
+// The alerts (#3078): the two number fields of each, by its kind's ID.
+inline constexpr const char* ALERT_THRESHOLD_ID = "##threshold";
+inline constexpr const char* ALERT_SECONDS_ID = "##seconds";
+inline constexpr const char* ALERTS_NOTE = "An alert shows in the status bar while it lasts.";
 // Windows only (#1492): the opt-in UDP event trace.
 inline constexpr const char* UDP_EVENT_TRACE_LABEL = "Count UDP traffic per process";
 // The opt-in update check (#3093): shown where it is offered (Windows and Linux).
@@ -83,6 +88,7 @@ struct State
     bool udpDelivering = false;
     bool udpUnsupported = false;
     std::string udpProblem{};     // NOLINT(readability-redundant-member-init) - {} lets designated initializers omit it
+    Domain::AlertSettings alerts; ///< The alerts (#3078), as edited; a number out of range is brought in on Save
     bool checkForUpdates = false; ///< "Check for updates daily" (#3093); off by default
     /// Look up on VirusTotal's API key (#3094), as typed: saved when empty (cleared) or a key (64 hex digits), kept
     /// as it was otherwise. A fixed buffer, as ImGui's InputText edits one.
@@ -138,6 +144,9 @@ enum class Action : std::uint8_t
     CheckForUpdates,    ///< Check now (#3093): only while "Check for updates daily" is ticked; the dialog stays open
     RepairStartAtLogin, ///< Repair (#3093 part 2): point the sign-in entry at this copy now; the dialog stays open
 };
+
+/// @p alerts with each threshold and duration inside what Settings offers, as Save stores them (#3078).
+[[nodiscard]] Domain::AlertSettings clampedAlerts(Domain::AlertSettings alerts);
 
 /// Fill @p state from the stored @p settings and the discovered @p themes, as the dialog opens: each
 /// combo starts on the stored value, or on none when that isn't one of its options.
