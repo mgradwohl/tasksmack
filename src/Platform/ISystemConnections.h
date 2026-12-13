@@ -59,10 +59,10 @@ class ISystemConnectionsReader
     virtual ~ISystemConnectionsReader() = default;
 
     ISystemConnectionsReader() = default;
-    ISystemConnectionsReader(const ISystemConnectionsReader&) = default;
-    ISystemConnectionsReader& operator=(const ISystemConnectionsReader&) = default;
-    ISystemConnectionsReader(ISystemConnectionsReader&&) = default;
-    ISystemConnectionsReader& operator=(ISystemConnectionsReader&&) = default;
+    ISystemConnectionsReader(const ISystemConnectionsReader&) = delete;
+    ISystemConnectionsReader& operator=(const ISystemConnectionsReader&) = delete;
+    ISystemConnectionsReader(ISystemConnectionsReader&&) = delete;
+    ISystemConnectionsReader& operator=(ISystemConnectionsReader&&) = delete;
 
     /// Whether this run can list the machine's sockets. When false the Connections tab says so.
     [[nodiscard]] virtual bool hasConnections() const = 0;

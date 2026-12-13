@@ -44,8 +44,8 @@ class LinuxProcessActions : public LinuxProcessControl
 
     LinuxProcessActions(const LinuxProcessActions&) = delete;
     LinuxProcessActions& operator=(const LinuxProcessActions&) = delete;
-    LinuxProcessActions(LinuxProcessActions&&) = default;
-    LinuxProcessActions& operator=(LinuxProcessActions&&) = default;
+    LinuxProcessActions(LinuxProcessActions&&) = delete;
+    LinuxProcessActions& operator=(LinuxProcessActions&&) = delete;
 
     /// LinuxProcessControl's, with the system call trace and dump files as found at construction.
     [[nodiscard]] ProcessActionCapabilities actionCapabilities() const override;

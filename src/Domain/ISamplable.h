@@ -10,10 +10,10 @@ class ISamplable
     virtual ~ISamplable() = default;
 
     ISamplable() = default;
-    ISamplable(const ISamplable&) = default;
-    ISamplable& operator=(const ISamplable&) = default;
-    ISamplable(ISamplable&&) = default;
-    ISamplable& operator=(ISamplable&&) = default;
+    ISamplable(const ISamplable&) = delete;
+    ISamplable& operator=(const ISamplable&) = delete;
+    ISamplable(ISamplable&&) = delete;
+    ISamplable& operator=(ISamplable&&) = delete;
 
     /// Perform one sampling iteration (should be thread-safe).
     virtual void sample() = 0;

@@ -456,10 +456,10 @@ class IProcessActions
     virtual ~IProcessActions() = default;
 
     IProcessActions() = default;
-    IProcessActions(const IProcessActions&) = default;
-    IProcessActions& operator=(const IProcessActions&) = default;
-    IProcessActions(IProcessActions&&) = default;
-    IProcessActions& operator=(IProcessActions&&) = default;
+    IProcessActions(const IProcessActions&) = delete;
+    IProcessActions& operator=(const IProcessActions&) = delete;
+    IProcessActions(IProcessActions&&) = delete;
+    IProcessActions& operator=(IProcessActions&&) = delete;
 
     /// What actions this platform supports. Cheap and non-blocking: Process Details asks every frame, on
     /// the UI thread, so it reports what was found at construction and never reads a file, asks the

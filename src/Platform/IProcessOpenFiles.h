@@ -78,10 +78,10 @@ class IProcessOpenFilesReader
     virtual ~IProcessOpenFilesReader() = default;
 
     IProcessOpenFilesReader() = default;
-    IProcessOpenFilesReader(const IProcessOpenFilesReader&) = default;
-    IProcessOpenFilesReader& operator=(const IProcessOpenFilesReader&) = default;
-    IProcessOpenFilesReader(IProcessOpenFilesReader&&) = default;
-    IProcessOpenFilesReader& operator=(IProcessOpenFilesReader&&) = default;
+    IProcessOpenFilesReader(const IProcessOpenFilesReader&) = delete;
+    IProcessOpenFilesReader& operator=(const IProcessOpenFilesReader&) = delete;
+    IProcessOpenFilesReader(IProcessOpenFilesReader&&) = delete;
+    IProcessOpenFilesReader& operator=(IProcessOpenFilesReader&&) = delete;
 
     /// Whether this run can list a process's open files. When false the UI hides the section.
     [[nodiscard]] virtual bool hasOpenFiles() const = 0;

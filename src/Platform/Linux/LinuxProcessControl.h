@@ -152,8 +152,8 @@ class LinuxProcessControl : public IProcessActions
 
     LinuxProcessControl(const LinuxProcessControl&) = delete;
     LinuxProcessControl& operator=(const LinuxProcessControl&) = delete;
-    LinuxProcessControl(LinuxProcessControl&&) noexcept;
-    LinuxProcessControl& operator=(LinuxProcessControl&&) noexcept;
+    LinuxProcessControl(LinuxProcessControl&&) = delete;
+    LinuxProcessControl& operator=(LinuxProcessControl&&) = delete;
 
     [[nodiscard]] ProcessActionCapabilities actionCapabilities() const override;
     [[nodiscard]] ProcessActionResult terminate(const ProcessTarget& target) override;

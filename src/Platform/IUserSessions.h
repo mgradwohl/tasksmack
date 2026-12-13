@@ -90,10 +90,10 @@ class IUserSessions
     virtual ~IUserSessions() = default;
 
     IUserSessions() = default;
-    IUserSessions(const IUserSessions&) = default;
-    IUserSessions& operator=(const IUserSessions&) = default;
-    IUserSessions(IUserSessions&&) = default;
-    IUserSessions& operator=(IUserSessions&&) = default;
+    IUserSessions(const IUserSessions&) = delete;
+    IUserSessions& operator=(const IUserSessions&) = delete;
+    IUserSessions(IUserSessions&&) = delete;
+    IUserSessions& operator=(IUserSessions&&) = delete;
 
     /// Whether this run can list sessions. When false Group: User shows no sessions.
     [[nodiscard]] virtual bool hasSessions() const = 0;
