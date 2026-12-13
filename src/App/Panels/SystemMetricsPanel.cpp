@@ -445,11 +445,11 @@ const Domain::SensorHomes* SystemMetricsPanel::sensorHomes() const noexcept
     return (m_SensorPublication && m_SensorPublication->version != 0) ? &m_SensorPublication->homes : nullptr;
 }
 
-bool SystemMetricsPanel::showsCpuCoresTab() const
+std::optional<bool> SystemMetricsPanel::showsCpuCoresTab() const
 {
-    if (!m_SystemPublication)
+    if (!m_SystemPublication || m_SystemPublication->version == 0)
     {
-        return false;
+        return std::nullopt;
     }
     const Domain::SystemSnapshot& snap = m_SystemPublication->snapshot;
     return CpuCoresSection::showCpuCoresTab(snap.seenCoreIds, static_cast<std::size_t>(snap.coreCount));
@@ -717,7 +717,7 @@ void SystemMetricsPanel::renderContent()
             ImGui::EndTabItem();
         }
 
-        if (showsCpuCoresTab() && beginTab(ICON_FA_MICROCHIP "  CPU Cores", MachineTab::Cores))
+        if (showsCpuCoresTab().value_or(false) && beginTab(ICON_FA_MICROCHIP "  CPU Cores", MachineTab::Cores))
         {
             // Build context for CpuCoresSection render function
             CpuCoresSection::RenderContext cpuCtx{
