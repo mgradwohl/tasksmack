@@ -77,6 +77,8 @@ struct FakeBattery
     ULONG secondCapacity = 20'000;
     ULONG secondVoltage = 12'000;
     bool failStatus = false;
+    bool failSecondInformation = false;
+    DWORD secondStatusError = 0; ///< What the second battery's status query fails with; 0 = it answers
     int opens = 0;
     int closes = 0;
     int tagQueries = 0;
@@ -340,6 +342,11 @@ BOOL WINAPI fakeDeviceIoControl(
             SetLastError(ERROR_GEN_FAILURE);
             return FALSE;
         }
+        if (second && fake().secondStatusError != 0)
+        {
+            SetLastError(fake().secondStatusError);
+            return FALSE;
+        }
         BATTERY_STATUS status{};
         status.PowerState = BATTERY_DISCHARGING;
         status.Rate = second ? fake().secondRate : fake().rate;
@@ -355,7 +362,7 @@ BOOL WINAPI fakeDeviceIoControl(
     BATTERY_QUERY_INFORMATION query{};
     std::memcpy(&query, in, sizeof(query));
     EXPECT_EQ(query.BatteryTag, fake().tag);
-    if (fake().failInformation)
+    if (fake().failInformation || (second && fake().failSecondInformation))
     {
         SetLastError(ERROR_GEN_FAILURE);
         return FALSE;
@@ -641,6 +648,9 @@ TEST_F(WindowsBatteryInfoTest, TheSharedBatteryReadCasesReadTheSameOnWindows)
         EXPECT_NEAR(counters.powerNowW, c.expectedPowerNowW, 1e-6);
         EXPECT_NEAR(counters.chargeNowWh, c.expectedChargeNowWh, 1e-6);
         EXPECT_EQ(counters.voltageNowMv, c.expectedVoltageMv);
+        EXPECT_EQ(counters.gaveRate, c.reportsRate);
+        EXPECT_EQ(counters.gaveCharge, c.reportsCharge);
+        EXPECT_EQ(counters.rateDirectionKnown, c.reportsRate); // the driver's rate is signed
     }
 }
 
@@ -656,6 +666,42 @@ TEST_F(WindowsBatteryInfoTest, TheVoltageIsTheFirstReportingBatterysAndOppositeR
     EXPECT_EQ(counters.voltageNowMv, 12'000U);
     EXPECT_TRUE(probe.capabilities().hasVoltage);
     EXPECT_DOUBLE_EQ(counters.powerNowW, -2.0);
+}
+
+// #4054: a battery that failed this sample, or whose tag went stale, is missing from the sums, so they're no reading
+TEST_F(WindowsBatteryInfoTest, TwoBatteriesSumsNeedEveryBattery)
+{
+    fake().paths.emplace_back(LR"(\\?\acpi#pnp0c0a#2#{72631e54-78a4-11d0-bcf7-00aa00b7b32a})");
+    WindowsPowerProbe probe(fakes(), &fakeGetSystemPowerStatus);
+    const PowerCounters both = probe.read();
+    EXPECT_TRUE(both.gaveRate && both.gaveCharge && both.rateDirectionKnown);
+
+    fake().secondStatusError = ERROR_GEN_FAILURE;
+    const PowerCounters failed = probe.read();
+    EXPECT_FALSE(failed.gaveRate || failed.gaveCharge || failed.rateDirectionKnown);
+    EXPECT_TRUE(probe.capabilities().hasPowerRate) << "still offered: the next sample may have it";
+    fake().secondStatusError = 0;
+    EXPECT_TRUE(probe.read().gaveCharge);
+
+    fake().secondStatusError = ERROR_NO_SUCH_DEVICE;
+    EXPECT_FALSE(probe.read().gaveCharge);
+    EXPECT_FALSE(probe.read().gaveCharge) << "dropped until the next re-read, and still missing";
+
+    // One the scan couldn't read is missing too, though the first one answers
+    fake().secondStatusError = 0;
+    fake().failSecondInformation = true;
+    WindowsPowerProbe skipped(fakes(), &fakeGetSystemPowerStatus);
+    const PowerCounters alone = skipped.read();
+    EXPECT_DOUBLE_EQ(alone.chargeNowWh, 37.872);
+    EXPECT_FALSE(alone.gaveRate || alone.gaveCharge);
+    fake().failSecondInformation = false;
+
+    // One that answers without a rate
+    fake().secondRate = static_cast<LONG>(BATTERY_UNKNOWN_RATE);
+    WindowsPowerProbe noRate(fakes(), &fakeGetSystemPowerStatus);
+    const PowerCounters partial = noRate.read();
+    EXPECT_FALSE(partial.gaveRate);
+    EXPECT_TRUE(partial.gaveCharge);
 }
 
 TEST_F(WindowsBatteryInfoTest, ProbeUnknownStatusValuesAreNotOffered)

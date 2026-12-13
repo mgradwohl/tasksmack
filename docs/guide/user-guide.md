@@ -447,24 +447,29 @@ On systems with a battery, TaskSmack shows:
 - Charge percentage
 - Estimated time remaining (discharge) or time to full (charging), beside the charge above the chart
 - Battery health percentage, in the chart heading's tooltip
-- Battery details beneath the chart: design and full-charge capacity, wear (the share of the design capacity
+- Battery details beneath the chart: the rate it's charging or discharging at, its remaining charge in Wh and its
+  voltage, at the refresh interval you set, then design and full-charge capacity, wear (the share of the design capacity
   the battery can no longer hold), cycle count, chemistry, manufacturer and model. A value the battery doesn't
   report shows a muted "—"; hover it for the reason. The serial number is never shown. The battery's
-  own sensors follow, where its driver has any: **Temperature**, **Voltage** and **Current** on Linux (from hwmon),
-  **Temperature** on Windows (many batteries don't report one), each with its
-  lowest and highest value since TaskSmack started once it has moved; hover one for the driver's name for it.
+  own sensors follow, where its driver has any: **Temperature**, **Voltage** (in place of the same battery's voltage
+  above) and **Current** on Linux (from hwmon), **Temperature** on Windows (many batteries don't report one), each with
+  its lowest and highest value since TaskSmack started once it has moved; hover one for the driver's name for it.
 
 The chart's **Power** line, on a machine whose CPU reports package energy, is the processes' power: an estimate that shares the CPU's power out by each process's CPU use, added up. It isn't the battery's own charge or discharge rate.
 
-Both platforms read the battery's live charge or discharge rate, its remaining charge in Wh and its voltage at
-the refresh interval you set: Linux from `/sys/class/power_supply`, Windows from the battery driver's status.
-They aren't shown yet ([#4054](https://github.com/mgradwohl/tasksmack/issues/4054)). The time to full while
-charging is worked out from the rate and the remaining charge on both. Windows takes the time left on battery
+The **Rate** row is the battery's own. It says "Charging at" or "Discharging at" when the battery's reading shows
+which, and only the watts when it doesn't. "0.0 W" means no power is going in or out. Linux reads the rate, the remaining
+charge and the voltage from `/sys/class/power_supply`, and Windows from the battery driver's status. The time to full
+while charging is worked out from the rate and the remaining charge on both. Windows takes the time left on battery
 from the system's own estimate.
 
-With more than one battery (an internal and a removable pack, say), the figures describe them together: the
-charge is weighted by each pack's capacity, capacities and rates are added up, and the cycle count is the
-most-cycled pack's. Chemistry, manufacturer and model are the first pack's, and the voltage is the first pack's that reports one.
+With more than one battery (an internal and a removable pack, say), the figures describe them together. The
+charge is weighted by each pack's capacity, and the remaining charge and the rates are added up: each total shows
+"—" when a pack doesn't give its part. The full-charge and design capacities are added up over the packs that report
+both, so with a pack that gives no design capacity the full charge can be less than the remaining charge. The cycle
+count is the most-cycled pack's, the chemistry, manufacturer and model are the first pack's, and the voltage is the
+first pack's that reports one. On Windows, a second pack put in while TaskSmack runs is counted within five
+minutes, or as soon as the charger is plugged in or unplugged.
 
 ### GPU Monitoring
 

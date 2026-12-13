@@ -2993,6 +2993,60 @@ TEST(SystemModelTest, ABatterysUnreportedValuesAreNoneAndAnEmptyBatteryIsZero)
     EXPECT_EQ(lowest.timeToFullSec, 1U);
 }
 
+TEST(SystemModelTest, TheBatterysLiveValuesComeFromOneReadingAndGoWithTheirCapability)
+{
+    // #4054
+    auto sysProbe = std::make_unique<MockSystemProbe>();
+    sysProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), makeMemoryCounters(1024, 512)));
+    auto powerProbe = std::make_unique<MockPowerProbe>();
+    auto* rawPowerProbe = powerProbe.get();
+    powerProbe->setCapabilities({.hasBattery = true, .hasChargeCapacity = true, .hasPowerRate = true, .hasVoltage = true});
+    Platform::PowerCounters counters;
+    counters.state = Platform::BatteryState::Charging;
+    counters.powerNowW = -20.0;
+    counters.chargeNowWh = 30.0;
+    counters.gaveRate = true;
+    counters.gaveCharge = true;
+    counters.rateDirectionKnown = true;
+    counters.voltageNowMv = 12600;
+    powerProbe->setCounters(counters);
+
+    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    model.refresh();
+    const Domain::PowerStatus live = model.snapshot().power;
+    EXPECT_TRUE(live.reportsRate && live.reportsRemaining && live.reportsVoltage);
+    EXPECT_DOUBLE_EQ(live.powerWatts.value_or(0.0), -20.0);
+    EXPECT_TRUE(live.rateDirectionKnown);
+    EXPECT_DOUBLE_EQ(live.remainingWh.value_or(-1.0), 30.0);
+    EXPECT_DOUBLE_EQ(live.voltageV.value_or(-1.0), 12.6);
+
+    // Still offered, and a real zero
+    counters.powerNowW = 0.0;
+    counters.chargeNowWh = 0.0;
+    rawPowerProbe->setCounters(counters);
+    model.refresh();
+    EXPECT_DOUBLE_EQ(model.snapshot().power.powerWatts.value_or(-1.0), 0.0);
+    EXPECT_DOUBLE_EQ(model.snapshot().power.remainingWh.value_or(-1.0), 0.0);
+
+    // Still offered, but this reading gave neither
+    counters.gaveRate = false;
+    counters.gaveCharge = false;
+    rawPowerProbe->setCounters(counters);
+    model.refresh();
+    EXPECT_TRUE(model.snapshot().power.reportsRate);
+    EXPECT_EQ(model.snapshot().power.powerWatts, std::nullopt);
+    EXPECT_EQ(model.snapshot().power.remainingWh, std::nullopt);
+
+    counters.voltageNowMv = 0;
+    rawPowerProbe->setCounters(counters);
+    rawPowerProbe->setCapabilities({.hasBattery = true});
+    model.refresh();
+    const Domain::PowerStatus gone = model.snapshot().power;
+    EXPECT_FALSE(gone.reportsRate || gone.reportsRemaining || gone.reportsVoltage);
+    EXPECT_EQ(gone.remainingWh, std::nullopt);
+    EXPECT_EQ(gone.voltageV, std::nullopt);
+}
+
 TEST(SystemModelTest, ABatteryInsertedAfterStartIsShown)
 {
     // #2380: a machine started with no pack gains its battery once one is inserted.
@@ -3075,6 +3129,7 @@ TEST(SystemModelTest, PowerStatus_HasBattery_WhenPowerProbeReportsIt)
     counters.isOnAc = false;
     counters.chargePercent = 75;
     counters.powerNowW = 12.5;
+    counters.gaveRate = true;
     counters.healthPercent = 95;
     counters.technology = "Li-ion";
     counters.model = "TestBattery";
@@ -3092,7 +3147,7 @@ TEST(SystemModelTest, PowerStatus_HasBattery_WhenPowerProbeReportsIt)
     EXPECT_FALSE(power.isFull);
     EXPECT_FALSE(power.isNotCharging);
     EXPECT_EQ(power.chargePercent, 75);
-    EXPECT_DOUBLE_EQ(power.powerWatts, 12.5);
+    EXPECT_DOUBLE_EQ(power.powerWatts.value_or(0.0), 12.5);
     EXPECT_EQ(power.healthPercent, 95);
     EXPECT_EQ(power.technology, "Li-ion");
     EXPECT_EQ(power.model, "TestBattery");

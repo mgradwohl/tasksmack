@@ -829,7 +829,8 @@ TEST_F(LinuxPowerProbeMultiPackTest, APackWithoutAFullCapacityDoesntInflateTheCh
     const auto counters = probe.read();
 
     EXPECT_EQ(counters.chargePercent, -1);
-    EXPECT_DOUBLE_EQ(counters.chargeNowWh, 0.0);
+    EXPECT_DOUBLE_EQ(counters.chargeNowWh, 50.0); // what's left needs no full capacity (#4054)
+    EXPECT_TRUE(counters.gaveCharge);
     EXPECT_EQ(counters.timeToEmptySec, 0ULL);
     // The capacity rows describe BAT1, the one pack that reports both
     EXPECT_DOUBLE_EQ(counters.chargeDesignWh, 50.0);
@@ -1377,7 +1378,75 @@ TEST_F(LinuxPowerProbeMultiPackTest, TheSharedBatteryReadCasesReadTheSameOnLinux
         EXPECT_NEAR(counters.powerNowW, c.expectedPowerNowW, 1e-6);
         EXPECT_NEAR(counters.chargeNowWh, c.expectedChargeNowWh, 1e-6);
         EXPECT_EQ(counters.voltageNowMv, c.expectedVoltageMv);
+        EXPECT_EQ(counters.gaveRate, c.reportsRate);
+        EXPECT_EQ(counters.gaveCharge, c.reportsCharge);
+        // sysfs gives only the rate's size, so the state has to say which way it goes
+        EXPECT_EQ(counters.rateDirectionKnown,
+                  c.reportsRate && (c.rateW == 0.0 || c.state == BatteryState::Charging || c.state == BatteryState::Discharging));
     }
+}
+
+// #4054: a file that's there but can't be read is no reading, though the platform still offers the value; 0 is one
+TEST_F(LinuxPowerProbeMultiPackTest, AnUnreadableValueIsNotAZero)
+{
+    makePack("BAT0", {.status = "Full", .capacity = "100", .energyNow = "", .energyFull = "50000000", .voltage = "12000000", .power = ""});
+    LinuxPowerProbe probe(m_SysRoot.string());
+    const PowerCounters missing = probe.read();
+    EXPECT_TRUE(probe.capabilities().hasPowerRate);
+    EXPECT_FALSE(missing.gaveRate);
+    EXPECT_FALSE(missing.gaveCharge);
+
+    makePack("BAT0", {.status = "Full", .capacity = "0", .energyNow = "0", .energyFull = "50000000", .voltage = "12000000", .power = "0"});
+    const PowerCounters zero = probe.read();
+    EXPECT_TRUE(zero.gaveRate);
+    EXPECT_TRUE(zero.gaveCharge);
+    EXPECT_DOUBLE_EQ(zero.powerNowW, 0.0);
+
+    // Full, with a rate whose direction nothing gives
+    makePack("BAT0",
+             {.status = "Full",
+              .capacity = "100",
+              .energyNow = "50000000",
+              .energyFull = "50000000",
+              .voltage = "12000000",
+              .power = "8000000"});
+    EXPECT_TRUE(probe.read().gaveRate);
+    EXPECT_FALSE(probe.read().rateDirectionKnown);
+}
+
+// #4054: two batteries' sums count only when both gave their part, and a net rate only when no direction is missing
+TEST_F(LinuxPowerProbeMultiPackTest, TwoBatteriesSumsNeedEveryBattery)
+{
+    const auto readWith = [&](const char* status, const char* energyNow, const char* power)
+    {
+        makePack("BAT0",
+                 {.status = "Charging",
+                  .capacity = "50",
+                  .energyNow = "20000000",
+                  .energyFull = "50000000",
+                  .voltage = "12000000",
+                  .power = "8000000"});
+        makePack(
+            "BAT1",
+            {.status = status, .capacity = "50", .energyNow = energyNow, .energyFull = "50000000", .voltage = "11000000", .power = power});
+        LinuxPowerProbe probe(m_SysRoot.string());
+        return probe.read();
+    };
+    const PowerCounters both = readWith("Discharging", "20000000", "3000000");
+    EXPECT_TRUE(both.gaveRate && both.rateDirectionKnown && both.gaveCharge);
+    EXPECT_NEAR(both.powerNowW, -5.0, 1e-6);
+    EXPECT_EQ(both.voltageBattery, "BAT0");
+
+    const PowerCounters noRate = readWith("Discharging", "20000000", "");
+    EXPECT_FALSE(noRate.gaveRate || noRate.rateDirectionKnown);
+    EXPECT_TRUE(noRate.gaveCharge);
+    EXPECT_FALSE(readWith("Discharging", "", "3000000").gaveCharge);
+
+    // 8 W in, and 8 W that may go either way: neither 0 W nor 16 W is known
+    EXPECT_FALSE(readWith("Not charging", "20000000", "8000000").gaveRate);
+    // An idle second battery leaves the first one's rate and direction
+    const PowerCounters idle = readWith("Not charging", "20000000", "0");
+    EXPECT_TRUE(idle.gaveRate && idle.rateDirectionKnown);
 }
 
 // #4054: with two batteries the rate and remaining charge are summed and the voltage is the first battery's (by name),
