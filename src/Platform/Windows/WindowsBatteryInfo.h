@@ -78,6 +78,7 @@ struct BatteryScan
 {
     BatteryInfo info;
     std::vector<BatteryDevice> devices;
+    bool skippedBattery = false; ///< A device that may hold a battery didn't open or answer, so devices may lack one (#4054)
 };
 
 /// Enumerates, opens and tags every battery, and reads its static facts. A battery that answers

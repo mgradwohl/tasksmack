@@ -1,10 +1,12 @@
 #pragma once
 
+#include "Domain/SamplingConfig.h"
 #include "Platform/BatteryCapacity.h"
 #include "Platform/PowerTypes.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -266,6 +268,14 @@ struct BatteryCapacityTotals
 inline constexpr std::int32_t BATTERY_RATE_UNKNOWN_VALUE = static_cast<std::int32_t>(0x80000000U);
 /// BATTERY_UNKNOWN_VOLTAGE (poclass.h)
 inline constexpr std::uint32_t BATTERY_VOLTAGE_UNKNOWN_VALUE = 0xFFFFFFFFU;
+
+/// Whether the battery device is due another read @p sinceLast after the last one: soon while a battery is missing
+/// from it (#4054), else only now and then.
+[[nodiscard]] constexpr bool batteryRereadDue(std::chrono::steady_clock::duration sinceLast, bool batteryMissing) noexcept
+{
+    return sinceLast >= std::chrono::seconds{batteryMissing ? Domain::Sampling::BATTERY_INFO_RETRY_SECONDS
+                                                            : Domain::Sampling::BATTERY_INFO_REFRESH_SECONDS};
+}
 
 /// One battery's BATTERY_STATUS, as combineBatteryStatus() takes it.
 struct BatteryStatusReading

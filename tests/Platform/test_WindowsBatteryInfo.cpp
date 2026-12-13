@@ -77,6 +77,7 @@ struct FakeBattery
     ULONG secondCapacity = 20'000;
     ULONG secondVoltage = 12'000;
     bool failStatus = false;
+    bool failSecondInformation = false;
     DWORD secondStatusError = 0; ///< What the second battery's status query fails with; 0 = it answers
     int opens = 0;
     int closes = 0;
@@ -361,7 +362,7 @@ BOOL WINAPI fakeDeviceIoControl(
     BATTERY_QUERY_INFORMATION query{};
     std::memcpy(&query, in, sizeof(query));
     EXPECT_EQ(query.BatteryTag, fake().tag);
-    if (fake().failInformation)
+    if (fake().failInformation || (second && fake().failSecondInformation))
     {
         SetLastError(ERROR_GEN_FAILURE);
         return FALSE;
@@ -686,8 +687,16 @@ TEST_F(WindowsBatteryInfoTest, TwoBatteriesSumsNeedEveryBattery)
     EXPECT_FALSE(probe.read().gaveCharge);
     EXPECT_FALSE(probe.read().gaveCharge) << "dropped until the next re-read, and still missing";
 
-    // One that answers without a rate
+    // One the scan couldn't read is missing too, though the first one answers
     fake().secondStatusError = 0;
+    fake().failSecondInformation = true;
+    WindowsPowerProbe skipped(fakes(), &fakeGetSystemPowerStatus);
+    const PowerCounters alone = skipped.read();
+    EXPECT_DOUBLE_EQ(alone.chargeNowWh, 37.872);
+    EXPECT_FALSE(alone.gaveRate || alone.gaveCharge);
+    fake().failSecondInformation = false;
+
+    // One that answers without a rate
     fake().secondRate = static_cast<LONG>(BATTERY_UNKNOWN_RATE);
     WindowsPowerProbe noRate(fakes(), &fakeGetSystemPowerStatus);
     const PowerCounters partial = noRate.read();

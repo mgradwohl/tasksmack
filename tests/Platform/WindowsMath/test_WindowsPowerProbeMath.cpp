@@ -5,12 +5,14 @@
 /// platform, including Linux CI's sanitizer and coverage jobs (#1133). Tests that need the real
 /// probe stay in test_WindowsPowerProbe.cpp.
 
+#include "Domain/SamplingConfig.h"
 #include "Platform/PowerTypes.h"
 #include "Platform/Windows/WindowsPowerProbeMath.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <new>
 #include <span>
@@ -369,6 +371,16 @@ TEST(BatteryStatusTest, DischargingIsPositiveWattsAndChargingNegativeAsOnLinux)
     const BatteryStatusTotals full = combineBatteryStatus(idle);
     EXPECT_TRUE(full.hasPowerRate) << "0 W is a known rate";
     EXPECT_DOUBLE_EQ(full.powerNowW, 0.0);
+}
+
+// #4054: a battery that's missing is looked for again soon, not at the next five-minute re-read
+TEST(BatteryStatusTest, AMissingBatteryIsLookedForSoon)
+{
+    using std::chrono::seconds;
+    EXPECT_FALSE(batteryRereadDue(seconds{Domain::Sampling::BATTERY_INFO_RETRY_SECONDS}, false));
+    EXPECT_TRUE(batteryRereadDue(seconds{Domain::Sampling::BATTERY_INFO_REFRESH_SECONDS}, false));
+    EXPECT_TRUE(batteryRereadDue(seconds{Domain::Sampling::BATTERY_INFO_RETRY_SECONDS}, true));
+    EXPECT_FALSE(batteryRereadDue(seconds{Domain::Sampling::BATTERY_INFO_RETRY_SECONDS - 1}, true));
 }
 
 TEST(BatteryStatusTest, UnknownValuesAreNotOffered)

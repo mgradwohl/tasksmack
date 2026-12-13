@@ -1,6 +1,5 @@
 #include "WindowsPowerProbe.h"
 
-#include "Domain/SamplingConfig.h"
 #include "Domain/Worker.h"
 #include "Platform/PowerTypes.h"
 #include "Platform/ThreadName.h"
@@ -28,15 +27,6 @@
 
 namespace Platform
 {
-
-namespace
-{
-
-// How long the battery's static facts are kept before they are read again. A change of power
-// source also re-reads them: the full-charge capacity is recalibrated across a charge cycle.
-constexpr std::chrono::seconds BATTERY_INFO_REFRESH{Domain::Sampling::BATTERY_INFO_REFRESH_SECONDS};
-
-} // namespace
 
 WindowsPowerProbe::WindowsPowerProbe() : WindowsPowerProbe(Windows::BatteryDeviceFunctions{})
 {}
@@ -115,8 +105,9 @@ PowerCounters WindowsPowerProbe::read()
         // A battery absent until now (inserted after start, #2413) is read at once, not at the next
         // periodic refresh
         const bool batteryAppeared = !m_Capabilities.hasBattery;
+        // A change of power source re-reads them too: the full-charge capacity is recalibrated across a charge cycle
         if (batteryAppeared || counters.isOnAc != m_BatteryInfoOnAc ||
-            std::chrono::steady_clock::now() - m_BatteryInfoReadAt >= BATTERY_INFO_REFRESH)
+            batteryRereadDue(std::chrono::steady_clock::now() - m_BatteryInfoReadAt, m_BatteryDropped || m_Battery.skippedBattery))
         {
             requestBatteryInfoRefresh(counters.isOnAc);
         }
@@ -180,8 +171,8 @@ void WindowsPowerProbe::readBatteryStatus(PowerCounters& counters)
     counters.powerNowW = totals.powerNowW;
     counters.chargeNowWh = totals.chargeNowWh;
     counters.voltageNowMv = totals.voltageMv;
-    // A battery that failed, or was dropped until the next re-read, is missing from the sums (#4054)
-    const bool everyBatteryRead = !m_BatteryDropped && readings.size() == m_Battery.devices.size();
+    // A battery that failed, was dropped until the next re-read or was skipped by the last is missing from the sums (#4054)
+    const bool everyBatteryRead = !m_BatteryDropped && !m_Battery.skippedBattery && readings.size() == m_Battery.devices.size();
     counters.gaveRate = everyBatteryRead && totals.everyRateKnown;
     counters.gaveCharge = everyBatteryRead && totals.hasChargeCapacity;
     counters.rateDirectionKnown = counters.gaveRate;

@@ -84,6 +84,10 @@ inline constexpr int NETWORK_ADAPTER_DEVICE_CACHE_TTL_SECONDS = 30;
 // the battery devices the last re-read left open and tagged (#4030).
 inline constexpr int BATTERY_INFO_REFRESH_SECONDS = 300;
 
+// The same while a battery is missing from that read: one taken out or swapped since, or one that didn't
+// answer it (#4054). The rate and remaining charge aren't shown until every battery is in again.
+inline constexpr int BATTERY_INFO_RETRY_SECONDS = 10;
+
 // How long WindowsProcessProbe reuses the account name LookupAccountSidW gave for a SID (seconds)
 // (#2982). The owner read asks the LSA to name each process's token user SID on every heavy detail
 // pass; that call was most of the pass, though a machine's processes are owned by a handful of
