@@ -489,7 +489,7 @@ constexpr ULONG PROCESS_INFO_COMMAND_LINE = 60;
         return {};
     }
 
-    return Windows::versionInfoCompanyName(buffer);
+    return Windows::versionInfoString(buffer, L"CompanyName");
 }
 
 /// readVersionCompanyName() of @p imagePath, cached by executable path; version resources do not change at runtime.

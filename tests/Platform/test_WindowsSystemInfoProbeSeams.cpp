@@ -586,6 +586,16 @@ TEST(WindowsSystemInfoProbeReadersTest, GraphicsAndDeviceReadersFailEmpty)
     EXPECT_TRUE(devices.readHubPorts("USB\\TASKSMACK-1722\\NO-SUCH-HUB", {1, 2}).empty());
 }
 
+TEST(WindowsSystemInfoProbeReadersTest, ADriversVersionAndCompanyAreRead)
+{
+    const WindowsDrivers::Functions drivers = WindowsSystemInfoProbe::driverFunctions();
+    const WindowsDrivers::FileVersionRecord tcpip = drivers.readFileVersion(drivers.windowsDirectory() + "\\System32\\drivers\\tcpip.sys");
+    // Not its major and minor: Windows reports 6.2 to a program whose manifest doesn't name Windows 10, as this test's
+    // doesn't.
+    EXPECT_EQ(std::ranges::count(tcpip.version, '.'), 3) << tcpip.version;
+    EXPECT_EQ(tcpip.company, "Microsoft Corporation");
+}
+
 TEST(WindowsSystemInfoProbeReadersTest, DriverReadersFailEmpty)
 {
     const WindowsDrivers::Functions drivers = WindowsSystemInfoProbe::driverFunctions();

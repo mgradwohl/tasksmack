@@ -85,10 +85,21 @@ struct VersionNode // NOLINT(misc-no-recursion) - a tree, built and written recu
 }
 
 /// A VS_VERSIONINFO block naming @p companyName in the US English Unicode table (040904B0), with a translation
-/// table that lists it, and @p fileVersionMs and @p fileVersionLs as its VS_FIXEDFILEINFO's file version (#4373).
-[[nodiscard]] inline std::vector<std::byte>
-versionInfoBlock(std::u16string_view companyName, std::uint32_t fileVersionMs = 0, std::uint32_t fileVersionLs = 0)
+/// table that lists it, and @p fileVersionMs and @p fileVersionLs as its VS_FIXEDFILEINFO's file version (#4373). With a
+/// @p fileDescription, the table has that too. @p listed is the one translation listed: its language in the low word.
+[[nodiscard]] inline std::vector<std::byte> versionInfoBlock(std::u16string_view companyName,
+                                                             std::uint32_t fileVersionMs = 0,
+                                                             std::uint32_t fileVersionLs = 0,
+                                                             std::u16string_view fileDescription = {},
+                                                             std::uint32_t listed = 0x04B00409U)
 {
+    std::vector<VersionNode> strings{
+        VersionNode{.key = u"CompanyName", .value = utf16Value(companyName), .text = true, .children = {}},
+    };
+    if (!fileDescription.empty())
+    {
+        strings.push_back({.key = u"FileDescription", .value = utf16Value(fileDescription), .text = true, .children = {}});
+    }
     std::vector<std::byte> fixed;
     put32(fixed, 0, 0xFEEF04BDU); // VS_FIXEDFILEINFO's dwSignature
     put32(fixed, 4, 0x00010000U); // dwStrucVersion
@@ -96,7 +107,7 @@ versionInfoBlock(std::u16string_view companyName, std::uint32_t fileVersionMs = 
     put32(fixed, 12, fileVersionLs);
     fixed.resize(52);
     std::vector<std::byte> translation;
-    put32(translation, 0, 0x04B00409U); // US English, Unicode
+    put32(translation, 0, listed); // US English, Unicode, unless told another
     const VersionNode root{
         .key = u"VS_VERSION_INFO",
         .value = fixed,
@@ -113,10 +124,7 @@ versionInfoBlock(std::u16string_view companyName, std::uint32_t fileVersionMs = 
                                 .key = u"040904B0",
                                 .value = {},
                                 .text = true,
-                                .children =
-                                    {
-                                        VersionNode{.key = u"CompanyName", .value = utf16Value(companyName), .text = true, .children = {}},
-                                    },
+                                .children = strings,
                             },
                         },
                 },
