@@ -666,6 +666,14 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     return merged;
 }
 
+/// Whether @p range overlaps any of @p merged, which sortedAndMerged() returned: a search, not a scan, since a file may
+/// hold a great many of both (#5044).
+[[nodiscard]] bool overlapsAny(std::span<const Range> merged, const Range& range)
+{
+    const auto after = std::ranges::upper_bound(merged, range.begin, {}, &Range::end);
+    return after != merged.end() && overlaps(range, *after);
+}
+
 /// Merges @p layout's patches once none of them can be dropped any more: the generous widths above may overlap.
 void mergePatches(Layout& layout)
 {
@@ -1027,11 +1035,11 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         return malformed("its pseudo-relocation list lies where it isn't compared as it is");
     }
     fixed.push_back(*list);
+    fixed = sortedAndMerged(std::move(fixed));
     std::ranges::sort(targets, {}, &Range::begin);
     for (std::size_t i = 0; i < targets.size(); ++i)
     {
-        if ((i + 1 < targets.size() && targets[i].end > targets[i + 1].begin) ||
-            std::ranges::any_of(fixed, [&](const Range& field) { return overlaps(targets[i], field); }))
+        if ((i + 1 < targets.size() && targets[i].end > targets[i + 1].begin) || overlapsAny(fixed, targets[i]))
         {
             return malformed("a pseudo-relocation patches what says what is compared");
         }
@@ -1251,12 +1259,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
     }
     // In one pass, not one per table: a file may have thousands of tables and millions of patches (#5044).
     neverPatched = sortedAndMerged(std::move(neverPatched));
-    const auto patchesATable = [&neverPatched](const Range& patch)
-    {
-        const auto after = std::ranges::upper_bound(neverPatched, patch.begin, {}, &Range::end);
-        return after != neverPatched.end() && overlaps(patch, *after);
-    };
-    if (std::erase_if(layout.patches, patchesATable) != 0)
+    if (std::erase_if(layout.patches, [&neverPatched](const Range& patch) { return overlapsAny(neverPatched, patch); }) != 0)
     {
         layout.patchedBy = "dynamic relocations: they patch its import tables";
     }
