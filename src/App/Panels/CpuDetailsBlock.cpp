@@ -1,6 +1,8 @@
 #include "CpuDetailsBlock.h"
 
 #include "App/Panels/CpuDetailsText.h"
+#include "App/Panels/ProcessOverviewCard.h"
+#include "App/Panels/SectionCopyButton.h"
 #include "UI/Card.h"
 #include "UI/ChromeWidgets.h"
 #include "UI/IconsFontAwesome6.h"
@@ -16,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace App::CpuDetailsBlock
@@ -124,6 +127,7 @@ bool render(const Content& content, MeasuredRows& measured)
     // cursor ends where the line of text would, so the collapsed block is exactly one text line.
     const ImVec2 lineStart = ImGui::GetCursorScreenPos();
     const float lineWidth = std::max(ImGui::GetContentRegionAvail().x, 1.0F);
+    SectionCopyButton::allowOverNextHeader(); // the Copy button sits on the toggle's line
     const bool toggled = ImGui::InvisibleButton("##CpuDetailsToggle", ImVec2(lineWidth, ImGui::GetTextLineHeight()));
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
     {
@@ -140,9 +144,21 @@ bool render(const Content& content, MeasuredRows& measured)
 
     if (content.expanded)
     {
+        SectionCopyButton::renderOverHeader("CpuDetails", !content.rows.empty(), [&content] { return copyText(content); });
         renderRows("##CpuDetails", content.rows, content.rowsGeneration, measured);
     }
     return toggled;
+}
+
+std::string copyText(const Content& content)
+{
+    std::string title("CPU Details");
+    if (!content.cpuModel.empty())
+    {
+        title += "\nModel: ";
+        title += content.cpuModel;
+    }
+    return ProcessOverviewCard::cardText(title, content.rows);
 }
 
 void renderRows(const char* tableId, std::span<const CpuDetailsText::Row> rows, std::uint64_t rowsGeneration, MeasuredRows& measured)

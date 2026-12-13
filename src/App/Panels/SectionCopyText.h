@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -17,7 +18,7 @@ namespace App::SectionCopyText
 /// cell (an environment variable can hold either) becomes a space, or it would start a new cell or row where it is pasted.
 /// Nothing else is changed: a cell starting with '=' or '-' is not guarded against a spreadsheet reading it as a
 /// formula, since the guard would be wrong text everywhere else it is pasted. The user guide says to paste as text.
-inline void appendLine(std::string& text, std::initializer_list<std::optional<std::string_view>> cells)
+inline void appendLine(std::string& text, std::span<const std::optional<std::string_view>> cells)
 {
     bool first = true;
     for (const std::optional<std::string_view>& cell : cells)
@@ -37,6 +38,12 @@ inline void appendLine(std::string& text, std::initializer_list<std::optional<st
             text.begin() + static_cast<std::ptrdiff_t>(start), text.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
     }
     text += '\n';
+}
+
+/// The same, of a braced list.
+inline void appendLine(std::string& text, std::initializer_list<std::optional<std::string_view>> cells)
+{
+    appendLine(text, std::span(cells.begin(), cells.size()));
 }
 
 /// @p cell where its column is @p shown, else none.

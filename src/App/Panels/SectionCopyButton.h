@@ -39,29 +39,36 @@ inline constexpr const char* LABEL = ICON_FA_COPY "  Copy";
     return pressed;
 }
 
-/// Before a collapsing header that renderOverHeader() follows: without it, the header takes the button's clicks.
-inline void allowOverNextHeader()
-{
-    ImGui::SetNextItemAllowOverlap();
-}
-
-/// The button over the collapsing header just drawn open, which copies what @p text returns. Nothing without
-/// @p hasRows: there is nothing to copy before the first read, or after one that was refused. @p id tells one
-/// section's button from another's in the same window.
+/// The button on the line just drawn, which copies what @p text returns. @p id tells one section's button from
+/// another's in the same window.
 template<typename Text>
     requires std::convertible_to<std::invoke_result_t<const Text&>, std::string>
-inline void renderOverHeader(const char* id, bool hasRows, const Text& text)
+inline void renderCopying(const char* id, const Text& text)
 {
-    if (!hasRows)
-    {
-        return;
-    }
     ImGui::PushID(id);
     if (render("Copy this section as plain text"))
     {
         UI::setClipboardUtf8(text());
     }
     ImGui::PopID();
+}
+
+/// Before a collapsing header that renderOverHeader() follows: without it, the header takes the button's clicks.
+inline void allowOverNextHeader()
+{
+    ImGui::SetNextItemAllowOverlap();
+}
+
+/// renderCopying() over the collapsing header just drawn open. Nothing without @p hasRows: there is nothing to copy
+/// before the first read, or after one that was refused.
+template<typename Text>
+    requires std::convertible_to<std::invoke_result_t<const Text&>, std::string>
+inline void renderOverHeader(const char* id, bool hasRows, const Text& text)
+{
+    if (hasRows)
+    {
+        renderCopying(id, text);
+    }
 }
 
 } // namespace App::SectionCopyButton

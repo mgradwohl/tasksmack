@@ -1,6 +1,8 @@
 #include "NetworkSection.h"
 
 #include "App/Panels/NetInterfaceUtils.h"
+#include "App/Panels/SectionCopyButton.h"
+#include "App/Panels/SectionCopyText.h"
 #include "App/Panels/StorageSection.h"
 #include "Domain/SharedHistory.h"
 #include "Domain/SystemSnapshot.h"
@@ -648,6 +650,10 @@ void renderNetworkChartAndTable(RenderContext& ctx, const UI::Theme& theme, doub
                 ImGui::SetTooltip("Also list the %zu down, virtual and Bluetooth interfaces hidden by default", hiddenCount);
             }
         }
+        if (!sortedInterfaces.empty())
+        {
+            SectionCopyButton::renderCopying("InterfaceStatus", [&cache] { return interfaceStatusText(cache); });
+        }
         ImGui::Spacing();
 
         constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp;
@@ -772,6 +778,27 @@ void renderNetworkChartAndTable(RenderContext& ctx, const UI::Theme& theme, doub
     }
 }
 } // namespace
+
+std::string interfaceStatusText(const FrameCache& cache)
+{
+    std::string text;
+    SectionCopyText::appendLine(text, {"Type", "Name", "Status", "Speed", "Sent", "Received"});
+    for (std::size_t i = 0; i < std::min(cache.statusRows.size(), cache.statusRowText.size()); ++i)
+    {
+        const auto& iface = cache.statusRows[i];
+        const auto& shown = cache.statusRowText[i];
+        SectionCopyText::appendLine(text,
+                                    {
+                                        NetInterfaceUtils::interfaceTypeName(shown.type),
+                                        iface.displayName.empty() ? iface.name : iface.displayName,
+                                        iface.isUp ? "Up" : "Down",
+                                        shown.speed.empty() ? std::string_view{"-"} : std::string_view{shown.speed},
+                                        shown.sent.text,
+                                        shown.received.text,
+                                    });
+    }
+    return text;
+}
 
 void renderNetworkSection(RenderContext& ctx)
 {

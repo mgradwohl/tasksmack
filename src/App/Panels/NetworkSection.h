@@ -70,6 +70,10 @@ struct FrameCache
     std::vector<StatusRowText> statusRowText;
 };
 
+/// The Interface Status card as its Copy button copies it (#4033): the column names, then a line per interface
+/// listed, with its type in words.
+[[nodiscard]] std::string interfaceStatusText(const FrameCache& cache);
+
 /// Context struct containing all state needed to render network/disk sections.
 /// This allows the render functions to be extracted from SystemMetricsPanel
 /// without requiring access to private members.
