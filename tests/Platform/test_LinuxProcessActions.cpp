@@ -1645,6 +1645,8 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarge
     const std::stop_source stop;
     int failures = 0;
     int failuresWhileGcoreRan = 0;
+    // What the last dump that didn't throw said. One that fails early, before gcore starts, ends the sweep too soon.
+    std::string lastResult = "no dump returned";
     for (std::int64_t nth = 0;; ++nth)
     {
         bool threw = false;
@@ -1652,7 +1654,8 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarge
             const ::TestSupport::FailAllocationAfter failing(nth);
             try
             {
-                static_cast<void>(actions.createDump(child.target(), dumps.path, stop.get_token()));
+                ProcessDumpResult dump = actions.createDump(child.target(), dumps.path, stop.get_token());
+                lastResult = dump.has_value() ? std::string() : std::move(dump).error(); // neither allocates
             }
             catch (const std::bad_alloc&)
             {
@@ -1693,7 +1696,8 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarge
         std::filesystem::remove(finishedMark, ec);
     }
     EXPECT_GT(failures, 1);
-    EXPECT_GT(failuresWhileGcoreRan, 0) << "at least one allocation failed while gcore ran, after its stop";
+    EXPECT_GT(failuresWhileGcoreRan, 0) << "at least one allocation failed while gcore ran, after its stop. " << failures
+                                        << " allocations failed in all; the dump that ended the sweep said: " << lastResult;
 #endif
 }
 
