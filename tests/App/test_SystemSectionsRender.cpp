@@ -9,6 +9,7 @@
 #include "App/Panels/MemorySection.h"
 #include "App/Panels/NetInterfaceUtils.h"
 #include "App/Panels/NetworkSection.h"
+#include "App/Panels/SectionCopyButton.h"
 #include "App/Panels/StorageSection.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/SharedHistory.h"
@@ -1428,6 +1429,14 @@ TEST_F(SystemSectionsRenderTest, NetworkStatusTableShowsBluetoothAndVirtualAdapt
         EXPECT_EQ(type, iface.isVirtual ? NetInterfaceUtils::InterfaceType::Virtual : NetInterfaceUtils::InterfaceType::Bluetooth)
             << iface.name;
     }
+    // #4033: its Copy lists the same rows, with the type in words and a dash for a speed nobody reported.
+    EXPECT_TRUE(text.contains(SectionCopyButton::LABEL)) << text;
+    inputs.cache.statusRowText[0].speed.clear();
+    const std::string copied = NetworkSection::interfaceStatusText(inputs.cache);
+    EXPECT_TRUE(copied.starts_with("Type\tName\tStatus\tSpeed\tSent\tReceived\n")) << copied;
+    EXPECT_TRUE(copied.contains("Bluetooth\tPersonal Area Network Adapter\tUp\t")) << copied;
+    EXPECT_TRUE(copied.contains("Virtual\tHyper-V Virtual Ethernet Adapter\tUp\t")) << copied;
+    EXPECT_TRUE(copied.contains("\tUp\t-\t")) << copied;
     // And the icons drawn: the Bluetooth and cloud icons, never the wired ones.
     EXPECT_NE(text.find(ICON_FA_BLUETOOTH), std::string::npos) << text;
     EXPECT_NE(text.find(ICON_FA_CLOUD), std::string::npos) << text;

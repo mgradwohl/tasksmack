@@ -69,6 +69,18 @@ TEST(NumaNodesTextTest, ColumnsFollowWhetherTotalsAreKnown)
     }
 }
 
+// #4033: the card as its Copy copies it.
+TEST(NumaNodesTextTest, CopyTextHasALinePerNode)
+{
+    Domain::SystemSnapshot snap;
+    snap.numaNodeTotalsKnown = false;
+    snap.numaNodes = {node(0, 0, 7), node(1, 8, 15)};
+    NumaNodesText::TableCache cache;
+    const std::string text = NumaNodesText::copyText(cache.get(snap));
+    EXPECT_TRUE(text.starts_with("Node\tCPUs\tCPU\tAvailable\n0\t0-7\t")) << text;
+    EXPECT_TRUE(text.contains("\n1\t8-15\t")) << text;
+}
+
 TEST(NumaNodesTextTest, RowWithTotals)
 {
     const auto cells = NumaNodesText::row(node(1, 8, 15), true);

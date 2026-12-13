@@ -26,17 +26,36 @@ namespace App::SectionCopyButton
 /// The button's label, also its ImGui ID within the window it is drawn in.
 inline constexpr const char* LABEL = ICON_FA_COPY "  Copy";
 
+/// How wide the button is at the current font, for a header that must end short of it.
+[[nodiscard]] inline float width()
+{
+    return ImGui::CalcTextSize(LABEL).x + (ImGui::GetStyle().FramePadding.x * 2.0F);
+}
+
 /// Draws the button on the line just drawn (a section header), right-aligned in the content region,
 /// with @p tooltip on hover. @return Whether it was pressed this frame.
 [[nodiscard]] inline bool render(const char* tooltip)
 {
-    const float width = ImGui::CalcTextSize(LABEL).x + (ImGui::GetStyle().FramePadding.x * 2.0F);
     // The content region's right edge in window coordinates, as the obsolete GetContentRegionMax() gave it (#4431).
     const float rightEdge = ImGui::GetContentRegionAvail().x + ImGui::GetCursorScreenPos().x - ImGui::GetWindowPos().x;
-    ImGui::SameLine(std::max(rightEdge - width, 0.0F));
+    ImGui::SameLine(std::max(rightEdge - width(), 0.0F));
     const bool pressed = ImGui::SmallButton(LABEL);
     ImGui::SetItemTooltip("%s", tooltip);
     return pressed;
+}
+
+/// The button on the line just drawn, which copies what @p text returns. @p id tells one section's button from
+/// another's in the same window.
+template<typename Text>
+    requires std::convertible_to<std::invoke_result_t<const Text&>, std::string>
+inline void renderCopying(const char* id, const Text& text)
+{
+    ImGui::PushID(id);
+    if (render("Copy this section as plain text"))
+    {
+        UI::setClipboardUtf8(text());
+    }
+    ImGui::PopID();
 }
 
 /// Before a collapsing header that renderOverHeader() follows: without it, the header takes the button's clicks.
@@ -45,23 +64,16 @@ inline void allowOverNextHeader()
     ImGui::SetNextItemAllowOverlap();
 }
 
-/// The button over the collapsing header just drawn open, which copies what @p text returns. Nothing without
-/// @p hasRows: there is nothing to copy before the first read, or after one that was refused. @p id tells one
-/// section's button from another's in the same window.
+/// renderCopying() over the collapsing header just drawn open. Nothing without @p hasRows: there is nothing to copy
+/// before the first read, or after one that was refused.
 template<typename Text>
     requires std::convertible_to<std::invoke_result_t<const Text&>, std::string>
 inline void renderOverHeader(const char* id, bool hasRows, const Text& text)
 {
-    if (!hasRows)
+    if (hasRows)
     {
-        return;
+        renderCopying(id, text);
     }
-    ImGui::PushID(id);
-    if (render("Copy this section as plain text"))
-    {
-        UI::setClipboardUtf8(text());
-    }
-    ImGui::PopID();
 }
 
 } // namespace App::SectionCopyButton

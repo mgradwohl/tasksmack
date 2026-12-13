@@ -3,6 +3,7 @@
 // The CPU Cores tab's NUMA nodes card (#3088): whether it shows, its heading, and its table's columns
 // and cells. Pure (no ImGui calls), so it is unit-tested; NumaNodesView draws it.
 
+#include "App/Panels/SectionCopyText.h"
 #include "Domain/Numeric.h"
 #include "Domain/SystemSnapshot.h"
 #include "UI/Format.h"
@@ -13,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -208,5 +210,27 @@ class TableCache
     bool m_TotalsKnown = false;
     bool m_Built = false;
 };
+
+/// The card as its Copy button copies it (#4033): the column names, then a line per node.
+[[nodiscard]] inline std::string copyText(const Table& table)
+{
+    std::string text;
+    std::vector<std::optional<std::string_view>> cells;
+    for (const Column& column : table.columns)
+    {
+        cells.emplace_back(column.name);
+    }
+    SectionCopyText::appendLine(text, cells);
+    for (const std::vector<Cell>& row : table.rows)
+    {
+        cells.clear();
+        for (const Cell& cell : row)
+        {
+            cells.emplace_back(cell.text);
+        }
+        SectionCopyText::appendLine(text, cells);
+    }
+    return text;
+}
 
 } // namespace App::NumaNodesText

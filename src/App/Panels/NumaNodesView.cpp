@@ -1,6 +1,7 @@
 #include "NumaNodesView.h"
 
 #include "App/Panels/NumaNodesText.h"
+#include "App/Panels/SectionCopyButton.h"
 #include "Domain/SystemSnapshot.h"
 #include "UI/Card.h"
 #include "UI/ChromeWidgets.h"
@@ -44,6 +45,7 @@ bool render(const Domain::SystemSnapshot& snap)
     if (UI::Widgets::beginCompactCard("##NumaNodesCard", ImVec2(-FLT_MIN, 0.0F), ImGuiChildFlags_AutoResizeY))
     {
         (void) UI::Widgets::sectionHeader(ICON_FA_SITEMAP, table.heading);
+        SectionCopyButton::renderCopying("NumaNodes", [&table] { return NumaNodesText::copyText(table); });
         ImGui::Spacing();
         constexpr ImGuiTableFlags TABLE_FLAGS = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp;
         if (ImGui::BeginTable("##NumaNodesTable", static_cast<int>(columns.size()), TABLE_FLAGS))
