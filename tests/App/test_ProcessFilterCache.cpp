@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -145,6 +146,22 @@ TEST(ProcessFilterMatchTest, TheFilterMatchesTheOwnersAccount)
     EXPECT_TRUE(matches(NAME, COMMAND, "", "root", "root")); // Linux: the user name, no domain
     EXPECT_FALSE(matches(NAME, COMMAND, "", "", "alice"));
     EXPECT_TRUE(matches(NAME, COMMAND, "", "", "")); // an empty term keeps every row
+}
+
+// #4757: a PID is found by its first digits; any other term says nothing about PIDs.
+TEST(ProcessFilterMatchTest, AnAllDigitsTermMatchesTheStartOfThePid)
+{
+    using App::ProcessFilterCache::matchesPid;
+    EXPECT_TRUE(matchesPid(4120, "4120"));
+    EXPECT_TRUE(matchesPid(4120, "41"));
+    EXPECT_FALSE(matchesPid(4120, "120")); // not in the middle
+    EXPECT_FALSE(matchesPid(4120, "41200"));
+    EXPECT_FALSE(matchesPid(4120, "41a"));
+    EXPECT_FALSE(matchesPid(4120, " 41"));
+    EXPECT_FALSE(matchesPid(4120, "-4"));
+    EXPECT_FALSE(matchesPid(4120, ""));
+    EXPECT_TRUE(matchesPid(0, "0")); // Windows' System Idle Process
+    EXPECT_TRUE(matchesPid(std::numeric_limits<std::int32_t>::max(), "2147483647"));
 }
 
 } // namespace

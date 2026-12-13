@@ -7,7 +7,11 @@
 #include "Platform/AsciiCase.h"
 #include "Platform/Utf8CaseFold.h"
 
+#include <algorithm>
+#include <array>
+#include <charconv>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 
 namespace App::ProcessFilterCache
@@ -39,6 +43,19 @@ isStale(std::uint64_t adoptedVersion, std::uint64_t filterVersion, std::string_v
 matches(std::string_view name, std::string_view command, std::string_view userDomain, std::string_view user, std::string_view term) noexcept
 {
     return matches(name, command, term) || Domain::AccountName::matches(userDomain, user, term);
+}
+
+/// Whether @p pid starts with the digits of @p term (#4757): typing a PID narrows to it digit by digit. A term
+/// that isn't all digits matches no PID.
+[[nodiscard]] constexpr bool matchesPid(std::int32_t pid, std::string_view term) noexcept
+{
+    if (term.empty() || pid < 0 || !std::ranges::all_of(term, [](char c) { return c >= '0' && c <= '9'; }))
+    {
+        return false;
+    }
+    std::array<char, std::numeric_limits<std::int32_t>::digits10 + 1> digits{};
+    const auto written = std::to_chars(digits.data(), digits.data() + digits.size(), pid);
+    return std::string_view(digits.data(), written.ptr).starts_with(term);
 }
 
 } // namespace App::ProcessFilterCache

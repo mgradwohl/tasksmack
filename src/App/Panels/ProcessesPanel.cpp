@@ -142,7 +142,7 @@ constexpr std::string_view COLUMNS_LABEL = ICON_FA_TABLE_COLUMNS " Columns";
 constexpr const char* COLUMNS_POPUP_ID = "##ColumnsMenu";
 constexpr const char* SORT_MENU_POPUP_ID = "##SortMenu"; // F6 (#3097)
 constexpr const char* ROW_MENU_POPUP_ID = "##ProcessRowMenu";
-constexpr const char* FILTER_HINT = ICON_FA_MAGNIFYING_GLASS "  Filter by name, command or user...";
+constexpr const char* FILTER_HINT = ICON_FA_MAGNIFYING_GLASS "  Filter by name, PID, command or user...";
 // Tree view's Expand all and Collapse all (#838): icon buttons, explained by their tooltips.
 constexpr const char* EXPAND_ALL_BUTTON = ICON_FA_ANGLES_DOWN "##ExpandAll";
 constexpr const char* COLLAPSE_ALL_BUTTON = ICON_FA_ANGLES_UP "##CollapseAll";
@@ -1940,11 +1940,13 @@ void ProcessesPanel::renderContent()
         m_CachedFilteredIndices.clear();
         m_CachedFilteredIndices.reserve(currentSnapshots.size());
 
-        // Case-insensitive, in the name, the command line or the owner's account, as the user guide says (#838, #3328)
+        // Case-insensitive, in the name, the command line or the owner's account, or the start of the PID, as the user
+        // guide says (#838, #3328, #4757)
         for (size_t i = 0; i < currentSnapshots.size(); ++i)
         {
             const Domain::ProcessSnapshot& candidate = currentSnapshots[i];
             if (ProcessFilterCache::matches(candidate.name, candidate.command, candidate.userDomain, candidate.user, searchTerm) ||
+                ProcessFilterCache::matchesPid(candidate.pid, searchTerm) ||
                 m_Pins.contains(candidate.name)) // a pinned process stays in view (#3061)
             {
                 m_CachedFilteredIndices.push_back(i);
