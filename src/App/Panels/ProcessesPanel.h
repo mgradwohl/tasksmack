@@ -70,6 +70,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 struct ImFont; // Forward declaration for TextSizeCache
@@ -366,6 +367,19 @@ class ProcessesPanel : public Panel
     [[nodiscard]] std::size_t sessionSignInBuildsForTesting() const noexcept
     {
         return m_SessionSignInBuilds;
+    }
+
+    /// How many session rows' "name · status" texts have been built (#5002): once per session per groups rebuild or
+    /// minute, and only while the Status column is hidden.
+    [[nodiscard]] std::size_t sessionNameStatusBuildsForTesting() const noexcept
+    {
+        return m_SessionNameStatusBuilds;
+    }
+
+    /// Test seam: the group and session rows' statuses tell idle times from @p nowUsec instead of the system clock (#5002).
+    void setNowUsecForTesting(std::function<std::uint64_t()> nowUsec)
+    {
+        m_NowUsecForTesting = std::move(nowUsec);
     }
 
     /// The filter box's text, for the UI scenarios driving it through the whole shell (#2711).
@@ -816,15 +830,20 @@ class ProcessesPanel : public Panel
     {
         std::string headerName;
         std::array<std::optional<std::string>, static_cast<std::size_t>(ProcessColumn::Count)> totals{};
-        std::uint64_t statusMinute = UINT64_MAX; ///< The minute headerStatus and sessionStatus were built in
+        std::uint64_t statusMinute = UINT64_MAX; ///< The minute the statuses, sessionNameStatus' too, were built in
         std::string headerStatus;
         std::vector<std::string> sessionStatus;
         std::vector<std::string> sessionName;
         std::vector<std::string> sessionSignIn; ///< Each session's sign-in time, empty for none (#4382)
+        /// Each session's "name · status", drawn with the Status column hidden (#5002): empty until it first is, and again
+        /// whenever sessionStatus is rebuilt. Its name changes only with the groups, which clear all of this.
+        std::vector<std::string> sessionNameStatus;
     };
     std::vector<GroupRowTexts> m_GroupRowTexts;
-    std::size_t m_GroupHeaderTextBuilds = 0; ///< How many header names were formatted (tests: once per rebuild)
-    std::size_t m_SessionSignInBuilds = 0;   ///< How many session sign-in times were formatted (#4382)
+    std::size_t m_GroupHeaderTextBuilds = 0;            ///< How many header names were formatted (tests: once per rebuild)
+    std::size_t m_SessionSignInBuilds = 0;              ///< How many session sign-in times were formatted (#4382)
+    std::size_t m_SessionNameStatusBuilds = 0;          ///< How many sessionNameStatus texts were built (#5002)
+    std::function<std::uint64_t()> m_NowUsecForTesting; ///< Set by the test seam only; else UserGrouping::nowUsec()
     /// m_GroupRowTexts[@p groupIndex], its statuses rebuilt when the minute has changed.
     GroupRowTexts& groupRowTexts(std::size_t groupIndex);
     ProcessColumn m_SortColumn = ProcessColumn::CpuPercent; // the table's sort, for ordering the groups

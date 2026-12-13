@@ -672,6 +672,20 @@ class ProcessesPanelUserGroupsTest : public ProcessesPanelRenderTest
         return text;
     }
 
+    /// Makes the Name column 700 pixels wide, so a session row's text is drawn, and captured, whole: a cell too
+    /// narrow for it is cut with an ellipsis, whatever the default width is.
+    static void widenNameColumn(ProcessesPanel& panel)
+    {
+        constexpr float WIDE = 700.0F;
+        ASSERT_NE(processTable(), nullptr);
+        ImGuiTable* const table = ImGui::TableFindByID(processTable()->ID);
+        const int name = static_cast<int>(toIndex(ProcessColumn::Name));
+        table->Columns[name].WidthRequest = WIDE;
+        static_cast<void>(renderAndCapture(panel));
+        static_cast<void>(renderAndCapture(panel));
+        ASSERT_GE(table->Columns[name].WidthGiven, WIDE);
+    }
+
     /// The middle of the table's Name column at data row @p row (0: the first under the column headers).
     [[nodiscard]] static ImVec2 rowPoint(int row)
     {
@@ -806,6 +820,170 @@ TEST_F(ProcessesPanelUserGroupsTest, ASessionsSignInTimeIsFormattedOncePerRebuil
     ASSERT_GT(feed.publishedVersion(), seen) << "the feed publishes again";
     static_cast<void>(renderAndCapture(*panel));
     EXPECT_GT(panel->sessionSignInBuildsForTesting(), buildsBeforeUpdate) << "the new publication's text was built";
+    panel->onDetach();
+    feed.stop();
+}
+
+// #5002: with the Status column hidden, a session row's "name · status" is built when its session, its status' minute or
+// the column's visibility asks for it, not every frame, and what is drawn is never an earlier one. The clock is the
+// test's and both samplers wait an hour between samples, so nothing changes but what the test changes. A sample that
+// still lands rebuilds the groups, and their sign-in times with them: the builds are compared with that count (one
+// session, so one for each rebuild), never with a number of frames or with time.
+TEST_F(ProcessesPanelUserGroupsTest, ASessionsNameAndStatusAreBuiltWhenTheyChangeNotEveryFrame)
+{
+    constexpr std::uint64_t MINUTE_USEC = 60'000'000;
+    constexpr std::uint64_t START_USEC = 28'333'333 * MINUTE_USEC; // on a minute
+    std::uint64_t now = START_USEC;
+    Platform::UserSession session = signIn("2", "alice");
+    session.idle = true;
+    session.idleSinceUsec = START_USEC - (5 * MINUTE_USEC);
+    const auto fake = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{session});
+    UserSessionsFeed feed(sessionsFactory(fake));
+    feed.setInterval(std::chrono::hours(1));
+    UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
+    UserConfig::get().settings().processColumns.setVisible(ProcessColumn::Status, true);
+    const auto panel = userSessionsPanel(feed);
+    panel->setSamplingInterval(std::chrono::hours(1), false);
+    panel->setNowUsecForTesting([&now] { return now; });
+    renderUntilLoaded(*panel);
+    widenNameColumn(*panel);
+    constexpr std::string_view FIVE = "Session 2 \xC2\xB7 Idle for 5 min";
+
+    const auto draw = [&panel](int frames)
+    {
+        std::string text;
+        for (int frame = 0; frame < frames; ++frame)
+        {
+            text = renderAndCapture(*panel);
+        }
+        return text;
+    };
+    const auto showStatus = [](bool shown)
+    {
+        ImGuiTable* const table = ImGui::TableFindByID(processTable()->ID);
+        table->Columns[static_cast<int>(toIndex(ProcessColumn::Status))].IsUserEnabledNextFrame = shown;
+    };
+    // Builds of the text beyond the one each groups rebuild makes. Constant while only the groups are rebuilt.
+    const auto extraBuilds = [&panel]
+    {
+        return static_cast<std::int64_t>(panel->sessionNameStatusBuildsForTesting()) -
+               static_cast<std::int64_t>(panel->sessionSignInBuildsForTesting());
+    };
+
+    // Status shown: its own cell says it, and the joined text is never built.
+    std::string text = renderUntil(*panel, "Idle for 5 min");
+    EXPECT_TRUE(text.contains("Idle for 5 min")) << text;
+    EXPECT_FALSE(text.contains(FIVE)) << text;
+    EXPECT_EQ(panel->sessionNameStatusBuildsForTesting(), 0U);
+
+    // Hidden: the column's visibility, alone, has it built, once.
+    showStatus(false);
+    text = draw(3);
+    EXPECT_TRUE(text.contains(FIVE)) << text;
+    EXPECT_GE(panel->sessionNameStatusBuildsForTesting(), 1U);
+    std::int64_t extra = extraBuilds();
+    const std::size_t rebuildsBefore = panel->sessionSignInBuildsForTesting();
+    const std::size_t buildsBefore = panel->sessionNameStatusBuildsForTesting();
+    text = draw(100);
+    EXPECT_TRUE(text.contains(FIVE)) << text;
+    EXPECT_EQ(extraBuilds(), extra) << "a hundred frames, nothing changed";
+    if (panel->sessionSignInBuildsForTesting() == rebuildsBefore)
+    {
+        EXPECT_EQ(panel->sessionNameStatusBuildsForTesting(), buildsBefore) << "no rebuild of the groups, so none of the text";
+    }
+
+    // The minute, alone: built once more, and the idle time follows.
+    now += 2 * MINUTE_USEC;
+    text = draw(10);
+    EXPECT_EQ(extraBuilds(), ++extra) << "one new minute";
+    EXPECT_TRUE(text.contains("Session 2 \xC2\xB7 Idle for 7 min")) << text;
+    EXPECT_FALSE(text.contains("Idle for 5 min")) << "stale: " << text;
+
+    // A minute that passes while Status is shown: the text kept from before it isn't what comes back.
+    showStatus(true);
+    static_cast<void>(draw(3));
+    now += 4 * MINUTE_USEC;
+    static_cast<void>(draw(3));
+    EXPECT_EQ(extraBuilds(), extra) << "not built while Status is shown";
+    showStatus(false);
+    text = draw(3);
+    EXPECT_EQ(extraBuilds(), ++extra);
+    EXPECT_TRUE(text.contains("Session 2 \xC2\xB7 Idle for 11 min")) << text;
+    EXPECT_FALSE(text.contains("Idle for 7 min")) << "stale: " << text;
+
+    // A publication with another status, then one with another place, in the same minute: one build for each rebuild.
+    std::size_t rebuilds = panel->sessionSignInBuildsForTesting();
+    session.state = "disconnected";
+    fake->setSessions({session});
+    feed.requestRefresh();
+    text = renderUntil(*panel, "Session 2 \xC2\xB7 Disconnected");
+    EXPECT_TRUE(text.contains("Session 2 \xC2\xB7 Disconnected")) << text;
+    EXPECT_FALSE(text.contains("Idle for")) << "stale: " << text;
+    EXPECT_GT(panel->sessionSignInBuildsForTesting(), rebuilds);
+    static_cast<void>(draw(10));
+    EXPECT_EQ(extraBuilds(), extra) << "one build for each groups rebuild";
+    session.seat = "seat7";
+    fake->setSessions({session});
+    feed.requestRefresh();
+    text = renderUntil(*panel, "seat7 \xC2\xB7 Disconnected");
+    EXPECT_TRUE(text.contains("seat7 \xC2\xB7 Disconnected")) << text;
+    EXPECT_FALSE(text.contains("Session 2")) << "stale: " << text;
+    static_cast<void>(draw(10));
+    EXPECT_EQ(extraBuilds(), extra) << "one build for each groups rebuild";
+
+    // A sample of the processes rebuilds the groups too: once more, the same text.
+    rebuilds = panel->sessionSignInBuildsForTesting();
+    panel->requestRefresh();
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (panel->sessionSignInBuildsForTesting() == rebuilds && std::chrono::steady_clock::now() < giveUp)
+    {
+        panel->onUpdate(1.0F / 60.0F);
+        text = renderAndCapture(*panel);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_GT(panel->sessionSignInBuildsForTesting(), rebuilds) << "the sample never landed";
+    EXPECT_EQ(extraBuilds(), extra);
+    EXPECT_TRUE(text.contains("seat7 \xC2\xB7 Disconnected")) << text;
+    panel->onDetach();
+    feed.stop();
+}
+
+// #5002: a panel attached again draws the new model's sessions, not the text it kept: the feed's versions start over, so
+// the first publication after the attach is numbered as the first before it, in the same minute and for the same session.
+TEST_F(ProcessesPanelUserGroupsTest, AReattachedPanelDoesNotShowTheOldSessionsNameAndStatus)
+{
+    Platform::UserSession session = signIn("2", "alice");
+    const auto fake = std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{session});
+    UserSessionsFeed feed(sessionsFactory(fake));
+    feed.setInterval(std::chrono::hours(1));
+    UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
+    UserConfig::get().settings().processColumns.setVisible(ProcessColumn::Status, false);
+    const auto panel = userSessionsPanel(feed);
+    panel->setSamplingInterval(std::chrono::hours(1), false);
+    panel->setNowUsecForTesting([] { return std::uint64_t{1'700'000'000} * 1'000'000U; });
+    renderUntilLoaded(*panel);
+    widenNameColumn(*panel);
+    std::string text = renderUntil(*panel, "Session 2 \xC2\xB7 Active");
+    ASSERT_TRUE(text.contains("Session 2 \xC2\xB7 Active")) << text;
+    const std::uint64_t versionBefore = feed.publishedVersion();
+    panel->onDetach();
+
+    session.state = "disconnected";
+    fake->setSessions({session});
+    attachAndSeed(*panel);
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
+    panel->onEvent(shown);
+    // From the first frame on: never the old text.
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    text.clear();
+    while (!text.contains("Session 2 \xC2\xB7 Disconnected") && std::chrono::steady_clock::now() < giveUp)
+    {
+        text = renderAndCapture(*panel);
+        ASSERT_FALSE(text.contains("\xC2\xB7 Active")) << "stale: " << text;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(text.contains("Session 2 \xC2\xB7 Disconnected")) << text;
+    EXPECT_EQ(feed.publishedVersion(), versionBefore) << "the same number, for another publication";
     panel->onDetach();
     feed.stop();
 }
