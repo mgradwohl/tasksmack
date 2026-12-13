@@ -207,6 +207,7 @@ void TitleBarLayer::onDetach()
     // Release the OpenGL resource now, while the GL context is still guaranteed valid,
     // rather than deferring to the (default) destructor's timing.
     m_IconTexture = UI::Texture{};
+    m_IconTexturePx = 0; // none loaded: the next frame after a later attach loads it (#5015)
 
     destroySystemCursors();
 

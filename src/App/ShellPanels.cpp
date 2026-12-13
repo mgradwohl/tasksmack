@@ -46,6 +46,10 @@ namespace App
 // reverse, so the sessions' feed and the priority changes still outlive the panels that point at them.
 struct ShellPanels::Impl
 {
+    Impl(std::function<ProcessesPanelPlatform()> makeProcessesPlatform, std::function<void(Core::Event&)> raiseProcessesEvent)
+        : m_Processes(std::move(makeProcessesPlatform), std::move(raiseProcessesEvent))
+    {}
+
     // The signed-in sessions, before the Processes panel that shows them, so it outlives it (#3377): the
     // table's Group: User. The Processes panel starts and stops it, at its attach and detach.
     UserSessionsFeed m_UserSessions;
@@ -64,7 +68,7 @@ struct ShellPanels::Impl
 
     // The PID the process model watches for Process Details, and the scratch buffer its new samples
     // are collected into each update, reused to avoid allocating.
-    std::int32_t m_WatchedPid = -1;
+    std::int32_t m_WatchedPid = -1; // for the model connectModels() last connected: a new one watches nothing yet
     std::vector<Domain::ProcessSample> m_PendingSamples;
 
     // GPU debug logging throttling.
@@ -72,7 +76,12 @@ struct ShellPanels::Impl
     bool m_LastGpuLogHasData = false;
 };
 
-ShellPanels::ShellPanels() : m_Impl(std::make_unique<Impl>())
+ShellPanels::ShellPanels() : ShellPanels(std::function<ProcessesPanelPlatform()>{}, std::function<void(Core::Event&)>{})
+{}
+
+ShellPanels::ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPlatform,
+                         std::function<void(Core::Event&)> raiseProcessesEvent)
+    : m_Impl(std::make_unique<Impl>(std::move(makeProcessesPlatform), std::move(raiseProcessesEvent)))
 {
     m_Impl->m_Services.setIconView(&m_Impl->m_Processes.iconView());
     m_Impl->m_Startup.setIconView(&m_Impl->m_Processes.iconView());
@@ -262,6 +271,12 @@ void ShellPanels::connectModels()
 {
     if (const auto processModel = m_Impl->m_Processes.processModel(); processModel != nullptr)
     {
+        // The model is new at every attach and counts its generations from 1 again (#5015): it has been told to watch
+        // nothing, and Process Details' count of the samples it took from the old one would skip the new one's. The
+        // selection made before a detach is then watched again by the next update(), and keeps updating.
+        m_Impl->m_WatchedPid = -1;
+        m_Impl->m_ProcessDetails.restartSampleIntake();
+
         m_Impl->m_SystemMetrics.setProcessModel(processModel);
 
         // Share GPU model with ProcessModel for per-process GPU data
