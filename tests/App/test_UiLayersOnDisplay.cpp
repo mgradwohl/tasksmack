@@ -830,6 +830,92 @@ TEST_F(UiLayersOnDisplayTest, TheOpenGLIconBackendMakesAndDeletesATexture)
     EXPECT_TRUE(observed.deleted);
 }
 
+/// What the re-attach driver saw of the title bar's icon.
+struct TitleBarReattachObserved
+{
+    int frames = 0;
+    bool done = false;
+    int pxBeforeDetach = -1; ///< The bundled icon size the bar loaded in its first frames
+    int pxAfterDetach = -1;
+    int pxAfterReattach = -1;
+    int pxNextFrame = -1; ///< After the first frame drawn once the bar was attached again
+};
+
+/// Pushed after UILayer and TitleBarLayer, so its onPostRender() runs once UILayer has drawn the frame, whose commands
+/// name the icon's texture: detaches the bar then and attaches it again, and reads which icon size it holds before and
+/// after.
+class TitleBarReattachDriverLayer : public Core::Layer
+{
+  public:
+    TitleBarReattachDriverLayer(TitleBarReattachObserved& observed, App::TitleBarLayer& titleBar)
+        : Layer("TitleBarReattachDriver"), m_Observed(observed), m_TitleBar(titleBar)
+    {}
+
+    void onPostRender() override
+    {
+        Core::AnimationRequest::request(Core::AnimationRequest::FULL_RATE); // keep frames coming
+        const int frame = ++m_Observed.frames;
+        if (frame == SETTLE)
+        {
+            m_Observed.pxBeforeDetach = m_TitleBar.iconTexturePxForTesting();
+            m_TitleBar.onDetach();
+            m_Observed.pxAfterDetach = m_TitleBar.iconTexturePxForTesting();
+            m_TitleBar.onAttach();
+            m_Observed.pxAfterReattach = m_TitleBar.iconTexturePxForTesting();
+        }
+        else if (frame == SETTLE + 1)
+        {
+            m_Observed.pxNextFrame = m_TitleBar.iconTexturePxForTesting();
+            m_Observed.done = true;
+            Core::Application::get().stop();
+        }
+        else if (frame > MAX_FRAMES)
+        {
+            Core::Application::get().stop();
+        }
+    }
+
+  private:
+    static constexpr int SETTLE = 10;
+    static constexpr int MAX_FRAMES = 300;
+
+    TitleBarReattachObserved& m_Observed;
+    App::TitleBarLayer& m_TitleBar;
+};
+
+// #5015: a title bar attached again loads its icon again. Its detach drops the texture, and the size it was loaded for
+// goes with it, or the next frame finds the size it wants unchanged and draws no icon until the display scale changes.
+TEST_F(UiLayersOnDisplayTest, ATitleBarAttachedAgainLoadsItsIconAgain)
+{
+    if (!hasDisplay())
+    {
+        GTEST_SKIP() << "No display available (headless environment)";
+    }
+
+    Core::ApplicationSpecification spec;
+    spec.Name = "UiLayersOnDisplayTitleBarReattachTest";
+    spec.VSync = false;
+    TitleBarReattachObserved observed;
+    try
+    {
+        Core::Application app(spec);
+        app.pushLayer<UI::UILayer>();
+        auto& titleBar = app.pushLayer<App::TitleBarLayer>();
+        app.pushLayer<TitleBarReattachDriverLayer>(observed, titleBar);
+        app.run();
+    }
+    catch (const std::exception& e)
+    {
+        FAIL() << "Application failed after the display probe passed: " << e.what();
+    }
+
+    ASSERT_TRUE(observed.done) << "the frames didn't get as far as the re-attach";
+    EXPECT_GT(observed.pxBeforeDetach, 0) << "the bar never loaded an icon";
+    EXPECT_EQ(observed.pxAfterDetach, 0);
+    EXPECT_EQ(observed.pxAfterReattach, 0);
+    EXPECT_EQ(observed.pxNextFrame, observed.pxBeforeDetach) << "the bar's first frame after the re-attach didn't load its icon again";
+}
+
 /// What the window-event driver saw.
 struct WindowEventsObserved
 {

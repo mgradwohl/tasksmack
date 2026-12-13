@@ -149,6 +149,13 @@ class ProcessDetailsPanel : public Panel
         return m_SampleIntake.lastVersion;
     }
 
+    /// A new process model counts its generations from 1 again (#5015): the shell forgets the old one's, so the
+    /// new one's samples are taken in. The selection, and the history already drawn, stay.
+    void restartSampleIntake() noexcept
+    {
+        m_SampleIntake = {};
+    }
+
     /// The selected process as last sampled, or nullptr when no sample of it has arrived since the
     /// selection. Valid until the next updateWithSamples() or selection change.
     [[nodiscard]] const Domain::ProcessSnapshot* displayedSnapshot() const

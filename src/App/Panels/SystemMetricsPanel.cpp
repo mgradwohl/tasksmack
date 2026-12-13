@@ -475,6 +475,39 @@ void SystemMetricsPanel::onDetach()
     m_GPUModel.reset();
     m_StorageModel.reset();
     m_Model.reset();
+    // What was worked out from the old models' versions and publications (#5015). A later attach's new models count
+    // from 1 again, so each would match the old number once, and a new publication allocated where an old one was
+    // matches the frame caches' pointer: the new data would show as the old. The samplers are joined and the
+    // publications let go above, so nothing is still being adopted. (The caches only compare the pointer, never read
+    // through it, so it never dangled.)
+    m_ProcessHistoryVersion = 0;
+    // What was copied from the old process model too: until the new one's first sample there is nothing newer than
+    // version 0 to adopt, and the old totals would stay on the Resources charts and in the CPU details.
+    m_ProcessHistoryTimestamps = {};
+    m_ProcessPowerHistory = {};
+    m_ProcessPageFaultsHistory = {};
+    m_ProcessThreadCountHistory = {};
+    m_ProcessHandleCountHistory = {};
+    m_ProcessCapabilities = {};
+    m_ChartGenerations.processHistoriesAdopted(); // the charts' reduced points were the old histories'
+    // The bars start at the new models' first values, not from the old ones'.
+    m_SmoothedCpu = {};
+    m_SmoothedMemory = {};
+    m_SmoothedPower = {};
+    m_SmoothedResources = {};
+    m_SmoothedSystemIO = {};
+    m_SmoothedNetwork = {};
+    m_SmoothedPerDisk.clear();
+    m_SmoothedGPUs.clear();
+    m_SmoothedAccelerators.clear();
+    m_SmoothedPerCore.clear();
+    m_CpuDetails = {};
+    m_CpuDetailsMeasured = {};
+    m_BatteryDetails = {};
+    m_BatteryDetailsMeasured = {};
+    m_NetworkFrameCache = {};
+    m_GpuFrameCache = {};
+    m_NpuFrameCache = {};
 }
 
 void SystemMetricsPanel::setSamplingInterval(std::chrono::milliseconds interval, bool forceSample)
