@@ -94,7 +94,7 @@ TEST(AlertWatchTest, ALongGapBetweenReadingsIsNotTimeOverTheThreshold)
     AlertWatch watch;
     const AlertRule rule{.threshold = 90.0, .hold = seconds(60)};
     EXPECT_EQ(watch.observe(rule, at(0), 99.0), AlertChange::None);
-    EXPECT_EQ(watch.observe(rule, at(3600), 99.0), AlertChange::None) << "the machine slept for an hour";
+    EXPECT_EQ(watch.observe(rule, at(3600), 99.0), AlertChange::None) << "nothing was read for an hour";
     const Clock::duration longest = std::chrono::milliseconds(Sampling::ALERT_MAX_READING_GAP_MS);
     Clock::time_point now = at(3600);
     while (now - at(3600) < rule.hold)
@@ -112,6 +112,22 @@ TEST(AlertWatchTest, ALongGapBetweenReadingsIsNotTimeOverTheThreshold)
     EXPECT_EQ(change, AlertChange::Started);
 }
 
+TEST(AlertWatchTest, ANewThresholdStartsTheWaitAgain)
+{
+    AlertWatch watch;
+    const AlertRule low{.threshold = 50.0, .hold = seconds(5)};
+    const AlertRule high{.threshold = 90.0, .hold = seconds(5)};
+    static_cast<void>(watch.observe(low, at(0), 60.0));
+    static_cast<void>(watch.observe(low, at(4), 60.0));
+    EXPECT_EQ(watch.observe(high, at(5), 95.0), AlertChange::None) << "one spike isn't five seconds over the new threshold";
+    EXPECT_EQ(watch.observe(high, at(10), 95.0), AlertChange::Started);
+
+    static_cast<void>(watch.observe(high, at(11), 80.0));
+    EXPECT_EQ(watch.observe(low, at(16), 40.0), AlertChange::None) << "nor is one dip five seconds under it";
+    EXPECT_TRUE(watch.active());
+    EXPECT_EQ(watch.observe(low, at(21), 40.0), AlertChange::Ended);
+}
+
 TEST(AlertWatchTest, PeakIsTheHighestSinceTheCrossing)
 {
     AlertWatch watch;
@@ -127,9 +143,10 @@ TEST(AlertWatchTest, PeakIsTheHighestSinceTheCrossing)
     EXPECT_DOUBLE_EQ(watch.peak(), 91.0) << "the next one starts afresh";
 }
 
-[[nodiscard]] ProcessAlertWatch::Reading process(std::uint64_t key, std::int32_t pid, std::string_view name, std::optional<double> value)
+[[nodiscard]] ProcessAlertWatch::Reading
+process(std::uint64_t startTicks, std::int32_t pid, std::string_view name, std::optional<double> value)
 {
-    return {.key = key, .pid = pid, .name = name, .value = value};
+    return {.pid = pid, .startTimeTicks = startTicks, .name = name, .value = value};
 }
 
 TEST(ProcessAlertWatchTest, EachProcessHasItsOwnAlert)
@@ -170,6 +187,19 @@ TEST(ProcessAlertWatchTest, AnExitEndsTheAlertAndAReusedPidIsAnotherProcess)
     EXPECT_EQ(events[0].name, "first");
     EXPECT_TRUE(events[0].exited);
     EXPECT_EQ(watch.activeCount(), 0U) << "the new process waits out its own hold";
+}
+
+TEST(ProcessAlertWatchTest, AnEmptyListIsAFailedReadNotEveryProcessExiting)
+{
+    ProcessAlertWatch watch;
+    const AlertRule rule{.threshold = 50.0, .hold = seconds(2)};
+    static_cast<void>(watch.observe(rule, at(0), std::vector{process(1, 10, "busy", 80.0)}));
+    ASSERT_EQ(watch.observe(rule, at(2), std::vector{process(1, 10, "busy", 80.0), process(2, 20, "waiting", 80.0)}).size(), 1U);
+    EXPECT_TRUE(watch.observe(rule, at(3), {}).empty());
+    EXPECT_EQ(watch.activeCount(), 1U);
+    EXPECT_TRUE(watch.observe(rule, at(4), std::vector{process(1, 10, "busy", 80.0), process(2, 20, "waiting", 80.0)}).empty())
+        << "no second alert for the first, and the other's wait started again";
+    EXPECT_EQ(watch.observe(rule, at(6), std::vector{process(1, 10, "busy", 80.0), process(2, 20, "waiting", 80.0)}).size(), 1U);
 }
 
 TEST(ProcessAlertWatchTest, AProcessNotMeasuredKeepsItsAlert)

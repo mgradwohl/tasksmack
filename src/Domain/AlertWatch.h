@@ -7,7 +7,10 @@
 //
 // - No reading (a sensor that failed, a process's first sample) neither starts nor ends an alert, and starts the wait
 //   again: time nobody measured is not time spent over the threshold.
-// - Nor does a long gap between two readings (the machine slept): Sampling::ALERT_MAX_READING_GAP_MS.
+// - Nor does a long gap between two readings count towards it (sampling stalled, or a Windows machine slept):
+//   Sampling::ALERT_MAX_READING_GAP_MS. Linux's steady_clock stands still while the machine sleeps, so there the gap
+//   is not seen and the wait carries on after it, counting only the time awake.
+// - A new threshold starts the wait again: time over the old one says nothing about it.
 
 #include "Domain/SamplingConfig.h"
 
@@ -18,6 +21,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -65,6 +69,11 @@ class AlertWatch
             m_CrossedAt.reset();
         }
         m_LastReadingAt = now;
+        if (m_Threshold != rule.threshold)
+        {
+            m_CrossedAt.reset();
+            m_Threshold = rule.threshold;
+        }
 
         const bool over = *value >= rule.threshold;
         if (over)
@@ -111,6 +120,7 @@ class AlertWatch
   private:
     std::optional<std::chrono::steady_clock::time_point> m_CrossedAt; ///< When the value went to the other side
     std::optional<std::chrono::steady_clock::time_point> m_LastReadingAt;
+    std::optional<double> m_Threshold; ///< The rule's at the last reading
     double m_Peak = 0.0;
     bool m_Active = false;
 };
@@ -123,8 +133,8 @@ class ProcessAlertWatch
     /// One listed process.
     struct Reading
     {
-        std::uint64_t key = 0; ///< ProcessSnapshot::uniqueKey, so a reused PID is another process
         std::int32_t pid = 0;
+        std::uint64_t startTimeTicks = 0; ///< With the PID, which process it is: a reused PID is another one
         std::string_view name;
         std::optional<double> value; ///< None: listed, but not measured yet
     };
@@ -139,49 +149,60 @@ class ProcessAlertWatch
         bool exited = false; ///< Ended because the process did
     };
 
-    /// Takes in every process listed at @p now. A process no longer listed has exited, which ends its alert at once.
+    /// Takes in every process listed at @p now. A process no longer listed has exited, which ends its alert at once. An
+    /// empty list is a read that failed (a probe has at least its own process to list), so it is no reading of any
+    /// process. If it throws (no memory), nothing has changed.
     /// @return What started and ended, in no particular order.
     [[nodiscard]] std::vector<Event>
     observe(const AlertRule& rule, std::chrono::steady_clock::time_point now, std::span<const Reading> processes)
     {
         std::vector<Event> events;
-        std::map<std::uint64_t, Entry> still;
+        if (processes.empty())
+        {
+            for (auto& [identity, entry] : m_Entries)
+            {
+                static_cast<void>(entry.watch.observe(rule, now, std::nullopt));
+            }
+            return events;
+        }
+        // Built beside the current entries and swapped in at the end, so a throw loses no alert.
+        std::map<Identity, Entry> next;
+        std::set<Identity> listed;
         for (const Reading& process : processes)
         {
-            const auto known = m_Entries.find(process.key);
+            const Identity identity{process.pid, process.startTimeTicks};
+            const auto known = m_Entries.find(identity);
             const bool over = process.value.has_value() && *process.value >= rule.threshold; // false for NaN
             if (known == m_Entries.end() && !over)
             {
                 continue;
             }
-            Entry entry = (known != m_Entries.end()) ? std::move(known->second) : Entry{.watch = {}, .pid = process.pid, .name = {}};
+            Entry entry;
             if (known != m_Entries.end())
             {
-                m_Entries.erase(known);
+                entry.watch = known->second.watch;
+                listed.insert(identity);
             }
             entry.name = process.name; // an exec() renames it
             const AlertChange change = entry.watch.observe(rule, now, process.value);
             if (change != AlertChange::None)
             {
-                events.push_back({.change = change, .pid = entry.pid, .name = entry.name, .peak = entry.watch.peak(), .exited = false});
+                events.push_back({.change = change, .pid = process.pid, .name = entry.name, .peak = entry.watch.peak(), .exited = false});
             }
             if (!entry.watch.idle())
             {
-                still.insert_or_assign(process.key, std::move(entry));
+                next.insert_or_assign(identity, std::move(entry));
             }
         }
-        for (auto& [key, entry] : m_Entries) // whatever is left wasn't listed
+        for (const auto& [identity, entry] : m_Entries)
         {
-            if (entry.watch.active())
+            if (entry.watch.active() && !listed.contains(identity))
             {
-                events.push_back({.change = AlertChange::Ended,
-                                  .pid = entry.pid,
-                                  .name = std::move(entry.name),
-                                  .peak = entry.watch.peak(),
-                                  .exited = true});
+                events.push_back(
+                    {.change = AlertChange::Ended, .pid = identity.first, .name = entry.name, .peak = entry.watch.peak(), .exited = true});
             }
         }
-        m_Entries = std::move(still);
+        m_Entries.swap(next);
         return events;
     }
 
@@ -192,13 +213,13 @@ class ProcessAlertWatch
     }
 
   private:
+    using Identity = std::pair<std::int32_t, std::uint64_t>; ///< PID and start time
     struct Entry
     {
         AlertWatch watch;
-        std::int32_t pid = 0;
         std::string name;
     };
-    std::map<std::uint64_t, Entry> m_Entries;
+    std::map<Identity, Entry> m_Entries;
 };
 
 } // namespace Domain
