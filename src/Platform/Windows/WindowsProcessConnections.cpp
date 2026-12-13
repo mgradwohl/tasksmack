@@ -76,7 +76,7 @@ ConnectionsReadResult WindowsProcessConnectionsReader::readConnections(const Pro
         {
             return failure(ConnectionsReadStatus::Failed, std::move(copy.detail));
         }
-        forEachSocketRow(table, buffer, keepTargets);
+        forEachSocketRow(table, copy.bytes, keepTargets);
     }
     return result;
 }

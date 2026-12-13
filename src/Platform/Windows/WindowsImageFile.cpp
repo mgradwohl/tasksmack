@@ -1212,7 +1212,7 @@ std::wstring heldFileName(HANDLE file)
     return {};
 }
 
-std::string versionInfoCompanyName(std::span<BYTE> block)
+std::string versionInfoString(std::span<BYTE> block, std::wstring_view key)
 {
     // VerQueryValueW hands back a pointer and the length the block's own node declares, which a file can make up
     // (#4057): only bytes inside block are read, however long a value says it is.
@@ -1223,7 +1223,7 @@ std::string versionInfoCompanyName(std::span<BYTE> block)
         const auto* const at = static_cast<const BYTE*>(value);
         return (at == nullptr || at < begin || at >= end) ? 0 : static_cast<std::size_t>(end - at);
     };
-    const auto companyName = [block, &inBlock](const std::wstring& subBlock) -> std::string
+    const auto textAt = [block, &inBlock](const std::wstring& subBlock) -> std::string
     {
         LPVOID value = nullptr;
         UINT length = 0;
@@ -1234,7 +1234,9 @@ std::string versionInfoCompanyName(std::span<BYTE> block)
         // A StringFileInfo value is a wide string, length characters with its terminator, inside block.
         const std::size_t room = inBlock(value) / sizeof(wchar_t);
         const auto* const text = static_cast<const wchar_t*>(value);
-        return WinString::wideToUtf8(std::wstring_view(text, wcsnlen(text, std::min<std::size_t>(length, room))));
+        std::wstring_view found(text, wcsnlen(text, std::min<std::size_t>(length, room)));
+        found = found.substr(0, found.find_last_not_of(L' ') + 1); // npos + 1 is 0: nothing but spaces is none
+        return WinString::wideToUtf8(found);
     };
 
     // Each translation is a DWORD: the language ID in its low word, the code page in its high word. Copied out, since
@@ -1249,20 +1251,21 @@ std::string versionInfoCompanyName(std::span<BYTE> block)
         {
             DWORD entry = 0;
             std::memcpy(&entry, first + at, sizeof(entry));
-            std::string name = companyName(std::format(L"\\StringFileInfo\\{:04X}{:04X}\\CompanyName", LOWORD(entry), HIWORD(entry)));
-            if (!name.empty())
+            std::string text = textAt(std::format(L"\\StringFileInfo\\{:04X}{:04X}\\{}", LOWORD(entry), HIWORD(entry), key));
+            if (!text.empty())
             {
-                return name;
+                return text;
             }
         }
     }
-    // No translation table, or none of its tables names one: US English, Unicode then Windows-1252.
-    if (std::string name = companyName(L"\\StringFileInfo\\040904B0\\CompanyName"); !name.empty())
+    // No translation table, or none of its tables has it: US English, Unicode then Windows-1252.
+    if (std::string text = textAt(std::format(L"\\StringFileInfo\\040904B0\\{}", key)); !text.empty())
     {
-        return name;
+        return text;
     }
-    return companyName(L"\\StringFileInfo\\040904E4\\CompanyName");
+    return textAt(std::format(L"\\StringFileInfo\\040904E4\\{}", key));
 }
+
 std::string heldFilePublisher(HANDLE file)
 {
     HeldVersionBlock held = heldVersionBlock(file);
@@ -1270,7 +1273,7 @@ std::string heldFilePublisher(HANDLE file)
     {
         return {};
     }
-    return versionInfoCompanyName(held.buffer);
+    return versionInfoString(held.buffer, L"CompanyName");
 }
 
 // NOLINTEND(misc-include-cleaner)

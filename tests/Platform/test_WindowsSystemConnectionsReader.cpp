@@ -176,6 +176,7 @@ DWORD answer(FakeTable& table, PVOID data, PDWORD size)
         return ERROR_INSUFFICIENT_BUFFER;
     }
     std::memcpy(data, table.bytes.data(), table.bytes.size());
+    *size = needed; // as Windows does
     return NO_ERROR;
 }
 
@@ -526,6 +527,24 @@ TEST_F(WindowsSystemConnectionsReaderTest, ATableThatGrowsBetweenTheSizeQueryAnd
     EXPECT_GE(fake().tcp4.calls, 3);
     EXPECT_NE(findLocal(read, ConnectionProtocol::Tcp, ConnectionFamily::IPv4, 52144), nullptr);
     EXPECT_EQ(read.connections.size(), 1001U + 3U);
+}
+
+// The reader keeps its buffer, so a table that shrank has the last one's rows after it: a count that overstates the
+// new table must not bring them back.
+TEST_F(WindowsSystemConnectionsReaderTest, ASmallerTableNeverShowsTheLastOnesRows)
+{
+    const std::vector<MIB_TCPROW_OWNER_PID> rows(50, tcp4Row(SERVER_PID, MIB_TCP_STATE_LISTEN, 9000));
+    fake().tcp4.bytes = makeTable<MIB_TCPTABLE_OWNER_PID, MIB_TCPROW_OWNER_PID>(rows);
+    ASSERT_NE(findLocal(m_Reader.read(), ConnectionProtocol::Tcp, ConnectionFamily::IPv4, 9000), nullptr);
+
+    fake().tcp4.bytes = makeTable<MIB_TCPTABLE_OWNER_PID, MIB_TCPROW_OWNER_PID>(
+        std::vector<MIB_TCPROW_OWNER_PID>{tcp4Row(BROWSER_PID, MIB_TCP_STATE_ESTAB, 52144, 443)});
+    constexpr DWORD OVERSTATED = 40;
+    std::memcpy(fake().tcp4.bytes.data(), &OVERSTATED, sizeof(OVERSTATED));
+    const SystemConnectionsRead read = m_Reader.read();
+    ASSERT_EQ(read.status, SystemConnectionsStatus::Ok) << read.detail;
+    EXPECT_NE(findLocal(read, ConnectionProtocol::Tcp, ConnectionFamily::IPv4, 52144), nullptr);
+    EXPECT_EQ(findLocal(read, ConnectionProtocol::Tcp, ConnectionFamily::IPv4, 9000), nullptr);
 }
 
 TEST_F(WindowsSystemConnectionsReaderTest, AFailedTableIsLeftOutAndEveryTableFailingIsAFailure)

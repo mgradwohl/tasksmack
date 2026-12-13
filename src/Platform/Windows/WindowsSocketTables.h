@@ -82,6 +82,9 @@ struct SocketTableCopy
     bool ok = false;
     DWORD error = NO_ERROR; ///< The call's error when !ok (ERROR_INSUFFICIENT_BUFFER: it kept growing)
     std::string detail;     ///< What failed, for the user, when !ok
+    /// The table itself when ok: only what this copy wrote to the buffer, which may hold an earlier, longer table past
+    /// it. Valid until the buffer is copied into again.
+    std::span<const std::byte> bytes;
 };
 
 /// Copies @p table into @p buffer (made at least INITIAL_SOCKET_TABLE_BYTES long, and never shrunk), growing it
@@ -89,7 +92,7 @@ struct SocketTableCopy
 [[nodiscard]] SocketTableCopy copySocketTable(const SocketTableFunctions& api, SocketTable table, std::vector<std::byte>& buffer);
 
 /// Calls @p onRow with each row of @p table (a copied MIB_*TABLE_OWNER_PID: a row count, then the rows). A
-/// count larger than the buffer holds is clamped to what it holds. Rows are copied out rather than read in place.
+/// count larger than @p table holds is clamped to what it holds. Rows are copied out rather than read in place.
 template<typename TableT, typename RowT, typename OnRow> void forEachSocketRow(std::span<const std::byte> table, OnRow& onRow)
 {
     DWORD count = 0;

@@ -182,7 +182,7 @@ SystemConnectionsRead WindowsSystemConnectionsReader::read()
             continue;
         }
         ++tablesRead;
-        forEachSocketRow(table, m_TableBuffer, keep);
+        forEachSocketRow(table, copy.bytes, keep);
     }
     if (readingRates)
     {
