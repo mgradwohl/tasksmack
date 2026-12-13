@@ -28,6 +28,10 @@ namespace App::BatteryDetailsText
 inline constexpr std::string_view NOT_REPORTED_BY_SYSTEM = "Not reported for this battery on this system.";
 inline constexpr std::string_view NOT_REPORTED_BY_BATTERY = "The battery did not report it.";
 inline constexpr std::string_view IDLE_BATTERY = "The battery is neither charging nor discharging.";
+inline constexpr std::string_view RATE_DIRECTION_UNKNOWN = "The battery did not say whether it is charging or discharging.";
+inline constexpr std::string_view REMAINING_COVERS = "With more than one battery, the charge of them all.";
+inline constexpr std::string_view FULL_CHARGE_COVERS =
+    "With more than one battery, those that also report a design capacity, so it can be less than the remaining charge.";
 inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
 
 /// Wear: the share of the design capacity the battery can no longer hold, 1 - full / design, as a
@@ -57,16 +61,39 @@ inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
     };
 }
 
-/// "Charging at 20.0 W" or "Discharging at 12.5 W" (#4054): the battery's state says which, and powerWatts how fast.
-/// Empty when it does neither, or gave no rate.
-[[nodiscard]] inline std::string rateText(const Domain::PowerStatus& power)
+/// The rate row (#4054): "Charging at 20.0 W", "Discharging at 12.5 W", or "8.0 W" when the reading doesn't establish
+/// which. The state alone can't say: Windows calls a battery at 100 % full while it drains, and its state and rate come
+/// from two calls. A negative rate is always charging. A positive one is a drain when the battery says it's
+/// discharging, or when its state is known and the machine is unplugged; otherwise Linux, whose drivers give only the
+/// rate's size, may mean either.
+[[nodiscard]] inline CpuDetailsText::Row rateRow(const Domain::PowerStatus& power)
 {
     const double watts = UI::Format::roundHalfAwayFromZero(std::abs(power.powerWatts), 1);
-    if (!(watts > 0.0) || (!power.isCharging && !power.isDischarging))
+    if (!(watts > 0.0))
     {
-        return {};
+        CpuDetailsText::Row row = fact("Rate", power.reportsRate, {});
+        if (power.reportsRate && (power.isFull || power.isNotCharging))
+        {
+            row.tooltip = IDLE_BATTERY;
+        }
+        return row;
     }
-    return std::format("{} at {}", power.isCharging ? "Charging" : "Discharging", UI::Format::formatFixedLocalized(watts, 1, " W"));
+    const std::string text = UI::Format::formatFixedLocalized(watts, 1, " W");
+    if (power.powerWatts < 0.0)
+    {
+        return fact("Rate", power.reportsRate, std::format("Charging at {}", text));
+    }
+    const bool stateKnown = power.isCharging || power.isFull || power.isNotCharging;
+    if (power.isDischarging || (stateKnown && !power.isOnAc))
+    {
+        return fact("Rate", power.reportsRate, std::format("Discharging at {}", text));
+    }
+    CpuDetailsText::Row row = fact("Rate", power.reportsRate, text);
+    if (row.available)
+    {
+        row.tooltip = RATE_DIRECTION_UNKNOWN;
+    }
+    return row;
 }
 
 /// The rows for a battery-equipped machine, in display order. Every row is always present, so the
@@ -81,16 +108,20 @@ inline constexpr std::string_view VOLTAGE_LABEL = "Voltage";
 
     std::vector<CpuDetailsText::Row> rows;
     rows.reserve(10);
-    rows.push_back(fact("Rate", power.reportsRate, rateText(power)));
-    if (power.reportsRate && !power.isCharging && !power.isDischarging)
-    {
-        rows.back().tooltip = IDLE_BATTERY;
-    }
+    rows.push_back(rateRow(power));
     rows.push_back(fact("Remaining", power.reportsRemaining, wattHours(power.remainingWh.value_or(0.0))));
+    if (rows.back().available)
+    {
+        rows.back().tooltip = REMAINING_COVERS; // The probes' sums cover different packs (#2409)
+    }
     rows.push_back(fact(
         VOLTAGE_LABEL, power.reportsVoltage, power.voltageV ? UI::Format::formatFixedLocalized(*power.voltageV, 2, " V") : std::string()));
     rows.push_back(fact("Design capacity", power.reportsCapacity, wattHours(power.designCapacityWh)));
     rows.push_back(fact("Full charge", power.reportsCapacity, wattHours(power.fullChargeCapacityWh)));
+    if (rows.back().available)
+    {
+        rows.back().tooltip = FULL_CHARGE_COVERS; // The probes' sums cover different packs (#2409)
+    }
     rows.push_back(fact("Wear", power.reportsCapacity, wear ? UI::Format::formatPercent(*wear) : std::string()));
     rows.back().tooltip =
         wear ? "Share of the design capacity the battery can no longer hold." : "Needs both the design and the full-charge capacity.";

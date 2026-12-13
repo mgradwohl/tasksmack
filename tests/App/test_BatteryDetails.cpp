@@ -132,6 +132,7 @@ TEST(BatteryDetailsTextTest, TheRateSaysWhichWayItGoesAndWhyItIsMissing)
     {
         Domain::PowerStatus idle = fullyReported();
         idle.isDischarging = false;
+        idle.powerWatts = 0.0;
         idle.*state = true;
         const std::vector<Row> rows = BatteryDetailsText::buildRows(idle);
         EXPECT_FALSE(rowNamed(rows, "Rate").available);
@@ -140,12 +141,63 @@ TEST(BatteryDetailsTextTest, TheRateSaysWhichWayItGoesAndWhyItIsMissing)
         EXPECT_EQ(rowNamed(BatteryDetailsText::buildRows(idle), "Rate").tooltip, BatteryDetailsText::NOT_REPORTED_BY_SYSTEM);
     }
 
+    // Discharging, but no rate came: not an idle battery
+    Domain::PowerStatus stalled = fullyReported();
+    stalled.powerWatts = 0.0;
+    EXPECT_EQ(rowNamed(BatteryDetailsText::buildRows(stalled), "Rate").tooltip, BatteryDetailsText::NOT_REPORTED_BY_BATTERY);
+
     Domain::PowerStatus quiet = fullyReported();
     quiet.remainingWh.reset();
     quiet.voltageV.reset();
     const std::vector<Row> rows = BatteryDetailsText::buildRows(quiet);
     EXPECT_EQ(rowNamed(rows, "Remaining").tooltip, BatteryDetailsText::NOT_REPORTED_BY_BATTERY);
     EXPECT_EQ(rowNamed(rows, "Voltage").tooltip, BatteryDetailsText::NOT_REPORTED_BY_BATTERY);
+}
+
+// #4054: the state can contradict the rate, or be unknown, so the row claims a direction only when the reading shows it
+TEST(BatteryDetailsTextTest, TheRatesDirectionIsClaimedOnlyWhenKnown)
+{
+    const auto rate = [](bool Domain::PowerStatus::* state, bool onAc, double watts)
+    {
+        Domain::PowerStatus power = fullyReported();
+        power.isDischarging = false;
+        if (state != nullptr)
+        {
+            power.*state = true;
+        }
+        power.isOnAc = onAc;
+        power.powerWatts = watts;
+        return rowNamed(BatteryDetailsText::buildRows(power), "Rate");
+    };
+    using Domain::PowerStatus;
+    // Windows calls an unplugged battery at 100 % full, and can still say charging just after unplugging
+    EXPECT_EQ(rate(&PowerStatus::isFull, false, 12.0).value, "Discharging at 12.0 W");
+    EXPECT_EQ(rate(&PowerStatus::isCharging, false, 5.0).value, "Discharging at 5.0 W");
+    EXPECT_EQ(rate(&PowerStatus::isDischarging, true, -5.0).value, "Charging at 5.0 W"); // just plugged in
+
+    // Positive on AC, or with an unknown state: Linux gives only the size, so it may be either
+    for (const Row& row : {rate(&PowerStatus::isNotCharging, true, 8.0),
+                           rate(&PowerStatus::isCharging, true, 8.0),
+                           rate(nullptr, true, 8.0),
+                           rate(nullptr, false, 8.0)})
+    {
+        EXPECT_TRUE(row.available);
+        EXPECT_EQ(row.value, "8.0 W");
+        EXPECT_EQ(row.tooltip, BatteryDetailsText::RATE_DIRECTION_UNKNOWN);
+    }
+    // An unknown state with no rate isn't called idle
+    EXPECT_EQ(rate(nullptr, true, 0.0).tooltip, BatteryDetailsText::NOT_REPORTED_BY_BATTERY);
+}
+
+// Two packs, one with no design capacity: the charge counts both and the full charge one (#2409), and the rows say so
+TEST(BatteryDetailsTextTest, RemainingAndFullChargeSayWhichBatteriesTheyCount)
+{
+    Domain::PowerStatus power = fullyReported();
+    power.remainingWh = 70.0;
+    power.fullChargeCapacityWh = 50.0;
+    const std::vector<Row> rows = BatteryDetailsText::buildRows(power);
+    EXPECT_EQ(rowNamed(rows, "Remaining").tooltip, BatteryDetailsText::REMAINING_COVERS);
+    EXPECT_EQ(rowNamed(rows, "Full charge").tooltip, BatteryDetailsText::FULL_CHARGE_COVERS);
 }
 
 class BatteryDetailsRenderTest : public ::testing::Test

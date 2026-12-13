@@ -447,14 +447,17 @@ On systems with a battery, TaskSmack shows:
 
 The chart's **Power** line, on a machine whose CPU reports package energy, is the processes' power: an estimate that shares the CPU's power out by each process's CPU use, added up. It isn't the battery's own charge or discharge rate.
 
-The **Rate** row is the battery's own: a "—" while the battery is full or idle means it's neither charging nor
-discharging. Linux reads the rate, the remaining charge and the voltage from `/sys/class/power_supply`, and Windows
+The **Rate** row is the battery's own. It says "Charging at" or "Discharging at" when the battery's reading shows
+which, and only the watts when it doesn't. A "—" while the battery is full or held below full means no power is going
+in or out. Linux reads the rate, the remaining charge and the voltage from `/sys/class/power_supply`, and Windows
 from the battery driver's status. The time to full while charging is worked out from the rate and the remaining
 charge on both. Windows takes the time left on battery from the system's own estimate.
 
-With more than one battery (an internal and a removable pack, say), the figures describe them together: the
-charge is weighted by each pack's capacity, capacities and rates are added up, and the cycle count is the
-most-cycled pack's. Chemistry, manufacturer and model are the first pack's, and the voltage is the first pack's that reports one.
+With more than one battery (an internal and a removable pack, say), the figures describe them together. The
+charge is weighted by each pack's capacity, and the remaining charge and the rates are added up. The full-charge and
+design capacities are added up over the packs that report both, so with a pack that gives no design capacity the
+full charge can be less than the remaining charge. The cycle count is the most-cycled pack's, the chemistry,
+manufacturer and model are the first pack's, and the voltage is the first pack's that reports one.
 
 ### GPU Monitoring
 
