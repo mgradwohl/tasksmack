@@ -61,7 +61,8 @@ class FakeResolver
         {
             return;
         }
-        m_Socket = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        m_Socket =
+            ::WSASocketW(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
         if (std::cmp_equal(m_Socket, INVALID_SOCKET))
         {
             return;
