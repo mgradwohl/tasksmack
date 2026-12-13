@@ -1137,7 +1137,7 @@ class TrustScriptLockTest(unittest.TestCase):
         for command in (
             ["icacls", str(self.root / "Uninstall.exe"), "/inheritance:r", "/grant", f"{me}:M", "/grant", "*S-1-5-32-544:F"],
             ["icacls", str(self.root), "/setowner", "*S-1-5-32-544"],
-            ["icacls", str(self.root), "/remove:g", "*S-1-3-4"],  # OWNER RIGHTS, which newer Pythons' mkdtemp grants
+            ["icacls", str(self.root), "/remove:g", "*S-1-3-4", me],  # OWNER RIGHTS (newer Pythons' mkdtemp), and setUp's Modify
             ["icacls", str(self.root), "/inheritance:r", "/grant:r", f"{me}:RX", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"],
         ):
             done = subprocess.run(command, capture_output=True, text=True, check=False)
