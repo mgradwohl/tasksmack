@@ -245,6 +245,32 @@ TEST_F(AlertMonitorTest, TheListDropsTheOldestEndedAlertFirst)
     EXPECT_EQ(list->records[1].id, 8U) << "ids 2 to 7 made room";
 }
 
+// In a full list of alerts that are all on, one reading ends one and starts another: the one that ended makes room.
+TEST_F(AlertMonitorTest, AnAlertThatEndsMakesRoomForOneThatStartsWithIt)
+{
+    turnOn(AlertKind::ProcessCpu, 50, 1);
+    std::vector<ProcessSnapshot> rows;
+    for (std::size_t index = 0; index < AlertMonitor::MAX_RECORDS; ++index)
+    {
+        rows.push_back(process(static_cast<std::int32_t>(100 + index), 1, "busy", 60.0));
+    }
+    static_cast<void>(feedProcesses(0, 1, rows));
+    ASSERT_EQ(m_Monitor.publication()->activeCount, AlertMonitor::MAX_RECORDS);
+
+    const ProcessSnapshot newcomer = process(9000, 1, "newcomer", 60.0);
+    rows.push_back(newcomer);
+    EXPECT_EQ(feedProcesses(2, 2, rows), 0) << "its wait begins";
+    const std::int32_t gone = rows[50].pid;
+    rows.erase(rows.begin() + 50);
+    EXPECT_EQ(feedProcesses(3, 3, rows), 1);
+
+    const std::shared_ptr<const AlertPublication> list = m_Monitor.publication();
+    EXPECT_EQ(list->records.size(), AlertMonitor::MAX_RECORDS);
+    EXPECT_EQ(list->activeCount, AlertMonitor::MAX_RECORDS) << "no alert still on was dropped";
+    EXPECT_EQ(std::ranges::find(list->records, gone, &AlertRecord::pid), list->records.end());
+    EXPECT_EQ(list->records.back().pid, newcomer.pid);
+}
+
 TEST(AlertTapTest, WakesTheUiOnlyWhenTheAlertsChanged)
 {
     bool changed = true;

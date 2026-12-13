@@ -193,6 +193,8 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
         m_ProcessWatch = std::move(watch);
         return false;
     }
+    // The ends first, so that in a full list makeRoom() lets an alert that ends now go, not one still on.
+    std::ranges::stable_partition(events, [](const ProcessAlertWatch::Event& event) { return event.change == AlertChange::Ended; });
     std::shared_ptr<AlertPublication> next = nextLocked();
     const std::int64_t when = m_UnixSeconds();
     std::uint64_t lastId = m_LastId;

@@ -25,8 +25,8 @@ std::shared_ptr<AlertTap> makeSystemAlertTap(std::shared_ptr<const SystemModel> 
         [model = std::move(model), monitor = std::move(monitor), seen = std::uint64_t{0}] mutable
         {
             const auto publication = model->publication();
-            const bool fresh = publication->version != seen;
-            seen = publication->version;
+            const bool fresh = publication->sampleVersion != seen; // not `version`: a new history window republishes an old sample
+            seen = publication->sampleVersion;
             const auto now = std::chrono::steady_clock::now();
             const SystemSnapshot& snapshot = publication->snapshot;
             // A CPU reading that failed is NaN, which the watch takes as missing; a memory one is a total of 0.
