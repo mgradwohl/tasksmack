@@ -630,10 +630,10 @@ TEST_F(ProcessesPanelRenderTest, TheGroupControlOffersOnlyTheModesThisSystemHasD
 /// An attached, shown panel reading init (1) as root, server (100) as alice and worker (101) as bob, with the
 /// signed-in sessions from @p feed, already started, which outlives the panel.
 /// Kills nothing until it is let go, so a test can look at the toolbar while a kill runs.
-class GatedKillActions : public TestMocks::MockProcessActions
+class FutureGatedKillActions : public TestMocks::MockProcessActions
 {
   public:
-    explicit GatedKillActions(std::shared_future<void> go) : m_Go(std::move(go))
+    explicit FutureGatedKillActions(std::shared_future<void> go) : m_Go(std::move(go))
     {}
     Platform::ProcessActionResult kill(const Platform::ProcessTarget& target) override
     {
@@ -1100,7 +1100,7 @@ TEST_F(ProcessesPanelUserGroupsTest, ARunningKillNeverShowsARefusedSignOutsRetry
     feed.start();
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
     std::promise<void> go;
-    auto gated = std::make_unique<GatedKillActions>(go.get_future().share());
+    auto gated = std::make_unique<FutureGatedKillActions>(go.get_future().share());
     gated->setCapabilities({.canTerminate = true, .canKill = true});
     const auto panel = userSessionsPanel(feed, std::move(gated));
     renderUntilLoaded(*panel);
@@ -1142,7 +1142,7 @@ TEST_F(ProcessesPanelUserGroupsTest, AnOlderKillsResultDoesntHideANewerRefusedSi
     feed.start();
     UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
     std::promise<void> go;
-    auto gated = std::make_unique<GatedKillActions>(go.get_future().share());
+    auto gated = std::make_unique<FutureGatedKillActions>(go.get_future().share());
     gated->setCapabilities({.canTerminate = true, .canKill = true});
     const auto panel = userSessionsPanel(feed, std::move(gated));
     renderUntilLoaded(*panel);
