@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <latch>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -363,14 +364,42 @@ TEST_F(SystemMetricsPanelRenderTest, ARequestedTabWaitsForTheSampleThatDrawsIt)
         EXPECT_FALSE(before.contains("CPU Cores")) << "no per-core readings yet: " << before;
         EXPECT_TRUE(panel->requestedTabPending()) << "kept while the sub-tab is not drawn, frame " << frame;
     }
+    EXPECT_EQ(panel->showsCpuCoresTab(), std::nullopt) << "not known yet, which isn't a machine with one CPU (#5101)";
 
     gate->count_down();
     ASSERT_TRUE(panel->waitForFirstSample());
+    EXPECT_EQ(panel->showsCpuCoresTab(), std::optional(true));
     static_cast<void>(renderAndCapture(*panel));
     const std::string after = renderAndCapture(*panel);
     EXPECT_TRUE(after.contains("(4 logical processors)")) << "the seed brought the CPU Cores tab, and the request took it: " << after;
     EXPECT_FALSE(after.contains("CPU Usage")) << after;
     EXPECT_FALSE(panel->requestedTabPending());
+    panel->onDetach();
+}
+
+// #5101: a machine with one CPU has no CPU Cores tab, and says so for the System tab's Sensors section.
+TEST_F(SystemMetricsPanelRenderTest, OneCpuHasNoCpuCoresTab)
+{
+    const auto panel = std::make_unique<SystemMetricsPanel>(
+        []
+        {
+            auto probe = std::make_unique<TestMocks::MockSystemProbe>();
+            probe->setCounters(TestMocks::makeSystemCounters(
+                TestMocks::makeCpuAtUsage(25.0), TestMocks::makeMemoryAtUsage(50.0), 3600, {TestMocks::makeCpuAtUsage(25.0)}));
+            Platform::SystemCapabilities caps;
+            caps.hasPerCoreCpu = true;
+            probe->setCapabilities(caps);
+            return SystemMetricsProbes{.system = std::move(probe), .power = nullptr, .disk = nullptr, .gpu = nullptr};
+        });
+    attachAndSeed(*panel);
+    EXPECT_EQ(panel->showsCpuCoresTab(), std::optional(false));
+    // Asked for, it never comes, and the Overview stays. (The captured text has no tab labels to look for.)
+    panel->requestTab(SelectOverride::MachineTab::Cores);
+    static_cast<void>(renderAndCapture(*panel));
+    const std::string text = renderAndCapture(*panel);
+    EXPECT_TRUE(panel->requestedTabPending());
+    EXPECT_TRUE(text.contains("CPU Usage")) << text;
+    EXPECT_FALSE(text.contains("logical processors)")) << text;
     panel->onDetach();
 }
 

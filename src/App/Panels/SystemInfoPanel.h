@@ -84,6 +84,12 @@ class SystemInfoPanel : public Panel
     void onEvent(Core::Event& event) override;
     void renderContent() override;
 
+    /// Whether the machine tab shows its CPU Cores tab (#5101), from SystemMetricsPanel::showsCpuCoresTab() each update.
+    void setCpuCoresTabShown(bool shown) noexcept
+    {
+        m_ViewState.cpuCoresTab = shown;
+    }
+
     /// The sensor sampler's model (#2737), for the machine tab's component charts (#4876); null before
     /// onAttach() and on a platform with no System Information.
     [[nodiscard]] std::shared_ptr<Domain::SensorModel> sensorModel() const noexcept
