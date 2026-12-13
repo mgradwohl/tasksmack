@@ -600,6 +600,7 @@ set(TASKSMACK_HEADERS
     src/App/SessionAccountCheck.h
     src/App/PanelPlatformTypes.h
     src/App/LaunchOptions.h
+    src/App/StartupSequence.h
     src/Platform/ThreadName.h
     src/Platform/Synthetic/SyntheticProbes.h
     src/Platform/Synthetic/SyntheticWorkload.h
