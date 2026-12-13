@@ -282,7 +282,7 @@ TEST(ProcessActionsViewTest, ACriticalProcessRefusalIsShownWithNoAuthenticateOff
     EXPECT_EQ(mock.runAuthorizedCount(), 0);
 }
 
-TEST(ProcessActionsViewTest, TheRetryOfferGoesWithASelectionChangeOrItsTimeout)
+TEST(ProcessActionsViewTest, TheRetryOfferStaysUntilASelectionChangeOrDismiss)
 {
     TestMocks::MockProcessActions mock;
     mock.setCapabilities({.canStop = true, .canAuthorizeInteractively = true});
@@ -292,10 +292,11 @@ TEST(ProcessActionsViewTest, TheRetryOfferGoesWithASelectionChangeOrItsTimeout)
     view.dispatchConfirmed(&mock);
     view.waitForActionForTesting();
     ASSERT_TRUE(view.offersAuthenticateAndRetry());
-    view.tick(Detail::ACTION_RESULT_SECONDS + 1.0F); // longer than a plain result: time to decide
+    view.tick(3600.0F); // a failure's line stays (#4757)
     EXPECT_TRUE(view.offersAuthenticateAndRetry());
-    view.tick(Detail::AUTHORIZE_RESULT_SECONDS);
+    view.dismissResult();
     EXPECT_FALSE(view.offersAuthenticateAndRetry());
+    EXPECT_TRUE(view.lastResult().empty());
 
     view.requestAction(ProcessAction::Stop, {.pid = 7, .startTimeTicks = 1}, "proc");
     view.dispatchConfirmed(&mock);
@@ -348,9 +349,9 @@ TEST(ProcessActionsViewTest, WithNoHelperAPermissionRefusalOffersRestartAsAdmini
     view.waitForActionForTesting();
     EXPECT_FALSE(view.offersAuthenticateAndRetry());
     ASSERT_TRUE(view.offersRestartAsAdministrator());
-    view.tick(Detail::ACTION_RESULT_SECONDS + 1.0F); // as long as a retry's: time to decide
+    view.tick(3600.0F); // a failure's line stays (#4757)
     EXPECT_TRUE(view.offersRestartAsAdministrator());
-    view.tick(Detail::AUTHORIZE_RESULT_SECONDS);
+    view.dismissResult();
     EXPECT_FALSE(view.offersRestartAsAdministrator());
 
     view.requestAction(ProcessAction::Kill, {.pid = 7, .startTimeTicks = 1}, "proc");
@@ -804,7 +805,13 @@ TEST(ProcessActionsViewTest, TraceFailureShowsThePlatformMessage)
     EXPECT_FALSE(view.lastResult().ok);
     EXPECT_EQ(view.lastResult().text, "Could not trace PID 2002: ptrace is limited (/proc/sys/kernel/yama/ptrace_scope is 1)");
 
-    // The result line times out like any other.
+    // A failure stays until the next action's line (#4757), and that one, a success, goes by itself.
+    view.tick(3600.0F);
+    EXPECT_FALSE(view.lastResult().empty());
+    mock.setSyscallTraceResult(Platform::ProcessActionResult::ok());
+    view.launchSyscallTrace(&mock, TARGET_B);
+    view.waitForActionForTesting();
+    EXPECT_TRUE(view.lastResult().ok);
     view.tick(Detail::ACTION_RESULT_SECONDS + 0.1F);
     EXPECT_TRUE(view.lastResult().empty());
 }

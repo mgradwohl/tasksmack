@@ -701,6 +701,8 @@ TEST_F(ProcessesPanelRenderTest, PinningPastTheLimitSaysWhy)
     const std::string text = renderAndCapture(*panel);
     EXPECT_TRUE(text.contains(std::format("Can't pin more than {} processes", ProcessPins::MAX_PINS))) << text;
     EXPECT_EQ(UserConfig::get().settings().pinnedProcesses, pinned) << "nothing more pinned";
+    panel->onUpdate(6.0F);
+    EXPECT_FALSE(renderAndCapture(*panel).contains("Can't pin more than")) << "a limit, not a failed action: it goes by itself (#4757)";
     panel->onDetach();
     UserConfig::get().settings().pinnedProcesses.clear();
 }

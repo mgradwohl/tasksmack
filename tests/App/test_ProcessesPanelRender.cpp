@@ -13,6 +13,7 @@
 #include "App/Panels/ProcessRowMeter.h"
 #include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/ProcessesPanel.h"
+#include "App/Panels/ResultLine.h"
 #include "App/ProcessColumnConfig.h"
 #include "App/SelectOverride.h"
 #include "App/UserConfig.h"
@@ -924,6 +925,41 @@ TEST_F(ProcessesPanelRenderTest, APanelThatWasNeverAttachedHasNothingToReport)
         { return ProcessesPanelPlatform{.probe = std::make_unique<TestMocks::MockProcessProbe>(), .actions = nullptr, .icons = nullptr}; },
         [](Core::Event&) {});
     EXPECT_FALSE(unattached.waitForFirstSample(std::chrono::milliseconds(1)));
+}
+
+// #4757: a failed action's line stays in the toolbar, and Dismiss brings the process count back.
+TEST_F(ProcessesPanelRenderTest, AFailedActionsLineStaysUntilDismissed)
+{
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions);
+    ASSERT_NE(actions, nullptr);
+    constexpr std::string_view REASON = "it would not die";
+    actions->setKillResult(Platform::ProcessActionResult::error(std::string(REASON) + std::string(400, 'x')));
+    renderUntilLoaded(*panel);
+    EXPECT_FALSE(renderAndCapture(*panel).contains(ResultLine::DISMISS_ICON));
+    ASSERT_TRUE(openARowMenu(*panel).has_value());
+    pressPopupItem(*panel, std::format("{} Kill...###Kill", ICON_FA_SKULL));
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    const ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+    ASSERT_NE(modal, nullptr);
+    ImGui::ActivateItemByID(ImHashStr("##filled", 0, ImHashStr("Kill", 0, modal->ID)));
+    static_cast<void>(renderAndCapture(*panel));
+    panel->waitForRowActionForTesting();
+
+    panel->onUpdate(3600.0F);
+    const std::string kept = renderAndCapture(*panel);
+    EXPECT_TRUE(kept.contains(REASON)) << kept;
+    EXPECT_TRUE(kept.contains(ResultLine::DISMISS_ICON)) << kept;
+
+    const ImGuiWindow* shell = ImGui::FindWindowByName("Shell");
+    ASSERT_NE(shell, nullptr);
+    ImGui::ActivateItemByID(ImHashStr(ResultLine::DISMISS_LABEL, 0, shell->ID));
+    static_cast<void>(renderAndCapture(*panel));
+    const std::string after = renderAndCapture(*panel);
+    EXPECT_FALSE(after.contains(REASON)) << after;
+    EXPECT_TRUE(after.contains("3 processes")) << after;
+    panel->onDetach();
 }
 
 // #1891: an action result too long for the toolbar is cut off with an ellipsis, and hovering it shows

@@ -8,6 +8,7 @@
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/RefusalOffer.h"
 #include "App/Panels/RestartAsAdministratorButton.h"
+#include "App/Panels/ResultLine.h"
 #include "Support/RestartOffered.h"
 
 #include <gtest/gtest.h>
@@ -185,6 +186,23 @@ TEST(RefusalOfferTest, TheOfferGoesWithItsLine)
     EXPECT_EQ(offer.retry(), nullptr);
     EXPECT_FALSE(offer.lineShown());
     EXPECT_FALSE(offer.tick(1.0F)) << "only the once";
+}
+
+// #4757: a failure's line stays, and an offer beside it never shortens it.
+TEST(RefusalOfferTest, AFailuresLineStaysWithItsOffer)
+{
+    Offer offer;
+    offer.showLine(ResultLine::secondsFor(/*failed=*/true, 5.0F));
+    static_cast<void>(offer.offer(true, FakeRetry{.id = 4}, true, false));
+    EXPECT_FALSE(offer.tick(3600.0F));
+    EXPECT_TRUE(offer.lineShown());
+    EXPECT_EQ(offer.kind(), RefusalOfferKind::Retry);
+    offer.holdLine(Offer::HOLD_SECONDS); // nor does Copy's time to use it
+    EXPECT_FALSE(offer.tick(3600.0F));
+    offer.showLine(0.0F); // dismissed
+    EXPECT_FALSE(offer.lineShown());
+    EXPECT_EQ(offer.kind(), RefusalOfferKind::None);
+    EXPECT_FLOAT_EQ(ResultLine::secondsFor(/*failed=*/false, 5.0F), 5.0F);
 }
 
 TEST(RefusalOfferTest, ANegativeFrameNeverLengthensTheLine)

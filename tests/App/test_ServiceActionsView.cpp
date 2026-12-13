@@ -696,7 +696,9 @@ TEST_F(ServiceActionsViewRenderTest, CriticalStopConfirmsCentredThenShowsTheResu
     frame(view, rpcss); // the result line draws
     EXPECT_GT(ImGui::GetDrawData()->TotalVtxCount, 0);
 
-    view.tick(SvcDetail::RESULT_SECONDS + 1.0F);
+    view.tick(3600.0F); // a failure stays until it is dismissed (#4757)
+    EXPECT_FALSE(view.lastResult().text.empty());
+    view.dismissResult();
     EXPECT_TRUE(view.lastResult().text.empty());
 }
 

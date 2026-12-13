@@ -9,6 +9,7 @@
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/ProcessesPanel.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "Platform/IProcessActions.h"
 
 #include <cstddef>
@@ -23,7 +24,7 @@ namespace App
 namespace ProcessesPanelActions
 {
 
-// How long a row-menu action's result stays in the toolbar, like the Actions block's (#1209).
+// How long a row-menu action's success stays in the toolbar, like the Actions block's (#1209); a failure's stays (#4757).
 inline constexpr float ROW_ACTION_RESULT_SECONDS = 5.0F;
 
 /// What a batch priority change's result line adds for the @p skipped processes it left out, each with a

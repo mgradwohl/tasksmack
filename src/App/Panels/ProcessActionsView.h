@@ -19,6 +19,7 @@
 #include "App/Panels/ProcessSchedPolicyDialog.h"
 #include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/VirusTotalLookup.h"
 #include "Domain/ProcessState.h"
 #include "Platform/CpuAffinity.h"
@@ -123,7 +124,7 @@ inline constexpr std::array<ActionButtonSpec, 4> ACTION_BUTTONS{
     },
 };
 
-/// How long a result line stays up after an action is dispatched, in seconds.
+/// How long a success's result line stays up, in seconds; a failure's stays (ResultLine.h, #4757).
 inline constexpr float ACTION_RESULT_SECONDS = 5.0F;
 
 /// The "Trace system calls (strace)" button's label, also its ImGui ID.
@@ -816,6 +817,13 @@ class ProcessActionsView
         m_ActionRun.update();
     }
 
+    /// The result line's Dismiss (#4757): the line goes, with what it offered.
+    void dismissResult() noexcept
+    {
+        m_LastResult = {};
+        m_Offer.showLine(0.0F);
+    }
+
     /// The result line, empty when there is nothing to show.
     [[nodiscard]] const Detail::ActionResultMessage& lastResult() const noexcept
     {
@@ -941,7 +949,8 @@ class ProcessActionsView
     void showResult(Detail::ActionResultMessage message) noexcept
     {
         m_LastResult = std::move(message);
-        m_Offer.showLine(Detail::ACTION_RESULT_SECONDS); // the last action's offer goes with its line
+        m_Offer.showLine(
+            ResultLine::secondsFor(m_LastResult.failed(), Detail::ACTION_RESULT_SECONDS)); // the last action's offer goes with its line
     }
 
     void renderResultFeedback();

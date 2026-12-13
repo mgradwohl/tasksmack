@@ -9,6 +9,7 @@
 #include "App/Panels/ProcessActionConfirm.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/SamplingGate.h"
 #include "App/SyntheticScenario.h"
 #include "Core/Application.h"
@@ -208,6 +209,15 @@ void ConnectionsPanel::renderCloseResultLine()
     if (result.empty())
     {
         return;
+    }
+    if (result.failed())
+    {
+        if (ResultLine::drawDismiss())
+        {
+            m_CloseControl.dismissResult();
+            return;
+        }
+        ImGui::SameLine();
     }
     // The colour comes from the result's flag, not its text (#1203).
     ImGui::TextColored(result.ok ? scheme.textSuccess : scheme.textError, "%s", result.text.c_str());

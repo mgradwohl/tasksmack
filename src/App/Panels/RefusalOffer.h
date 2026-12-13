@@ -55,7 +55,7 @@ decideRefusalOffer(bool refusedForPermission, bool retryable, bool helperCanRedo
 template<typename Retry> class RefusalOffer
 {
   public:
-    /// How long a line that offers either button stays up (Detail::AUTHORIZE_RESULT_SECONDS).
+    /// How long, at least, a line that offers either button stays up (Detail::AUTHORIZE_RESULT_SECONDS).
     static constexpr float HOLD_SECONDS = Detail::AUTHORIZE_RESULT_SECONDS;
 
     /// A new result line, up for @p seconds: the last line's offer goes.
@@ -65,14 +65,14 @@ template<typename Retry> class RefusalOffer
         m_SecondsLeft = seconds;
     }
 
-    /// Keeps the line up for @p seconds from now, with no offer of its own (Open file location's Copy, #3669).
+    /// Keeps the line up for at least @p seconds from now, with no offer of its own (Open file location's Copy, #3669).
     void holdLine(float seconds) noexcept
     {
-        m_SecondsLeft = seconds;
+        m_SecondsLeft = std::max(m_SecondsLeft, seconds); // a failure's line stays (ResultLine::STAYS)
     }
 
     /// After a result: decides what it offers (decideRefusalOffer(), retryable when @p retry has a value) and
-    /// holds it, with @p retry for "Retry as administrator". A line offering either stays HOLD_SECONDS.
+    /// holds it, with @p retry for "Retry as administrator". A line offering either stays HOLD_SECONDS or longer.
     RefusalOfferKind offer(bool refusedForPermission,
                            std::optional<Retry> retry,
                            bool helperCanRedo,
@@ -89,7 +89,7 @@ template<typename Retry> class RefusalOffer
         }
         if (m_Kind != RefusalOfferKind::None)
         {
-            m_SecondsLeft = HOLD_SECONDS;
+            m_SecondsLeft = std::max(m_SecondsLeft, HOLD_SECONDS); // a failure's line stays (ResultLine::STAYS)
         }
         return m_Kind;
     }

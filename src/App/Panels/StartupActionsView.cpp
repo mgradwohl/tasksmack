@@ -1,6 +1,7 @@
 #include "StartupActionsView.h"
 
 #include "App/Panels/ProcessActionConfirm.h"
+#include "App/Panels/ResultLine.h"
 #include "App/SessionAccountCheck.h"
 #include "Platform/IStartupActions.h"
 #include "Platform/IStartupProbe.h"
@@ -195,7 +196,7 @@ void StartupActionsView::run(StartupActionRequest request)
             }))
     {
         m_Result = AutoDetail::resultMessage(m_Running, *failed);
-        m_ResultSecondsLeft = AutoDetail::RESULT_SECONDS;
+        m_ResultSecondsLeft = ResultLine::secondsFor(!m_Result.ok, AutoDetail::RESULT_SECONDS);
     }
 }
 
@@ -207,7 +208,7 @@ bool StartupActionsView::takeFinished()
         return false;
     }
     m_Result = AutoDetail::resultMessage(m_Running, *result);
-    m_ResultSecondsLeft = AutoDetail::RESULT_SECONDS;
+    m_ResultSecondsLeft = ResultLine::secondsFor(!m_Result.ok, AutoDetail::RESULT_SECONDS);
     return true;
 }
 
@@ -218,9 +219,15 @@ void StartupActionsView::tick(float deltaSeconds) noexcept
         m_ResultSecondsLeft -= deltaSeconds;
         if (m_ResultSecondsLeft <= 0.0F)
         {
-            m_Result.text.clear();
+            dismissResult();
         }
     }
+}
+
+void StartupActionsView::dismissResult() noexcept
+{
+    m_Result.text.clear();
+    m_ResultSecondsLeft = 0.0F;
 }
 
 void StartupActionsView::renderActionBar(const Platform::StartupEntry* selected)
@@ -302,7 +309,7 @@ void StartupActionsView::renderAccountNote() const
     ImGui::PopStyleColor();
 }
 
-void StartupActionsView::renderResultLine() const
+void StartupActionsView::renderResultLine()
 {
     const auto& scheme = UI::Theme::get().scheme();
     if (busy())
@@ -311,6 +318,15 @@ void StartupActionsView::renderResultLine() const
     }
     else if (!m_Result.text.empty())
     {
+        if (!m_Result.ok)
+        {
+            if (ResultLine::drawDismiss())
+            {
+                dismissResult();
+                return;
+            }
+            ImGui::SameLine();
+        }
         // The colour comes from the result's flag, never from its text.
         ImGui::TextColored(m_Result.ok ? scheme.textSuccess : scheme.textError, "%s", m_Result.text.c_str());
     }

@@ -136,6 +136,7 @@ TEST(SessionActionTest, AnotherUsersSessionOffersAuthenticateAndRetryOnce)
     control.update(0.0F, true);
     EXPECT_FALSE(control.result().ok);
     EXPECT_EQ(control.result().text, "Couldn't sign out bob's session: Requires administrator");
+    control.update(3600.0F); // a failure's line stays, with its offer (#4757)
     ASSERT_TRUE(control.offersAuthenticateAndRetry());
     control.retryAuthorized();
     EXPECT_EQ(control.pendingText(), "Waiting for authorization to sign out bob's session...");
@@ -171,9 +172,9 @@ TEST(SessionActionTest, WithNoHelperARefusalOffersRestartAsAdministrator)
     EXPECT_FALSE(control.result().ok);
     EXPECT_FALSE(control.offersAuthenticateAndRetry());
     ASSERT_TRUE(control.offersRestartAsAdministrator());
-    control.update(SessionActionControl::RESULT_SECONDS + 1.0F); // as long as a retry's: time to decide
+    control.update(3600.0F); // a failure's line stays (#4757)
     EXPECT_TRUE(control.offersRestartAsAdministrator());
-    control.update(Detail::AUTHORIZE_RESULT_SECONDS);
+    control.dismissResult();
     EXPECT_FALSE(control.offersRestartAsAdministrator());
     EXPECT_TRUE(offered.raised().empty()) << "nothing raised until it is pressed";
 

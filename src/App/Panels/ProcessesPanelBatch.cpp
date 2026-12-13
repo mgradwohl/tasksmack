@@ -12,7 +12,6 @@
 #include "App/Panels/ProcessSelection.h"
 #include "App/Panels/ProcessesPanel.h"
 #include "App/Panels/ProcessesPanelActions.h"
-#include "App/Panels/RefusalOffer.h"
 #include "App/Panels/RunTaskDialog.h"
 #include "App/Panels/RunTaskHistory.h"
 #include "App/UserConfig.h"
@@ -242,9 +241,7 @@ void ProcessesPanel::renderBatchIoPriorityDialog()
 
 void ProcessesPanel::showBatchOutcome(ProcessBatch::BatchRunOutcome outcome)
 {
-    m_RowWithheldPath.clear();
-    m_RowActionResult = std::move(outcome.message);
-    m_RowOffer.showLine(ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS); // the last row action's offer goes with its line
+    setRowResultLine(std::move(outcome.message));
     if (outcome.anySucceeded)
     {
         requestRefresh(); // Show the processes acted on without waiting for the next sample

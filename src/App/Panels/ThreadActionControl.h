@@ -13,6 +13,7 @@
 #include "App/Panels/ProcessActionRun.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "Platform/IProcessActions.h"
 
 #include <cstdint>
@@ -176,7 +177,7 @@ class ThreadActionControl
         if (actions == nullptr || !actions->actionCapabilities().canActOnThreads)
         {
             m_RunRequest = std::move(request);
-            finish(Platform::ProcessActionResult::error("Acting on one thread isn't available"));
+            finish(Platform::ProcessActionResult::error("Acting on one thread isn't available"), m_Generation);
             return;
         }
         Platform::AuthorizedAction retry;
@@ -193,7 +194,7 @@ class ThreadActionControl
             [actions, retry] { return actions->actOnThread(retry.target, retry.tid, retry.threadCreateTime, retry.threadAction); },
             [this, actions, retry, generation = m_Generation](const Platform::ProcessActionResult& result)
             {
-                finish(result);
+                finish(result, generation);
                 // Never for an action started before the selection changed: the retry would be offered under
                 // another process's Threads section, for a thread of the one no longer shown.
                 if (generation != m_Generation)
@@ -246,7 +247,7 @@ class ThreadActionControl
             [actions = retry.actions, action = retry.action](const std::stop_token& stopToken)
             { return actions->runAuthorized(action, stopToken); },
             // A refusal to the administrator isn't offered again.
-            [this](const Platform::ProcessActionResult& result) { finish(result); }));
+            [this, generation = m_Generation](const Platform::ProcessActionResult& result) { finish(result, generation); }));
     }
 
     /// Each frame: a finished action's result goes to the line, and the line goes after a while. @p wait
@@ -298,7 +299,14 @@ class ThreadActionControl
         return std::exchange(m_Acted, false);
     }
 
-    /// How long the result line stays, in seconds.
+    /// The result line's Dismiss (#4757): the line goes, with what it offered.
+    void dismissResult()
+    {
+        m_Result = {};
+        m_Offer.showLine(0.0F);
+    }
+
+    /// How long a success's result line stays, in seconds; a failure's stays (ResultLine.h, #4757).
     static constexpr float RESULT_SECONDS = 6.0F;
 
   private:
@@ -350,7 +358,9 @@ class ThreadActionControl
         return "Ended";
     }
 
-    void finish(const Platform::ProcessActionResult& result)
+    /// Takes @p result to the line. @p generation is m_Generation when its action started: a failure of an action on a
+    /// process no longer shown goes by itself, or it would stand as the one now shown's (#4757).
+    void finish(const Platform::ProcessActionResult& result, std::uint64_t generation)
     {
         const std::string thread = threadLabel(m_RunRequest.tid, m_RunRequest.threadName);
         if (result.success)
@@ -366,7 +376,8 @@ class ThreadActionControl
         {
             m_Result = {.ok = false, .text = std::format("Couldn't {} {}: {}", verb(m_RunRequest.action), thread, result.errorMessage)};
         }
-        m_Offer.showLine(RESULT_SECONDS); // the last action's offer goes with its line
+        m_Offer.showLine(ResultLine::secondsFor(m_Result.failed() && generation == m_Generation,
+                                                RESULT_SECONDS)); // the last action's offer goes with its line
         m_Acted = m_Acted || result.success;
     }
 

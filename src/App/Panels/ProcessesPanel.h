@@ -738,6 +738,10 @@ class ProcessesPanel : public Panel
     /// runs. Called from onUpdate(), after each frame's render, and empty at detach.
     void publishPriorityChanges();
     void showRowActionResult(Detail::ActionResultMessage message, bool succeeded);
+    /// Puts @p message on the toolbar's line: a success goes after a few seconds, a failure stays (#4757).
+    void setRowResultLine(Detail::ActionResultMessage message);
+    /// The toolbar line's Dismiss (#4757): the line goes, with what it offered.
+    void dismissRowResult();
     /// The toolbar's "Authenticate and retry" was pressed: the refused action again, as an
     /// administrator, after the password prompt (IProcessActions::runAuthorized(), #2308).
     void retryRowActionAuthorized();
@@ -1119,6 +1123,9 @@ class ProcessesPanel : public Panel
     void renderSessionRow(std::size_t groupIndex, std::size_t sessionIndex);
     /// The line under an account whose processes the filter hides all of (#3377).
     static void renderNoMatchesRow();
+    bool m_SessionActionSeen = false; ///< refreshSessions() has seen the running session action start (#4757)
+    /// The last session action started while a row action ran: that row action's result doesn't clear its line (#4757).
+    bool m_SessionStartedDuringRowAction = false;
     /// The sessions' newest publication while grouped by User, and the feed told what the table needs (#3377).
     void refreshSessions();
     /// The sessions' read failure above the table, while grouped by User (#3377).
