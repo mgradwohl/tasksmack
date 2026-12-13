@@ -45,6 +45,9 @@
          .zip's files, and the old files are beside it, unchanged, in "<folder>.old-<guid>". The TaskSmack.exe
          there starts; its uninstaller takes the folder away and leaves the old files.
        - This run's installer with /D= into an empty folder Users can change: the same, with nothing left beside.
+    8. That one's uninstaller with /S /REMOVESETTINGS (#4115), which nothing but a real installer runs: config.toml,
+       a theme file and the lock file are gone from %APPDATA%\TaskSmack, and so is the uninstall mark. A file of the
+       user's own in that folder stays, unchanged.
 
     Mesa's llvmpipe DLLs go beside the installed exe for each launch only, and are deleted after it, so
     the install folder holds only what an installer put there. Appends a summary to
@@ -277,10 +280,10 @@ function Get-AppPath {
     return $null
 }
 
-# Runs an installer or uninstaller with /S and waits for it; throws unless it exits 0 in time. $Folder is the
-# installer's /D=: last, and never quoted, as NSIS reads it.
-function Invoke-Silently([string]$Path, [string]$What, [int]$TimeoutSeconds = 240, [string]$Folder = '') {
-    $proc = Start-Process -FilePath $Path -ArgumentList "/S$(if ($Folder) { " /D=$Folder" })" -PassThru
+# Runs an installer or uninstaller with /S and waits for it; throws unless it exits 0 in time. $Argument is one more
+# argument, as it is: the installer's /D= comes last and is never quoted, as NSIS reads it.
+function Invoke-Silently([string]$Path, [string]$What, [int]$TimeoutSeconds = 240, [string]$Argument = '') {
+    $proc = Start-Process -FilePath $Path -ArgumentList "/S$(if ($Argument) { " $Argument" })" -PassThru
     $null = $proc.Handle  # keep the handle, or ExitCode is empty once it has gone
     if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) { throw "$What didn't finish within $TimeoutSeconds s." }
     if ($proc.ExitCode -ne 0) { throw "$What exited with $($proc.ExitCode)." }
@@ -357,9 +360,10 @@ function Get-OldFolders([string]$Dir) {
     return , @(Get-ChildItem -LiteralPath (Split-Path -Parent $Dir) -Directory -Force | Where-Object { $_.Name -like "$(Split-Path -Leaf $Dir).old-*" } | ForEach-Object FullName)
 }
 
-# Runs $Dir's Uninstall.exe and waits for the folder and the Programs and Features entry to go; returns what is left.
-function Invoke-CustomUninstall([string]$Dir) {
-    Invoke-Silently (Join-Path $Dir 'Uninstall.exe') "Uninstall.exe in $Dir" 120
+# Runs $Dir's Uninstall.exe, with $Argument if given, and waits for the folder and the Programs and Features entry to go;
+# returns what is left.
+function Invoke-CustomUninstall([string]$Dir, [string]$Argument = '') {
+    Invoke-Silently (Join-Path $Dir 'Uninstall.exe') "Uninstall.exe in $Dir" 120 $Argument
     $deadline = (Get-Date).AddSeconds(120)
     do {
         $left = @()
@@ -532,7 +536,7 @@ try {
     $problems = @(@($customDir) + (Get-OldFolders $customDir) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { "$_ exists" })
     Add-Result 'Custom folder: clean runner' $problems "no $customDir before the install"
 
-    Invoke-Silently $PreviousInstaller "The $previousVersion installer, in $customDir," -Folder $customDir
+    Invoke-Silently $PreviousInstaller "The $previousVersion installer, in $customDir," -Argument "/D=$customDir"
     $problems = Get-CustomEntryProblems $previousVersion $customDir
     if (-not (Test-Path -LiteralPath $customExe -PathType Leaf)) { $problems += "no TaskSmack.exe in $customDir" }
     Add-Result "Custom folder: install $previousVersion" $problems "one entry, $previousVersion, in $customDir"
@@ -566,13 +570,29 @@ try {
     New-Item -ItemType Directory -Path $customDir | Out-Null
     & icacls.exe $customDir /grant '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls couldn't give Users Modify on $customDir (exit code $LASTEXITCODE)." }
-    Invoke-Silently $Installer "The $newVersion installer, in $customDir, empty," -Folder $customDir
+    Invoke-Silently $Installer "The $newVersion installer, in $customDir, empty," -Argument "/D=$customDir"
     $problems = Get-CustomEntryProblems $newVersion $customDir
     $problems += Compare-InstalledTree $newTree (Get-FileTree $customDir) @{}
     $problems += @((Get-OthersWhoCanChangeTree $customDir) | ForEach-Object { "$_ can change it" })
     $problems += @((Get-OldFolders $customDir) | ForEach-Object { "$_ was left beside it, though the folder was empty" })
     Add-Result 'Custom folder: first install into an empty folder Users can change' $problems "one entry, $newVersion, with exactly the new .zip's files; only administrators can change them; nothing left beside it"
-    Add-Result 'Custom folder: uninstall the first install' (Invoke-CustomUninstall $customDir) "$customDir and its entry are gone"
+
+    # 8. The uninstall that removes the user's settings too (#4115), with a theme and a file of their own there.
+    New-Item -ItemType Directory -Path (Join-Path $configDir 'themes') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $configDir 'themes\mine.toml') -Value '# a theme'
+    $ownFile = 'notes.txt'
+    Set-Content -LiteralPath (Join-Path $configDir $ownFile) -Value "the user's own"
+    $before = Get-FileTree $configDir
+    $problems = @('config.toml', 'themes\mine.toml', $ownFile | Where-Object { -not $before.ContainsKey($_) } | ForEach-Object { "$configDir has no $_" })
+    Add-Result 'Settings to remove' $problems "$configDir holds $(($before.Keys | Sort-Object) -join ', ')"
+    $problems = Invoke-CustomUninstall $customDir '/REMOVESETTINGS'
+    $after = Get-FileTree $configDir
+    $problems += @($after.Keys | Where-Object { $_ -ne $ownFile } | Sort-Object | ForEach-Object { "$configDir\$_ is still there" })
+    if (-not $after.ContainsKey($ownFile)) { $problems += "$configDir\$ownFile, the user's own, is gone" }
+    elseif ($after[$ownFile] -ne $before[$ownFile]) { $problems += "$configDir\$ownFile, the user's own, changed" }
+    if (Test-Path -LiteralPath (Join-Path $configDir 'themes')) { $problems += "$configDir\themes, empty, is still there" }
+    if ($null -ne (Get-UninstallMark)) { $problems += 'the uninstall mark HKCU\Software\TaskSmack Uninstalled is there, with no settings left for it' }
+    Add-Result 'Uninstall with /REMOVESETTINGS' $problems "$customDir and its entry are gone, and so are TaskSmack's settings, theme and uninstall mark; $ownFile is unchanged"
 } catch {
     if (-not $failure) {
         $failure = $_.Exception.Message
