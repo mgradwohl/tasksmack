@@ -3,6 +3,8 @@
 #include "AuthenticateToReadButton.h"
 #include "Domain/ProcessMemoryMap.h"
 #include "Platform/IProcessMemoryMap.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "UI/CellText.h"
 #include "UI/FrameOutline.h"
 #include "UI/IconsFontAwesome6.h"
@@ -30,10 +32,12 @@ void ProcessMemoryMapView::render(bool hasMemoryMap)
     // header's ID (and its open state) the same as the count changes.
     const bool listed = m_HasRead && m_Status == Platform::MemoryMapReadStatus::Ok;
     // Collapsed by default: nothing is read until it is opened.
+    SectionCopyButton::allowOverNextHeader();
     if (!ImGui::CollapsingHeader(m_Header.label(listed, m_Rows.size(), ICON_FA_MEMORY "  Memory map", "###ProcessMemoryMap")))
     {
         return;
     }
+    SectionCopyButton::renderOverHeader("MemoryMap", !m_Rows.empty(), [this] { return copyText(); });
     markDrawnOpen();
 
     const auto& scheme = UI::Theme::get().scheme();
@@ -228,6 +232,19 @@ void ProcessMemoryMapView::renderTable()
         }
     }
     ImGui::EndTable();
+}
+
+std::string ProcessMemoryMapView::copyText() const
+{
+    const bool resident = hasResident();
+    std::string text;
+    SectionCopyText::appendLine(text, {"ADDRESS", "SIZE", "KIND", "PROTECTION", SectionCopyText::cellIf(resident, "RESIDENT"), "PATH"});
+    for (const Row& row : m_Rows)
+    {
+        SectionCopyText::appendLine(
+            text, {row.address, row.size, row.kind, row.protection, SectionCopyText::cellIf(resident, row.resident), row.path});
+    }
+    return text;
 }
 
 } // namespace App

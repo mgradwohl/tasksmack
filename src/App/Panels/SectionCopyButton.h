@@ -3,12 +3,22 @@
 // The Copy button a section header carries at the right end of its line: System Information's
 // sections (#1395) and Process Details' Identity and Runtime cards (#4034) draw the same one, so they
 // look and sit alike. Pressing it is the caller's to act on: build the text then, not every frame.
+//
+// Process Details' collapsing sections (#4033) draw it over their header's bar, while they are open:
+//
+//     SectionCopyButton::allowOverNextHeader();
+//     if (!ImGui::CollapsingHeader(...)) { return; }
+//     SectionCopyButton::renderOverHeader("Modules", !m_Rows.empty(), [this] { return copyText(); });
 
+#include "UI/Clipboard.h"
 #include "UI/IconsFontAwesome6.h"
 
 #include <imgui.h>
 
 #include <algorithm>
+#include <concepts>
+#include <string>
+#include <type_traits>
 
 namespace App::SectionCopyButton
 {
@@ -27,6 +37,31 @@ inline constexpr const char* LABEL = ICON_FA_COPY "  Copy";
     const bool pressed = ImGui::SmallButton(LABEL);
     ImGui::SetItemTooltip("%s", tooltip);
     return pressed;
+}
+
+/// Before a collapsing header that renderOverHeader() follows: without it, the header takes the button's clicks.
+inline void allowOverNextHeader()
+{
+    ImGui::SetNextItemAllowOverlap();
+}
+
+/// The button over the collapsing header just drawn open, which copies what @p text returns. Nothing without
+/// @p hasRows: there is nothing to copy before the first read, or after one that was refused. @p id tells one
+/// section's button from another's in the same window.
+template<typename Text>
+    requires std::convertible_to<std::invoke_result_t<const Text&>, std::string>
+inline void renderOverHeader(const char* id, bool hasRows, const Text& text)
+{
+    if (!hasRows)
+    {
+        return;
+    }
+    ImGui::PushID(id);
+    if (render("Copy this section as plain text"))
+    {
+        UI::setClipboardUtf8(text());
+    }
+    ImGui::PopID();
 }
 
 } // namespace App::SectionCopyButton

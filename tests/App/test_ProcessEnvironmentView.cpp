@@ -5,6 +5,7 @@
 /// last until the selection changes; and the filter never searches a masked value.
 
 #include "App/Panels/ProcessEnvironmentView.h"
+#include "App/Panels/SectionCopyText.h"
 #include "Domain/SamplingConfig.h"
 #include "Mocks/MockProbes.h"
 #include "Platform/IProcessActions.h"
@@ -264,6 +265,34 @@ TEST(ProcessEnvironmentViewTest, AUrlWithAPasswordIsMasked)
 }
 
 // ========== Reveal ==========
+
+// #4033: a masked value never reaches the clipboard, until the user reveals it.
+TEST(ProcessEnvironmentViewTest, CopyKeepsSecretsMaskedUntilRevealed)
+{
+    ProcessEnvironmentView view;
+    view.applyResult(okResult({{.name = "MY_API_TOKEN", .value = "supersecret"}, {.name = "EDITOR", .value = "vi"}}));
+    const std::string masked(Detail::MASKED_ENVIRONMENT_VALUE);
+    EXPECT_EQ(view.copyText(), "NAME\tVALUE\nEDITOR\tvi\nMY_API_TOKEN\t" + masked + "\n");
+    view.toggleReveal(view.rows()[1]);
+    EXPECT_EQ(view.copyText(), "NAME\tVALUE\nEDITOR\tvi\nMY_API_TOKEN\tsupersecret\n");
+}
+
+// #4033: the table draws C:\Tools\\nodejs (a backslash before an n is doubled, #4838); Copy gives the real path.
+TEST(ProcessEnvironmentViewTest, CopyGivesTheRealValueNotTheEscapedOneDrawn)
+{
+    ProcessEnvironmentView view;
+    view.applyResult(okResult({{.name = "NODE_HOME", .value = R"(C:\Tools\nodejs)"}, {.name = "OPTS", .value = "a\tb\nc"}}));
+    EXPECT_EQ(view.rows()[0].value, R"(C:\Tools\\nodejs)");
+    EXPECT_EQ(view.copyText(), "NAME\tVALUE\nNODE_HOME\tC:\\Tools\\nodejs\nOPTS\ta b c\n");
+}
+
+// #4033: a cell's own tab or line break would start a new cell or row where it is pasted.
+TEST(SectionCopyTextTest, ACellNeverBreaksUpItsRow)
+{
+    std::string text;
+    SectionCopyText::appendLine(text, {"a\tb", SectionCopyText::cellIf(false, "hidden"), "", "c\r\nd"});
+    EXPECT_EQ(text, "a b\t\tc  d\n");
+}
 
 TEST(ProcessEnvironmentViewTest, RevealLastsAcrossReReadsAndEndsOnSelectionChange)
 {

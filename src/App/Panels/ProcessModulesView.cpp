@@ -2,6 +2,8 @@
 
 #include "AuthenticateToReadButton.h"
 #include "Platform/IProcessModules.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "UI/CellText.h"
 #include "UI/FrameOutline.h"
 #include "UI/IconsFontAwesome6.h"
@@ -29,10 +31,12 @@ void ProcessModulesView::render(bool hasModules)
     // the header's ID (and its open state) the same as the count changes.
     const bool listed = m_HasRead && m_Status == Platform::ModulesReadStatus::Ok;
     // Collapsed by default: nothing is read until it is opened.
+    SectionCopyButton::allowOverNextHeader();
     if (!ImGui::CollapsingHeader(m_Header.label(listed, m_Rows.size(), ICON_FA_PLUG "  Modules", "###ProcessModules")))
     {
         return;
     }
+    SectionCopyButton::renderOverHeader("Modules", !m_Rows.empty(), [this] { return copyText(); });
     markDrawnOpen();
 
     const auto& scheme = UI::Theme::get().scheme();
@@ -153,6 +157,18 @@ void ProcessModulesView::renderTable()
         }
     }
     ImGui::EndTable();
+}
+
+std::string ProcessModulesView::copyText() const
+{
+    const bool versions = hasVersions();
+    std::string text;
+    SectionCopyText::appendLine(text, {"NAME", SectionCopyText::cellIf(versions, "VERSION"), "BASE", "SIZE", "PATH"});
+    for (const Row& row : m_Rows)
+    {
+        SectionCopyText::appendLine(text, {row.name, SectionCopyText::cellIf(versions, row.version), row.base, row.size, row.path});
+    }
+    return text;
 }
 
 } // namespace App

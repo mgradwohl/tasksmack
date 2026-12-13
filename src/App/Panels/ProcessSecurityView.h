@@ -172,6 +172,9 @@ class ProcessSecurityView
     /// @p hasSecurity is false (the platform cannot read a process's security context: synthetic runs).
     void render(bool hasSecurity);
 
+    /// The section as its Copy button copies it (#4033): its title, then a "Label: value" line per row.
+    [[nodiscard]] std::string copyText() const;
+
     /// The panel's per-frame update. Never blocks: takes in a finished read for this selection and
     /// @p target, then starts the next on a worker when the section was drawn open on the last frame,
     /// none is in flight, and one is due -- none yet since it opened or the selection changed, or

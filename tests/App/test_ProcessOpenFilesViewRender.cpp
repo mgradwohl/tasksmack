@@ -225,6 +225,17 @@ TEST(ProcessOpenFilesViewTest, SortsByDescriptorByDefaultAndFilters)
 }
 
 // #1395: each read that didn't succeed has its own line, and the view reports the status it holds.
+// #4033: Copy has the columns on screen: no MODE on Windows, where the first column is the handle.
+TEST(ProcessOpenFilesViewTest, CopyTextHasTheColumnsShown)
+{
+    ProcessOpenFilesView view;
+    view.applyResult(linuxFiles());
+    EXPECT_TRUE(view.copyText().starts_with("FD\tTYPE\tMODE\tPATH\n0\t")) << view.copyText();
+    EXPECT_TRUE(view.copyText().contains("\tsocket:[9001]\n")) << view.copyText();
+    view.applyResult(windowsFiles());
+    EXPECT_TRUE(view.copyText().starts_with("HANDLE\tTYPE\tPATH\n0x1A4\tFile\tC:\\Data\\notes.txt\n")) << view.copyText();
+}
+
 TEST(ProcessOpenFilesViewTest, EachUnsuccessfulReadHasItsOwnLine)
 {
     EXPECT_TRUE(Detail::openFilesStatusText(OpenFilesReadStatus::Ok).empty());

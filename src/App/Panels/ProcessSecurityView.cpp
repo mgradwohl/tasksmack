@@ -1,6 +1,8 @@
 #include "ProcessSecurityView.h"
 
 #include "Platform/IProcessSecurity.h"
+#include "ProcessOverviewCard.h"
+#include "SectionCopyButton.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
 
@@ -18,10 +20,12 @@ void ProcessSecurityView::render(bool hasSecurity)
         return; // synthetic runs: no section at all
     }
     // Collapsed by default: nothing is read until it is opened.
+    SectionCopyButton::allowOverNextHeader();
     if (!ImGui::CollapsingHeader(ICON_FA_LOCK "  Security###ProcessSecurity"))
     {
         return;
     }
+    SectionCopyButton::renderOverHeader("Security", !m_Rows.empty(), [this] { return copyText(); });
     markDrawnOpen();
 
     const auto& scheme = UI::Theme::get().scheme();
@@ -67,6 +71,11 @@ void ProcessSecurityView::render(bool hasSecurity)
         ImGui::TextWrapped("%s", row.value.c_str());
     }
     ImGui::EndTable();
+}
+
+std::string ProcessSecurityView::copyText() const
+{
+    return ProcessOverviewCard::cardText("Security", m_Rows);
 }
 
 } // namespace App

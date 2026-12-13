@@ -3,6 +3,8 @@
 #include "AuthenticateToReadButton.h"
 #include "Core/AnimationRequest.h"
 #include "Platform/IProcessOpenFiles.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "UI/FrameOutline.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
@@ -58,10 +60,12 @@ void ProcessOpenFilesView::render(bool hasOpenFiles)
     }
     const bool listed = m_HasRead && m_Status == Platform::OpenFilesReadStatus::Ok;
     // Collapsed by default, and nothing is read on opening either: only the scan button reads.
+    SectionCopyButton::allowOverNextHeader();
     if (!ImGui::CollapsingHeader(m_Header.label(listed, m_Rows.size(), ICON_FA_FILE "  Open files", "###ProcessOpenFiles")))
     {
         return;
     }
+    SectionCopyButton::renderOverHeader("OpenFiles", !m_Rows.empty(), [this] { return copyText(); });
     markDrawnOpen();
 
     if (scanning())
@@ -197,6 +201,18 @@ void ProcessOpenFilesView::renderTable()
         }
     }
     ImGui::EndTable();
+}
+
+std::string ProcessOpenFilesView::copyText() const
+{
+    const bool modes = hasModes();
+    std::string text;
+    SectionCopyText::appendLine(text, {m_HexDescriptors ? "HANDLE" : "FD", "TYPE", SectionCopyText::cellIf(modes, "MODE"), "PATH"});
+    for (const Row& row : m_Rows)
+    {
+        SectionCopyText::appendLine(text, {row.descriptor, row.type, SectionCopyText::cellIf(modes, row.mode), row.path});
+    }
+    return text;
 }
 
 } // namespace App

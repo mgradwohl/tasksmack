@@ -6,6 +6,7 @@
 /// of a table for a denied or failed read.
 
 #include "App/Panels/ProcessModulesView.h"
+#include "App/Panels/SectionCopyButton.h"
 #include "Domain/ProcessModules.h"
 #include "Mocks/MockProbes.h"
 #include "Platform/IProcessActions.h"
@@ -188,8 +189,9 @@ class ProcessModulesViewRenderTest : public ::testing::Test
         ImGui::DestroyContext(m_Context);
     }
 
-    /// Renders one frame of @p view with its header held @p open, and returns all the text it drew.
-    static std::string renderAndCapture(ProcessModulesView& view, bool hasModules, bool open = true)
+    /// Renders one frame of @p view with its header held @p open (none: as the user left it), and returns all the
+    /// text it drew.
+    static std::string renderAndCapture(ProcessModulesView& view, bool hasModules, std::optional<bool> open = true)
     {
         std::string captured;
         ImGui::NewFrame();
@@ -197,7 +199,10 @@ class ProcessModulesViewRenderTest : public ::testing::Test
         ImGui::SetNextWindowSize(ImVec2(1200.0F, 800.0F));
         ImGui::Begin("Details", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
         ImGui::LogToBuffer();
-        ImGui::SetNextItemOpen(open, ImGuiCond_Always);
+        if (open.has_value())
+        {
+            ImGui::SetNextItemOpen(*open, ImGuiCond_Always);
+        }
         view.render(hasModules);
         captured = GImGui->LogBuffer.c_str();
         ImGui::LogFinish();
@@ -276,6 +281,84 @@ TEST_F(ProcessModulesViewRenderTest, PopulatedShowsTheCountColumnsAndRows)
 
     view.setFilter("no-such-module");
     EXPECT_TRUE(renderAndCapture(view, true).contains("No modules match the filter"));
+}
+
+// #4033: the open section's Copy puts every row on the clipboard in the order shown, tab-separated under the column
+// names. There is no button with nothing to copy.
+TEST_F(ProcessModulesViewRenderTest, CopyPutsEveryRowOnTheClipboard)
+{
+    const std::string expected = "NAME\tVERSION\tBASE\tSIZE\tPATH\n"
+                                 "App.exe\t\t0x7FF6A0000000\t";
+    ProcessModulesView view;
+    ImGui::SetClipboardText("");
+    const auto pressCopy = [&]
+    {
+        const ImGuiWindow* window = nullptr;
+        for (const ImGuiWindow* candidate : GImGui->Windows)
+        {
+            if (candidate->StateStorage.GetInt(ImHashStr("###ProcessModules", 0, candidate->ID), 0) != 0)
+            {
+                window = candidate;
+            }
+        }
+        ASSERT_NE(window, nullptr);
+        ImGui::ActivateItemByID(ImHashStr(SectionCopyButton::LABEL, 0, ImHashStr("Modules", 0, window->ID)));
+        static_cast<void>(renderAndCapture(view, true));
+        static_cast<void>(renderAndCapture(view, true));
+    };
+    view.applyResult({.status = ModulesReadStatus::PermissionDenied, .modules = {}, .detail = {}});
+    EXPECT_FALSE(renderAndCapture(view, true).contains(SectionCopyButton::LABEL));
+
+    view.applyResult(sampleModules());
+    view.setFilter("ntdll"); // what the filter hides is copied too, as on the System tab
+    EXPECT_TRUE(renderAndCapture(view, true).contains(SectionCopyButton::LABEL));
+    pressCopy();
+    const std::string copied = ImGui::GetClipboardText();
+    EXPECT_EQ(copied, view.copyText());
+    EXPECT_TRUE(copied.starts_with(expected)) << copied;
+    EXPECT_TRUE(copied.contains("\nntdll.dll\t10.0.26100.1\t0x7FF8A1B20000\t")) << copied;
+    EXPECT_TRUE(copied.contains("\t/usr/lib/libgone.so\n")) << copied;
+
+    view.applyResult(sampleModules(false)); // Linux: no Version column on screen, so none in the copy
+    EXPECT_TRUE(view.copyText().starts_with("NAME\tBASE\tSIZE\tPATH\n")) << view.copyText();
+}
+
+// #4033: the button lies over the header, which takes clicks of its own. A real click on it copies and leaves the
+// section open; one elsewhere on the header still closes it.
+TEST_F(ProcessModulesViewRenderTest, ClickingCopyDoesNotCloseTheSection)
+{
+    ProcessModulesView view;
+    view.applyResult(sampleModules());
+    const auto frame = [&view]
+    {
+        return renderAndCapture(view, true, std::nullopt);
+    };
+    static_cast<void>(renderAndCapture(view, true)); // opened once, then left to the clicks
+    ASSERT_TRUE(frame().contains("ntdll.dll"));
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float headerMiddle = style.WindowPadding.y + (ImGui::GetFrameHeight() * 0.5F);
+    const auto click = [&frame](float x, float y)
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(x, y);
+        static_cast<void>(frame());
+        static_cast<void>(frame()); // an overlapped item gives up its hover a frame later
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        static_cast<void>(frame());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        static_cast<void>(frame());
+        static_cast<void>(frame());
+    };
+    ImGui::SetClipboardText("");
+    click(ImGui::GetIO().DisplaySize.x - style.WindowPadding.x - 10.0F, headerMiddle);
+    EXPECT_EQ(std::string(ImGui::GetClipboardText()), view.copyText());
+    EXPECT_TRUE(frame().contains("ntdll.dll")) << "still open";
+
+    ImGui::SetClipboardText("");
+    click(ImGui::GetIO().DisplaySize.x * 0.5F, headerMiddle);
+    EXPECT_STREQ(ImGui::GetClipboardText(), "");
+    EXPECT_FALSE(frame().contains("ntdll.dll")) << "the rest of the header still closes it";
 }
 
 // #2403: a list the administrator helper cut to fit its reply says so, and a whole one doesn't.
