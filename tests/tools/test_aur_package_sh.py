@@ -65,7 +65,7 @@ class AurPackageTests(unittest.TestCase):
         version = re.search(r"(?m)^pkgver=(.+)$", self.read("PKGBUILD")).group(1)
         self.write_sums(version)
         path = self.dir / "PKGBUILD"
-        path.write_text(path.read_text(encoding="utf-8").replace("pkgrel=1", "pkgrel=3"), encoding="utf-8")
+        path.write_text(re.sub(r"(?m)^pkgrel=.*$", "pkgrel=3", path.read_text(encoding="utf-8")), encoding="utf-8")
         self.assertEqual(self.run_script(version, str(self.sums), str(self.dir)).returncode, 0)
         self.assertIn("pkgrel=3", self.read("PKGBUILD").splitlines())
 

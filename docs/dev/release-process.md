@@ -864,10 +864,11 @@ again, and prints what to do next. Its `-Step Tag` only prints the commands: age
 | 10 | Windows lane | Post-publish verification, summary on the tracker. | `pwsh tools/release.ps1 -Step Verify -Version X.Y.N` |
 | 11 | Maintainer | [SmartScreen submission](#smartscreen-submission). | |
 | 12 | Windows lane | Check `publish-winget` opened the winget-pkgs PR. For v0.11.1, the first automatic one, the maintainer signs the CLA as `tasksmack-boop` on it. If 0.11.0's first submission was still open when the tag run reached the job, it submitted nothing: once that merges, `-Rerun` re-runs the job. | `pwsh tools/release.ps1 -Step WinGet -Version X.Y.N [-Rerun]` |
-| 13 | Maintainer | Close the milestone. A patch gets no Discussions announcement. | |
+| 13 | agent:WSL, then the maintainer | Once the package is on the AUR: point it at the patch, then push it ([Publishing to the AUR](#publishing-to-the-aur)). | `tools/aur-package.sh X.Y.N path/to/SHA256SUMS` |
+| 14 | Maintainer | Close the milestone. A patch gets no Discussions announcement. | |
 
 A patch to an older line (a v0.10.x after v0.11.0) gets no WinGet pull request: `publish-winget` skips it, since
-WinGet's newest version would go backwards.
+WinGet's newest version would go backwards. Skip step 13 for one too, for the same reason.
 
 ## Who does what
 

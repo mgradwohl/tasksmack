@@ -13,9 +13,10 @@ pkgdesc='System monitor and task manager: processes, CPU, memory, GPU, disks, ne
 arch=('x86_64' 'aarch64')
 url='https://github.com/mgradwohl/tasksmack'
 license=('MIT')
-# What the binary links, then what SDL3 opens at run time and can't start without (the .deb's Depends)
+# What the binary links, then what it opens at run time and can't start without: the .deb's Depends, and an OpenGL
+# driver (Mesa's or NVIDIA's), which libglvnd doesn't have
 depends=('glibc' 'libgcc' 'curl' 'libbpf' 'libglvnd' 'systemd-libs'
-         'libx11' 'libxext' 'hicolor-icon-theme')
+         'libx11' 'libxext' 'opengl-driver' 'hicolor-icon-theme')
 optdepends=('polkit: the TaskSmack (Administrator) launcher'
             'libxcursor: cursor themes on X11'
             'libxi: X11 input'

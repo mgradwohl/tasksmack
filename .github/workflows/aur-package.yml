@@ -7,7 +7,6 @@ on:
     paths:
       - 'packaging/aur/**'
       - 'tools/aur-package.sh'
-      - 'tools/release-smoke-check.sh'
       - '.github/workflows/aur-package.yml'
   workflow_dispatch:
 
@@ -37,7 +36,10 @@ jobs:
 
       - name: Update Arch and install namcap
         # Arch supports only a fully updated system, so the packages are today's whatever the image's date
-        run: pacman -Syu --noconfirm --needed namcap
+        # The keyring first: the image's may be older than the key that signed one of them.
+        run: |
+          pacman -Sy --noconfirm --needed archlinux-keyring
+          pacman -Su --noconfirm --needed namcap
 
       - name: Check .SRCINFO and both downloads
         # makepkg refuses to run as root
@@ -71,6 +73,7 @@ jobs:
           fi
 
       - name: Install it with its required dependencies only
+        # opengl-driver is Mesa's here, the first package that provides it
         run: |
           set -euo pipefail
           pacman -U --noconfirm /home/builder/pkg/*.pkg.tar.zst
@@ -85,13 +88,19 @@ jobs:
           [[ "$(stat -c '%U:%G %a' /usr/bin/TaskSmack)" == "root:root 755" ]]
 
       - name: Start it
-        # Mesa's software renderer, for the offscreen launch: libglvnd alone has no driver
+        # Offscreen, with nothing installed but the package's dependencies: it writes one frame and quits by itself.
+        # Not tools/release-smoke-check.sh: that checks this branch's behaviour, and this is a published release's binary.
         run: |
           set -euo pipefail
-          pacman -S --noconfirm --needed mesa
           version=$(sed -n 's/^pkgver=//p' packaging/aur/PKGBUILD)
-          bash tools/release-smoke-check.sh "aur" /usr/bin/TaskSmack /tmp/aur-run \
-            tests/App/fixtures/config-v0.8.0.toml "$version"
+          mkdir -p /tmp/aur-config
+          status=0
+          SDL_VIDEODRIVER=offscreen TASKSMACK_CONFIG_DIR=/tmp/aur-config TASKSMACK_SCREENSHOT="/tmp/aur.png;after=5" \
+            timeout 60 /usr/bin/TaskSmack > /tmp/aur.log 2>&1 || status=$?
+          cat /tmp/aur.log
+          [[ "$status" -eq 0 ]] || { echo "::error::TaskSmack exited with $status"; exit 1; }
+          grep -qF "TaskSmack v$version (Release build)" /tmp/aur.log || { echo "::error::it isn't v$version"; exit 1; }
+          [[ -s /tmp/aur-config/config.toml ]] || { echo "::error::it saved no config.toml"; exit 1; }
 
       - name: Remove it
         run: |
