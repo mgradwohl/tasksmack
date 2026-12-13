@@ -1409,9 +1409,9 @@ void SystemMetricsPanel::renderOverview()
                 {
                     ImGui::TextUnformatted("Battery: System battery charge percentage (0-100%).");
                     ImGui::Separator();
-                    if (snap.power.healthPercent >= 0)
+                    if (snap.power.healthPercent)
                     {
-                        ImGui::Text("Health: %s", UI::Format::formatPercent(snap.power.healthPercent).c_str());
+                        ImGui::Text("Health: %s", UI::Format::formatPercent(*snap.power.healthPercent).c_str());
                     }
                 }
                 std::array<char, 64> samplesText{};

@@ -345,8 +345,7 @@ void SystemModel::commitHistoryAppend(PendingHistory& pending,
     // Battery charge % (0-100), or NaN -- a gap, like every other unread value -- when there is no
     // battery or it gave no reading (the probe's -1). It used to be -1 here, which every reader had to
     // know to convert (#2159).
-    const bool hasCharge = snap.power.hasBattery && snap.power.chargePercent >= 0;
-    m_BatteryChargeHistory.push(hasCharge ? static_cast<float>(snap.power.chargePercent) : NO_READING);
+    m_BatteryChargeHistory.push(snap.power.chargePercent ? static_cast<float>(*snap.power.chargePercent) : NO_READING);
     m_NetRxHistory.push(pending.netRx);
     m_NetTxHistory.push(pending.netTx);
 
@@ -1058,6 +1057,16 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
         return status;
     }
 
+    // The probe's counters mark a value they don't have as -1 (a percentage) or 0 (a time); a snapshot has none
+    const auto percent = [](int value)
+    {
+        return value >= 0 ? std::optional(value) : std::nullopt;
+    };
+    const auto seconds = [](std::uint64_t value)
+    {
+        return value > 0 ? std::optional(value) : std::nullopt;
+    };
+
     // Basic state
     status.isCharging = (counters.state == Platform::BatteryState::Charging);
     status.isDischarging = (counters.state == Platform::BatteryState::Discharging);
@@ -1065,17 +1074,17 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
     status.isNotCharging = (counters.state == Platform::BatteryState::NotCharging);
 
     // Charge percentage
-    status.chargePercent = counters.chargePercent;
+    status.chargePercent = percent(counters.chargePercent);
 
     // Power consumption
     status.powerWatts = counters.powerNowW;
 
     // Health percentage
-    status.healthPercent = counters.healthPercent;
+    status.healthPercent = percent(counters.healthPercent);
 
     // Time estimates
-    status.timeToEmptySec = counters.timeToEmptySec;
-    status.timeToFullSec = counters.timeToFullSec;
+    status.timeToEmptySec = seconds(counters.timeToEmptySec);
+    status.timeToFullSec = seconds(counters.timeToFullSec);
 
     // Battery details
     status.technology = counters.technology;
