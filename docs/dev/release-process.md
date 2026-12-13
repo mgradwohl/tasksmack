@@ -184,6 +184,7 @@ local Linux coverage figure (`tools/coverage.sh`) before it merges.
    the winget-pkgs PR, the WinGet health issue and the milestone's open count.
 6. The maintainer submits the installers to Microsoft SmartScreen (see [SmartScreen submission](#smartscreen-submission)).
    Check that `publish-winget` opened the winget-pkgs pull request (see [Publishing to WinGet](#publishing-to-winget)).
+   Once the package is on the AUR, update it too (see [Publishing to the AUR](#publishing-to-the-aur)).
 7. Close the milestone. Post a short announcement in GitHub Discussions: highlights, the download guide and how to
    verify.
 
@@ -803,6 +804,47 @@ before then:
 
 A missing or expired token doesn't fail a release. An empty secret skips the job, and an expired one fails only
 `publish-winget`, after the release is published. To stop the automatic updates, delete the secret.
+## Publishing to the AUR
+
+The Arch Linux package, `tasksmack-bin`, is in
+[`packaging/aur/`](https://github.com/mgradwohl/tasksmack/tree/main/packaging/aur) (#3488). It repackages the release's
+`.deb`, which has the Administrator launcher and its polkit action; the `.tar.gz` doesn't. Publishing is by hand: no
+workflow holds an AUR key, and only the maintainer pushes.
+
+### Each release, once it's published
+
+1. Download the release's `SHA256SUMS` and `SHA256SUMS.bundle`, and check the signature
+   ([Verifying a Release](../guide/user-guide.md#verifying-a-release)).
+2. Point the package at the release, and open a pull request with the result. The **AUR package** job builds it on
+   Arch, then installs, starts and removes it.
+
+   ```bash
+   tools/aur-package.sh X.Y.Z path/to/SHA256SUMS
+   ```
+
+3. After the merge, the maintainer copies both files to the AUR's repository and pushes:
+
+   ```bash
+   git clone ssh://aur@aur.archlinux.org/tasksmack-bin.git
+   cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO tasksmack-bin/
+   cd tasksmack-bin
+   git add PKGBUILD .SRCINFO
+   git commit -m "X.Y.Z"
+   git push origin HEAD:master
+   ```
+
+To repackage the same version (a dependency changed, say), raise `pkgrel` by one in both files instead of step 2's script.
+
+### The first time
+
+- Create the account on [aur.archlinux.org](https://aur.archlinux.org/) and add an SSH public key to it.
+- Add a `# Maintainer:` line at the top of `PKGBUILD`, which `namcap` asks for. That line and the commits' name and
+  email address are public.
+- Check that nobody has taken the name `tasksmack-bin`. Cloning it warns that the repository is empty, and the first
+  push creates the package.
+- Then add the install line, `yay -S tasksmack-bin`, to the README's download table and the user guide. They leave it
+  out until it works.
+
 ## Patch releases
 
 A patch happens only when a shipped bug warrants one. `tools/release.ps1` does the hand steps; each step can be run

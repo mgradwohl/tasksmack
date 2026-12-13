@@ -29,7 +29,7 @@ optdepends=('polkit: the TaskSmack (Administrator) launcher'
             'gdb: process dump files')
 provides=("tasksmack=${pkgver}")
 conflicts=('tasksmack')
-# Already stripped, and kept byte for byte as released and attested
+# The binary stays byte for byte as released and attested, with its symbols
 options=('!strip' '!debug')
 source_x86_64=("${url}/releases/download/v${pkgver}/TaskSmack-${pkgver}-Linux.deb")
 source_aarch64=("${url}/releases/download/v${pkgver}/TaskSmack-${pkgver}-linux-aarch64.deb")
