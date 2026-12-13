@@ -280,8 +280,27 @@ class ProfileHeapDurationTest(unittest.TestCase):
                 process.kill()
                 self.fail(f"{started.name} never appeared: {process.communicate()}")
             time.sleep(0.02)
+        self.signals_before = self.signal_lines(process.pid)
         process.send_signal(signal.SIGINT)
         return process
+
+    @staticmethod
+    def signal_lines(pid):
+        """What /proc says of the process's signals: SigCgt has bit 1 (0x2) while SIGINT's trap is in place."""
+        try:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+        except OSError as error:
+            return str(error)
+        return " ".join(" ".join(line.split()) for line in status.splitlines() if line.startswith(("State", "Sig", "ShdPnd")))
+
+    def what_happened(self, process, stdout, stderr):
+        """For a failure message (#5105): seen once in CI, so the log has to say how far the script got."""
+        logs = "".join(
+            f"\n--- {log.name}\n{log.read_text(encoding='utf-8', errors='replace')}"
+            for log in sorted((self.root / "perf-data").glob("*.log"))
+        )
+        return (f"exit code {process.returncode}; before SIGINT: {self.signals_before}"
+                f"\n--- stdout\n{stdout}\n--- stderr\n{stderr}{logs}")
 
     def test_an_interrupt_during_setup_ends_the_run_before_the_capture(self):
         # #5008: bash dropped a SIGINT that came while a setup command ran, recorded in full and exited 0.
@@ -310,9 +329,10 @@ class ProfileHeapDurationTest(unittest.TestCase):
         # heaptrack takes 2 s to start TaskSmack; Ctrl+C comes as soon as heaptrack runs, before the script can find it.
         started = self.root / "heaptrack-started"
         process = self.start_and_interrupt(started, STUB_HEAPTRACK_STARTED=str(started), STUB_HEAPTRACK_DELAY="2")
-        _, stderr = process.communicate(timeout=60)
-        self.assertNotEqual(process.returncode, 0)
-        self.assertIn("interrupted", stderr)
+        stdout, stderr = process.communicate(timeout=60)
+        happened = self.what_happened(process, stdout, stderr)
+        self.assertNotEqual(process.returncode, 0, happened)
+        self.assertIn("interrupted", stderr, happened)
         time.sleep(3)  # past the stub's delayed launch: a TaskSmack started late would be running by now
         app = str(self.root / "build" / "profile" / "bin" / "TaskSmack")
         left = subprocess.run(["pgrep", "-f", app], capture_output=True, text=True, check=False).stdout.split()
