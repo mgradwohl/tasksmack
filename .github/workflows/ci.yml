@@ -282,6 +282,11 @@ jobs:
       - name: Audit markdown links
         run: ./tools/md-link-audit.sh
 
+      # Installed versions' AppStream metainfo links PNGs in docs/ (#5005). ctest runs this too, but a change to docs/
+      # alone, such as a screenshot refresh, skips ctest.
+      - name: Check the AppStream metainfo's screenshots
+        run: python3 tests/tools/test_metainfo_screenshots.py
+
       # The audit checks link targets in the source tree; this drives the Docsify site itself, served
       # under /tasksmack/ as GitHub Pages serves it, in headless Chromium (#2967): routes, section
       # anchors, screenshots, the 404 page's recovery, JavaScript errors. Only when the change touches

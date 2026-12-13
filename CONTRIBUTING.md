@@ -1042,6 +1042,10 @@ hostname tab are the usual places.
 The user guide (`docs/guide/user-guide.md`) and `README.md` embed the images by these fixed names
 (`docs/images/screenshots/windows/processes-windows-dark.webp`, `.../linux/overview-live.webp`, and so
 on), so a regeneration that keeps the matrix replaces every picture in place and needs no doc edit.
+On Linux the script also keeps three shots as PNG in `linux/appstream/` (`overview`, `processes`,
+`details-overview`, #5005): the AppStream metainfo links them on the docs site, and software centers don't take
+WebP. Never rename or remove those three, since every installed version's metainfo points at them.
+Commit them with the set; each must stay under the 500 KB file limit and 1440x900, the size the metainfo gives.
 Renaming a shot or dropping one from the matrix is a doc change too: `tools/md-link-audit.sh` (the
 "Audit markdown links" step in `ci.yml`) fails on a Markdown image whose file is missing, so run it
 after the new set is in. The guide uses the Windows image wherever the Linux set has no
