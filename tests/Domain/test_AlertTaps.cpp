@@ -61,6 +61,33 @@ TEST(AlertTapsTest, MemoryIsHandedOnAndAFailedReadIsNotAReading)
     EXPECT_EQ(monitor->publication()->activeCount, 0U);
 }
 
+// A new history length publishes the last sample again, under a new version. That is no new reading: with the next read
+// failing, an alert's wait must not run on.
+TEST(AlertTapsTest, ASampleRepublishedForANewHistoryLengthIsNotAReading)
+{
+    const auto model = std::make_shared<SystemModel>(std::make_unique<TestMocks::MockSystemProbe>());
+    const auto monitor = monitorFor(AlertKind::Memory, 80);
+    const auto tap = makeSystemAlertTap(model, monitor);
+    monitor->setSettings({}); // off while the first sample is taken in
+    model->updateFromCounters(memoryAt(95.0), 1.0);
+    tap->sample();
+    const auto before = model->publication();
+
+    AlertSettings on;
+    on[AlertKind::Memory] = {.enabled = true, .threshold = 80, .holdSeconds = 0};
+    monitor->setSettings(on);
+    model->setMaxHistorySeconds(60.0);
+    ASSERT_GT(model->publicationVersion(), before->version);
+    EXPECT_EQ(model->publication()->sampleVersion, before->sampleVersion);
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 0U);
+
+    model->updateFromCounters(memoryAt(95.0), 2.0);
+    EXPECT_EQ(model->publication()->sampleVersion, before->sampleVersion + 1);
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->activeCount, 1U);
+}
+
 TEST(AlertTapsTest, TheCpusTemperatureIsHandedOn)
 {
     double celsius = 95.0;

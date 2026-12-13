@@ -31,6 +31,9 @@ namespace Domain
 struct SystemPublication
 {
     std::uint64_t version = 0;
+    /// Counts the samples behind `snapshot`: unlike `version`, it stays when only the history is published again, for a
+    /// new window (setMaxHistorySeconds()).
+    std::uint64_t sampleVersion = 0;
     SystemSnapshot snapshot;
     HistoryView<double> timestamps;
     HistoryView<float> cpuHistory;
@@ -190,6 +193,7 @@ class SystemModel : public ISamplable
 
     PublicationSlot<SystemPublication> m_Publication;
     std::uint64_t m_PublicationVersion TS_GUARDED_BY(m_WriterMutex) = 0; // the last committed generation
+    std::uint64_t m_SampleVersion TS_GUARDED_BY(m_WriterMutex) = 0;      // samples taken into m_Snapshot
 
     // Thread safety. m_WriterMutex serialises the writers from the counter processing through the
     // publication commit, so generations are numbered and committed in order; readers never take
