@@ -598,6 +598,45 @@ TEST_F(SettingsDialogRenderTest, CheckNowIsReportedOnlyWhileTickedAndIdle)
     EXPECT_TRUE(settle().open);
 }
 
+// #4757: hovering a disabled Check now says why it is, and an enabled one has nothing to explain.
+TEST_F(SettingsDialogRenderTest, ADisabledCheckNowSaysWhy)
+{
+    ImGui::GetIO().DisplaySize = ImVec2(1600.0F, 1600.0F); // The whole body in view, unscrolled
+    ImGui::GetStyle().HoverStationaryDelay = 0.0F;
+    ImGui::GetStyle().HoverDelayShort = 0.0F;
+    ImGui::GetStyle().HoverDelayNormal = 0.0F;
+    m_State.updateCheckOffered = true;
+    ASSERT_TRUE(openAndSettle().open);
+
+    // The pointer down the body's left edge, where the buttons start, until @p reason shows
+    const auto hoverShows = [&](const char* reason)
+    {
+        const ImGuiWindow* window = body();
+        if (window == nullptr)
+        {
+            return false;
+        }
+        const float x = window->DC.CursorStartPos.x + ImGui::GetFontSize();
+        for (float y = window->InnerRect.Min.y; y < window->InnerRect.Max.y; y += ImGui::GetFontSize() * 0.5F)
+        {
+            ImGui::GetIO().AddMousePosEvent(x, y);
+            static_cast<void>(runFrame());
+            static_cast<void>(runFrame());
+            if (runFrameText().contains(reason))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_TRUE(hoverShows(SettingsDialog::CHECK_NOW_NEEDS_DAILY));
+
+    m_State.checkForUpdates = true;
+    EXPECT_FALSE(hoverShows(SettingsDialog::CHECK_NOW_NEEDS_DAILY));
+    m_State.updateChecking = true;
+    EXPECT_TRUE(hoverShows(SettingsDialog::CHECK_NOW_RUNNING));
+}
+
 // #3093 part 2: the sign-in entry is the setting, not config.toml, so load() and Reset to defaults leave
 // its rows' state alone; the layer sets it.
 TEST(SettingsDialogStateTest, StartAtLoginIsTheLayersNotLoadedOrReset)

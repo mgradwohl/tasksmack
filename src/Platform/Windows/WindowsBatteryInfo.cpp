@@ -134,6 +134,7 @@ BatteryScan scanBatteries(const BatteryDeviceFunctions& api)
         if (api.deviceIoControl(
                 device.get(), IOCTL_BATTERY_QUERY_INFORMATION, &query, sizeof(query), &battery, sizeof(battery), &bytes, nullptr) == FALSE)
         {
+            scan.skippedBattery = true; // Its tag says there is one
             continue;
         }
 

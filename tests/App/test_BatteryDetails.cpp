@@ -39,6 +39,14 @@ using CpuDetailsText::Row;
     power.reportsCapacity = true;
     power.reportsCycleCount = true;
     power.reportsTechnology = true;
+    power.isDischarging = true;
+    power.reportsRate = true;
+    power.reportsRemaining = true;
+    power.reportsVoltage = true;
+    power.powerWatts = 12.5;
+    power.rateDirectionKnown = true;
+    power.remainingWh = 40.25;
+    power.voltageV = 11.5;
     power.designCapacityWh = 52.6;
     power.fullChargeCapacityWh = 47.34;
     power.cycleCount = 1234;
@@ -66,7 +74,10 @@ TEST(BatteryDetailsTextTest, WearIsTheLostShareOfTheDesignCapacity)
 TEST(BatteryDetailsTextTest, EveryFactIsShownWhenReported)
 {
     const std::vector<Row> rows = BatteryDetailsText::buildRows(fullyReported());
-    ASSERT_EQ(rows.size(), 7U);
+    ASSERT_EQ(rows.size(), 10U);
+    EXPECT_EQ(rowNamed(rows, "Rate").value, "Discharging at 12.5 W");
+    EXPECT_EQ(rowNamed(rows, "Remaining").value, "40.3 Wh");
+    EXPECT_EQ(rowNamed(rows, "Voltage").value, "11.50 V");
     EXPECT_EQ(rowNamed(rows, "Design capacity").value, "52.6 Wh");
     EXPECT_EQ(rowNamed(rows, "Full charge").value, "47.3 Wh");
     EXPECT_EQ(rowNamed(rows, "Wear").value, UI::Format::formatPercent(10.0));
@@ -83,7 +94,7 @@ TEST(BatteryDetailsTextTest, UnreportedFactsAreMutedDashesWithAReason)
     Domain::PowerStatus power;
     power.hasBattery = true;
     const std::vector<Row> rows = BatteryDetailsText::buildRows(power);
-    ASSERT_EQ(rows.size(), 7U);
+    ASSERT_EQ(rows.size(), 10U);
     for (const Row& row : rows)
     {
         EXPECT_FALSE(row.available) << row.label;
@@ -102,6 +113,70 @@ TEST(BatteryDetailsTextTest, UnreportedFactsAreMutedDashesWithAReason)
     EXPECT_FALSE(rowNamed(partialRows, "Wear").available);
     EXPECT_EQ(rowNamed(partialRows, "Cycles").tooltip, BatteryDetailsText::NOT_REPORTED_BY_BATTERY);
     EXPECT_TRUE(rowNamed(partialRows, "Full charge").available);
+}
+
+// #4054: the direction is the rate's own, whatever the state says, and is claimed only when the probe knows it
+TEST(BatteryDetailsTextTest, TheRateSaysWhichWayItGoesOnlyWhenKnown)
+{
+    const auto rate = [](bool Domain::PowerStatus::* state, std::optional<double> watts, bool directionKnown)
+    {
+        Domain::PowerStatus power = fullyReported();
+        power.isDischarging = false;
+        if (state != nullptr)
+        {
+            power.*state = true;
+        }
+        power.powerWatts = watts;
+        power.rateDirectionKnown = directionKnown;
+        return rowNamed(BatteryDetailsText::buildRows(power), "Rate");
+    };
+    using Domain::PowerStatus;
+    EXPECT_EQ(rate(&PowerStatus::isCharging, -20.0, true).value, "Charging at 20.0 W");
+    // Windows: unplugged at 100 %, on too small a charger, and just after the plug moved
+    EXPECT_EQ(rate(&PowerStatus::isFull, 12.0, true).value, "Discharging at 12.0 W");
+    EXPECT_EQ(rate(&PowerStatus::isNotCharging, 8.0, true).value, "Discharging at 8.0 W");
+    EXPECT_EQ(rate(&PowerStatus::isCharging, 5.0, true).value, "Discharging at 5.0 W");
+    EXPECT_EQ(rate(nullptr, -5.0, true).value, "Charging at 5.0 W");
+
+    // Linux: only the size
+    const Row sizeOnly = rate(&PowerStatus::isNotCharging, 8.0, false);
+    EXPECT_EQ(sizeOnly.value, "8.0 W");
+    EXPECT_EQ(sizeOnly.tooltip, BatteryDetailsText::RATE_DIRECTION_UNKNOWN);
+}
+
+// #4054: a reading of 0 is shown as 0; only a reading that didn't come is a dash
+TEST(BatteryDetailsTextTest, AZeroReadingIsNotAMissingOne)
+{
+    Domain::PowerStatus power = fullyReported();
+    power.isDischarging = false;
+    power.isFull = true;
+    power.powerWatts = 0.0;
+    power.remainingWh = 0.0;
+    const std::vector<Row> zero = BatteryDetailsText::buildRows(power);
+    EXPECT_EQ(rowNamed(zero, "Rate").value, "0.0 W");
+    EXPECT_EQ(rowNamed(zero, "Rate").tooltip, BatteryDetailsText::IDLE_BATTERY);
+    EXPECT_EQ(rowNamed(zero, "Remaining").value, "0.0 Wh");
+
+    power.powerWatts.reset();
+    power.remainingWh.reset();
+    power.voltageV.reset();
+    const std::vector<Row> missing = BatteryDetailsText::buildRows(power);
+    for (const std::string_view label : {"Rate", "Remaining", "Voltage"})
+    {
+        EXPECT_FALSE(rowNamed(missing, label).available) << label;
+        EXPECT_EQ(rowNamed(missing, label).tooltip, BatteryDetailsText::NOT_REPORTED_BY_BATTERY) << label;
+    }
+}
+
+// Two packs, one with no design capacity: the charge counts both and the full charge one (#2409), and the rows say so
+TEST(BatteryDetailsTextTest, RemainingAndFullChargeSayWhichBatteriesTheyCount)
+{
+    Domain::PowerStatus power = fullyReported();
+    power.remainingWh = 70.0;
+    power.fullChargeCapacityWh = 50.0;
+    const std::vector<Row> rows = BatteryDetailsText::buildRows(power);
+    EXPECT_EQ(rowNamed(rows, "Remaining").tooltip, BatteryDetailsText::REMAINING_COVERS);
+    EXPECT_EQ(rowNamed(rows, "Full charge").tooltip, BatteryDetailsText::FULL_CHARGE_COVERS);
 }
 
 class BatteryDetailsRenderTest : public ::testing::Test
@@ -203,15 +278,29 @@ TEST(BatteryDetailsTextTest, TheBatterysSensorsAreRowsToo)
     };
     std::vector<Row> rows = BatteryDetailsText::buildRows(fullyReported());
     const std::size_t details = rows.size();
-    BatteryDetailsText::appendSensorRows(sensors, rows);
-    ASSERT_EQ(rows.size(), details + 3);
-    EXPECT_EQ(rows[details].label, "Temperature");
-    EXPECT_EQ(rows[details].value, "31\u00B0C (min 25\u00B0C, max 31\u00B0C)");
-    EXPECT_EQ(rows[details].tooltip, "BAT0: temp");
-    EXPECT_EQ(rows[details + 1].label, "Voltage");
-    EXPECT_EQ(rows[details + 1].value, "12.97 V");
-    EXPECT_EQ(rows[details + 2].label, "Current");
-    EXPECT_EQ(rows[details + 2].value, "0.00 A"); // a range that never moved isn't shown
+    std::vector<Row> otherBattery = rows;
+    std::vector<Row> dashed = rows;
+    BatteryDetailsText::appendSensorRows(sensors, "BAT0", rows);
+    // The voltage sensor takes the place of the details' Voltage row (#4054), so there's one Voltage, not two
+    ASSERT_EQ(rows.size(), details + 2);
+    EXPECT_EQ(std::ranges::count(rows, std::string_view("Voltage"), &Row::label), 1);
+    EXPECT_EQ(rows[details - 1].label, "Temperature");
+    EXPECT_EQ(rows[details - 1].value, "31\u00B0C (min 25\u00B0C, max 31\u00B0C)");
+    EXPECT_EQ(rows[details - 1].tooltip, "BAT0: temp");
+    EXPECT_EQ(rows[details].label, "Voltage");
+    EXPECT_EQ(rows[details].value, "12.97 V");
+    EXPECT_EQ(rows[details + 1].label, "Current");
+    EXPECT_EQ(rows[details + 1].value, "0.00 A"); // a range that never moved isn't shown
+
+    // The row is another battery's voltage: both stay
+    BatteryDetailsText::appendSensorRows(sensors, "BAT1", otherBattery);
+    EXPECT_EQ(std::ranges::count(otherBattery, std::string_view("Voltage"), &Row::label), 2);
+    EXPECT_EQ(rowNamed(otherBattery, "Voltage").value, "11.50 V");
+
+    // A dash has nothing to keep
+    std::ranges::find(dashed, std::string_view("Voltage"), &Row::label)->available = false;
+    BatteryDetailsText::appendSensorRows(sensors, "", dashed);
+    EXPECT_EQ(std::ranges::count(dashed, std::string_view("Voltage"), &Row::label), 1);
 }
 
 } // namespace

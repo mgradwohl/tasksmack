@@ -1,6 +1,5 @@
 #include "WindowsPowerProbe.h"
 
-#include "Domain/SamplingConfig.h"
 #include "Domain/Worker.h"
 #include "Platform/PowerTypes.h"
 #include "Platform/ThreadName.h"
@@ -29,15 +28,6 @@
 namespace Platform
 {
 
-namespace
-{
-
-// How long the battery's static facts are kept before they are read again. A change of power
-// source also re-reads them: the full-charge capacity is recalibrated across a charge cycle.
-constexpr std::chrono::seconds BATTERY_INFO_REFRESH{Domain::Sampling::BATTERY_INFO_REFRESH_SECONDS};
-
-} // namespace
-
 WindowsPowerProbe::WindowsPowerProbe() : WindowsPowerProbe(Windows::BatteryDeviceFunctions{})
 {}
 
@@ -61,6 +51,7 @@ WindowsPowerProbe::WindowsPowerProbe(const Windows::BatteryDeviceFunctions& batt
                               catch (const std::exception& e)
                               {
                                   spdlog::warn("WindowsPowerProbe: the battery read failed: {}", e.what());
+                                  info.skippedBattery = true; // Read again soon (#4054)
                               }
                               context.finish(std::move(info));
                           })
@@ -115,8 +106,9 @@ PowerCounters WindowsPowerProbe::read()
         // A battery absent until now (inserted after start, #2413) is read at once, not at the next
         // periodic refresh
         const bool batteryAppeared = !m_Capabilities.hasBattery;
+        // A change of power source re-reads them too: the full-charge capacity is recalibrated across a charge cycle
         if (batteryAppeared || counters.isOnAc != m_BatteryInfoOnAc ||
-            std::chrono::steady_clock::now() - m_BatteryInfoReadAt >= BATTERY_INFO_REFRESH)
+            batteryRereadDue(std::chrono::steady_clock::now() - m_BatteryInfoReadAt, m_BatteryDropped || m_Battery.skippedBattery))
         {
             requestBatteryInfoRefresh(counters.isOnAc);
         }
@@ -166,6 +158,7 @@ void WindowsPowerProbe::readBatteryStatus(PowerCounters& counters)
                       case Windows::BatteryStatusOutcome::Stale:
                           // Taken out or swapped: the next re-read opens and tags what is in the slot now. The
                           // worker's last publication still shares the handle until that re-read replaces it.
+                          m_BatteryDropped = true;
                           spdlog::debug("WindowsPowerProbe: battery tag {} has gone stale; dropped until the next re-read", device.tag);
                           return true;
                       }
@@ -179,6 +172,11 @@ void WindowsPowerProbe::readBatteryStatus(PowerCounters& counters)
     counters.powerNowW = totals.powerNowW;
     counters.chargeNowWh = totals.chargeNowWh;
     counters.voltageNowMv = totals.voltageMv;
+    // A battery that failed, was dropped until the next re-read or was skipped by the last is missing from the sums (#4054)
+    const bool everyBatteryRead = !m_BatteryDropped && !m_Battery.skippedBattery && readings.size() == m_Battery.devices.size();
+    counters.gaveRate = everyBatteryRead && totals.everyRateKnown;
+    counters.gaveCharge = everyBatteryRead && totals.hasChargeCapacity;
+    counters.rateDirectionKnown = counters.gaveRate;
     m_StatusGaveRate = m_StatusGaveRate || totals.hasPowerRate;
     m_StatusGaveCapacity = m_StatusGaveCapacity || totals.hasChargeCapacity;
     m_StatusGaveVoltage = m_StatusGaveVoltage || totals.hasVoltage;
@@ -236,6 +234,7 @@ void WindowsPowerProbe::takeFinishedBatteryInfo()
     }
     m_BatteryInfoRefreshing = false;
     // The new devices' status decides afresh what is offered: a battery swapped for one without a rate
+    m_BatteryDropped = false;
     m_StatusGaveRate = false;
     m_StatusGaveCapacity = false;
     m_StatusGaveVoltage = false;
