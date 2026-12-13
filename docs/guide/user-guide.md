@@ -468,7 +468,8 @@ charge is weighted by each pack's capacity, and the remaining charge and the rat
 "—" when a pack doesn't give its part. The full-charge and design capacities are added up over the packs that report
 both, so with a pack that gives no design capacity the full charge can be less than the remaining charge. The cycle
 count is the most-cycled pack's, the chemistry, manufacturer and model are the first pack's, and the voltage is the
-first pack's that reports one.
+first pack's that reports one. On Windows, a second pack put in while TaskSmack runs is counted within five
+minutes, or as soon as the charger is plugged in or unplugged.
 
 ### GPU Monitoring
 

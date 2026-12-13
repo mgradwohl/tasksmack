@@ -51,6 +51,7 @@ WindowsPowerProbe::WindowsPowerProbe(const Windows::BatteryDeviceFunctions& batt
                               catch (const std::exception& e)
                               {
                                   spdlog::warn("WindowsPowerProbe: the battery read failed: {}", e.what());
+                                  info.skippedBattery = true; // Read again soon (#4054)
                               }
                               context.finish(std::move(info));
                           })

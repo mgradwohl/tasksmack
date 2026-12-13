@@ -114,7 +114,6 @@ BatteryScan scanBatteries(const BatteryDeviceFunctions& api)
                                        nullptr);
         if (opened == INVALID_HANDLE_VALUE || opened == nullptr)
         {
-            scan.skippedBattery = true;
             continue;
         }
         DeviceHandle device(opened, DeviceCloser{.close = api.closeHandle});
@@ -122,13 +121,8 @@ BatteryScan scanBatteries(const BatteryDeviceFunctions& api)
         ULONG wait = 0; // Don't wait for a battery to arrive
         ULONG tag = 0;
         DWORD bytes = 0;
-        if (api.deviceIoControl(device.get(), IOCTL_BATTERY_QUERY_TAG, &wait, sizeof(wait), &tag, sizeof(tag), &bytes, nullptr) == FALSE)
-        {
-            // ERROR_FILE_NOT_FOUND: no battery in this slot. Anything else doesn't say.
-            scan.skippedBattery = scan.skippedBattery || GetLastError() != ERROR_FILE_NOT_FOUND;
-            continue;
-        }
-        if (tag == 0)
+        if (api.deviceIoControl(device.get(), IOCTL_BATTERY_QUERY_TAG, &wait, sizeof(wait), &tag, sizeof(tag), &bytes, nullptr) == FALSE ||
+            tag == 0)
         {
             continue; // No battery in this slot
         }
@@ -140,7 +134,7 @@ BatteryScan scanBatteries(const BatteryDeviceFunctions& api)
         if (api.deviceIoControl(
                 device.get(), IOCTL_BATTERY_QUERY_INFORMATION, &query, sizeof(query), &battery, sizeof(battery), &bytes, nullptr) == FALSE)
         {
-            scan.skippedBattery = true;
+            scan.skippedBattery = true; // Its tag says there is one
             continue;
         }
 
