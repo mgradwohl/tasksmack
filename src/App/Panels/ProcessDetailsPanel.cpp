@@ -20,6 +20,7 @@
 #include "Domain/Numeric.h"
 #include "Domain/ProcessServices.h"
 #include "Domain/ProcessSnapshot.h"
+#include "Domain/ProcessState.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/ServiceModel.h"
 #include "Platform/IProcessActions.h"
@@ -1133,6 +1134,7 @@ void ProcessDetailsPanel::renderBasicInfo(const Domain::ProcessSnapshot& proc)
             .currentNice = m_HasSnapshot ? std::optional<std::int32_t>{proc.nice} : std::nullopt,
             .currentAffinity = m_HasSnapshot ? &proc.cpuAffinity : nullptr,
             .efficiencyMode = m_HasSnapshot && Detail::isInEfficiencyMode(proc),
+            .stateCode = m_HasSnapshot ? Domain::processStateCode(proc.displayState) : Domain::UNKNOWN_PROCESS_STATE.code,
             .currentSchedPolicy = m_HasSnapshot ? proc.schedPolicy : Platform::SchedPolicy::Unknown,
             .currentRtPriority = m_HasSnapshot ? proc.rtPriority : 0U,
             // A priority change for this process running in the Processes table holds these controls (#3467).

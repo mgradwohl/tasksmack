@@ -172,6 +172,37 @@ TEST(ProcessActionHelpersTest, EfficiencyModeOnAndOffSetItAndAreWordedForIt)
     EXPECT_FALSE(isInEfficiencyMode(snapshot));
 }
 
+// #4757: Suspend is off only for a suspended process, and Resume only for one that plainly runs.
+TEST(ProcessActionHelpersTest, SuspendAndResumeAreRefusedWhereTheyWouldDoNothing)
+{
+    EXPECT_STREQ(stateRefusal(ProcessAction::Stop, 'T'), "Already suspended");
+    EXPECT_EQ(stateRefusal(ProcessAction::Resume, 'T'), nullptr);
+    for (const char running : {'R', 'S', 'I'})
+    {
+        EXPECT_EQ(stateRefusal(ProcessAction::Stop, running), nullptr) << running;
+        EXPECT_STREQ(stateRefusal(ProcessAction::Resume, running), "Not suspended") << running;
+    }
+    for (const char unclear : {'D', 't', 'Z', 'X', '?'}) // a stop may be waiting, or the state can't tell
+    {
+        EXPECT_EQ(stateRefusal(ProcessAction::Stop, unclear), nullptr) << unclear;
+        EXPECT_EQ(stateRefusal(ProcessAction::Resume, unclear), nullptr) << unclear;
+    }
+    for (const char state : {'R', 'T', '?'})
+    {
+        EXPECT_EQ(stateRefusal(ProcessAction::Terminate, state), nullptr) << state;
+        EXPECT_EQ(stateRefusal(ProcessAction::Kill, state), nullptr) << state;
+    }
+}
+
+TEST(ProcessActionHelpersTest, OnlyResumeNeedsNoConfirm)
+{
+    EXPECT_FALSE(confirmsFirst(ProcessAction::Resume));
+    for (const auto action : {ProcessAction::Terminate, ProcessAction::Kill, ProcessAction::Stop})
+    {
+        EXPECT_TRUE(confirmsFirst(action)) << actionLabel(action);
+    }
+}
+
 TEST(ProcessActionHelpersTest, ResumeCallsResumeWithPid)
 {
     TestMocks::MockProcessActions mock;

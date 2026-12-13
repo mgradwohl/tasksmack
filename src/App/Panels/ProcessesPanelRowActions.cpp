@@ -24,6 +24,7 @@
 #include "Core/ApplicationEvents.h"
 #include "Domain/PriorityConfig.h"
 #include "Domain/ProcessSnapshot.h"
+#include "Domain/ProcessState.h"
 #include "Platform/IProcessActions.h"
 #include "UI/Clipboard.h"
 #include "UI/IconsFontAwesome6.h"
@@ -124,19 +125,35 @@ void ProcessesPanel::renderRowContextMenu(const Domain::ProcessSnapshot& proc)
     }
     // "Kill..." for one process, "Kill 5 processes..." for a selection; the "###" part keeps the item's
     // ID the same whichever it says.
-    const auto actionItem = [batchCount, actionsIdle](Detail::ProcessAction action, const char* icon, const char* shortcut)
+    // One process's state turns Suspend or Resume off where it would do nothing (#4757); a selection's may differ.
+    const char stateCode = Domain::processStateCode(proc.displayState);
+    const auto actionItem = [batchCount, actionsIdle, stateCode](Detail::ProcessAction action, const char* icon, const char* shortcut)
     {
         const std::string label =
             (batchCount > 0)
                 ? std::format("{} {} {} processes...###{}", icon, Detail::actionLabel(action), batchCount, Detail::actionLabel(action))
-                : std::format("{} {}...###{}", icon, Detail::actionLabel(action), Detail::actionLabel(action));
-        return ImGui::MenuItem(label.c_str(), shortcut, false, actionsIdle);
+                : std::format("{} {}{}###{}",
+                              icon,
+                              Detail::actionLabel(action),
+                              Detail::confirmsFirst(action) ? "..." : "",
+                              Detail::actionLabel(action));
+        const char* const refusal = (batchCount > 0) ? nullptr : Detail::stateRefusal(action, stateCode);
+        const bool chosen = ImGui::MenuItem(label.c_str(), shortcut, false, actionsIdle && refusal == nullptr);
+        if (refusal != nullptr)
+        {
+            ImGui::SetItemTooltip("%s", refusal);
+        }
+        return chosen;
     };
     const auto request = [this, &proc, batchCount](Detail::ProcessAction action)
     {
         if (batchCount > 0)
         {
             requestSelectionAction(action);
+        }
+        else if (!Detail::confirmsFirst(action))
+        {
+            runRowProcessAction(action, proc);
         }
         else
         {
@@ -401,14 +418,19 @@ void ProcessesPanel::toggleRowEfficiencyMode(const Domain::ProcessSnapshot& proc
         requestRowAction(Detail::ProcessAction::EfficiencyModeOn, proc); // confirmed, as Task Manager does
         return;
     }
-    // Off at once, for this row's identity: the platform refuses it if the PID has since been reused (#973).
+    runRowProcessAction(Detail::ProcessAction::EfficiencyModeOff, proc); // off at once
+}
+
+void ProcessesPanel::runRowProcessAction(Detail::ProcessAction action, const Domain::ProcessSnapshot& proc)
+{
+    // This row's identity: the platform refuses the action if the PID has since been reused (#973).
     const Platform::ProcessTarget target{.pid = proc.pid, .startTimeTicks = proc.startTimeTicks};
-    constexpr Detail::ProcessAction OFF = Detail::ProcessAction::EfficiencyModeOff;
     runRowAction(
-        std::format("{} PID {}...", Detail::actionProgressLabel(OFF), target.pid),
-        [actions = m_ProcessActions.get(), target] { return Detail::dispatchProcessAction(*actions, OFF, target); },
-        [pid = target.pid](const Platform::ProcessActionResult& result) { return Detail::formatActionResultMessage(OFF, pid, result); },
-        Detail::authorizedActionFor(OFF, target));
+        std::format("{} PID {}...", Detail::actionProgressLabel(action), target.pid),
+        [actions = m_ProcessActions.get(), action, target] { return Detail::dispatchProcessAction(*actions, action, target); },
+        [action, pid = target.pid](const Platform::ProcessActionResult& result)
+        { return Detail::formatActionResultMessage(action, pid, result); },
+        Detail::authorizedActionFor(action, target));
 }
 
 void ProcessesPanel::retryRowActionAuthorized()

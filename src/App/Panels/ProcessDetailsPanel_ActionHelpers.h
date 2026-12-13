@@ -70,6 +70,29 @@ inline constexpr std::int32_t REALTIME_PRIORITY_NICE = Domain::Priority::classNi
     return kind == Platform::AuthorizedAction::Kind::SetPriority || kind == Platform::AuthorizedAction::Kind::SetEfficiencyMode;
 }
 
+/// Why @p action can't do anything to a process in state @p stateCode (Domain::processStateCode(), #4757), as its
+/// disabled button's or menu item's tooltip says, or null while it can. Suspend only for one not suspended yet, and
+/// Resume not for one that plainly runs. Any other state leaves Resume on: a process in disk sleep may have a stop
+/// waiting for it, and a traced or unreadable one may be stopped.
+[[nodiscard]] constexpr const char* stateRefusal(ProcessAction action, char stateCode) noexcept
+{
+    if (action == ProcessAction::Stop && stateCode == 'T')
+    {
+        return "Already suspended";
+    }
+    if (action == ProcessAction::Resume && (stateCode == 'R' || stateCode == 'S' || stateCode == 'I'))
+    {
+        return "Not suspended";
+    }
+    return nullptr;
+}
+
+/// Whether @p action on one process asks first (#4757). Resume doesn't: it does no harm, and Suspend undoes it.
+[[nodiscard]] constexpr bool confirmsFirst(ProcessAction action) noexcept
+{
+    return action != ProcessAction::Resume;
+}
+
 /// Whether @p snapshot's process is in Efficiency mode, as its Status says (#3071): what checks the toggle.
 [[nodiscard]] inline bool isInEfficiencyMode(const Domain::ProcessSnapshot& snapshot) noexcept
 {

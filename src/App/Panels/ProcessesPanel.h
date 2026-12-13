@@ -1131,6 +1131,8 @@ class ProcessesPanel : public Panel
 
     /// Asks to run `action` on `proc`, through the confirmation dialog.
     void requestRowAction(Detail::ProcessAction action, const Domain::ProcessSnapshot& proc);
+    /// Runs @p action on @p proc at once on the row action worker, with no confirm: Resume (#4757), Efficiency mode off.
+    void runRowProcessAction(Detail::ProcessAction action, const Domain::ProcessSnapshot& proc);
 
     /// Asks to run `action` on every selected process still listed, through the batch confirmation
     /// (#804). One process left: the single-process dialog. None: nothing happens.

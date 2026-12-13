@@ -20,6 +20,7 @@
 #include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/RefusalOffer.h"
 #include "App/Panels/VirusTotalLookup.h"
+#include "Domain/ProcessState.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/CurrentProcess.h"
 #include "Platform/IProcessActions.h"
@@ -432,6 +433,8 @@ class ProcessActionsView
     /// Then the Efficiency mode checkbox where the platform has it (#3071), placed the same way and
     /// checked when @p efficiencyMode: ticking it asks to confirm, as Task Manager does; unticking it
     /// turns Efficiency mode off at once (requestEfficiencyModeToggle()).
+    ///
+    /// @p stateCode (Domain::processStateCode()) disables Suspend or Resume where it would do nothing (#4757).
     void renderControls(Platform::IProcessActions* actions,
                         const Platform::ProcessActionCapabilities& capabilities,
                         const std::string& processName,
@@ -439,7 +442,8 @@ class ProcessActionsView
                         const Platform::CpuAffinity* currentAffinity = nullptr,
                         bool efficiencyMode = false,
                         Platform::SchedPolicy currentSchedPolicy = Platform::SchedPolicy::Unknown,
-                        std::uint32_t currentRtPriority = 0);
+                        std::uint32_t currentRtPriority = 0,
+                        char stateCode = Domain::UNKNOWN_PROCESS_STATE.code);
 
     /// Draws the last action's result line, when there is one, with "Authenticate and retry" beside a
     /// permission refusal the platform can retry as an administrator (#2308).
@@ -641,6 +645,21 @@ class ProcessActionsView
         m_ConfirmAction = action;
         m_ConfirmTarget = {.target = target, .processName = std::move(processName)};
         m_ShowConfirmDialog = true;
+    }
+
+    /// One of the block's buttons was pressed for @p target: asks to confirm @p action, or runs it at once through
+    /// @p actions (null: unavailable) when it needs no confirm (Detail::confirmsFirst(), #4757).
+    void pressAction(Platform::IProcessActions* actions,
+                     Detail::ProcessAction action,
+                     const Platform::ProcessTarget& target,
+                     std::string processName)
+    {
+        if (Detail::confirmsFirst(action))
+        {
+            requestAction(action, target, std::move(processName));
+            return;
+        }
+        runProcessAction(actions, action, target);
     }
 
     /// F9 (#170): ask to confirm Kill on @p target, as the Kill button does, capturing it now. Refused
@@ -911,9 +930,11 @@ class ProcessActionsView
     void renderResultFeedback();
     void renderConfirmDialog(Platform::IProcessActions* actions, const Platform::ProcessTarget& liveTarget);
     /// Returns whether any button was drawn, so the trace button knows whether to follow on the row.
-    bool renderButtons(const Platform::ProcessActionCapabilities& capabilities,
+    bool renderButtons(Platform::IProcessActions* actions,
+                       const Platform::ProcessActionCapabilities& capabilities,
                        const std::string& processName,
-                       const Platform::ProcessTarget& target);
+                       const Platform::ProcessTarget& target,
+                       char stateCode);
     /// Set affinity... (#1887): at the row's end at its own width, as the trace button is. A press opens
     /// the dialog with @p actions' CPU layout (null: none) to group its boxes by (#1881), as read once on
     /// its worker; before that has arrived, the dialog opens awaiting it (#3182).
