@@ -445,6 +445,16 @@ const Domain::SensorHomes* SystemMetricsPanel::sensorHomes() const noexcept
     return (m_SensorPublication && m_SensorPublication->version != 0) ? &m_SensorPublication->homes : nullptr;
 }
 
+bool SystemMetricsPanel::showsCpuCoresTab() const
+{
+    if (!m_SystemPublication)
+    {
+        return false;
+    }
+    const Domain::SystemSnapshot& snap = m_SystemPublication->snapshot;
+    return CpuCoresSection::showCpuCoresTab(snap.seenCoreIds, static_cast<std::size_t>(snap.coreCount));
+}
+
 void SystemMetricsPanel::adoptSystemPublication()
 {
     // Held, not copied: the publication is immutable and shared with the model, so its snapshot and
@@ -675,10 +685,6 @@ void SystemMetricsPanel::renderContent()
 
     const auto& theme = UI::Theme::get();
 
-    // A reference, not a copy: m_SystemPublication is only reassigned in onUpdate(), never while
-    // rendering, and a copy duplicated every per-core and per-interface vector each frame (#1017).
-    const auto& snap = systemSnapshot();
-
     // Add padding inside tabs for better spacing, scaled like the style it overrides (#971)
     const float tabPaddingScale = theme.styleScale();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
@@ -711,8 +717,7 @@ void SystemMetricsPanel::renderContent()
             ImGui::EndTabItem();
         }
 
-        if (CpuCoresSection::showCpuCoresTab(snap.seenCoreIds, static_cast<std::size_t>(snap.coreCount)) &&
-            beginTab(ICON_FA_MICROCHIP "  CPU Cores", MachineTab::Cores))
+        if (showsCpuCoresTab() && beginTab(ICON_FA_MICROCHIP "  CPU Cores", MachineTab::Cores))
         {
             // Build context for CpuCoresSection render function
             CpuCoresSection::RenderContext cpuCtx{
@@ -846,7 +851,9 @@ void SystemMetricsPanel::renderContent()
 
 void SystemMetricsPanel::renderOverview()
 {
-    const auto& snap = systemSnapshot(); // See renderContent() (#1017)
+    // A reference, not a copy: m_SystemPublication is only reassigned in onUpdate(), never while
+    // rendering, and a copy duplicated every per-core and per-interface vector each frame (#1017).
+    const auto& snap = systemSnapshot();
     // Held for the frame: ProcessesPanel owns the model and may already have released it (#1176).
     const std::shared_ptr<Domain::ProcessModel> processModel = m_ProcessModel.lock();
 

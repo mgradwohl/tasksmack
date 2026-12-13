@@ -202,6 +202,10 @@ class SystemMetricsPanel : public Panel
         m_RequestedTab = SelectOverride::PendingMachineTab(tab);
     }
 
+    /// Whether the CPU Cores sub-tab is there: not on a machine with one CPU, nor before the first
+    /// sample.
+    [[nodiscard]] bool showsCpuCoresTab() const;
+
     /// Whether a requestTab() request is still waiting for its sub-tab to show.
     [[nodiscard]] bool requestedTabPending() const noexcept
     {

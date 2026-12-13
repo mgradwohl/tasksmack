@@ -314,6 +314,8 @@ void ShellPanels::update(float deltaTime)
     m_Impl->m_ProcessDetails.setProcessCapabilities(m_Impl->m_Processes.processCapabilities());
     // Its NPU tab shows while the machine lists an NPU or compute accelerator, as the machine view's does (#1869).
     m_Impl->m_ProcessDetails.setHasAccelerator(m_Impl->m_Processes.hasAccelerator());
+    // Without its CPU Cores tab, the machine tab leaves the CPU's sensors to the System tab (#5101).
+    m_Impl->m_SystemInfo.setCpuCoresTabShown(m_Impl->m_SystemMetrics.showsCpuCoresTab());
     // With several processes selected, the Details tab names the shown one's PID (#1926).
     m_Impl->m_ProcessDetails.setSelectionCount(m_Impl->m_Processes.selectionCount());
     // Per-process GPU support reaches the details pane with each sample, as of the generation it

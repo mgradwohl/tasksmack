@@ -1067,6 +1067,55 @@ TEST(SystemInfoSectionsTest, SensorsWithAHomeAreLeftToTheirTabs)
     EXPECT_EQ(fan.rows.back().value, "The CPU's on CPU Cores");
 }
 
+// #5101: a machine with one CPU has no CPU Cores tab, so the CPU's sensors are listed here, all but the temperature
+// the Overview's CPU chart draws, and the last row doesn't point to a tab that isn't there.
+TEST(SystemInfoSectionsTest, WithoutTheCpuCoresTabTheCpusSensorsAreListed)
+{
+    using Platform::SensorKind;
+    const auto reading = [](std::string label, std::string id, double value, SensorKind kind = SensorKind::Temperature)
+    {
+        return Platform::SensorReading{
+            .kind = kind, .label = std::move(label), .id = std::move(id), .value = value, .high = {}, .critical = {}};
+    };
+    Platform::SensorsInfo sensors;
+    sensors.available = true;
+    sensors.listed = true;
+    sensors.devices.push_back({.name = "coretemp",
+                               .id = "hwmon1",
+                               .readings = {reading("Package id 0", "temp1", 59.0), reading("Core 0", "temp2", 50.0)},
+                               .links = {.driver = "coretemp", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
+    sensors.devices.push_back({.name = "dell_ddv",
+                               .id = "hwmon2",
+                               .readings = {reading("CPU Fan", "fan1", 3600.0, SensorKind::Fan)},
+                               .links = {.driver = "dell_ddv", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
+    sensors.cpus = {{.cpu = 0, .package = 0, .core = 0}};
+    const auto shownLabels = [](const Section& section)
+    {
+        std::vector<std::string> labels;
+        for (const SystemInfoRow& item : section.rows)
+        {
+            if (!item.reportOnly)
+            {
+                labels.push_back(item.label);
+            }
+        }
+        return labels;
+    };
+
+    const Section oneCpu = SystemInfo::buildSensorsSection(sensors, {}, false);
+    EXPECT_EQ(shownLabels(oneCpu), (std::vector<std::string>{"coretemp: Core 0", "dell_ddv: CPU Fan", "Shown with their components"}));
+    EXPECT_EQ(oneCpu.rows.back().value, "The CPU's temperature on the Overview's CPU chart");
+    EXPECT_TRUE(SystemInfo::allSectionsText(std::span(&oneCpu, 1), false).contains("coretemp: Package id 0: 59")) << "the report has it";
+
+    // With the tab they are all there, as before.
+    EXPECT_EQ(shownLabels(SystemInfo::buildSensorsSection(sensors, {}, true)),
+              (std::vector<std::string>{"Sensors", "Shown with their components"}));
+
+    // No CPU temperature for the Overview to draw: everything is here, and nothing is said to be elsewhere.
+    sensors.devices.erase(sensors.devices.begin());
+    EXPECT_EQ(shownLabels(SystemInfo::buildSensorsSection(sensors, {}, false)), (std::vector<std::string>{"dell_ddv: CPU Fan"}));
+}
+
 TEST(SystemInfoSectionsTest, NetworkAdapterRows)
 {
     Platform::NetworkAdaptersInfo network;
@@ -3480,6 +3529,51 @@ TEST_F(SystemInfoViewRenderTest, DriversSectionRendersAndFilters)
     static_cast<void>(runFrame([&] { return renderSystemInfoView(&snap, supported, false, state); }));
     ASSERT_EQ(state.visible.size(), 1U);
     EXPECT_EQ(state.visible[0].rows.size(), 2U); // the count and nvidia
+}
+
+// #5101: the first sample says whether the machine has a CPU Cores tab, which can come after the page was built: the
+// Sensors section follows it, with the sensor sampler's read or the page's own.
+TEST_F(SystemInfoViewRenderTest, TheSensorsSectionFollowsTheCpuCoresTab)
+{
+    const Platform::SystemInfoCapabilities supported{.hasOs = true, .unavailableReason = {}};
+    Platform::SensorsInfo sensors;
+    sensors.available = true;
+    sensors.listed = true;
+    const Platform::SensorReading fan{
+        .kind = Platform::SensorKind::Fan, .label = "CPU Fan", .id = "fan1", .value = 3600.0, .high = {}, .critical = {}};
+    sensors.devices.push_back({.name = "dell_ddv",
+                               .id = "hwmon2",
+                               .readings = {fan},
+                               .links = {.driver = "dell_ddv", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = false}});
+    Domain::SystemInfoSnapshot snap = snapshot();
+    snap.sensors = sensors;
+    Domain::SensorPublication sampled;
+    sampled.version = 1;
+    sampled.sensors = sensors;
+    for (const Domain::SensorPublication* publication : std::array<const Domain::SensorPublication*, 2>{&sampled, nullptr})
+    {
+        SystemInfoViewState state;
+        const auto fanListed = [&]
+        {
+            static_cast<void>(runFrame([&] { return renderSystemInfoView(&snap, supported, false, state, publication); }));
+            const auto section = std::ranges::find(state.sections, SystemInfo::SENSORS_SECTION_TITLE, &Section::title);
+            if (section == state.sections.end())
+            {
+                ADD_FAILURE() << "no Sensors section";
+                return false;
+            }
+            const auto item = std::ranges::find(section->rows, std::string("dell_ddv: CPU Fan"), &SystemInfoRow::label);
+            return item != section->rows.end() && !item->reportOnly;
+        };
+        EXPECT_FALSE(fanListed());
+        state.cpuCoresTab = false;
+        EXPECT_TRUE(fanListed());
+        const std::uint64_t built = state.sectionsGeneration;
+        EXPECT_TRUE(fanListed());
+        EXPECT_EQ(state.sectionsGeneration, built) << "built once for the change, not every frame";
+        state.cpuCoresTab = true;
+        EXPECT_FALSE(fanListed());
+    }
 }
 
 TEST_F(SystemInfoViewRenderTest, CrashesSectionRendersAndFilters)
