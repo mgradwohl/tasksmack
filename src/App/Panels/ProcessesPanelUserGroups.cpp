@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 
 namespace App
 {
@@ -53,7 +54,17 @@ void ProcessesPanel::refreshSessions()
     // times out, after the grouping changed, so it isn't stale when Group: User comes back.
     if (SessionActionControl* const actions = m_UserSessions->actions(); actions != nullptr)
     {
+        if (actions->busy() && !std::exchange(m_SessionActionSeen, true))
+        {
+            dismissRowResult(); // the last row action's line: this later action's takes its place (#4757)
+            m_SessionStartedDuringRowAction = rowActionRunning();
+        }
         actions->update(ImGui::GetIO().DeltaTime);
+        m_SessionActionSeen = actions->busy();
+        if (m_GroupBy != ProcessGrouping::GroupBy::User && !actions->busy() && actions->result().failed())
+        {
+            actions->dismissResult(); // a failure stays only where it is shown (#4757)
+        }
         if (actions->takeDone())
         {
             m_UserSessions->requestRefresh();

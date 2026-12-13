@@ -48,11 +48,6 @@ struct LocalFreeDeleter
     }
 };
 
-[[nodiscard]] std::string lastErrorText(DWORD error)
-{
-    return Platform::WinString::win32ErrorText(error);
-}
-
 /// The errors that mean the other end has closed the pipe.
 [[nodiscard]] bool isHangUp(DWORD error) noexcept
 {
@@ -221,7 +216,7 @@ std::expected<Sid, std::string> userSidOfToken(HANDLE token)
         {
             return std::unexpected(std::string("the token's user isn't a valid SID"));
         }
-        return std::unexpected(std::format("couldn't read the token's user: {}", lastErrorText(sid.error())));
+        return std::unexpected(std::format("couldn't read the token's user: {}", WinString::win32ErrorText(sid.error())));
     }
     return std::move(*sid);
 }
@@ -231,7 +226,7 @@ std::expected<Sid, std::string> userSidOfProcess(HANDLE process)
     UniqueHandle token;
     if (OpenProcessToken(process, TOKEN_QUERY, token.put()) == FALSE)
     {
-        return std::unexpected(std::format("couldn't open the process's token: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't open the process's token: {}", WinString::win32ErrorText(GetLastError())));
     }
     return userSidOfToken(token.get());
 }
@@ -293,7 +288,7 @@ std::expected<std::wstring, std::string> pipeSecurityDescriptor(const Sid& userS
     LPWSTR text = nullptr;
     if (ConvertSidToStringSidW(bytes.data(), &text) == FALSE)
     {
-        return std::unexpected(std::format("couldn't format the user's SID: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't format the user's SID: {}", WinString::win32ErrorText(GetLastError())));
     }
     const std::unique_ptr<wchar_t, LocalFreeDeleter> owned(text);
     // D:P - a protected DACL (nothing inherited) that allows:
@@ -313,7 +308,7 @@ std::expected<UniqueHandle, std::string> createServerPipe(const std::wstring& na
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl->c_str(), SDDL_REVISION_1, &descriptor, nullptr) == FALSE)
     {
-        return std::unexpected(std::format("couldn't build the pipe's security: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't build the pipe's security: {}", WinString::win32ErrorText(GetLastError())));
     }
     const std::unique_ptr<void, LocalFreeDeleter> ownedDescriptor(descriptor);
     SECURITY_ATTRIBUTES attributes{.nLength = sizeof(SECURITY_ATTRIBUTES), .lpSecurityDescriptor = descriptor, .bInheritHandle = FALSE};
@@ -328,7 +323,7 @@ std::expected<UniqueHandle, std::string> createServerPipe(const std::wstring& na
     if (!pipe)
     {
         // ERROR_ACCESS_DENIED here is FILE_FLAG_FIRST_PIPE_INSTANCE's: the name is taken.
-        return std::unexpected(std::format("couldn't make the broker's pipe: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't make the broker's pipe: {}", WinString::win32ErrorText(GetLastError())));
     }
     return pipe;
 }
@@ -338,7 +333,7 @@ std::expected<void, std::string> checkClientProcess(HANDLE pipe, DWORD expectedP
     ULONG pid = 0;
     if (GetNamedPipeClientProcessId(pipe, &pid) == FALSE)
     {
-        return std::unexpected(std::format("couldn't tell who opened the pipe: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't tell who opened the pipe: {}", WinString::win32ErrorText(GetLastError())));
     }
     if (pid != expectedPid)
     {
@@ -352,7 +347,7 @@ std::expected<void, std::string> checkServerProcess(HANDLE pipe, DWORD expectedP
     ULONG pid = 0;
     if (GetNamedPipeServerProcessId(pipe, &pid) == FALSE)
     {
-        return std::unexpected(std::format("couldn't tell who made the pipe: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't tell who made the pipe: {}", WinString::win32ErrorText(GetLastError())));
     }
     if (pid != expectedPid)
     {
@@ -369,7 +364,7 @@ acceptClient(HANDLE pipe, HANDLE expectedClient, std::chrono::milliseconds timeo
     const DWORD expectedClientPid = GetProcessId(expectedClient);
     if (expectedClientPid == 0)
     {
-        return std::unexpected(std::format("couldn't tell TaskSmack's process ID: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't tell TaskSmack's process ID: {}", WinString::win32ErrorText(GetLastError())));
     }
     if (WaitForSingleObject(expectedClient, 0) != WAIT_TIMEOUT)
     {
@@ -378,7 +373,7 @@ acceptClient(HANDLE pipe, HANDLE expectedClient, std::chrono::milliseconds timeo
     const UniqueHandle event = makeEvent();
     if (!event)
     {
-        return std::unexpected(std::format("couldn't wait for the client: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't wait for the client: {}", WinString::win32ErrorText(GetLastError())));
     }
     OVERLAPPED overlapped{};
     overlapped.hEvent = event.get();
@@ -404,7 +399,7 @@ acceptClient(HANDLE pipe, HANDLE expectedClient, std::chrono::milliseconds timeo
         }
         else if (error != ERROR_PIPE_CONNECTED) // one that opened it before ConnectNamedPipe was called
         {
-            return std::unexpected(std::format("waiting for TaskSmack to open the pipe failed: {}", lastErrorText(error)));
+            return std::unexpected(std::format("waiting for TaskSmack to open the pipe failed: {}", WinString::win32ErrorText(error)));
         }
     }
     if (auto checked = checkClientProcess(pipe, expectedClientPid); !checked.has_value())
@@ -452,7 +447,7 @@ std::expected<UniqueHandle, std::string> connectToServer(const std::wstring& nam
         }
         if (error != ERROR_FILE_NOT_FOUND)
         {
-            return std::unexpected(std::format("couldn't open the helper's pipe: {}", lastErrorText(error)));
+            return std::unexpected(std::format("couldn't open the helper's pipe: {}", WinString::win32ErrorText(error)));
         }
         // Not made yet: the helper is still starting.
         if (WaitForSingleObject(serverProcess, 0) == WAIT_OBJECT_0)
@@ -483,7 +478,7 @@ bool sendFrame(HANDLE pipe,
     const UniqueHandle event = makeEvent();
     if (!event)
     {
-        error = lastErrorText(GetLastError());
+        error = WinString::win32ErrorText(GetLastError());
         return false;
     }
     OVERLAPPED overlapped{};
@@ -495,7 +490,7 @@ bool sendFrame(HANDLE pipe,
         const DWORD failure = GetLastError();
         if (failure != ERROR_IO_PENDING)
         {
-            error = lastErrorText(failure);
+            error = WinString::win32ErrorText(failure);
             return false;
         }
     }

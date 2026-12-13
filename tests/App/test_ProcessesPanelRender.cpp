@@ -13,6 +13,7 @@
 #include "App/Panels/ProcessRowMeter.h"
 #include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/ProcessesPanel.h"
+#include "App/Panels/ResultLine.h"
 #include "App/ProcessColumnConfig.h"
 #include "App/SelectOverride.h"
 #include "App/UserConfig.h"
@@ -382,8 +383,9 @@ TEST_F(ProcessesPanelRenderTest, CopyNameAndCopyCommandLinePutThemOnTheClipboard
     panel->onDetach();
 }
 
-// #1891: Suspend and Resume from the row menu are confirmed, then sent for the process the menu was for.
-TEST_F(ProcessesPanelRenderTest, SuspendAndResumeFromTheRowMenuAreConfirmedThenSent)
+// #1891: Suspend from the row menu is confirmed, then sent for the process the menu was for. Resume is off while
+// the process runs (#4757).
+TEST_F(ProcessesPanelRenderTest, SuspendFromTheRowMenuIsConfirmedThenSent)
 {
     TestMocks::MockProcessActions* actions = nullptr;
     const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions);
@@ -408,11 +410,85 @@ TEST_F(ProcessesPanelRenderTest, SuspendAndResumeFromTheRowMenuAreConfirmedThenS
     }
     menuPid = openARowMenu(*panel);
     ASSERT_TRUE(menuPid.has_value());
-    pressPopupItem(*panel, std::format("{} Resume...###Resume", ICON_FA_PLAY));
+    pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
+    panel->waitForRowActionForTesting();
+    EXPECT_EQ(actions->resumeCount(), 0);
+    panel->onDetach();
+}
+
+// #4757: for a suspended process the row menu's Resume acts at once, with no confirm, and Suspend is off.
+TEST_F(ProcessesPanelRenderTest, ResumeFromTheRowMenuActsAtOnceOnASuspendedProcess)
+{
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto panel = std::make_unique<ProcessesPanel>(
+        [&actions]
+        {
+            auto probe = std::make_unique<TestMocks::MockProcessProbe>();
+            probe->withProcess(TestMocks::makeProcessCounters(100, "server", 'T', 200, 50, 1000, std::uint64_t{8} << 20U, 1))
+                .withProcess(TestMocks::makeProcessCounters(101, "worker", 'T', 30, 10, 1100, std::uint64_t{2} << 20U, 100));
+            auto mock = std::make_unique<TestMocks::MockProcessActions>();
+            mock->setCapabilities({.canTerminate = true, .canKill = true, .canStop = true, .canContinue = true, .canSetPriority = true});
+            actions = mock.get();
+            return ProcessesPanelPlatform{.probe = std::move(probe), .actions = std::move(mock), .icons = nullptr};
+        },
+        [](Core::Event&) {});
+    attachAndSeed(*panel);
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
+    panel->onEvent(shown);
+    ASSERT_NE(actions, nullptr);
+    renderUntilLoaded(*panel);
+
+    std::optional<std::int32_t> menuPid = openARowMenu(*panel);
+    ASSERT_TRUE(menuPid.has_value());
+    pressPopupItem(*panel, std::format("{} Suspend...###Suspend", ICON_FA_PAUSE));
     static_cast<void>(renderAndCapture(*panel));
     static_cast<void>(renderAndCapture(*panel));
-    ASSERT_NE(ImGui::GetTopMostPopupModal(), nullptr);
-    pressModalButton(*panel, "Resume");
+    EXPECT_EQ(ImGui::GetTopMostPopupModal(), nullptr); // off: it asks nothing
+
+    if (topPopup() != nullptr)
+    {
+        closePopups(*panel);
+    }
+    menuPid = openARowMenu(*panel);
+    ASSERT_TRUE(menuPid.has_value());
+    pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
+    EXPECT_EQ(ImGui::GetTopMostPopupModal(), nullptr);
+    panel->waitForRowActionForTesting();
+    EXPECT_EQ(actions->stopCount(), 0);
+    EXPECT_EQ(actions->resumeCount(), 1);
+    EXPECT_EQ(actions->lastResumePid(), menuPid.value_or(-1));
+    panel->onDetach();
+}
+
+// #4757: a table frozen with Ctrl shows an old state, which a Suspend since then would have changed: Resume stays on.
+TEST_F(ProcessesPanelRenderTest, ResumeFromTheRowMenuStaysOnWhileTheTableIsFrozen)
+{
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions);
+    ASSERT_NE(actions, nullptr);
+    renderUntilLoaded(*panel);
+    ImGuiIO& io = ImGui::GetIO();
+    // Found before Ctrl is held: the search presses Escape, and a key with Ctrl ends the freeze.
+    const std::optional<std::int32_t> menuPid = openARowMenu(*panel);
+    ASSERT_TRUE(menuPid.has_value());
+    closePopups(*panel);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    std::string text;
+    for (int i = 0; i < 30 && !text.contains("Paused (Ctrl)"); ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        text = renderAndCapture(*panel);
+    }
+    ASSERT_TRUE(text.contains("Paused (Ctrl)")) << text;
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true); // the pointer is still on that row
+    static_cast<void>(renderAndCapture(*panel));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+    static_cast<void>(renderAndCapture(*panel));
+    ASSERT_NE(topPopup(), nullptr);
+    EXPECT_TRUE(renderAndCapture(*panel).contains("Paused (Ctrl)")) << "still frozen with the menu open";
+    pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    static_cast<void>(renderAndCapture(*panel));
     panel->waitForRowActionForTesting();
     EXPECT_EQ(actions->resumeCount(), 1);
     EXPECT_EQ(actions->lastResumePid(), menuPid.value_or(-1));
@@ -849,6 +925,41 @@ TEST_F(ProcessesPanelRenderTest, APanelThatWasNeverAttachedHasNothingToReport)
         { return ProcessesPanelPlatform{.probe = std::make_unique<TestMocks::MockProcessProbe>(), .actions = nullptr, .icons = nullptr}; },
         [](Core::Event&) {});
     EXPECT_FALSE(unattached.waitForFirstSample(std::chrono::milliseconds(1)));
+}
+
+// #4757: a failed action's line stays in the toolbar, and Dismiss brings the process count back.
+TEST_F(ProcessesPanelRenderTest, AFailedActionsLineStaysUntilDismissed)
+{
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions);
+    ASSERT_NE(actions, nullptr);
+    constexpr std::string_view REASON = "it would not die";
+    actions->setKillResult(Platform::ProcessActionResult::error(std::string(REASON) + std::string(400, 'x')));
+    renderUntilLoaded(*panel);
+    EXPECT_FALSE(renderAndCapture(*panel).contains(ResultLine::DISMISS_ICON));
+    ASSERT_TRUE(openARowMenu(*panel).has_value());
+    pressPopupItem(*panel, std::format("{} Kill...###Kill", ICON_FA_SKULL));
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    const ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+    ASSERT_NE(modal, nullptr);
+    ImGui::ActivateItemByID(ImHashStr("##filled", 0, ImHashStr("Kill", 0, modal->ID)));
+    static_cast<void>(renderAndCapture(*panel));
+    panel->waitForRowActionForTesting();
+
+    panel->onUpdate(3600.0F);
+    const std::string kept = renderAndCapture(*panel);
+    EXPECT_TRUE(kept.contains(REASON)) << kept;
+    EXPECT_TRUE(kept.contains(ResultLine::DISMISS_ICON)) << kept;
+
+    const ImGuiWindow* shell = ImGui::FindWindowByName("Shell");
+    ASSERT_NE(shell, nullptr);
+    ImGui::ActivateItemByID(ImHashStr(ResultLine::DISMISS_LABEL, 0, shell->ID));
+    static_cast<void>(renderAndCapture(*panel));
+    const std::string after = renderAndCapture(*panel);
+    EXPECT_FALSE(after.contains(REASON)) << after;
+    EXPECT_TRUE(after.contains("3 processes")) << after;
+    panel->onDetach();
 }
 
 // #1891: an action result too long for the toolbar is cut off with an ellipsis, and hovering it shows

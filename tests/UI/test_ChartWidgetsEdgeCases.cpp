@@ -23,13 +23,13 @@ namespace UI::Widgets
 namespace
 {
 
-constexpr double INFINITE = std::numeric_limits<double>::infinity();
+constexpr double INFINITE_VALUE = std::numeric_limits<double>::infinity();
 
 // #3221: each guard of the charts' sizing and easing arithmetic, given the one value it refuses.
 TEST(ChartArithmeticEdgeTest, UnusableInputsTakeTheirFallbacks)
 {
-    EXPECT_EQ(axisEaseHeightsPerSecond(10.0, 20.0, INFINITE), INFINITE) << "an infinite frame time";
-    EXPECT_EQ(axisEaseHeightsPerSecond(10.0, INFINITE, 0.1), INFINITE) << "an infinite bound";
+    EXPECT_EQ(axisEaseHeightsPerSecond(10.0, 20.0, INFINITE_VALUE), INFINITE_VALUE) << "an infinite frame time";
+    EXPECT_EQ(axisEaseHeightsPerSecond(10.0, INFINITE_VALUE, 0.1), INFINITE_VALUE) << "an infinite bound";
 
     // A NaN spacing counts as none, and an em that isn't positive and finite as one pixel.
     const float noSpacing = fittedNowBarWidth(16.0F, 3, 0.0F, 400.0F);
@@ -69,7 +69,7 @@ TEST(ChartArithmeticEdgeTest, AnInfiniteMarkerIntervalPlacesNoneAndAnUnknownRole
     const std::array<double, 3> x{0.0, 1.0, 2.0};
     const std::array<double, 3> y{1.0, 2.0, 3.0};
     int calls = 0;
-    EXPECT_EQ(forEachMarkerSample(x.data(), y.data(), 3, 0.0, INFINITE, 0.0, [&calls](int) { ++calls; }), 0);
+    EXPECT_EQ(forEachMarkerSample(x.data(), y.data(), 3, 0.0, INFINITE_VALUE, 0.0, [&calls](int) { ++calls; }), 0);
     EXPECT_EQ(calls, 0);
 
     const SeriesStyle plain = seriesStyle(static_cast<SeriesRole>(0xFF));

@@ -657,8 +657,10 @@ TEST(ThreadActionControlTest, NoActionsOrNoCapabilityRefusesAndACancelDoesNothin
     EXPECT_EQ(noThreadActions.threadActionCount(), 0);
     EXPECT_FALSE(control.result().ok);
 
-    // The result line goes after a while, and a new selection drops it at once.
-    control.update(ThreadActionControl::RESULT_SECONDS + 1.0F);
+    // A failure's line stays until it is dismissed (#4757), and a new selection drops it at once.
+    control.update(3600.0F);
+    EXPECT_FALSE(control.result().empty());
+    control.dismissResult();
     EXPECT_TRUE(control.result().empty());
     control.request(
         {.target = THREADS_VIEW_TARGET, .tid = 7, .threadName = {}, .processName = "svc", .action = Platform::ThreadAction::Resume});
@@ -1004,9 +1006,9 @@ TEST(ThreadActionControlTest, WithNoHelperARefusalOffersRestartAsAdministrator)
     control.update(0.0F, true);
     EXPECT_FALSE(control.offersAuthenticateAndRetry());
     ASSERT_TRUE(control.offersRestartAsAdministrator());
-    control.update(ThreadActionControl::RESULT_SECONDS + 1.0F); // as long as a retry's: time to decide
+    control.update(3600.0F); // a failure's line stays (#4757)
     EXPECT_TRUE(control.offersRestartAsAdministrator());
-    control.update(Detail::AUTHORIZE_RESULT_SECONDS);
+    control.dismissResult();
     EXPECT_FALSE(control.offersRestartAsAdministrator());
 
     control.request(end);
@@ -1030,6 +1032,28 @@ TEST(ThreadActionControlTest, WithNoHelperARefusalOffersRestartAsAdministrator)
     control.confirm(&actions);
     control.update(0.0F, true);
     EXPECT_FALSE(control.offersRestartAsAdministrator());
+}
+
+// #4757: a failure stays for the process it was about, but one that arrives after another was selected goes by itself.
+TEST(ThreadActionControlTest, AFailureForAProcessNoLongerShownGoesByItself)
+{
+    TestMocks::MockProcessActions actions;
+    actions.setCapabilities(threadActionCapabilities(/*canAuthorize=*/false));
+    actions.setThreadActionResult(Platform::ProcessActionResult::error("The thread has exited"));
+    ThreadActionControl control;
+    const PendingThreadAction end{.target = THREADS_VIEW_TARGET,
+                                  .tid = 7,
+                                  .threadCreateTime = 70,
+                                  .threadName = {},
+                                  .processName = "svc",
+                                  .action = Platform::ThreadAction::End};
+    control.request(end);
+    control.confirm(&actions);
+    control.onSelectionChanged(); // before its result is taken in
+    control.update(0.0F, true);
+    EXPECT_FALSE(control.result().empty());
+    control.update(ThreadActionControl::RESULT_SECONDS + 1.0F);
+    EXPECT_TRUE(control.result().empty());
 }
 
 TEST(ThreadActionControlTest, RestartAsAdministratorIsntOfferedWhereTaskSmackCantRestart)

@@ -82,11 +82,6 @@ constexpr std::wstring_view BROKER_FLAG = L"--broker";
     return value;
 }
 
-[[nodiscard]] std::string lastErrorText(DWORD error)
-{
-    return Platform::WinString::win32ErrorText(error);
-}
-
 /// The final path of the file at @p path: what it names once "..", short names, links and case are
 /// resolved, with the \\?\ prefix Windows gives it. nullopt when it can't be opened.
 [[nodiscard]] std::optional<std::wstring> finalPathOf(const std::wstring& path)
@@ -141,7 +136,7 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
     BOOL status = FALSE;
     if (AccessCheck(descriptor, token, MAXIMUM_ALLOWED, &mapping, &privileges.set, &privilegesLength, &granted, &status) == FALSE)
     {
-        return std::unexpected(std::format("couldn't tell who may change {}: {}", name, lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't tell who may change {}: {}", name, WinString::win32ErrorText(GetLastError())));
     }
     return status != FALSE ? granted : DWORD{0};
 }
@@ -280,7 +275,7 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
                                        &descriptor);
     if (read != ERROR_SUCCESS)
     {
-        return std::unexpected(std::format("couldn't read who may change {}: {}", text, lastErrorText(read)));
+        return std::unexpected(std::format("couldn't read who may change {}: {}", text, WinString::win32ErrorText(read)));
     }
     const std::unique_ptr<void, LocalFreer> owned(descriptor);
     return checkDescriptor(token, descriptor, rights, text);
@@ -297,7 +292,7 @@ checkOne(HANDLE token, const std::wstring& file, bool mustBeNamedSo, const Insta
     const UniqueHandle held = openHeld(file, false);
     if (!held)
     {
-        return std::unexpected(std::format("couldn't open {}: {}", WinString::wideToUtf8(file), lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't open {}: {}", WinString::wideToUtf8(file), WinString::win32ErrorText(GetLastError())));
     }
     const auto final = finalPathOfHandle(held.get(), functions);
     if (!final.has_value())
@@ -322,7 +317,7 @@ checkOne(HANDLE token, const std::wstring& file, bool mustBeNamedSo, const Insta
         if (!handle)
         {
             return std::unexpected(
-                std::format("couldn't open {}: {}", WinString::wideToUtf8(folder.wstring()), lastErrorText(GetLastError())));
+                std::format("couldn't open {}: {}", WinString::wideToUtf8(folder.wstring()), WinString::win32ErrorText(GetLastError())));
         }
         const auto folderFinal = finalPathOfHandle(handle.get(), functions);
         if (!folderFinal.has_value() || !samePathIgnoringTrailingSeparators(*folderFinal, folder.wstring()))
@@ -372,7 +367,6 @@ static_assert(sizeof(BasicInformation) == sizeof(PROCESS_BASIC_INFORMATION));
 
 using NtQueryInformationProcessFn =
     LONG(NTAPI*)(HANDLE process, ULONG informationClass, PVOID information, ULONG length, PULONG returnLength);
-constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0; // ProcessBasicInformation
 
 /// The PID of the process that created this one, or nullopt if it can't be read.
 [[nodiscard]] std::optional<DWORD> creatorPid()
@@ -410,7 +404,7 @@ constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0; // ProcessBasicInformation
     case IdentityFailureKind::TimesFailed:
         break;
     }
-    return std::format("couldn't open TaskSmack's process: {}", lastErrorText(failure.win32Error));
+    return std::format("couldn't open TaskSmack's process: {}", WinString::win32ErrorText(failure.win32Error));
 }
 
 } // namespace
@@ -589,13 +583,13 @@ std::expected<void, std::string> checkUnchangeableByParent(HANDLE parent, std::s
     HANDLE primary = nullptr;
     if (OpenProcessToken(parent, TOKEN_QUERY | TOKEN_DUPLICATE, &primary) == FALSE)
     {
-        return std::unexpected(std::format("couldn't open TaskSmack's token: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't open TaskSmack's token: {}", WinString::win32ErrorText(GetLastError())));
     }
     const UniqueHandle primaryToken(primary);
     HANDLE identification = nullptr;
     if (DuplicateToken(primaryToken.get(), SecurityIdentification, &identification) == FALSE)
     {
-        return std::unexpected(std::format("couldn't copy TaskSmack's token: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't copy TaskSmack's token: {}", WinString::win32ErrorText(GetLastError())));
     }
     const UniqueHandle identificationToken(identification);
     return checkUnchangeableBy(identificationToken.get(), files);
@@ -606,7 +600,7 @@ std::expected<Self, std::string> readSelf()
     const auto image = ownImage();
     if (!image.has_value())
     {
-        return std::unexpected(std::format("couldn't read the helper's own path: {}", lastErrorText(image.error())));
+        return std::unexpected(std::format("couldn't read the helper's own path: {}", WinString::win32ErrorText(image.error())));
     }
     std::wstring taskSmack = besidePath(*image, TASKSMACK_FILE_NAME);
     if (taskSmack.empty())
@@ -621,7 +615,7 @@ std::expected<Self, std::string> readSelf()
     const auto ticks = startTicksOf(GetCurrentProcess());
     if (!ticks.has_value())
     {
-        return std::unexpected(std::format("couldn't read the helper's start time: {}", lastErrorText(ticks.error())));
+        return std::unexpected(std::format("couldn't read the helper's start time: {}", WinString::win32ErrorText(ticks.error())));
     }
     return Self{
         .taskSmackPath = std::move(taskSmack),
@@ -651,7 +645,7 @@ std::expected<void, std::string> checkParentIsTaskSmack(HANDLE parent, const Arg
     const auto image = processImagePath(parent);
     if (!image.has_value())
     {
-        return std::unexpected(std::format("couldn't read the parent's executable: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't read the parent's executable: {}", WinString::win32ErrorText(GetLastError())));
     }
     if (self.taskSmackPath.empty() || !sameFile(*image, self.taskSmackPath))
     {
@@ -866,7 +860,7 @@ ProcessWatch::ProcessWatch(HANDLE process, const std::stop_token& outer, WaitFor
 {
     if (!m_Wake)
     {
-        throw std::runtime_error(std::format("couldn't watch TaskSmack's process: {}", lastErrorText(GetLastError())));
+        throw std::runtime_error(std::format("couldn't watch TaskSmack's process: {}", WinString::win32ErrorText(GetLastError())));
     }
     // Queued: the job's body runs (#3472), unless this watch goes first. Anything else (Closed: no thread
     // could be started; Refused: no memory to queue it) means nothing would watch, so the session never

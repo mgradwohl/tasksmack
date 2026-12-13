@@ -59,10 +59,8 @@ struct ServiceActionMessage
 namespace ServiceActionsDetail
 {
 
-/// How long a finished action's result line stays up, in seconds.
+/// How long a success's result line stays up, in seconds; a failure's stays (ResultLine.h, #4757).
 inline constexpr float RESULT_SECONDS = 8.0F;
-/// How long a result that offers "Restart as administrator..." stays up: long enough to read it and decide (#3669).
-inline constexpr float AUTHORIZE_RESULT_SECONDS = 30.0F;
 
 /// Whether stopping @p name (a short name, case-insensitive) or a service of @p serviceType ("Driver":
 /// a kernel or file-system driver) can destabilise Windows: RpcSs, EventLog, Winmgmt and the like.
@@ -162,6 +160,8 @@ class ServiceActionsView
     {
         return m_Confirm;
     }
+    /// The result line's Dismiss (#4757).
+    void dismissResult() noexcept;
     [[nodiscard]] const ServiceActionMessage& lastResult() const noexcept
     {
         return m_Result;

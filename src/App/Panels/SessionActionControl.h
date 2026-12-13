@@ -15,6 +15,7 @@
 #include "App/Panels/BackgroundTask.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/RestartAsAdministratorButton.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/UserGrouping.h"
 #include "Platform/IServiceActions.h"
 #include "Platform/IUserSessions.h"
@@ -159,11 +160,18 @@ class SessionActionControl
             m_ResultSecondsLeft -= deltaSeconds;
             if (m_ResultSecondsLeft <= 0.0F)
             {
-                m_Result = {};
-                m_Retry.reset();
-                m_OfferRestart = false;
+                dismissResult();
             }
         }
+    }
+
+    /// The result line goes, with what it offered: it ran out, or was dismissed (#4757).
+    void dismissResult()
+    {
+        m_Result = {};
+        m_Retry.reset();
+        m_OfferRestart = false;
+        m_ResultSecondsLeft = 0.0F;
     }
 
     [[nodiscard]] bool busy() const noexcept
@@ -188,6 +196,7 @@ class SessionActionControl
         return std::exchange(m_Done, false);
     }
 
+    /// How long a success's result line stays, in seconds; a failure's stays (ResultLine.h, #4757).
     static constexpr float RESULT_SECONDS = 6.0F;
 
     /// The result line, and the session menu's tooltip, while an action runs and another is asked for (#4260).
@@ -244,7 +253,7 @@ class SessionActionControl
     void refuseWhileBusy()
     {
         m_Result = {.ok = false, .text = std::string(BUSY_TEXT)};
-        m_ResultSecondsLeft = RESULT_SECONDS;
+        m_ResultSecondsLeft = RESULT_SECONDS; // not a failed action: it goes by itself
     }
 
     void finish(const Platform::ServiceActionResult& result)
@@ -270,7 +279,7 @@ class SessionActionControl
             m_OfferRestart =
                 RestartAsAdministrator::offersRestart(result.needsAdministrator, m_Retry.has_value(), RestartAsAdministrator::offered());
         }
-        m_ResultSecondsLeft = (m_Retry.has_value() || m_OfferRestart) ? Detail::AUTHORIZE_RESULT_SECONDS : RESULT_SECONDS;
+        m_ResultSecondsLeft = ResultLine::secondsFor(m_Result.failed(), RESULT_SECONDS);
     }
 
     [[nodiscard]] static Platform::ServiceActionResult failed(std::string detail)

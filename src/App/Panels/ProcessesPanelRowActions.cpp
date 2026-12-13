@@ -18,12 +18,15 @@
 #include "App/Panels/ProcessesPanel.h"
 #include "App/Panels/ProcessesPanelActions.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
+#include "App/Panels/SessionActionControl.h"
 #include "App/Panels/VirusTotalLookup.h"
 #include "App/PlatformOpen.h"
 #include "App/UserConfig.h"
 #include "Core/ApplicationEvents.h"
 #include "Domain/PriorityConfig.h"
 #include "Domain/ProcessSnapshot.h"
+#include "Domain/ProcessState.h"
 #include "Platform/IProcessActions.h"
 #include "UI/Clipboard.h"
 #include "UI/IconsFontAwesome6.h"
@@ -124,19 +127,37 @@ void ProcessesPanel::renderRowContextMenu(const Domain::ProcessSnapshot& proc)
     }
     // "Kill..." for one process, "Kill 5 processes..." for a selection; the "###" part keeps the item's
     // ID the same whichever it says.
-    const auto actionItem = [batchCount, actionsIdle](Detail::ProcessAction action, const char* icon, const char* shortcut)
+    // One process's state turns Suspend or Resume off where it would do nothing (#4757); a selection's may differ. A
+    // frozen table (#928) shows an old state, which an action taken since may have changed: nothing is off there.
+    const char stateCode =
+        m_DisplayFreeze.frozen() ? Domain::UNKNOWN_PROCESS_STATE.code : Detail::latestActionStateCode(proc, *m_CachedRenderSnapshots);
+    const auto actionItem = [batchCount, actionsIdle, stateCode](Detail::ProcessAction action, const char* icon, const char* shortcut)
     {
         const std::string label =
             (batchCount > 0)
                 ? std::format("{} {} {} processes...###{}", icon, Detail::actionLabel(action), batchCount, Detail::actionLabel(action))
-                : std::format("{} {}...###{}", icon, Detail::actionLabel(action), Detail::actionLabel(action));
-        return ImGui::MenuItem(label.c_str(), shortcut, false, actionsIdle);
+                : std::format("{} {}{}###{}",
+                              icon,
+                              Detail::actionLabel(action),
+                              Detail::confirmsFirst(action) ? "..." : "",
+                              Detail::actionLabel(action));
+        const char* const refusal = (batchCount > 0) ? nullptr : Detail::stateRefusal(action, stateCode);
+        const bool chosen = ImGui::MenuItem(label.c_str(), shortcut, false, actionsIdle && refusal == nullptr);
+        if (refusal != nullptr)
+        {
+            ImGui::SetItemTooltip("%s", refusal);
+        }
+        return chosen;
     };
     const auto request = [this, &proc, batchCount](Detail::ProcessAction action)
     {
         if (batchCount > 0)
         {
             requestSelectionAction(action);
+        }
+        else if (!Detail::confirmsFirst(action))
+        {
+            runRowProcessAction(action, proc);
         }
         else
         {
@@ -329,6 +350,7 @@ void ProcessesPanel::togglePin(const Domain::ProcessSnapshot& proc)
     if (!changed)
     {
         showRowActionResult({.ok = false, .text = std::format("Can't pin more than {} processes", ProcessPins::MAX_PINS)}, false);
+        m_RowOffer.showLine(ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS); // a limit, not a failed action: it goes by itself
         return;
     }
     UserConfig::get().settings().pinnedProcesses = m_Pins.names(); // saved with the other settings
@@ -401,14 +423,19 @@ void ProcessesPanel::toggleRowEfficiencyMode(const Domain::ProcessSnapshot& proc
         requestRowAction(Detail::ProcessAction::EfficiencyModeOn, proc); // confirmed, as Task Manager does
         return;
     }
-    // Off at once, for this row's identity: the platform refuses it if the PID has since been reused (#973).
+    runRowProcessAction(Detail::ProcessAction::EfficiencyModeOff, proc); // off at once
+}
+
+void ProcessesPanel::runRowProcessAction(Detail::ProcessAction action, const Domain::ProcessSnapshot& proc)
+{
+    // This row's identity: the platform refuses the action if the PID has since been reused (#973).
     const Platform::ProcessTarget target{.pid = proc.pid, .startTimeTicks = proc.startTimeTicks};
-    constexpr Detail::ProcessAction OFF = Detail::ProcessAction::EfficiencyModeOff;
     runRowAction(
-        std::format("{} PID {}...", Detail::actionProgressLabel(OFF), target.pid),
-        [actions = m_ProcessActions.get(), target] { return Detail::dispatchProcessAction(*actions, OFF, target); },
-        [pid = target.pid](const Platform::ProcessActionResult& result) { return Detail::formatActionResultMessage(OFF, pid, result); },
-        Detail::authorizedActionFor(OFF, target));
+        std::format("{} PID {}...", Detail::actionProgressLabel(action), target.pid),
+        [actions = m_ProcessActions.get(), action, target] { return Detail::dispatchProcessAction(*actions, action, target); },
+        [action, pid = target.pid](const Platform::ProcessActionResult& result)
+        { return Detail::formatActionResultMessage(action, pid, result); },
+        Detail::authorizedActionFor(action, target));
 }
 
 void ProcessesPanel::retryRowActionAuthorized()
@@ -436,13 +463,34 @@ void ProcessesPanel::retryRowActionAuthorized()
 
 void ProcessesPanel::showRowActionResult(Detail::ActionResultMessage message, bool succeeded)
 {
-    m_RowWithheldPath.clear();
-    m_RowActionResult = std::move(message);
-    m_RowOffer.showLine(ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS); // the last row action's offer goes with its line
+    setRowResultLine(std::move(message));
     if (succeeded)
     {
         requestRefresh(); // Show the process changed or gone without waiting for the next sample
     }
+}
+
+void ProcessesPanel::setRowResultLine(Detail::ActionResultMessage message)
+{
+    m_RowWithheldPath.clear();
+    m_RowActionResult = std::move(message);
+    // The last row action's offer goes with its line
+    m_RowOffer.showLine(ResultLine::secondsFor(m_RowActionResult.failed(), ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS));
+    // A session action's line (#3377) stands in the same place, before this one, so an older one goes. One started while
+    // this row action ran is the newer: it stays, and this line shows once it is dismissed or times out.
+    const bool sessionIsNewer = std::exchange(m_SessionStartedDuringRowAction, false);
+    if (SessionActionControl* const sessions = m_UserSessions != nullptr ? m_UserSessions->actions() : nullptr;
+        sessions != nullptr && !sessionIsNewer)
+    {
+        sessions->dismissResult();
+    }
+}
+
+void ProcessesPanel::dismissRowResult()
+{
+    m_RowWithheldPath.clear();
+    m_RowActionResult = {};
+    m_RowOffer.showLine(0.0F);
 }
 
 void ProcessesPanel::renderRowActionConfirm()

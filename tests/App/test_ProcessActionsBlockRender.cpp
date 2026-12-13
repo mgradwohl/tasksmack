@@ -1129,6 +1129,90 @@ TEST(ProcessActionsViewInFlightTest, OnlySetRealtimePriorityIsAPriorityChangeInF
 }
 
 // #1395: each action button explains itself on hover; Kill names its key.
+// #4757: Suspend and Resume follow the process's state, and Resume acts at once where Suspend asks.
+TEST_F(ProcessActionsBlockRenderTest, SuspendAndResumeFollowTheStateAndResumeActsAtOnce)
+{
+    Harness h;
+    char stateCode = 'S';
+    const auto body = [&]
+    {
+        h.actionsView.renderConfirmation(&h.mock, BLOCK_RENDER_TARGET);
+        ProcessActionsBlock::Context context = h.context(BLOCK_RENDER_ACTIONS);
+        context.stateCode = stateCode;
+        renderCards(context, layoutFor(BLOCK_RENDER_ACTIONS, 1900.0F));
+    };
+    const auto press = [&](const char* label)
+    {
+        (void) runFrame(body);
+        (void) runFrame(body);
+        ASSERT_NE(actionsWindow(), nullptr);
+        ImGui::ActivateItemByID(ImHashStr(label, 0, actionsWindow()->ID));
+        (void) runFrame(body);
+        h.actionsView.waitForActionForTesting();
+    };
+    const char* const suspend = Detail::ACTION_BUTTONS.at(2).label;
+    const char* const resume = Detail::ACTION_BUTTONS.at(3).label;
+
+    press(resume); // running: off
+    EXPECT_EQ(h.mock.resumeCount(), 0);
+
+    stateCode = 'T';
+    press(suspend); // suspended: off
+    EXPECT_FALSE(h.actionsView.confirmRequested());
+    press(resume);
+    EXPECT_FALSE(h.actionsView.confirmRequested());
+    EXPECT_EQ(h.mock.resumeCount(), 1);
+    EXPECT_EQ(h.mock.lastTarget().startTimeTicks, BLOCK_RENDER_TARGET.startTimeTicks);
+
+    stateCode = 'S';
+    press(suspend);
+    EXPECT_TRUE(h.actionsView.confirmRequested());
+    EXPECT_EQ(h.mock.stopCount(), 0); // asked, not done
+
+    // Suspended now, though the state drawn is still the last sample's: Resume is on at once, whichever
+    // of R and S that sample said, and off again once a sample has shown the change and it runs.
+    h.actionsView.dispatchConfirmed(&h.mock);
+    h.actionsView.waitForActionForTesting();
+    EXPECT_EQ(h.mock.stopCount(), 1);
+    stateCode = 'R';
+    press(resume);
+    EXPECT_EQ(h.mock.resumeCount(), 2);
+
+    // A sample read before the Resume may arrive after it, so the state counts again from the second one on,
+    // whether or not it differs.
+    h.actionsView.onSample();
+    press(resume);
+    EXPECT_EQ(h.mock.resumeCount(), 3);
+    h.actionsView.onSample();
+    h.actionsView.onSample();
+    press(resume);
+    EXPECT_EQ(h.mock.resumeCount(), 3) << "running, as the fresh samples say";
+}
+
+// #4757: a Suspend that failed changed nothing, so the state still counts at once and Resume stays off.
+TEST_F(ProcessActionsBlockRenderTest, AFailedSuspendLeavesResumeOff)
+{
+    Harness h;
+    h.mock.setStopResult(Platform::ProcessActionResult::error("The process has exited"));
+    const auto body = [&]
+    {
+        ProcessActionsBlock::Context context = h.context(BLOCK_RENDER_ACTIONS);
+        context.stateCode = 'R';
+        renderCards(context, layoutFor(BLOCK_RENDER_ACTIONS, 1900.0F));
+    };
+    h.actionsView.requestAction(Detail::ProcessAction::Stop, BLOCK_RENDER_TARGET, "server");
+    h.actionsView.dispatchConfirmed(&h.mock);
+    h.actionsView.waitForActionForTesting();
+    EXPECT_EQ(h.mock.stopCount(), 1);
+    (void) runFrame(body);
+    (void) runFrame(body);
+    ASSERT_NE(actionsWindow(), nullptr);
+    ImGui::ActivateItemByID(ImHashStr(Detail::ACTION_BUTTONS.at(3).label, 0, actionsWindow()->ID));
+    (void) runFrame(body);
+    h.actionsView.waitForActionForTesting();
+    EXPECT_EQ(h.mock.resumeCount(), 0);
+}
+
 TEST_F(ProcessActionsBlockRenderTest, TheActionButtonsExplainThemselvesOnHover)
 {
     Harness h;

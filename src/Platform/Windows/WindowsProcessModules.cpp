@@ -44,12 +44,6 @@ constexpr int MAX_ENUM_ATTEMPTS = 3;
     return {.status = status, .modules = {}, .detail = std::move(detail)};
 }
 
-/// The system's message for a Win32 error code ("Only part of a ReadProcessMemory ... was completed").
-[[nodiscard]] std::string errorText(DWORD error)
-{
-    return Platform::WinString::win32ErrorText(error);
-}
-
 /// The NT devices of this run's local drive letters: fixed, removable, optical and RAM disks, never network drives
 /// (#4373). The drive letters are TaskSmack's user's own (DOS devices are per sign-in), never the target process's.
 [[nodiscard]] std::vector<std::wstring> localDriveDevices(const ProcessModuleFunctions& api)
@@ -183,7 +177,7 @@ ModulesReadResult WindowsProcessModulesReader::readModules(const ProcessTarget& 
                 return failure(ModulesReadStatus::PermissionDenied);
             }
             // ERROR_PARTIAL_COPY: a process still starting has no loader data yet; retried at the next refresh.
-            return failure(ModulesReadStatus::Failed, errorText(error));
+            return failure(ModulesReadStatus::Failed, WinString::win32ErrorText(error));
         }
         if (needed <= bytes || attempt == MAX_ENUM_ATTEMPTS)
         {
