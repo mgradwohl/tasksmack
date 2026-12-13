@@ -132,7 +132,8 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     #     installer, nsExec runs it in Windows PowerShell with no profile; nothing is shown). "1" on the stack when
     #     mode Uninstaller finds the old Uninstall.exe admin-only (it and every folder above it changeable only by
     #     SYSTEM, Administrators and TrustedInstaller), mode Folder finds the folder admin-only, mode CanLock finds
-    #     the install folder admin-only or one Lock can make so, or mode Lock made it so (#4669); else "0", also
+    #     the install folder admin-only, or mode Lock or Replace made it so (#4669); "2" when mode CanLock finds one that
+    #     Replace can make so, which it then always replaces, whatever it looks like by then (#5096); else "0", also
     #     when PowerShell can't run (never trusted by default). The uninstaller has it too (un.TaskSmackTrustCheck,
     #     for mode Folder). A valid signature doesn't make an Uninstall.exe in
     #     a folder standard users can write safe to run elevated (#4660): they could swap the file between the
@@ -156,6 +157,8 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   InstallDirRegKey HKLM "Software\TaskSmack Contributors\TaskSmack" ""
   ; #4669: an install folder that can't be made admin-only (ERROR_INVALID_PARAMETER's number; WinGet's invalidParameter).
   !define TASKSMACK_UNSAFE_FOLDER_EXIT_CODE 87
+  ; #5096: how the install folder is made admin-only, Lock or Replace, as CanLock's first look at it decided.
+  Var TaskSmackLockMode
   !macro TASKSMACK_CLEAN_ENVIRONMENT UN
   Function ${UN}TaskSmackCleanEnvironment
     Push $0
@@ -203,7 +206,7 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   tasksmack_env_done:
     System::Call 'kernel32::FreeEnvironmentStringsW(p r0)'
     ; Windows' own places, as Windows gives them and never as the user's variables had them: Windows loads its own DLLs
-    ; through some of these. PATHEXT too: without .EXE in it, PowerShell doesn't wait for icacls (TaskSmackTrustCheck).
+    ; through some of these. PATHEXT too: without .EXE in it, PowerShell doesn't wait for a program it starts.
     StrCpy $1 $WINDIR 2
     System::Call 'kernel32::SetEnvironmentVariableW(w "SystemRoot", w "$WINDIR")'
     System::Call 'kernel32::SetEnvironmentVariableW(w "windir", w "$WINDIR")'
@@ -253,6 +256,8 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     StrCpy $0 "0"
     StrCmp $2 "0" 0 +2
     StrCpy $0 "1"
+    StrCmp $2 "2" 0 +2
+    StrCpy $0 "2"
     Pop $3
     Pop $2
     Pop $1
@@ -573,7 +578,8 @@ endif()
 # planted. First, before anything changes, CanLock: a folder that holds anything an install doesn't put there, or
 # whose folders above aren't admin-only, is refused with TASKSMACK_UNSAFE_FOLDER_EXIT_CODE. Then, once the old copy
 # is dealt with, Lock: after the old Uninstall.exe is judged, so locking can't make a file a user changed look safe
-# to run. A Lock that fails (someone racing it) stops the install with the same code. The uninstaller deletes nothing
+# to run. Lock puts a new folder in its place and moves the old one aside (#5096). A Lock that fails (someone racing it,
+# or a program using the folder) stops the install with the same code. The uninstaller deletes nothing
 # in a folder that isn't admin-only (the last block in this file). A move (#4445) removes the old Uninstall.exe and, if empty, the old folder after the old
 # uninstaller exited 0.
 # TaskSmack in use (#4436): first the install folder, then the installed copy's, is checked for a running TaskSmack
@@ -590,13 +596,20 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   Push $0
   Push $1
   Push $2
+  ; From Windows' own folder on (#5096), not the install folder CPack's template has just made the current one:
+  ; Lock moves that one aside, which Windows refuses while it is a program's current folder, and a program started from
+  ; a folder users can change may load a DLL they put there.
+  SetOutPath $SYSDIR
   ; #4669: an install folder that isn't admin-only, and can't be made so, is refused before anything changes.
   Push $INSTDIR
   Push "CanLock"
   Call TaskSmackTrustCheck
   Pop $2
+  StrCpy $TaskSmackLockMode "Lock"
   StrCmp $2 "1" tasksmack_upgrade_dir_ok
-  MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR.$\r$\n$\r$\nUsers who aren't administrators can change that folder, and it holds files that aren't TaskSmack's, or a folder above it isn't protected either. Install TaskSmack in Program Files, or in a new folder." /SD IDOK
+  StrCpy $TaskSmackLockMode "Replace"
+  StrCmp $2 "2" tasksmack_upgrade_dir_ok
+  MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR.$\r$\n$\r$\nUsers who aren't administrators can change that folder, and it holds files that aren't TaskSmack's, or a folder above it isn't protected either. Install TaskSmack in Program Files, or in a new folder. The installer's log says more." /SD IDOK
   SetErrorLevel ${TASKSMACK_UNSAFE_FOLDER_EXIT_CODE}
   Quit
 tasksmack_upgrade_dir_ok:
@@ -663,15 +676,17 @@ tasksmack_upgrade_uninstalled:
   SetOutPath $INSTDIR
 tasksmack_upgrade_done:
   ; #4669: the install folder made admin-only before anything is written to it, now that the old copy is dealt with.
+  SetOutPath $SYSDIR
   Push $INSTDIR
-  Push "Lock"
+  Push $TaskSmackLockMode
   Call TaskSmackTrustCheck
   Pop $2
   StrCmp $2 "1" tasksmack_upgrade_locked
-  MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR: that folder couldn't be made safe from users who aren't administrators. The installer's log says why." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR: that folder couldn't be made safe from users who aren't administrators. Close any window or program that is using it, then run Setup again. The installer's log says why." /SD IDOK
   SetErrorLevel ${TASKSMACK_UNSAFE_FOLDER_EXIT_CODE}
   Quit
 tasksmack_upgrade_locked:
+  SetOutPath $INSTDIR
   Pop $2
   Pop $1
   Pop $0
@@ -752,7 +767,7 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   Call un.TaskSmackTrustCheck
   Pop $0
   StrCmp $0 "1" tasksmack_uninstall_folder_ok
-  DetailPrint "TaskSmack's files in $INSTDIR are left there: users who aren't administrators can change that folder, so the uninstaller deletes nothing in it. Any user can delete them."
+  DetailPrint "TaskSmack's files in $INSTDIR are left there: users who aren't administrators can change that folder or a file in it, so the uninstaller deletes nothing there. You can delete them, as an administrator if Windows asks."
   StrCpy $INSTDIR "$PLUGINSDIR\TaskSmack-left-in-place"
 tasksmack_uninstall_folder_ok:
   Pop $0
