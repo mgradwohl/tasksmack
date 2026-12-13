@@ -21,6 +21,9 @@
 # shots and themes-live get a 60 s history window and are captured after 60 s, so their charts are
 # full.
 #
+# The first theme's overview, processes and details-overview shots are also kept as PNG in <out>/appstream, under
+# names without the theme: the AppStream metainfo links them (#5005), and software centers don't take WebP.
+#
 # Requirements: a built TaskSmack; Xvfb when headless (apt install xvfb); for --webp, cwebp and
 # img2webp from libwebp (apt install webp). Identity: --hostname tasksmack-demo runs the shots in a
 # UTS + user namespace (unshare -r -u), so the hostname tab and System Information show that name and
@@ -192,6 +195,12 @@ EOF
     else
         cp "$shot" "$OUT/$name.png"
     fi
+    case "$name" in
+        "overview-$DARK" | "processes-$DARK" | "details-overview-$DARK")
+            mkdir -p "$OUT/appstream"
+            cp "$shot" "$OUT/appstream/${name%"-$DARK"}.png"
+            ;;
+    esac
 }
 
 # A frame sequence: name theme seconds [KEY=VALUE hooks...] (TASKSMACK_DEMO among them plays while the

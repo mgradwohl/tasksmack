@@ -322,6 +322,13 @@ if(NOT WIN32)
     set_tests_properties(AdministratorLauncherTools PROPERTIES TIMEOUT 60)
 endif()
 
+# Each screenshot the AppStream metainfo links is a PNG the docs site serves, of the size it says (#5005).
+if(NOT WIN32)
+    add_test(NAME MetainfoScreenshotsTools
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_metainfo_screenshots.py)
+    set_tests_properties(MetainfoScreenshotsTools PROPERTIES TIMEOUT 60)
+endif()
+
 # The AppStream metadata the Linux packages install (#4460) validates: appstreamcli, offline, on the file CMake
 # configured. Reported as skipped where appstreamcli isn't installed (the appstream package); the release's package
 # validation always runs it on the installed file.
