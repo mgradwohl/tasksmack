@@ -31,6 +31,8 @@ infra The operation was canceled\.
 infra No space left on device
 infra Could not resolve host|Temporary failure in name resolution|Name or service not known
 infra Connection (reset by peer|timed out|refused)|TLS handshake timeout|Operation timed out
+# actions/upload-artifact and other Node actions, in Node's own words
+infra Unable to make request: E(CONNRESET|TIMEDOUT|AI_AGAIN)
 infra (HTTP|status|returned|error:?)[ ]?(500|502|503|504)\b|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out
 infra API rate limit exceeded|secondary rate limit
 infra Failed to download action|Unable to download artifact|Unable to resolve action|Failed to resolve action download info

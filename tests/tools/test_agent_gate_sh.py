@@ -644,6 +644,7 @@ class ClassifyFailureTests(FakeGhCase):
             "Error: cache hit, but C:\\llvm-cache\\LLVM does not exist",
             "write /home/runner/x: No space left on device",
             "gh: API rate limit exceeded for installation",
+            "##[error]Failed to CreateArtifact: Unable to make request: ECONNRESET",
         ):
             with self.subTest(line=line):
                 result = self.classify(f"job\tstep\t2026-12-08T10:00:00.0Z {line}\n")
