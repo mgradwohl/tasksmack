@@ -60,14 +60,14 @@ struct RenderContext
     std::uint64_t sensorDataGeneration = 0;
 };
 
-/// @p disk's temperature from @p homes ("nvme0n1": its drive's "Composite"), or nullptr without one.
+/// @p disk's temperature from @p homes ("nvme0n1" or "0 C:": its drive's "Composite" or "Temperature"), or nullptr without one.
 [[nodiscard]] inline const Domain::HomedSensor* diskTemperature(const Domain::SensorHomes* homes, std::string_view disk)
 {
     if (homes == nullptr)
     {
         return nullptr;
     }
-    const auto it = homes->disks.find(disk);
+    const auto it = homes->disks.find(Domain::sensorDiskName(disk));
     return it == homes->disks.end() ? nullptr : Domain::firstTemperature(it->second);
 }
 
@@ -78,7 +78,7 @@ struct RenderContext
     {
         return {};
     }
-    const auto it = homes->disks.find(disk);
+    const auto it = homes->disks.find(Domain::sensorDiskName(disk));
     return it == homes->disks.end() ? std::span<const Domain::HomedSensor>{} : std::span<const Domain::HomedSensor>(it->second);
 }
 

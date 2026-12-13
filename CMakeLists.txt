@@ -431,6 +431,7 @@ set(PLATFORM_SOURCES_WINDOWS
     src/Platform/Windows/WindowsBootPerformance.cpp
     src/Platform/Windows/WindowsPlatformSecurity.cpp
     src/Platform/Windows/WindowsThermalZones.cpp
+    src/Platform/Windows/WindowsDeviceSensors.cpp # the disks' and batteries' own temperatures (#4893)
     src/Platform/Windows/WindowsNetworkAdapters.cpp
     src/Platform/Windows/WindowsPublicIp.cpp
     src/Platform/Windows/WindowsHttpsClient.cpp # the update check's HTTPS GET through WinHTTP (#3093)
@@ -767,6 +768,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsBootPerformance.h
         src/Platform/Windows/WindowsPlatformSecurity.h
         src/Platform/Windows/WindowsThermalZones.h
+        src/Platform/Windows/WindowsDeviceSensors.h
         src/Platform/Windows/WindowsNetworkAdapters.h
         src/Platform/Windows/WindowsPublicIp.h
         src/Platform/Windows/WindowsHttpsClient.h

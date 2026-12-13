@@ -1023,6 +1023,7 @@ SensorsInfo WindowsSystemInfoProbe::readSensors()
 {
     SensorsInfo info;
     WindowsThermalZones::readSensors(info, WindowsThermalZones::systemFunctions());
+    m_DeviceSensors.read(info, std::chrono::steady_clock::now());
     return info;
 }
 

@@ -49,7 +49,8 @@ struct SensorHomes
     std::vector<HomedSensor> cpu;
     /// A GPU's own hwmon readings (amdgpu's "edge" and "junction", its "vddgfx", "PPT"), by the GPU's PCI address.
     std::map<std::string, std::vector<HomedSensor>, std::less<>> gpus;
-    /// A disk's temperatures (an NVMe drive's "Composite", "Sensor 1"), by block device name ("nvme0n1").
+    /// A disk's temperatures (an NVMe drive's "Composite", "Sensor 1"), by the name SensorDeviceLinks::disks gives it
+    /// (Linux "nvme0n1", Windows "Disk 0"): sensorDiskName() is that name for a storage snapshot's disk.
     std::map<std::string, std::vector<HomedSensor>, std::less<>> disks;
     /// A battery's own temperature, voltage and current.
     std::vector<HomedSensor> battery;
@@ -68,6 +69,10 @@ struct SensorHomes
 
 /// The first temperature in @p sensors (a disk's "Composite"), or nullptr.
 [[nodiscard]] const HomedSensor* firstTemperature(const std::vector<HomedSensor>& sensors) noexcept;
+
+/// The name a disk's sensors are kept by in SensorHomes::disks, from the storage snapshot's name for that disk (#4893):
+/// Windows' "0 C:" (the disk's number and its drive letters, which can change) is "Disk 0"; any other name is itself.
+[[nodiscard]] std::string sensorDiskName(std::string_view storageName);
 
 /// Whether @p pciAddress ("0000:03:00.0") is the PCI function of @p gpu: its id on Linux's DRM probe, or its
 /// PCI location where the probe read one (NVML).
