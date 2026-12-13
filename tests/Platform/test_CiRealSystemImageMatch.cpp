@@ -193,6 +193,64 @@ TEST_F(CiRealSystemImageMatchTest, ARelocatedImageIsBoundByWindowsAnswer)
 }
 #endif
 
+#if defined(_M_ARM64) || defined(__aarch64__)
+// #5042: cmd.exe on ARM64 is an ARM64X image, so as an emulated x64 process it has another machine, entry point and load
+// configuration in memory than its file. It must not read as changed, whichever way it runs.
+TEST_F(CiRealSystemImageMatchTest, AnArm64xProgramMatchesItsFileNativeAndEmulated)
+{
+    std::array<wchar_t, MAX_PATH> system{};
+    ASSERT_GT(GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size())), 0U);
+    // PROC_THREAD_ATTRIBUTE_MACHINE_TYPE, which the SDK declares only for a newer _WIN32_WINNT than the project's.
+    constexpr DWORD_PTR MACHINE_TYPE_ATTRIBUTE = 0x00020019;
+    const std::filesystem::path program = std::filesystem::path(system.data()) / L"cmd.exe";
+    for (const WORD machine : {static_cast<WORD>(IMAGE_FILE_MACHINE_ARM64), static_cast<WORD>(IMAGE_FILE_MACHINE_AMD64)})
+    {
+        SCOPED_TRACE(std::format("machine 0x{:X}", machine));
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+        std::vector<std::byte> storage(size);
+        auto* const attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        ASSERT_NE(InitializeProcThreadAttributeList(attributes, 1, 0, &size), 0) << GetLastError();
+        WORD requested = machine;
+        const BOOL set = UpdateProcThreadAttribute(attributes, 0, MACHINE_TYPE_ATTRIBUTE, &requested, sizeof(requested), nullptr, nullptr);
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.lpAttributeList = attributes;
+        PROCESS_INFORMATION started{};
+        std::wstring command = std::format(L"\"{}\" /d /k", program.wstring());
+        const BOOL created = set != 0 ? CreateProcessW(program.c_str(),
+                                                       command.data(),
+                                                       nullptr,
+                                                       nullptr,
+                                                       FALSE,
+                                                       EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                                                       nullptr,
+                                                       nullptr,
+                                                       &startup.StartupInfo,
+                                                       &started)
+                                      : FALSE;
+        const DWORD error = GetLastError();
+        DeleteProcThreadAttributeList(attributes);
+        ASSERT_NE(created, 0) << error;
+        Scratch scratch;
+        scratch.process = started.hProcess;
+        CloseHandle(started.hThread);
+
+        const UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, started.dwProcessId));
+        ASSERT_TRUE(process);
+        // Once the loader has finished with it, within seconds.
+        std::expected<Platform::Windows::HeldImageFile, std::string> bound = std::unexpected(std::string("not tried"));
+        for (int attempt = 0; attempt < 50 && !bound.has_value(); ++attempt)
+        {
+            Sleep(200);
+            bound = openProcessImageFile(systemImageFileFunctions(), process.get(), static_cast<std::int32_t>(started.dwProcessId), {});
+        }
+        ASSERT_TRUE(bound.has_value()) << bound.error();
+        EXPECT_TRUE(bound->notCompared.empty()) << bound->notCompared;
+    }
+}
+#endif
+
 // No false refusal: every process the runner can open is its file's image, so none may read as changed. The ones that
 // can't be compared at all are listed, so a kind that can't be is seen.
 TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)

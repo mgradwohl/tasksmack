@@ -24,8 +24,16 @@
 // its own imports). Not caught: an import slot pointed at another module's code, which only the loader's own
 // bookkeeping could tell apart.
 //
-// Also skipped: what an image's dynamic value relocation table (ARM64X fixups, x64 and ARM64 import control, x64
-// indirect-branch and switch-table fixups, function overrides) says Windows may patch, byte range by byte range, in the
+// An ARM64X image's fixups, which its dynamic value relocation table lists, aren't skipped (#5042). Windows maps the
+// image as its file is, or, for an emulated x64 process, with every fixup applied, which gives it another machine, entry
+// point and load configuration. The machine in memory says which, and the image is compared with the file as it is or
+// with the file changed by all of them. Unreadable when they can't be applied for certain: they overlap, they change where the
+// sections or the fixups themselves are, or the file's sections share data. Once the emulated process runs, the loader
+// has also filled the slots its ARM64X metadata names (the emulator's and ntdll's routines, and the auxiliary import
+// table's, one beside each import slot): each must hold its file's value or point out of the image, as an import's does.
+//
+// Also skipped: what that table says of other kinds (x64 and ARM64 import control, x64 indirect-branch and
+// switch-table fixups, function overrides) Windows may patch, byte range by byte range, in the
 // headers and the code alike. The table and the load-configuration fields that place it must be compared. A patch over
 // them, the header fields read here or the import tables is dropped: its bytes are compared, the other patches still hold, and a mismatch
 // in a section is unreadable (#4927). One over the relocation table makes a relocated image unreadable. Not caught: a file changed only
@@ -46,10 +54,10 @@
 //
 // Not compared, so refused as unreadable: a low-alignment image, and a 32-bit one without NX_COMPAT unless it was
 // converted as above (a 64-bit process always has DEP, #5023), whose data can run. An image Windows may patch at places nothing here
-// locates (hot patches, ARM64X metadata's slots, or dynamic relocations this can't read: a kind it can't size, or a damaged table) is
-// compared, but a mismatch there is reported as unreadable, not as a changed file. Not caught: writable data, and a process that rewrites
-// its own pages to match the new file. A debugger's breakpoints, or a packer that decrypts its code, read as a mismatch: the result says
-// the image in memory isn't its file's, never that the file was changed.
+// locates (hot patches, an ARM64X image's auxiliary delay-load table, or dynamic relocations this can't read: a kind it can't size, or a
+// damaged table) is compared, but a mismatch there is reported as unreadable, not as a changed file. Not caught: writable data, and a
+// process that rewrites its own pages to match the new file. A debugger's breakpoints, or a packer that decrypts its code, read as a
+// mismatch: the result says the image in memory isn't its file's, never that the file was changed.
 //
 // Portable and with no Windows types, so it is tested on both platforms; the Windows image check supplies the two
 // readers (WindowsImageFile.cpp).
