@@ -1167,7 +1167,7 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         const std::wstring_view imageName = entry.imageName;
         if (entry.imageNameRejected)
         {
-            spdlog::debug("WindowsProcessProbe: rejecting out-of-bounds imageName for pid {}", pid);
+            spdlog::debug("WindowsProcessProbe: rejecting a malformed imageName for pid {}", pid);
         }
         if (imageName.empty() && pid == 0)
         {

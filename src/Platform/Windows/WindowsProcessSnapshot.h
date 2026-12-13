@@ -178,9 +178,9 @@ struct ProcessSnapshotEntry
     std::uint32_t pid = 0;
     /// Its SYSTEM_THREAD_INFORMATION records, in the list's buffer; nullopt when they'd run past its entry.
     std::optional<std::span<const std::byte>> threads;
-    /// Its name, in the list's buffer: empty when it has none, or when it lies outside the buffer.
+    /// Its name, in the list's buffer: empty when it has none, or when it lies outside the buffer or isn't whole characters.
     std::wstring_view imageName;
-    bool imageNameRejected = false; ///< It named text that isn't in the buffer
+    bool imageNameRejected = false; ///< It named text that isn't whole characters in the buffer
 };
 
 /// Calls @p onProcess(const ProcessSnapshotEntry&) for each process in @p snapshot, only the bytes the kernel wrote,
@@ -211,7 +211,7 @@ template<typename OnProcess> void forEachProcess(std::span<const std::byte> snap
         if (name != 0 && nameBytes != 0)
         {
             if (name >= base && name - base <= snapshot.size() && nameBytes <= snapshot.size() - (name - base) &&
-                name % alignof(wchar_t) == 0)
+                name % alignof(wchar_t) == 0 && nameBytes % sizeof(wchar_t) == 0)
             {
                 entry.imageName = std::wstring_view(entry.info.imageName.Buffer, nameBytes / sizeof(wchar_t));
             }

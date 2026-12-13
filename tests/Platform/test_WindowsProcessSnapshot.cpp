@@ -160,6 +160,9 @@ TEST(WindowsProcessSnapshotTest, ANameOutsideTheListIsRejected)
     changeFirst(bytes,
                 [&](SystemProcessInfo& info) { info.imageName.Buffer = const_cast<wchar_t*>(elsewhere.data()); }); // NOLINT(*-const-cast)
     expectRejected("another buffer");
+    bytes = processList(2);
+    changeFirst(bytes, [](SystemProcessInfo& info) { ++info.imageName.Length; });
+    expectRejected("half a character after the name");
     changeFirst(bytes,
                 [&](SystemProcessInfo& info)
                 {
