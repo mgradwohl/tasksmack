@@ -1,5 +1,6 @@
 #include "ProcessActionsView.h"
 
+#include "Domain/ProcessState.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/SchedPolicy.h"
@@ -74,6 +75,16 @@ void ProcessActionsView::renderControls(Platform::IProcessActions* actions,
     // No name, PID or header of its own: the view sits in the Overview's Actions block, under that
     // block's header and beside the Identity block that names the process (#1493). Its result line
     // goes under the block's last row (renderResultLine()).
+    // Suspend or Resume was sent: the state stays the old one until a sample shows the change, so it turns neither off.
+    m_StateSuspended = stateCode == 'T';
+    if (m_SuspendedWhenActedOn.has_value() && *m_SuspendedWhenActedOn != m_StateSuspended)
+    {
+        m_SuspendedWhenActedOn.reset();
+    }
+    if (m_SuspendedWhenActedOn.has_value())
+    {
+        stateCode = Domain::UNKNOWN_PROCESS_STATE.code;
+    }
     const bool anyButton = renderButtons(actions, capabilities, processName, target, stateCode);
     renderSyscallTraceButton(actions, capabilities, target, anyButton);
     const bool anyBeforeAffinity = anyButton || capabilities.syscallTrace != Platform::SyscallTraceAvailability::Unsupported;

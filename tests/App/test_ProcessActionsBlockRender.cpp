@@ -1168,6 +1168,22 @@ TEST_F(ProcessActionsBlockRenderTest, SuspendAndResumeFollowTheStateAndResumeAct
     press(suspend);
     EXPECT_TRUE(h.actionsView.confirmRequested());
     EXPECT_EQ(h.mock.stopCount(), 0); // asked, not done
+
+    // Suspended now, though the state drawn is still the last sample's: Resume is on at once, whichever
+    // of R and S that sample said, and off again once a sample has shown the change and it runs.
+    h.actionsView.dispatchConfirmed(&h.mock);
+    h.actionsView.waitForActionForTesting();
+    EXPECT_EQ(h.mock.stopCount(), 1);
+    stateCode = 'R';
+    press(resume);
+    EXPECT_EQ(h.mock.resumeCount(), 2);
+    stateCode = 'T';
+    press(resume);
+    EXPECT_EQ(h.mock.resumeCount(), 3);
+    stateCode = 'S';
+    (void) runFrame(body);
+    press(resume);
+    EXPECT_EQ(h.mock.resumeCount(), 3);
 }
 
 TEST_F(ProcessActionsBlockRenderTest, TheActionButtonsExplainThemselvesOnHover)

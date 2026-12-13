@@ -618,6 +618,7 @@ class ProcessActionsView
         cancelConfirm();
         m_AffinityDialog.dismiss();
         m_SchedPolicyDialog.dismiss();
+        m_SuspendedWhenActedOn.reset();
         m_DumpView.onSelectionChanged(); // its confirm only: a dump already running goes on
         m_LastResult = {};
         m_Offer.clear(); // never offer to retry an action on a process no longer shown
@@ -820,6 +821,10 @@ class ProcessActionsView
     /// retried as an administrator as any ProcessAction is.
     void runProcessAction(Platform::IProcessActions* actions, Detail::ProcessAction action, const Platform::ProcessTarget& target)
     {
+        if (action == Detail::ProcessAction::Stop || action == Detail::ProcessAction::Resume)
+        {
+            m_SuspendedWhenActedOn = m_StateSuspended; // the state drawn is old until a sample shows the change (#4757)
+        }
         runAction(
             actions,
             std::format("{} PID {}...", Detail::actionProgressLabel(action), target.pid),
@@ -1018,6 +1023,9 @@ class ProcessActionsView
     std::uint64_t m_RunGeneration = 0; // m_Generation when the running action started
     // The process the running action sets the priority of: Set Realtime priority (#3429, #3467). None for any other.
     std::optional<Platform::ProcessTarget> m_RunPriorityTarget;
+    bool m_StateSuspended = false; // whether the state last drawn was suspended (#4757)
+    // m_StateSuspended when Suspend or Resume was last sent: until the state differs, both stay on (#4757).
+    std::optional<bool> m_SuspendedWhenActedOn;
     const char* m_PriorityHoldReason = nullptr;           // Another priority change runs: this view's wait, saying why (#3429, #3467)
     ProcessAffinityDialog m_AffinityDialog;               // Set affinity... (#1887)
     ProcessSchedPolicyDialog m_SchedPolicyDialog;         // Set scheduling policy... (#3086)

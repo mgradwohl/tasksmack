@@ -459,6 +459,41 @@ TEST_F(ProcessesPanelRenderTest, ResumeFromTheRowMenuActsAtOnceOnASuspendedProce
     panel->onDetach();
 }
 
+// #4757: a table frozen with Ctrl shows an old state, which a Suspend since then would have changed: Resume stays on.
+TEST_F(ProcessesPanelRenderTest, ResumeFromTheRowMenuStaysOnWhileTheTableIsFrozen)
+{
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions);
+    ASSERT_NE(actions, nullptr);
+    renderUntilLoaded(*panel);
+    ImGuiIO& io = ImGui::GetIO();
+    // Found before Ctrl is held: the search presses Escape, and a key with Ctrl ends the freeze.
+    const std::optional<std::int32_t> menuPid = openARowMenu(*panel);
+    ASSERT_TRUE(menuPid.has_value());
+    closePopups(*panel);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    std::string text;
+    for (int i = 0; i < 30 && !text.contains("Paused (Ctrl)"); ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        text = renderAndCapture(*panel);
+    }
+    ASSERT_TRUE(text.contains("Paused (Ctrl)")) << text;
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true); // the pointer is still on that row
+    static_cast<void>(renderAndCapture(*panel));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+    static_cast<void>(renderAndCapture(*panel));
+    ASSERT_NE(topPopup(), nullptr);
+    EXPECT_TRUE(renderAndCapture(*panel).contains("Paused (Ctrl)")) << "still frozen with the menu open";
+    pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    static_cast<void>(renderAndCapture(*panel));
+    panel->waitForRowActionForTesting();
+    EXPECT_EQ(actions->resumeCount(), 1);
+    EXPECT_EQ(actions->lastResumePid(), menuPid.value_or(-1));
+    panel->onDetach();
+}
+
 // #1891: where the platform can write a dump (#807), the row menu offers "Create dump file..." for that
 // one process: it opens the dump's confirm, naming it; Cancel writes nothing.
 TEST_F(ProcessesPanelRenderTest, CreateDumpFromTheRowMenuAsksFirst)

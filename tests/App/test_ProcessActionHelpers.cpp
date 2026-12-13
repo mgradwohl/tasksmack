@@ -194,6 +194,19 @@ TEST(ProcessActionHelpersTest, SuspendAndResumeAreRefusedWhereTheyWouldDoNothing
     }
 }
 
+// #4757: Windows' state says Suspended only when every thread is, so a partly suspended process turns neither off.
+TEST(ProcessActionHelpersTest, APartlySuspendedProcessCanBeSuspendedOrResumed)
+{
+    Domain::ProcessSnapshot process;
+    process.displayState = "Sleeping";
+    EXPECT_EQ(actionStateCode(process), 'S');
+    process.someThreadsSuspended = true;
+    EXPECT_EQ(stateRefusal(ProcessAction::Resume, actionStateCode(process)), nullptr);
+    EXPECT_EQ(stateRefusal(ProcessAction::Stop, actionStateCode(process)), nullptr);
+    process.displayState = std::string(Domain::processStateName('T'));
+    EXPECT_STREQ(stateRefusal(ProcessAction::Stop, actionStateCode(process)), "Already suspended");
+}
+
 TEST(ProcessActionHelpersTest, OnlyResumeNeedsNoConfirm)
 {
     EXPECT_FALSE(confirmsFirst(ProcessAction::Resume));

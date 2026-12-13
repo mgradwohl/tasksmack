@@ -6,6 +6,7 @@
 
 #include "Domain/PriorityConfig.h"
 #include "Domain/ProcessSnapshot.h"
+#include "Domain/ProcessState.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/ProcessTypes.h"
 
@@ -85,6 +86,14 @@ inline constexpr std::int32_t REALTIME_PRIORITY_NICE = Domain::Priority::classNi
         return "Not suspended";
     }
     return nullptr;
+}
+
+/// The state stateRefusal() judges @p snapshot by (#4757): its own, or unknown for a process some of whose threads are
+/// suspended while others run or wait (Windows), where both Suspend and Resume have threads to act on.
+[[nodiscard]] inline char actionStateCode(const Domain::ProcessSnapshot& snapshot) noexcept
+{
+    const char state = Domain::processStateCode(snapshot.displayState);
+    return (snapshot.someThreadsSuspended && state != 'T') ? Domain::UNKNOWN_PROCESS_STATE.code : state;
 }
 
 /// Whether @p action on one process asks first (#4757). Resume doesn't: it does no harm, and Suspend undoes it.

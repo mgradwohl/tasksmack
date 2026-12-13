@@ -213,6 +213,7 @@ TEST(ProcessStatusTest, NotRespondingIsPublishedWithTheStatusAndClearsWhenItAnsw
     auto* probeRaw = probe.get();
     Platform::ProcessCounters counter = makeProcessCounters(103, "hung_app");
     counter.notResponding = true;
+    counter.someThreadsSuspended = true; // #4757
     probe->setCounters({counter});
     probe->setTotalCpuTime(100000);
 
@@ -221,6 +222,7 @@ TEST(ProcessStatusTest, NotRespondingIsPublishedWithTheStatusAndClearsWhenItAnsw
     auto snaps = model.snapshots();
     ASSERT_EQ(snaps.size(), 1);
     EXPECT_TRUE(snaps[0].notResponding);
+    EXPECT_TRUE(snaps[0].someThreadsSuspended);
     EXPECT_EQ(snaps[0].status, "Not responding");
 
     counter.notResponding = false;
