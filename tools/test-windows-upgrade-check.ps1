@@ -30,7 +30,7 @@ function Get-ScriptFunctions([string]$Script, [string[]]$Names) {
 foreach ($definition in @(Get-ScriptFunctions 'fetch-previous-windows-release.ps1' @('ConvertTo-ReleaseVersion', 'Select-PreviousRelease',
         'Get-WindowsInstallerNames', 'Test-AgainstSha256Sums', 'Get-CosignIdentity')) +
     @(Get-ScriptFunctions 'windows-upgrade-check.ps1' @('Get-InstallerVersion', 'Get-FileTree', 'Compare-InstalledTree',
-            'Test-UninstallValues', 'Get-WingetEntry', 'Get-TomlValue', 'Test-FixtureConfig', 'Get-FixtureSettings'))) {
+            'Get-OthersWhoCanChange', 'Get-OthersWhoCanChangeTree', 'Test-UninstallValues', 'Get-WingetEntry', 'Get-TomlValue', 'Test-FixtureConfig', 'Get-FixtureSettings'))) {
     . $definition
 }
 
@@ -124,7 +124,27 @@ try {
     Assert-True ((($files.Keys | Sort-Object) -join ',') -eq '.hidden,share\themes\x.toml,TaskSmack.exe') "Get-FileTree listed $(($files.Keys | Sort-Object) -join ',')"
     Assert-True ((Get-FileTree (Join-Path $scratch 'missing')).Count -eq 0) 'A missing folder should list no files'
 
-    Write-Host 'Checked the release choice, SHA256SUMS, cosign identity and installed-folder comparison.'
+    # Who can change a folder and what it holds (#5096). Its owner is this user here, so only the entries' lines count.
+    $locked = Join-Path $scratch 'locked'
+    New-Item -ItemType Directory -Path $locked | Out-Null
+    Set-Content -LiteralPath (Join-Path $locked 'TaskSmack.exe') -Value 'exe' -NoNewline
+    & icacls.exe $locked /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'icacls failed on the scratch folder'
+    $entries = { , @((Get-OthersWhoCanChangeTree $locked) | Where-Object { $_ -notmatch 'its owner' }) }
+    try {
+        $others = & $entries
+        Assert-True ($others.Count -eq 0) "Users may only read it, but it was refused: $($others -join '; ')"
+        & icacls.exe $locked /grant '*S-1-5-32-545:(DC)' /Q | Out-Null
+        $others = & $entries
+        Assert-True ($others.Count -eq 1 -and $others[0] -eq "${locked}: S-1-5-32-545") "Deleting what is in it wasn't named: $($others -join '; ')"
+        & icacls.exe $locked /grant:r '*S-1-5-32-545:(OI)(CI)M' /Q | Out-Null
+        $others = & $entries
+        Assert-True ($others.Count -eq 2) "Modify on the folder and the file it holds wasn't named: $($others -join '; ')"
+    } finally {
+        & icacls.exe $locked /reset /T /Q | Out-Null  # or the scratch folder can't be deleted
+    }
+
+    Write-Host 'Checked the release choice, SHA256SUMS, cosign identity, installed-folder comparison and folder permissions.'
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -3741,9 +3741,11 @@ unchanged, and the Run value and Start menu shortcut must name the installed exe
 `TaskSmack.exe` then starts headless from that config and must quit by itself with exit code 0 and the
 fixture's settings kept. Last, `Uninstall.exe /S` must remove the folder, the Uninstall key, the app's
 registry key, the Start menu entries and the Run value, and write the uninstall mark, while
-`%APPDATA%\TaskSmack\config.toml` stays with the fixture's settings.
+`%APPDATA%\TaskSmack\config.toml` stays with the fixture's settings. The same is then done in a folder of the user's
+own choice (#5096): over the previous release in a folder Users can change, which must be replaced by one only
+administrators can change, with the old files kept beside it, and into an empty folder Users can change.
 `tools/test-windows-upgrade-check.ps1` (ctest `WindowsUpgradeCheckScript`) tests the release choice, the
-`SHA256SUMS` check and the installed-folder comparison without installing anything.
+`SHA256SUMS` check, the installed-folder comparison and the permission check without installing anything.
 
 Both jobs also check what the packages contain, since a bundled dependency's own `install()` rules
 can ship development files to users: the `.deb`'s listing (`dpkg -c`) may hold nothing outside
