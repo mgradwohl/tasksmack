@@ -127,6 +127,22 @@ Action render(const Input& input)
             ImGui::SameLine();
         }
 
+        // An alert that is on, or this session's past ones (#3078): a click lists them.
+        if (input.alerts != nullptr)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, input.alertActive ? theme.scheme().textWarning : theme.scheme().textMuted);
+            if (ImGui::SmallButton(input.alerts))
+            {
+                action = Action::Alerts;
+            }
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("This session's alerts");
+            }
+            ImGui::SameLine();
+        }
+
         // Live status (#1200): how many processes TaskSmack is tracking and how often it updates, in
         // that order of importance, then -- only while Render Metrics (Ctrl+Shift+M) is on -- the
         // frame rate at the right. Everything is measured before anything is drawn, so at the

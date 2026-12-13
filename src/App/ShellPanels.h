@@ -27,6 +27,11 @@ namespace Core
 class Event;
 }
 
+namespace Domain
+{
+struct AlertPublication;
+}
+
 namespace App
 {
 
@@ -101,6 +106,9 @@ class ShellPanels
     static void restoreProcessTableLayout(std::string_view layout);
     /// ProcessesPanel::measureToolbarMinimumWidth().
     [[nodiscard]] static float processesToolbarMinimumWidth();
+
+    /// This session's alerts (#3078): AlertMonitor's published list, never null.
+    [[nodiscard]] std::shared_ptr<const Domain::AlertPublication> alerts() const noexcept;
 
     /// Before the panels attach: the recent crashes and hangs the System tab's reads fill and Process
     /// Details' Recent crashes line reads (#1675), so the System tab's model is built with them. Not in

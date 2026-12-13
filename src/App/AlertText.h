@@ -1,0 +1,40 @@
+#pragma once
+
+// The alerts' words (#3078): the list's rows and the status bar's button, from Domain::AlertMonitor's publication.
+// Pure (no ImGui calls), so all of it is unit-tested; AlertsDialog and StatusBarView draw it.
+
+#include "Domain/AlertMonitor.h"
+
+#include <string>
+#include <vector>
+
+namespace App::AlertText
+{
+
+/// What an alert watches: "CPU", "Memory", "CPU temperature", "One process's CPU".
+[[nodiscard]] const char* kindName(Domain::AlertKind kind) noexcept;
+
+/// The unit after a threshold: "%" or "°C".
+[[nodiscard]] const char* kindUnit(Domain::AlertKind kind) noexcept;
+
+/// One line of the list.
+struct Row
+{
+    std::string what;    ///< "CPU at or over 90% for 1m"; a process's: "make (4242): CPU at or over 50% for 1m"
+    std::string highest; ///< "97.2%"
+    std::string started;
+    std::string ended; ///< When it ended, "Process exited" with it for one that did, or "Now" while it lasts
+    bool active = false;
+};
+
+/// The list, newest first.
+[[nodiscard]] std::vector<Row> rows(const Domain::AlertPublication& alerts);
+
+/// The status bar button's ID: its label ends in this, so it stays one button whatever it says.
+inline constexpr const char* STATUS_ID = "###Alerts";
+
+/// The status bar button's label: "CPU alert" or "3 alerts" while any lasts, "2 past alerts" once all have ended, and
+/// empty when there has been none.
+[[nodiscard]] std::string statusLabel(const Domain::AlertPublication& alerts);
+
+} // namespace App::AlertText
