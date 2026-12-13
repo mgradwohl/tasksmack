@@ -1,6 +1,6 @@
 #pragma once
 
-#include "UI/ChartWidgets.h"
+#include "UI/ChartReduction.h"
 
 #include <algorithm>
 #include <cstdint>
