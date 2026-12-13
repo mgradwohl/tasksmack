@@ -5,7 +5,8 @@
 // menu shortcut or registry key, and the zip copy has it as the installed one does.
 //
 // The icon is there only while the notification is: it goes when that is dismissed, times out or is clicked, after
-// ICON_LIFETIME at the latest, and with the notifier. A click brings TaskSmack's window to the front.
+// ICON_LIFETIME at the latest, and with the notifier. A click brings TaskSmack's window to the front. One notification at a
+// time: the next waits until the one on screen has gone.
 
 #ifdef _WIN32
 

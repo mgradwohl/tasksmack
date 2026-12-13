@@ -112,15 +112,33 @@ TEST_F(WindowsDesktopNotifierTest, AddsTheIconThenShowsTheText)
     EXPECT_NE(data.uFlags & NIF_INFO, 0U);
 }
 
-TEST_F(WindowsDesktopNotifierTest, ASecondNotificationUsesTheSameIcon)
+// Review of #5115: the first one's end took the icon away, and the second one with it.
+TEST_F(WindowsDesktopNotifierTest, ASecondNotificationWaitsForTheFirstToGo)
 {
     WindowsDesktopNotifier notifier(FAKES);
     ASSERT_TRUE(notifier.notify({.title = "One", .text = "1"}).has_value());
     ASSERT_TRUE(notifier.notify({.title = "Two", .text = "2"}).has_value());
-    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY}));
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY}));
+    EXPECT_STREQ(lastData().szInfo, L"1");
+    sendIconEvent(NIN_BALLOONTIMEOUT);
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY})) << "the same icon";
     EXPECT_STREQ(lastData().szInfo, L"2");
+    sendIconEvent(NIN_BALLOONTIMEOUT);
+    EXPECT_EQ(messages().back(), NIM_DELETE);
 }
 
+TEST_F(WindowsDesktopNotifierTest, OnlySoManyWaitAndAClickForgetsThem)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    for (int shown = 0; shown < 9; ++shown) // one on screen and eight waiting
+    {
+        ASSERT_TRUE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value()) << shown;
+    }
+    EXPECT_FALSE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value());
+    sendIconEvent(NIN_BALLOONUSERCLICK);
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_DELETE}));
+    EXPECT_TRUE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value());
+}
 TEST_F(WindowsDesktopNotifierTest, AClickBringsTaskSmackUpAndTakesTheIconAway)
 {
     WindowsDesktopNotifier notifier(FAKES);

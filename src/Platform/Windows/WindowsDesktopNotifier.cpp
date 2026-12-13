@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cwchar>
 #include <expected>
 #include <format>
@@ -32,6 +33,36 @@ constexpr UINT_PTR LIFETIME_TIMER = 1;
 constexpr UINT WM_SHOW_NOTIFICATION = WM_APP + 1; ///< From notify(): the LPARAM is its IconText
 constexpr UINT WM_ICON_EVENT = WM_APP + 2;        ///< From the taskbar: the LPARAM's low word is the event
 constexpr WORD APP_ICON_RESOURCE = 1;             ///< assets/tasksmack.rc.in
+
+/// What became of a notification: iconWindowProc()'s answer to WM_SHOW_NOTIFICATION.
+enum class Outcome : std::uint8_t
+{
+    NoWindow, ///< The icon's window had gone: what DefWindowProcW answers
+    Shown,    ///< Or waiting for the ones before it
+    IconRefused,
+    VersionRefused,
+    TextRefused,
+    TooManyWaiting,
+};
+
+[[nodiscard]] const char* refusalText(Outcome outcome) noexcept
+{
+    switch (outcome)
+    {
+    case Outcome::IconRefused:
+        return "the taskbar didn't take TaskSmack's icon";
+    case Outcome::VersionRefused:
+        return "the taskbar didn't take the icon's version";
+    case Outcome::TextRefused:
+        return "the taskbar didn't take the notification's text";
+    case Outcome::TooManyWaiting:
+        return "too many notifications are waiting already";
+    case Outcome::NoWindow:
+    case Outcome::Shown:
+        break;
+    }
+    return "the notification's window is gone";
+}
 
 struct IconText
 {
@@ -73,33 +104,42 @@ class NotificationIcon
         : m_Window(window), m_Calls(calls), m_Small(loadAppIcon(SM_CXSMICON, SM_CYSMICON)), m_Large(loadAppIcon(SM_CXICON, SM_CYICON))
     {}
 
-    [[nodiscard]] bool show(const IconText& text) noexcept
+    /// Shows @p text, or keeps it until the one on screen has gone: that one's end takes the icon away, and would take a newer
+    /// notification with it.
+    [[nodiscard]] Outcome show(IconText& text) noexcept
     {
-        // One that is there already shows the new text. The taskbar forgets it when Explorer restarts: then it is added again.
-        if (m_Shown && change(text))
+        if (!m_Shown)
         {
-            return true;
+            return add(text);
         }
-        remove();
-        NOTIFYICONDATAW data = base();
-        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
-        data.uCallbackMessage = WM_ICON_EVENT;
-        data.hIcon = m_Small != nullptr ? m_Small.get() : LoadIconW(nullptr, IDI_APPLICATION);
-        copyText(data.szTip, L"TaskSmack");
-        if (m_Calls.notifyIcon(NIM_ADD, &data) == FALSE)
+        if (m_WaitingCount == MAX_WAITING)
         {
-            return false;
+            return Outcome::TooManyWaiting;
         }
-        m_Shown = true;
-        data.uVersion = NOTIFYICON_VERSION_4; // NOLINT(cppcoreguidelines-pro-type-union-access) - the API's
-        if (m_Calls.notifyIcon(NIM_SETVERSION, &data) == FALSE || !change(text))
-        {
-            remove();
-            return false;
-        }
-        return true;
+        m_Waiting.at(m_WaitingCount++) = std::move(text);
+        return Outcome::Shown;
     }
 
+    /// The notification on screen has gone: the next one, or no icon.
+    void next() noexcept
+    {
+        while (m_WaitingCount > 0)
+        {
+            const IconText text = std::move(m_Waiting.front());
+            std::ranges::move(m_Waiting.begin() + 1, m_Waiting.end(), m_Waiting.begin());
+            --m_WaitingCount;
+            if (change(text))
+            {
+                return;
+            }
+            remove(); // the taskbar forgets the icon when Explorer restarts: add it again
+            if (add(text) == Outcome::Shown)
+            {
+                return;
+            }
+        }
+        remove();
+    }
     void remove() noexcept
     {
         if (m_Shown)
@@ -119,11 +159,12 @@ class NotificationIcon
         case NIN_SELECT: // the icon itself
         case NIN_KEYSELECT:
             m_Calls.showApp();
+            m_WaitingCount = 0; // TaskSmack lists them all
             remove();
             break;
         case NIN_BALLOONTIMEOUT: // timed out, or dismissed
         case NIN_BALLOONHIDE:
-            remove();
+            next();
             break;
         default:
             break;
@@ -131,6 +172,34 @@ class NotificationIcon
     }
 
   private:
+    static constexpr std::size_t MAX_WAITING = 8;
+
+    [[nodiscard]] Outcome add(const IconText& text) noexcept
+    {
+        NOTIFYICONDATAW data = base();
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        data.uCallbackMessage = WM_ICON_EVENT;
+        data.hIcon = m_Small != nullptr ? m_Small.get() : LoadIconW(nullptr, IDI_APPLICATION);
+        copyText(data.szTip, L"TaskSmack");
+        if (m_Calls.notifyIcon(NIM_ADD, &data) == FALSE)
+        {
+            return Outcome::IconRefused;
+        }
+        m_Shown = true;
+        data.uVersion = NOTIFYICON_VERSION_4; // NOLINT(cppcoreguidelines-pro-type-union-access) - the API's
+        if (m_Calls.notifyIcon(NIM_SETVERSION, &data) == FALSE)
+        {
+            remove();
+            return Outcome::VersionRefused;
+        }
+        if (!change(text))
+        {
+            remove();
+            return Outcome::TextRefused;
+        }
+        return Outcome::Shown;
+    }
+
     [[nodiscard]] NOTIFYICONDATAW base() const noexcept
     {
         NOTIFYICONDATAW data{};
@@ -160,6 +229,8 @@ class NotificationIcon
     WindowsDesktopNotifier::Calls m_Calls;
     UniqueIcon m_Small;
     UniqueIcon m_Large;
+    std::array<IconText, MAX_WAITING> m_Waiting; ///< Oldest first; no allocation, so the window procedure can't throw
+    std::size_t m_WaitingCount = 0;
     bool m_Shown = false;
 };
 
@@ -171,12 +242,12 @@ LRESULT CALLBACK iconWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
         switch (message)
         {
         case WM_SHOW_NOTIFICATION:
-            return icon->show(*reinterpret_cast<const IconText*>(lParam)) ? TRUE : FALSE; // NOLINT(performance-no-int-to-ptr)
+            return static_cast<LRESULT>(icon->show(*reinterpret_cast<IconText*>(lParam))); // NOLINT(performance-no-int-to-ptr)
         case WM_ICON_EVENT:
             icon->onEvent(LOWORD(lParam));
             return 0;
         case WM_TIMER:
-            icon->remove();
+            icon->next();
             return 0;
         case WM_CLOSE:
             icon->remove();
@@ -335,13 +406,14 @@ std::expected<void, std::string> WindowsDesktopNotifier::notify(const DesktopNot
     {
         body = notification.title + "\n" + notification.text;
     }
-    const IconText text{
+    IconText text{
         .title = titleOnly ? std::wstring{} : notificationText(notification.title, TITLE_SIZE),
         .text = notificationText(body, std::extent_v<decltype(NOTIFYICONDATAW::szInfo)>),
     };
-    if (SendMessageW(m_Window, WM_SHOW_NOTIFICATION, 0, reinterpret_cast<LPARAM>(&text)) == FALSE)
+    const auto outcome = static_cast<Outcome>(SendMessageW(m_Window, WM_SHOW_NOTIFICATION, 0, reinterpret_cast<LPARAM>(&text)));
+    if (outcome != Outcome::Shown)
     {
-        return std::unexpected("Windows didn't take the notification: is the taskbar running?");
+        return std::unexpected(refusalText(outcome));
     }
     return {};
 }

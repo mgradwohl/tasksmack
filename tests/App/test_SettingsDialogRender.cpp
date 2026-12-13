@@ -506,6 +506,7 @@ TEST_F(SettingsDialogRenderTest, TheAlertsAreLoadedEditedAndReset)
     EXPECT_FALSE(m_State.alerts[AlertKind::Cpu].enabled);
     EXPECT_FALSE(m_State.alertNotifications);
     pressInBody(SettingsDialog::ALERT_NOTIFY_LABEL); // on both platforms (#5109)
+    static_cast<void>(runFrame());
     EXPECT_TRUE(m_State.alertNotifications);
 
     const std::string text = runFrameText();
