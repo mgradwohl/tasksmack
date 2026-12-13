@@ -70,11 +70,8 @@ struct TrustApiFunctions
 /// @p path opened for its check: GENERIC_READ, shared for read only, so while the handle is held nobody
 /// can write the file, rename it, or delete it and put another in its place; with its stamp read through
 /// that handle. nullopt (nothing left open) when it can't be opened, a writer already has it open, or its
-/// stamp can't be read. Close the handle with closeImage().
+/// stamp can't be read.
 [[nodiscard]] std::optional<WindowsSignature::OpenedImage> openImage(const TrustApiFunctions& fns, const std::wstring& path);
-
-/// Closes a handle openImage() gave.
-void closeImage(void* file) noexcept;
 
 /// WinVerifyTrust's answer for the own (embedded) signature of @p path, read through @p file (from its
 /// start), with the signer's name when trusted. The verification state is always closed.
@@ -95,8 +92,8 @@ verifyCatalogSignature(const TrustApiFunctions& fns, const std::wstring& path, H
 /// then Windows::openProcessImageFile(), the binding Look up on VirusTotal hashes through (#3861), with the held
 /// file's stamp and the name it has now. Only an image at its entry point binds (WindowsImageFile.h says why). Or
 /// why it can't be bound, and whether the process is protected
-/// (GetProcessInformation's ProcessProtectionLevelInfo), so it is checked by its path. Close the file with
-/// closeImage(). Not in systemSignatureFunctions(): the process probe sets it (SignatureFunctions::openProcessImage).
+/// (GetProcessInformation's ProcessProtectionLevelInfo), so it is checked by its path. Not in
+/// systemSignatureFunctions(): the process probe sets it (SignatureFunctions::openProcessImage).
 [[nodiscard]] std::expected<WindowsSignature::BoundImage, WindowsSignature::BindFailure>
 openProcessImageForCheck(const WindowsSignature::ImageProcess& process);
 

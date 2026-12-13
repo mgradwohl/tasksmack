@@ -621,14 +621,14 @@ TEST(WindowsSystemInfoProbeReadersTest, AnUnsignedFileIsInNoCatalog)
     const std::string path = WinString::wideToUtf8(file.wstring());
 
     const WindowsDrivers::Functions drivers = WindowsSystemInfoProbe::driverFunctions();
-    const std::optional<WindowsDrivers::OpenedImage> image = drivers.openImage(path);
+    std::optional<WindowsDrivers::OpenedImage> image = drivers.openImage(path);
     EXPECT_TRUE(image.has_value());
     EXPECT_TRUE(drivers.readFileVersion(path).version.empty()) << "no version resource";
     if (image.has_value())
     {
-        EXPECT_NE(drivers.verifyEmbeddedSignature(path, image->file).result, 0);
-        EXPECT_FALSE(drivers.verifyCatalogSignature(path, image->file).has_value());
-        drivers.closeImage(image->file);
+        EXPECT_NE(drivers.verifyEmbeddedSignature(path, image->file.get()).result, 0);
+        EXPECT_FALSE(drivers.verifyCatalogSignature(path, image->file.get()).has_value());
+        image.reset(); // so the file can be removed
     }
 
     std::error_code ignored;

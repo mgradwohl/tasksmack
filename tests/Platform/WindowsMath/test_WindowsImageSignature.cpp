@@ -14,11 +14,13 @@
 #include <array>
 #include <compare>
 #include <cstdint>
+#include <expected>
 #include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace Platform::WindowsSignature
@@ -241,6 +243,17 @@ Fakes& fakes()
 
 int g_openFile = 0; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables) - the fake handle's address
 
+/// The fake file, whose one close is counted.
+HeldFile fakeFile()
+{
+    return {&g_openFile,
+            [](void* file)
+            {
+                EXPECT_EQ(file, &g_openFile);
+                ++fakes().closed;
+            }};
+}
+
 SignatureFunctions fakeFunctions()
 {
     return {
@@ -254,13 +267,7 @@ SignatureFunctions fakeFunctions()
                 return std::nullopt;
             }
             ++fakes().opened;
-            return OpenedImage{.file = &g_openFile, .stamp = found->second};
-        },
-        .closeImage =
-            [](void* file)
-        {
-            EXPECT_EQ(file, &g_openFile);
-            ++fakes().closed;
+            return OpenedImage{.file = fakeFile(), .stamp = found->second};
         },
         .verifyEmbeddedSignature =
             [](const std::string& path, void* file)
@@ -312,9 +319,6 @@ TEST_F(CheckSignatureTest, EachAnswerComesWithItsSignerOrItsReason)
     EXPECT_EQ(gone.signature, ImageSignature::Unknown);
     EXPECT_EQ(gone.note, "The image file couldn't be read");
     EXPECT_EQ(checkSignature(SignatureFunctions{}, nullptr, "emb", "emb").signature, ImageSignature::NotChecked) << "no calls";
-    SignatureFunctions noClose = fns;
-    noClose.closeImage = nullptr;
-    EXPECT_EQ(checkSignature(noClose, nullptr, "emb", "emb").signature, ImageSignature::NotChecked) << "nothing would close it";
     EXPECT_EQ(fakes().opened, fakes().closed) << "every file opened is closed";
 }
 
@@ -339,6 +343,59 @@ TEST_F(CheckSignatureTest, TheFileIsClosedWhenACheckThrows)
     };
     EXPECT_THROW((void) checkSignature(fns, nullptr, "bad", "bad"), std::runtime_error);
     EXPECT_EQ(fakes().closed, 1);
+}
+
+TEST_F(CheckSignatureTest, AHeldFileIsClosedOnceHoweverItIsMoved)
+{
+    {
+        HeldFile file = fakeFile();
+        HeldFile moved = std::move(file);
+        EXPECT_EQ(moved.get(), &g_openFile);
+        EXPECT_EQ(file.get(), nullptr); // NOLINT(bugprone-use-after-move,clang-analyzer-cplusplus.Move) - a moved-from one is empty
+        HeldFile assigned;
+        assigned = std::move(moved);
+        EXPECT_EQ(assigned.get(), &g_openFile);
+        EXPECT_EQ(fakes().closed, 0) << "still held";
+    }
+    EXPECT_EQ(fakes().closed, 1);
+    {
+        HeldFile replaced = fakeFile();
+        replaced = fakeFile();
+        EXPECT_EQ(fakes().closed, 2) << "what it held is closed";
+        replaced = HeldFile{};
+        EXPECT_EQ(fakes().closed, 3);
+    }
+    EXPECT_EQ(fakes().closed, 3) << "an empty one closes nothing";
+}
+
+// A process's own image is closed once too, when every step succeeds and when the publisher's read throws.
+TEST_F(CheckSignatureTest, ABoundImageIsClosedOnceWhateverThrows)
+{
+    SignatureFunctions fns = fakeFunctions();
+    fns.openProcessImage = [](const ImageProcess& /*process*/) -> std::expected<BoundImage, BindFailure>
+    {
+        return BoundImage{.image = {.file = fakeFile(), .stamp = stampOf(1)}, .path = "bound", .notCompared = {}};
+    };
+    fns.readPublisher = [](const std::string& /*path*/, void* file)
+    {
+        return file == &g_openFile && fakes().closed == 0 ? std::string("Contoso") : std::string{};
+    };
+    const ImageProcess process{.pid = 1, .startTimeTicks = 2};
+    EXPECT_EQ(checkImage(fns, nullptr, "started", "started", process).publisher, "Contoso") << "read while it is held";
+    EXPECT_EQ(fakes().closed, 1);
+    fakes() = Fakes{};
+    EXPECT_EQ(readImagePublisher(fns, "started", process), "Contoso") << "read while it is held";
+    EXPECT_EQ(fakes().closed, 1);
+
+    fakes() = Fakes{};
+    fns.readPublisher = [](const std::string& /*path*/, void* /*file*/) -> std::string
+    {
+        throw 1; // NOLINT(bugprone-std-exception-baseclass) - one readHeldPublisher() lets through
+    };
+    EXPECT_THROW((void) checkImage(fns, nullptr, "started", "started", process), int);
+    EXPECT_EQ(fakes().closed, 1);
+    EXPECT_THROW((void) readImagePublisher(fns, "started", process), int);
+    EXPECT_EQ(fakes().closed, 2);
 }
 
 TEST_F(CheckSignatureTest, TheCacheIsKeyedByPathFileIdChangeTimeSizeAndUsn)

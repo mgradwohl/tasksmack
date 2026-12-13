@@ -223,9 +223,8 @@ void resetSignatures()
                 return std::nullopt;
             }
             const auto found = fakes().stamps.find(path);
-            return WindowsDrivers::OpenedImage{.file = nullptr, .stamp = found != fakes().stamps.end() ? found->second : stampAt(1)};
+            return WindowsDrivers::OpenedImage{.file = {}, .stamp = found != fakes().stamps.end() ? found->second : stampAt(1)};
         },
-        .closeImage = [](void* /*file*/) {},
         .verifyEmbeddedSignature =
             [](const std::string& path, void* /*file*/)
         {
