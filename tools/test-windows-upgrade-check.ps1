@@ -134,8 +134,13 @@ try {
     $locked = Join-Path $scratch 'locked'
     New-Item -ItemType Directory -Path $locked | Out-Null
     Set-Content -LiteralPath (Join-Path $locked 'TaskSmack.exe') -Value 'exe' -NoNewline
-    & icacls.exe $locked /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
-    Assert-True ($LASTEXITCODE -eq 0) 'icacls failed on the scratch folder'
+    # Exactly these entries. In a temporary folder that passes none down, as CI's, Windows gives what is made there an
+    # entry for its maker, which icacls /inheritance:r leaves: so the folder's are set whole, and the file's reset.
+    $security = [System.Security.AccessControl.DirectorySecurity]::new()
+    $security.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)', 'Access')
+    [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]::new($locked), $security)
+    & icacls.exe (Join-Path $locked 'TaskSmack.exe') /reset /Q | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'icacls failed on the scratch file'
     $entries = { , @((Get-OthersWhoCanChangeTree $locked) | Where-Object { $_ -notmatch 'its owner' }) }
     try {
         $others = & $entries
@@ -147,7 +152,8 @@ try {
         $others = & $entries
         Assert-True ($others.Count -eq 2) "Modify on the folder and the file it holds wasn't named: $($others -join '; ')"
     } finally {
-        & icacls.exe $locked /reset /T /Q | Out-Null  # or the scratch folder can't be deleted
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        & icacls.exe $locked /grant "*${me}:(OI)(CI)F" /Q | Out-Null  # or the scratch folder can't be deleted
     }
 
     Write-Host 'Checked the release choice, SHA256SUMS, cosign identity, installed-folder comparison and folder permissions.'
