@@ -108,6 +108,10 @@ struct SystemInfoViewState
 {
     std::string filter;
     bool showIdentifiers = false;
+    /// Whether the machine tab has its CPU Cores tab (#5101), set by the panel: without it, the Sensors section lists
+    /// the CPU's sensors that tab would draw.
+    bool cpuCoresTab = true;
+    bool sectionsCpuCoresTab = true; ///< `cpuCoresTab` as `sections` were built
 
     /// Core's graphics facts for the Graphics & displays section (#1519), set by the panel with each new
     /// read; the sections are built from it and the snapshot together.

@@ -25,10 +25,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1273,14 +1275,21 @@ std::string formatSensorRange(const Platform::SensorReading& reading, const Doma
     return "min " + min + ", max " + formatSensorReading(bound);
 }
 
-std::string sensorsElsewhereText(const Domain::SensorHomes& homes)
+std::string sensorsElsewhereText(const Domain::SensorHomes& homes, bool cpuCoresTab)
 {
     std::vector<std::string> places;
-    if (!homes.coreTemperatures.empty())
+    if (!cpuCoresTab)
+    {
+        if (Domain::cpuTemperature(homes) != nullptr)
+        {
+            places.emplace_back("the CPU's temperature on the Overview's CPU chart");
+        }
+    }
+    else if (!homes.coreTemperatures.empty())
     {
         places.emplace_back("core temperatures on CPU Cores");
     }
-    if (!homes.cpu.empty())
+    if (cpuCoresTab && !homes.cpu.empty())
     {
         // The Overview's CPU chart draws only a temperature (Domain::cpuTemperature()): a fan alone is on CPU Cores.
         places.emplace_back(Domain::cpuTemperature(homes) != nullptr ? "the CPU's on CPU Cores and the Overview's CPU chart"
@@ -1319,18 +1328,36 @@ std::string sensorsElsewhereText(const Domain::SensorHomes& homes)
     return text;
 }
 
-Section buildSensorsSection(const Platform::SensorsInfo& sensors, const std::map<std::string, Domain::SensorRange>& ranges)
+Section
+buildSensorsSection(const Platform::SensorsInfo& sensors, const std::map<std::string, Domain::SensorRange>& ranges, bool cpuCoresTab)
 {
     Section section{.title = std::string(SENSORS_SECTION_TITLE), .icon = ICON_FA_TEMPERATURE_HALF, .rows = {}};
     // Only the sensors with no component tab to show them (#4876): a core's temperature is on its CPU Cores card,
     // a disk's on its card, a GPU's on the GPU tab, the CPU package's and the battery's on the Overview.
     const Domain::SensorHomes homes = Domain::placeSensors(sensors, {}, {});
+    // With one CPU there is no CPU Cores tab to draw the CPU's sensors (#5101): only the Overview's chart, which has one.
+    std::set<std::string, std::less<>> undrawn;
+    if (!cpuCoresTab)
+    {
+        for (const auto& [cpu, sensor] : homes.coreTemperatures)
+        {
+            undrawn.insert(sensor.key);
+        }
+        const Domain::HomedSensor* const onOverview = Domain::cpuTemperature(homes);
+        for (const Domain::HomedSensor& sensor : homes.cpu)
+        {
+            if (&sensor != onOverview)
+            {
+                undrawn.insert(sensor.key);
+            }
+        }
+    }
     for (const Platform::SensorDevice& device : sensors.devices)
     {
         for (const Platform::SensorReading& reading : device.readings)
         {
             std::string key = Domain::sensorKey(device, reading);
-            const bool placed = homes.placed.contains(key);
+            const bool placed = homes.placed.contains(key) && !undrawn.contains(key);
             std::string value = formatSensorReading(reading);
             // Since the page first read it, while it shows (#1522); kept by the sensor's identity, not its
             // label (#2340).
@@ -1349,7 +1376,7 @@ Section buildSensorsSection(const Platform::SensorsInfo& sensors, const std::map
         }
     }
     const bool windows = sensors.family == Platform::OsFamily::Windows;
-    const std::string elsewhere = sensorsElsewhereText(homes);
+    const std::string elsewhere = sensorsElsewhereText(homes, cpuCoresTab);
     const bool anyShown = std::ranges::any_of(section.rows, [](const Row& item) { return !item.reportOnly; });
     if (!anyShown && !elsewhere.empty())
     {
@@ -2588,7 +2615,8 @@ void redactUserPaths(std::span<Section> sections, const Platform::OsInfo& os)
 std::vector<Section> buildSystemInfoSections(const Domain::SystemInfoSnapshot& snapshot,
                                              const Core::GraphicsHostInfo& host,
                                              const Platform::SystemInfoCapabilities& capabilities,
-                                             const Domain::SensorPublication* sensors)
+                                             const Domain::SensorPublication* sensors,
+                                             bool cpuCoresTab)
 {
     std::vector<Section> sections;
     if (snapshot.version == 0)
@@ -2626,12 +2654,12 @@ std::vector<Section> buildSystemInfoSections(const Domain::SystemInfoSnapshot& s
     {
         if (sensors->sensors.available)
         {
-            sections.push_back(buildSensorsSection(sensors->sensors, sensors->ranges));
+            sections.push_back(buildSensorsSection(sensors->sensors, sensors->ranges, cpuCoresTab));
         }
     }
     else if (snapshot.sensors.available)
     {
-        sections.push_back(buildSensorsSection(snapshot.sensors, {}));
+        sections.push_back(buildSensorsSection(snapshot.sensors, {}, cpuCoresTab));
     }
     if (snapshot.graphics.available)
     {

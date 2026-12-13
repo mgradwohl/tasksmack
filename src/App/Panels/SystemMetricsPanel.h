@@ -41,6 +41,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -209,6 +210,10 @@ class SystemMetricsPanel : public Panel
     {
         m_RequestedTab = SelectOverride::PendingMachineTab(tab);
     }
+
+    /// Whether the CPU Cores sub-tab is there, which it isn't on a machine with one CPU; none before the first sample,
+    /// which says how many there are.
+    [[nodiscard]] std::optional<bool> showsCpuCoresTab() const;
 
     /// Whether a requestTab() request is still waiting for its sub-tab to show.
     [[nodiscard]] bool requestedTabPending() const noexcept

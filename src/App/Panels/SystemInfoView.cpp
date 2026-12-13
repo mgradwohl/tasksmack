@@ -70,23 +70,29 @@ void rebuildIfStale(const Domain::SystemInfoSnapshot& snapshot,
 {
     const std::uint64_t sensorsVersion = sensors != nullptr ? sensors->version : 0;
     const bool newRead = state.sectionsVersion != snapshot.version;
-    if (!newRead && state.sectionsSensorsVersion != sensorsVersion)
+    const auto sensorsStale = [&]
     {
-        // Only the sensors changed, at the Settings interval: just their section is built again, when it
+        return state.sectionsSensorsVersion != sensorsVersion || state.sectionsCpuCoresTab != state.cpuCoresTab;
+    };
+    if (!newRead && sensorsStale())
+    {
+        // Only the sensors changed (or where they are shown), at the Settings interval: just their section is built again, when it
         // is there and still has readings to show.
         const auto sensorsSection = std::ranges::find(state.sections, SystemInfo::SENSORS_SECTION_TITLE, &SystemInfo::Section::title);
         if (sensorsSection != state.sections.end() && sensors != nullptr && sensors->sensors.available)
         {
-            *sensorsSection = SystemInfo::buildSensorsSection(sensors->sensors, sensors->ranges);
+            *sensorsSection = SystemInfo::buildSensorsSection(sensors->sensors, sensors->ranges, state.cpuCoresTab);
             state.sectionsSensorsVersion = sensorsVersion;
+            state.sectionsCpuCoresTab = state.cpuCoresTab;
             ++state.sectionsGeneration;
         }
     }
-    if (newRead || state.sectionsSensorsVersion != sensorsVersion)
+    if (newRead || sensorsStale())
     {
-        state.sections = SystemInfo::buildSystemInfoSections(snapshot, state.host, capabilities, sensors);
+        state.sections = SystemInfo::buildSystemInfoSections(snapshot, state.host, capabilities, sensors, state.cpuCoresTab);
         state.sectionsVersion = snapshot.version;
         state.sectionsSensorsVersion = sensorsVersion;
+        state.sectionsCpuCoresTab = state.cpuCoresTab;
         ++state.sectionsGeneration;
     }
     if (newRead)
