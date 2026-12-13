@@ -591,6 +591,11 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   Push $0
   Push $1
   Push $2
+  ; From the installer's own folder on (#5096), not the install folder CPack's template has just made the current one:
+  ; Lock moves that one aside, which Windows refuses while it is a program's current folder, and a program started from
+  ; a folder users can change may load a DLL they put there.
+  InitPluginsDir
+  SetOutPath $PLUGINSDIR
   ; #4669: an install folder that isn't admin-only, and can't be made so, is refused before anything changes.
   Push $INSTDIR
   Push "CanLock"
@@ -664,7 +669,6 @@ tasksmack_upgrade_uninstalled:
   SetOutPath $INSTDIR
 tasksmack_upgrade_done:
   ; #4669: the install folder made admin-only before anything is written to it, now that the old copy is dealt with.
-  ; From another folder: Lock moves this one aside (#5096), which Windows refuses while it is a program's current folder.
   SetOutPath $PLUGINSDIR
   Push $INSTDIR
   Push "Lock"

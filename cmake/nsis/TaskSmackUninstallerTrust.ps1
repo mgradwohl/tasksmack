@@ -9,15 +9,17 @@
 
     -Mode Uninstaller: exit 0 when running the old Uninstall.exe at -Path, elevated, is safe, 1 when it isn't.
       Safe means admin-only: the file, its folder and every folder above can be changed by no one but SYSTEM,
-      Administrators and TrustedInstaller (the owners, the write rights of every allow entry), none is a link
+      Administrators and TrustedInstaller (the owners, the write rights of every allow entry), nor can what an
+      install put in the folder, which the uninstaller deletes by name (#5096), none is a link
       or junction, and the volume is a fixed NTFS one: the same test TaskSmackHelper and Replace Task Manager
       apply to an install (BrokerHelper::checkUnchangeableNamed). Over a volume's root, Delete doesn't count: a
       root can't be deleted or renamed (#4850). A valid signature isn't enough (#4660): the
       verdict is on a path a standard user could swap before the installer starts it, and even the genuine
       uninstaller deletes its files by path, through any junction a standard user planted in the folder.
-    -Mode Folder: exit 0 when -Path, or the nearest folder above it that exists, is admin-only (the
-      uninstaller deletes nothing in one that isn't).
-    -Mode CanLock: exit 0 when the install folder -Path is admin-only, or Lock can make it so; 1 when it can't:
+    -Mode Folder: exit 0 when -Path, with what an install put in it, or the nearest folder above it that exists, is
+      admin-only (the uninstaller deletes nothing in one that isn't).
+    -Mode CanLock: exit 0 when the install folder -Path is admin-only, with what an install put in it, or Lock can
+      make it so; 1 when it can't:
       it holds something an install doesn't put there, it or a folder above it is a link or junction, or a
       folder above it isn't admin-only, so the folder itself could be replaced. Changes nothing (#4669).
     -Mode Lock: leaves an admin-only install folder at -Path, as Program Files is, or exits 1 and says why. The
@@ -147,11 +149,65 @@ function Get-ForeignEntry([string]$Folder) {
     return $null
 }
 
+# Why something in $Folder (not $Folder itself) can be changed by someone who isn't an administrator, or $null.
+function Get-TreeProblem([string]$Folder) {
+    foreach ($child in [System.IO.Directory]::GetFileSystemEntries($Folder)) {
+        $problem = Get-EntryProblem $child
+        if ($problem) { return $problem }
+    }
+    return $null
+}
+
+# Why $Item, a file or a folder with all it holds, can be changed by someone who isn't an administrator, or $null.
+function Get-EntryProblem([string]$Item) {
+    if (Test-ReparsePoint $Item) { return "$Item is a link or junction" }
+    if (-not [System.IO.Directory]::Exists($Item)) { return Get-ChangeProblem $Item $ChangesItem }
+    $problem = Get-ChangeProblem $Item ($ChangesItem -bor $ChangesChildren)
+    if ($problem) { return $problem }
+    return Get-TreeProblem $Item
+}
+
+# Why what an install put in $Folder, itself admin-only, can be changed by someone who isn't an administrator, or $null.
+# A folder made admin-only by hand, or by a Lock that stopped half way, can still hold a user's own files or a junction,
+# which an elevated write or delete would follow (#5096). Anything else in the folder is never written or deleted.
+function Get-ContentsProblem([string]$Folder) {
+    $here = @([System.IO.Directory]::GetFileSystemEntries($Folder))
+    foreach ($item in $here) {
+        $name = [System.IO.Path]::GetFileName($item)
+        if ($name -notin $InstallNames) { continue }
+        if ($name -ne 'share') { $problem = Get-EntryProblem $item }
+        elseif (Test-ReparsePoint $item) { $problem = "$item is a link or junction" }
+        else {
+            $problem = Get-ChangeProblem $item ($ChangesItem -bor $ChangesChildren)
+            $ours = Join-Path $item 'tasksmack'
+            $held = [System.IO.Directory]::Exists($item) -and ($ours -in [System.IO.Directory]::GetFileSystemEntries($item))
+            if (-not $problem -and $held) { $problem = Get-EntryProblem $ours }
+        }
+        if ($problem) { return $problem }
+    }
+    return $null
+}
+
+# Why the install folder $Folder, the folders above it or what an install put in it can be changed by someone who isn't
+# an administrator, or $null when none can.
+function Get-InstallProblem([string]$Folder) {
+    $problem = Get-AdminOnlyProblem $Folder
+    if ($problem) { return $problem }
+    return Get-ContentsProblem $Folder
+}
+
+# $Given as a full path. Throws for one with no folder after its drive: "C:" is the current folder of drive C to .NET.
+function Get-InstallFolder([string]$Given) {
+    if ($Given -notmatch '^[A-Za-z]:[\\/]+[^\\/]') { throw "it isn't a folder on a drive" }
+    return [System.IO.Path]::GetFullPath($Given).TrimEnd('\')
+}
+
 # Why Lock can't take the install folder $Folder, or $null when it can. Changes nothing.
-function Get-LockProblem([string]$Folder) {
+function Get-LockProblem([string]$Folder, [string]$Given) {
+    # A short (8.3) name is another folder's, or no one's, once the folder it stood for has moved.
+    if ($Folder -ne $Given.Replace('/', '\').TrimEnd('\')) { return "$Given is another name of $Folder, so that one has to be used" }
     if (-not [System.IO.Directory]::Exists($Folder)) { return "$Folder doesn't exist" }
     if (Test-ReparsePoint $Folder) { return "$Folder is a link or junction" }
-    if (-not [System.IO.Path]::GetDirectoryName($Folder)) { return "$Folder is a whole drive" }
     $foreign = Get-ForeignEntry $Folder
     if ($foreign) { return "$Folder holds $foreign, which isn't TaskSmack's" }
     return Get-AboveProblem $Folder
@@ -188,12 +244,14 @@ function Switch-ToNewFolder([string]$Folder, [string]$Sddl) {
     $new = Get-NameBeside $Folder 'new'
     $old = Get-NameBeside $Folder 'old'
     $null = [System.IO.Directory]::CreateDirectory($new, $security)
-    try {
-        Move-Folder $Folder $old
-        Move-Folder $new $Folder
-    } catch {
+    try { Move-Folder $Folder $old } catch { $null = Remove-EmptyFolder $new; throw }
+    try { Move-Folder $new $Folder }
+    catch {
+        $why = $_.Exception.Message
         $null = Remove-EmptyFolder $new
-        throw
+        # The old one back, so nothing has changed. Nothing is installed in it: the lock is refused.
+        try { [System.IO.Directory]::Move($old, $Folder) } catch { $why += " TaskSmack's old files are in $old." }
+        throw $why
     }
     if (Remove-EmptyFolder $old) { return $null }
     return $old
@@ -203,6 +261,7 @@ try {
     switch ($Mode) {
         'Uninstaller' {
             $problem = Get-AdminOnlyProblem $Path
+            if (-not $problem) { $problem = Get-ContentsProblem ([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($Path))) }
             if (-not $problem) { Write-Output "$Path is trusted: it and its folders can be changed only by administrators."; exit 0 }
             Write-Output "$Path is not trusted: $problem."
             exit 1
@@ -211,30 +270,29 @@ try {
             $existing = [System.IO.Path]::GetFullPath($Path)
             while ($existing -and -not (Test-Path -LiteralPath $existing)) { $existing = [System.IO.Path]::GetDirectoryName($existing) }
             if (-not $existing) { Write-Output "$Path has no folder above it that exists."; exit 1 }
-            $problem = Get-AdminOnlyProblem $existing
+            $problem = if (Test-Path -LiteralPath $Path -PathType Container) { Get-InstallProblem $existing } else { Get-AdminOnlyProblem $existing }
             if (-not $problem) { Write-Output "$Path can be changed only by administrators."; exit 0 }
             Write-Output "$Path isn't admin-only: $problem."
             exit 1
         }
         'CanLock' {
-            $folder = [System.IO.Path]::GetFullPath($Path)
-            if ([System.IO.Directory]::Exists($folder) -and -not (Get-AdminOnlyProblem $folder)) {
+            $folder = Get-InstallFolder $Path
+            if ([System.IO.Directory]::Exists($folder) -and -not (Get-InstallProblem $folder)) {
                 Write-Output "$folder can be changed only by administrators."
                 exit 0
             }
-            $problem = Get-LockProblem $folder
+            $problem = Get-LockProblem $folder $Path
             if ($problem) { Write-Output "$folder can't be made admin-only: $problem."; exit 1 }
             Write-Output "$folder can be made admin-only."
             exit 0
         }
         'Lock' {
-            $folder = [System.IO.Path]::GetFullPath($Path)
-            if ($folder -ne [System.IO.Path]::GetPathRoot($folder)) { $folder = $folder.TrimEnd('\') }
-            if ([System.IO.Directory]::Exists($folder) -and -not (Get-AdminOnlyProblem $folder)) {
+            $folder = Get-InstallFolder $Path
+            if ([System.IO.Directory]::Exists($folder) -and -not (Get-InstallProblem $folder)) {
                 Write-Output "$folder can be changed only by administrators."
                 exit 0
             }
-            $problem = Get-LockProblem $folder
+            $problem = Get-LockProblem $folder $Path
             if ($problem) { Write-Output "$folder can't be made admin-only: $problem."; exit 1 }
             $old = Switch-ToNewFolder $folder $LockedSddl
             $problem = Get-AdminOnlyProblem $folder
