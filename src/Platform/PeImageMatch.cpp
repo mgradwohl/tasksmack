@@ -76,6 +76,9 @@ constexpr std::uint64_t MAX_HEADERS = 64ULL * 1024U;
 constexpr std::uint16_t MAX_SECTIONS = 96;
 constexpr std::uint64_t MAX_IMAGE = 0x80000000ULL;
 constexpr std::uint64_t MAX_TABLE = 64ULL * 1024U * 1024U;
+/// A dynamic relocation table's: each 2 bytes of it may be a patch, held and sorted (#5044). Windows' own programs, DLLs
+/// and drivers have at most 129 KB (dxgkrnl.sys, build 26300).
+constexpr std::uint64_t MAX_DYNAMIC_TABLE = 4ULL * 1024U * 1024U;
 constexpr std::uint64_t MAX_THUNKS = 1U << 20U;
 constexpr std::uint64_t MAX_DESCRIPTORS = 4096;
 constexpr std::uint64_t CHUNK = 1024ULL * 1024U;
@@ -663,6 +666,14 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     return merged;
 }
 
+/// Whether @p range overlaps any of @p merged, which sortedAndMerged() returned: a search, not a scan, since a file may
+/// hold a great many of both (#5044).
+[[nodiscard]] bool overlapsAny(std::span<const Range> merged, const Range& range)
+{
+    const auto after = std::ranges::upper_bound(merged, range.begin, {}, &Range::end);
+    return after != merged.end() && overlaps(range, *after);
+}
+
 /// Merges @p layout's patches once none of them can be dropped any more: the generous widths above may overlap.
 void mergePatches(Layout& layout)
 {
@@ -748,6 +759,10 @@ void mergePatches(Layout& layout)
     if (version != 1 && version != 2)
     {
         return malformed(std::format("its dynamic relocation table is of an unknown version ({})", version));
+    }
+    if (u32(*tableHeader, 4) > MAX_DYNAMIC_TABLE)
+    {
+        return malformed("its dynamic relocation table is implausibly large");
     }
     const Range table{.begin = at, .end = at + 8 + u32(*tableHeader, 4)};
     layout.dynamicTable = table;
@@ -1020,11 +1035,11 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         return malformed("its pseudo-relocation list lies where it isn't compared as it is");
     }
     fixed.push_back(*list);
+    fixed = sortedAndMerged(std::move(fixed));
     std::ranges::sort(targets, {}, &Range::begin);
     for (std::size_t i = 0; i < targets.size(); ++i)
     {
-        if ((i + 1 < targets.size() && targets[i].end > targets[i + 1].begin) ||
-            std::ranges::any_of(fixed, [&](const Range& field) { return overlaps(targets[i], field); }))
+        if ((i + 1 < targets.size() && targets[i].end > targets[i + 1].begin) || overlapsAny(fixed, targets[i]))
         {
             return malformed("a pseudo-relocation patches what says what is compared");
         }
@@ -1045,13 +1060,19 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
     {
         tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size(), .patchable = patchable});
     };
+    // Subtracted, not added up: with an ImageBase of 0, a VA near 2^64 would wrap round to a small end (#5044).
+    const auto inImage = [&layout](std::uint64_t va, std::uint64_t width)
+    {
+        return va >= layout.preferredBase && va - layout.preferredBase < layout.sizeOfImage &&
+               layout.sizeOfImage - (va - layout.preferredBase) >= width;
+    };
     const auto pointerAt = [&](std::uint64_t va, SlotKind kind) -> std::optional<Unreadable>
     {
         if (va == 0)
         {
             return std::nullopt;
         }
-        if (va < layout.preferredBase || va - layout.preferredBase + layout.pointerSize > layout.sizeOfImage)
+        if (!inImage(va, layout.pointerSize))
         {
             return Unreadable{.why = "its load configuration points outside its image"};
         }
@@ -1203,7 +1224,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         const std::uint64_t index = readLe(*bytes, layout.pe32Plus ? 16 : 8, layout.pointerSize);
         if (index != 0)
         {
-            if (index < layout.preferredBase || index - layout.preferredBase + 4 > layout.sizeOfImage)
+            if (!inImage(index, 4))
             {
                 return std::unexpected(Unreadable{.why = "its TLS index is outside its image"});
             }
@@ -1214,6 +1235,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
 
     // A table need only be compared where something it says to skip lies in a compared section: a writable .idata
     // (MinGW, Go, Delphi) holds both its tables and its slots, and neither is compared.
+    std::vector<Range> neverPatched;
     for (const Table& source : tables)
     {
         const bool steersAComparison =
@@ -1235,12 +1257,17 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             // are compared, the others still hold, and a mismatch is unreadable. An ARM64X image's EC view has patches
             // there that its native view never gets (#4927). The load configuration's fields that place them are held
             // to the same in dynamicRelocations(); the EC view patches others.
-            if (!source.patchable &&
-                std::erase_if(layout.patches, [&source](const Range& patch) { return overlaps(patch, source.range); }) != 0)
+            if (!source.patchable)
             {
-                layout.patchedBy = "dynamic relocations: they patch its import tables";
+                neverPatched.push_back({.begin = source.range.begin, .end = source.range.end});
             }
         }
+    }
+    // In one pass, not one per table: a file may have thousands of tables and millions of patches (#5044).
+    neverPatched = sortedAndMerged(std::move(neverPatched));
+    if (std::erase_if(layout.patches, [&neverPatched](const Range& patch) { return overlapsAny(neverPatched, patch); }) != 0)
+    {
+        layout.patchedBy = "dynamic relocations: they patch its import tables";
     }
     // Nothing the loader writes lies in code: a slot there would skip code that runs. Nor past a section's data, where
     // what the slot holds isn't checked.

@@ -1152,6 +1152,22 @@ TEST(PeImageMatchTest, ATruncatedDynamicRelocationTableIsUnreadableAsBefore)
     }
 }
 
+// #5044: a table of millions of patches would take minutes to check, so one far past any real file's is refused by its
+// Size alone, before it is read.
+TEST(PeImageMatchTest, AnImplausiblyLargeDynamicRelocationTableIsRefused)
+{
+    constexpr std::uint32_t LIMIT = 4U * 1024U * 1024U;
+    for (const auto& [size, refusedForSize] : {std::pair{LIMIT, false}, std::pair{LIMIT + 1U, true}})
+    {
+        SCOPED_TRACE(size);
+        auto file = withArm64xFixups();
+        put32(file, rawOf(DVRT_RVA) + 4, size); // past .reloc's end either way
+        const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+        ASSERT_FALSE(summary.has_value());
+        EXPECT_EQ(summary.error().contains("its dynamic relocation table is implausibly large"), refusedForSize) << summary.error();
+    }
+}
+
 TEST(PeImageMatchTest, ADynamicRelocationTableInWritableDataIsUnreadable)
 {
     auto file = withArm64xFixups();
@@ -1361,6 +1377,13 @@ TEST(PeImageMatchTest, ATlsDirectoryTheFileCantBackIsUnreadable)
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_EQ(result.why, "its TLS index is outside its image");
 
+    // #5044: with an ImageBase of 0, the end of an index this near 2^64 wraps round to a small offset.
+    auto wrapping = withTls(makeFile(), TLS_RVA, ~std::uint64_t{0} - 3);
+    put64(wrapping, OPTIONAL + 24, 0);
+    result = compare(wrapping, mapImage(wrapping, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "its TLS index is outside its image");
+
     auto missing = makeFile();
     directory(missing, 9, 0x9000, 40);
     result = compare(missing, mapImage(missing, PREFERRED_BASE), PREFERRED_BASE);
@@ -1422,6 +1445,17 @@ TEST(PeImageMatchTest, ALoadConfigurationTheFileCantBackIsUnreadable)
             {
                 auto file = withLoadConfig(makeFile(), 0xF8);
                 put64(file, rawOf(DVRT_CONFIG_RVA) + 0x78, PREFERRED_BASE - 0x10000);
+                return file;
+            },
+            "its load configuration points outside its image",
+        },
+        {
+            "a pointer whose end wraps round (#5044)",
+            []
+            {
+                auto file = withLoadConfig(makeFile(), 0xF8);
+                put64(file, OPTIONAL + 24, 0);
+                put64(file, rawOf(DVRT_CONFIG_RVA) + 0x70, ~std::uint64_t{0} - 3);
                 return file;
             },
             "its load configuration points outside its image",
@@ -1767,6 +1801,28 @@ TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheImportTablesAreNotTrusted)
     const auto result = compare(file, image, PREFERRED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_NE(result.why.find("dynamic relocations: they patch its import tables"), std::string::npos) << result.why;
+}
+
+// Patches are checked against every import table at once (#5044): one over each of two is dropped, the rest still hold.
+TEST(PeImageMatchTest, PatchesOverTwoImportTablesAreBothDropped)
+{
+    const auto file = withTable(makeFile(),
+                                tableOf(1,
+                                        concat({
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0, NAMES_RVA - RDATA_RVA}))),
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                                        })));
+    auto image = mapImage(file, PREFERRED_BASE);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto call = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(call.verdict, Verdict::Matches) << call.why;
+    for (const std::uint32_t at : {IMPORTS_RVA, NAMES_RVA})
+    {
+        SCOPED_TRACE(at);
+        auto changed = image;
+        changed[at] ^= std::byte{0xFF};
+        EXPECT_EQ(compare(file, changed, PREFERRED_BASE).verdict, Verdict::Unreadable);
+    }
 }
 
 TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheRelocationTableAreRefused)
