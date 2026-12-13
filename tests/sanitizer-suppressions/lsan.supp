@@ -20,6 +20,6 @@ leak:ImGui_ImplOpenGL3_RenderDrawData
 # (glGenerateMipmap), again reported as indirect leaks under unsymbolized driver frames, so a module
 # name (libgallium) can't match them. The test binaries load the real icons since #1954, so the title
 # bar's icon texture reaches this path; the texture itself is released (UI::Texture deletes it).
-# UI::loadTexture() calls glGenerateMipmap through a frame of its own that allocates nothing:
-# suppressing loadTexture itself also hid any leak of its own, such as its decoded pixels (#2166).
+# UI::uploadTexture() calls glGenerateMipmap through a frame of its own that allocates nothing:
+# suppressing uploadTexture itself would also hide any leak of its own (#2166).
 leak:generateBoundTextureMipmaps

@@ -1,5 +1,5 @@
 /// @file test_IconLoader.cpp
-/// @brief Tests for UI::Texture RAII/move semantics and UI::loadTexture()'s early-return
+/// @brief Tests for UI::Texture RAII/move semantics and UI::decodeImage()'s early-return
 /// error paths (#771), plus its real-GL success path.
 ///
 /// UI::IconLoader.cpp only needs imgui.h for type declarations (ImTextureID/ImVec2) - it
@@ -9,7 +9,7 @@
 /// binary doesn't have).
 ///
 /// Most cases below return before any GL call is made, so no context is required. The
-/// loadTexture() success path (a real image + real glGenTextures/glTexImage2D) needs a live
+/// uploadTexture() success path (a real image + real glGenTextures/glTexImage2D) needs a live
 /// OpenGL context; IconLoaderGLTest below constructs a real Core::Window (mirroring
 /// test_Window.cpp's WindowTest fixture) to provide one when a display with a GL 3.3 core context
 /// is available (CI provides one on both OSes: Xvfb + Mesa on Linux, Mesa's llvmpipe on Windows,
@@ -26,6 +26,7 @@
 #include <SDL3/SDL.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -98,21 +99,19 @@ TEST(IconLoaderTest, DefaultConstructedTextureIsInvalid)
 TEST(IconLoaderTest, MoveConstructFromDefaultLeavesBothInvalid)
 {
     Texture source;
-    // NOLINTNEXTLINE(bugprone-use-after-move) - checking the moved-from object's public
-    // post-move state (m_Id reset to 0) is exactly the point here.
     const Texture moved(std::move(source));
     EXPECT_FALSE(moved.valid());
-    EXPECT_FALSE(source.valid());
+    // The moved-from object's public state (m_Id reset to 0) is exactly the point here.
+    EXPECT_FALSE(source.valid()); // NOLINT(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
 }
 
 TEST(IconLoaderTest, MoveAssignFromDefaultLeavesBothInvalid)
 {
     Texture source;
     Texture target;
-    // NOLINTNEXTLINE(bugprone-use-after-move) - see above.
     target = std::move(source);
     EXPECT_FALSE(target.valid());
-    EXPECT_FALSE(source.valid());
+    EXPECT_FALSE(source.valid()); // NOLINT(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
 }
 
 TEST(IconLoaderTest, SelfMoveAssignIsSafe)
@@ -125,10 +124,10 @@ TEST(IconLoaderTest, SelfMoveAssignIsSafe)
     EXPECT_FALSE(tex.valid());
 }
 
-TEST(IconLoaderTest, LoadTextureWithEmptyPathReturnsInvalidTexture)
+TEST(IconLoaderTest, DecodingAnEmptyPathGivesInvalidTexture)
 {
-    // loadTexture() checks path.empty() before any stbi_load/GL call.
-    const Texture tex = loadTexture(std::filesystem::path{});
+    // decodeImage() checks path.empty() before stbi_load(), and an empty image makes no GL call.
+    const Texture tex = uploadTexture(decodeImage(std::filesystem::path{}));
     EXPECT_FALSE(tex.valid());
 }
 
@@ -141,7 +140,7 @@ TEST(IconLoaderTest, LoadTextureWithNonexistentFileReturnsInvalidTexture)
     const std::filesystem::path nonexistent{"this/path/definitely/does/not/exist_12345.png"};
     ASSERT_FALSE(std::filesystem::exists(nonexistent));
 
-    const Texture tex = loadTexture(nonexistent);
+    const Texture tex = uploadTexture(decodeImage(nonexistent));
     EXPECT_FALSE(tex.valid());
 }
 
@@ -150,7 +149,8 @@ namespace
 // Best-effort RAII cleanup for the temp file below: removes it on scope exit regardless of
 // whether an ASSERT_* macro returns early or an exception unwinds the stack, instead of only
 // on the test's normal fall-through path.
-struct ScopedTempFile
+// An aggregate, made in place and never copied.
+struct ScopedTempFile // NOLINT(cppcoreguidelines-special-member-functions)
 {
     std::filesystem::path path;
 
@@ -176,20 +176,21 @@ TEST(IconLoaderTest, LoadTextureWithNonImageFileReturnsInvalidTexture)
     static std::atomic<std::uint64_t> counter{0};
     const auto uniqueSuffix =
         std::format("{}_{}", std::chrono::steady_clock::now().time_since_epoch().count(), counter.fetch_add(1, std::memory_order_relaxed));
-    const ScopedTempFile notAnImage{.path = std::filesystem::temp_directory_path() /
-                                            std::format("tasksmack_iconloader_test_not_an_image_{}.tmp", uniqueSuffix)};
+    const ScopedTempFile notAnImage{
+        .path = std::filesystem::temp_directory_path() / std::format("tasksmack_iconloader_test_not_an_image_{}.tmp", uniqueSuffix),
+    };
     {
         std::ofstream out(notAnImage.path, std::ios::binary);
         out << "not an image";
     }
     ASSERT_TRUE(std::filesystem::exists(notAnImage.path));
 
-    const Texture tex = loadTexture(notAnImage.path);
+    const Texture tex = uploadTexture(decodeImage(notAnImage.path));
     EXPECT_FALSE(tex.valid());
 }
 
 // ==========================================================================
-// loadTexture() success path: needs a live OpenGL context.
+// uploadTexture() success path: needs a live OpenGL context.
 // ==========================================================================
 
 // A 1x1 red PNG, the one image format the app loads (stb_image is built PNG-only, #4424), from the tests' own encoder
@@ -247,7 +248,7 @@ bool isOffscreenVideoDriver()
 #endif
 }
 
-// Fixture providing a real OpenGL context via a real Core::Window, so loadTexture()'s
+// Fixture providing a real OpenGL context via a real Core::Window, so uploadTexture()'s
 // glGenTextures/glTexImage2D success path can actually run.
 class IconLoaderGLTest : public ::testing::Test
 {
@@ -296,8 +297,9 @@ TEST_F(IconLoaderGLTest, LoadTextureWithRealImageAndRealGLContextSucceeds)
         static std::atomic<std::uint64_t> counter{0};
         const auto uniqueSuffix = std::format(
             "{}_{}", std::chrono::steady_clock::now().time_since_epoch().count(), counter.fetch_add(1, std::memory_order_relaxed));
-        const ScopedTempFile pngFile{.path = std::filesystem::temp_directory_path() /
-                                             std::format("tasksmack_iconloader_test_red_pixel_{}.png", uniqueSuffix)};
+        const ScopedTempFile pngFile{
+            .path = std::filesystem::temp_directory_path() / std::format("tasksmack_iconloader_test_red_pixel_{}.png", uniqueSuffix),
+        };
         {
             const auto bytes = makeMinimalRedPng();
             std::ofstream out(pngFile.path, std::ios::binary);
@@ -305,7 +307,7 @@ TEST_F(IconLoaderGLTest, LoadTextureWithRealImageAndRealGLContextSucceeds)
         }
         ASSERT_TRUE(std::filesystem::exists(pngFile.path));
 
-        Texture tex = loadTexture(pngFile.path);
+        Texture tex = uploadTexture(decodeImage(pngFile.path));
 
         EXPECT_TRUE(tex.valid());
         EXPECT_NE(tex.textureId(), ImTextureID{});
@@ -348,7 +350,7 @@ TEST_F(IconLoaderGLTest, LoadTextureFromANonAsciiDirectorySucceeds)
         }
         ASSERT_TRUE(std::filesystem::exists(pngPath));
 
-        Texture tex = loadTexture(pngPath);
+        Texture tex = uploadTexture(decodeImage(pngPath));
         EXPECT_TRUE(tex.valid());
         EXPECT_FLOAT_EQ(tex.size().x, 1.0F);
         tex = Texture{}; // glDeleteTextures() while the window's context is current
