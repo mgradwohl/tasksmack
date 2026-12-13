@@ -840,6 +840,16 @@ TEST_F(ProcessDetailsPanelRenderTest, TheServicesSectionShowsTheListsDisplayName
     const std::string text = renderAndCapture(*panel);
     EXPECT_TRUE(text.contains("DHCP Client")) << text;
     EXPECT_TRUE(text.contains("Running")) << text;
+    // Its Copy (#4033). Scrolled into view first: a clipped item can't be activated.
+    ImGui::SetClipboardText("");
+    ImGui::SetScrollY(content, content->ScrollMax.y);
+    static_cast<void>(renderAndCapture(*panel));
+    ImGui::SetScrollY(content, content->ScrollMax.y);
+    static_cast<void>(renderAndCapture(*panel));
+    ImGui::ActivateItemByID(ImHashStr(SectionCopyButton::LABEL, 0, ImHashStr("Services", 0, content->ID)));
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    EXPECT_STREQ(ImGui::GetClipboardText(), "NAME\tDISPLAY NAME\tSTATE\nDhcp\tDHCP Client\tRunning\n");
     panel->updateWithSamples({}, 1.0F);
     EXPECT_TRUE(panel->servicesSectionOpen()); // open: ShellLayer keeps the list sampled
 }

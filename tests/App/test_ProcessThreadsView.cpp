@@ -396,6 +396,18 @@ TEST(ProcessThreadsViewTest, SortAndFilterByNameOrTid)
     EXPECT_EQ(view.rows()[view.filteredRows()[0]].thread.tid, 300);
 }
 
+// #4033: Copy has every thread, in the order shown.
+TEST(ProcessThreadsViewTest, CopyTextHasEveryThreadInTheOrderShown)
+{
+    ProcessThreadsView view(1);
+    apply(view, threads({thread(300, "gmain", 1), thread(100, "server", 2)}), 0.0);
+    view.setSort(Detail::ThreadsColumn::Tid, true);
+    view.setFilter("gmain");
+    const std::string text = view.copyText();
+    EXPECT_TRUE(text.starts_with("TID\tNAME\tSTATE\tCPU %\tCPU TIME\tNICE\tSTARTED\n100\tserver\t")) << text;
+    EXPECT_TRUE(text.contains("\n300\tgmain\t")) << text;
+}
+
 // #3069: each thread's start as a time, from the boot time the read gave, sortable; the dash without one.
 TEST(ProcessThreadsViewTest, StartedIsTheBootTimePlusTheThreadsStartAndSorts)
 {

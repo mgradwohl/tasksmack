@@ -73,6 +73,14 @@ TEST(ProcessSecurityViewTest, BuildsOneRowPerReportedField)
     EXPECT_TRUE(Detail::securityRows({}).empty()); // nothing reported: no made-up rows
 }
 
+// #4033: Copy writes the section as the Identity and Runtime cards' Copy does.
+TEST(ProcessSecurityViewTest, CopyTextIsALabelAndValueLineEach)
+{
+    ProcessSecurityView view;
+    view.applyResult(sampleSecurity());
+    EXPECT_TRUE(view.copyText().starts_with("Security\nUser: 1000 (matt)\nGroup: 1000 (matt)\n")) << view.copyText();
+}
+
 TEST(ProcessSecurityViewTest, BuildsTheWindowsTokenRows)
 {
     Platform::ProcessSecurity security;

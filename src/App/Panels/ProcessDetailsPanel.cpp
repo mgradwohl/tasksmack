@@ -53,6 +53,8 @@
 #include "ProcessSecurityView.h"
 #include "ProcessSmoothedUsage.h"
 #include "ProcessThreadsView.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "ServicesView.h"
 #include "UI/ChartWidgets.h"
 #include "UI/Clipboard.h"
@@ -371,9 +373,41 @@ ProcessChartContext ProcessDetailsPanel::chartContext() const
     };
 }
 
+namespace
+{
+
+/// The Services section as its Copy button copies it (#4033): each of @p names (ProcessSnapshot::services) with its
+/// display name and state, where @p list (null: none current) has them.
+[[nodiscard]] std::string servicesCopyText(std::string_view names, const Domain::ServicePublication* list)
+{
+    std::string text;
+    SectionCopyText::appendLine(text, {"NAME", "DISPLAY NAME", "STATE"});
+    while (!names.empty())
+    {
+        const std::size_t end = names.find(Domain::ProcessServices::SEPARATOR);
+        const std::string_view name = names.substr(0, end);
+        names = (end == std::string_view::npos) ? std::string_view{} : names.substr(end + Domain::ProcessServices::SEPARATOR.size());
+        const Platform::ServiceInfo* const service = (list != nullptr) ? Domain::findService(*list, name) : nullptr;
+        SectionCopyText::appendLine(text,
+                                    {
+                                        name,
+                                        (service != nullptr) ? std::string_view{service->displayName} : std::string_view{},
+                                        (service != nullptr) ? serviceStateLabel(service->state) : std::string_view{},
+                                    });
+    }
+    return text;
+}
+
+} // namespace
+
 void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& proc)
 {
-    if (proc.services.empty() || !ImGui::CollapsingHeader(ICON_FA_GEARS "  Services###ProcessServices"))
+    if (proc.services.empty())
+    {
+        return;
+    }
+    SectionCopyButton::allowOverNextHeader();
+    if (!ImGui::CollapsingHeader(ICON_FA_GEARS "  Services###ProcessServices"))
     {
         return;
     }
@@ -389,6 +423,7 @@ void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& p
             list.reset();
         }
     }
+    SectionCopyButton::renderOverHeader("Services", true, [&proc, &list] { return servicesCopyText(proc.services, list.get()); });
     const auto& scheme = UI::Theme::get().scheme();
     // One line per service ("a.service, b.service" on a platform that hosts several in one process).
     std::string_view rest = proc.services;

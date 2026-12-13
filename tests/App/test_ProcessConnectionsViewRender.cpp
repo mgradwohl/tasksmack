@@ -241,6 +241,16 @@ TEST_F(ProcessConnectionsViewRenderTest, DrawsTheCountHeadersAndEveryRow)
     EXPECT_TRUE(text.contains("CLOSE_WAIT"));
 }
 
+// #4033: the section as its Copy copies it.
+TEST(ProcessConnectionsCopyTest, CopyTextHasEverySocket)
+{
+    ProcessConnectionsView view;
+    view.applyResult(sampleConnections());
+    const std::string text = view.copyText();
+    EXPECT_TRUE(text.starts_with("PROTO\tLOCAL ADDRESS\tREMOTE ADDRESS\tSTATE\n")) << text;
+    EXPECT_TRUE(text.contains("\nTCP\t10.0.0.5:55026\t93.184.216.34:443\tESTABLISHED\n")) << text;
+}
+
 TEST_F(ProcessConnectionsViewRenderTest, FailedReadsDrawTheirStatusInsteadOfAnEmptyTable)
 {
     for (const auto status : {

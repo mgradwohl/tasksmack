@@ -102,6 +102,10 @@ class ProcessModulesView
     /// table, or the last read's status line. Draws nothing when @p hasModules is false (synthetic runs).
     void render(bool hasModules);
 
+    /// The section's rows as its Copy button copies them (#4033): tab-separated under the column names, in the current
+    /// sort order, the ones the filter hides included.
+    [[nodiscard]] std::string copyText() const;
+
     /// The panel's per-frame update; as ProcessConnectionsView::update(). Never blocks. The caller must
     /// keep @p reader alive until a read in flight finishes (the destructor waits for it).
     /// @return Whether it started a read.

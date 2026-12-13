@@ -3,6 +3,8 @@
 #include "AuthenticateToReadButton.h"
 #include "Domain/ProcessConnections.h"
 #include "Platform/IProcessConnections.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "UI/CellText.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
@@ -38,10 +40,12 @@ void ProcessConnectionsView::render(bool hasConnections)
         return; // Synthetic runs, or a reader without connections: no section at all
     }
     // Collapsed by default: nothing is read until it is opened.
+    SectionCopyButton::allowOverNextHeader();
     if (!ImGui::CollapsingHeader(ICON_FA_NETWORK_WIRED "  Connections###ProcessConnections"))
     {
         return;
     }
+    SectionCopyButton::renderOverHeader("Connections", !m_Rows.empty(), [this] { return copyText(); });
     markDrawnOpen();
 
     const auto& scheme = UI::Theme::get().scheme();
@@ -128,6 +132,17 @@ void ProcessConnectionsView::renderTable()
         }
     }
     ImGui::EndTable();
+}
+
+std::string ProcessConnectionsView::copyText() const
+{
+    std::string text;
+    SectionCopyText::appendLine(text, {"PROTO", "LOCAL ADDRESS", "REMOTE ADDRESS", "STATE"});
+    for (const Row& row : m_Rows)
+    {
+        SectionCopyText::appendLine(text, {row.protocol, row.local, row.remote, row.state});
+    }
+    return text;
 }
 
 } // namespace App

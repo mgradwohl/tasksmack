@@ -6,6 +6,7 @@
 /// of a table for a denied or failed read.
 
 #include "App/Panels/ProcessModulesView.h"
+#include "App/Panels/SectionCopyButton.h"
 #include "Domain/ProcessModules.h"
 #include "Mocks/MockProbes.h"
 #include "Platform/IProcessActions.h"
@@ -276,6 +277,47 @@ TEST_F(ProcessModulesViewRenderTest, PopulatedShowsTheCountColumnsAndRows)
 
     view.setFilter("no-such-module");
     EXPECT_TRUE(renderAndCapture(view, true).contains("No modules match the filter"));
+}
+
+// #4033: the open section's Copy puts every row on the clipboard in the order shown, tab-separated under the column
+// names. Pressing it leaves the section open, and there is no button with nothing to copy.
+TEST_F(ProcessModulesViewRenderTest, CopyPutsEveryRowOnTheClipboard)
+{
+    const std::string expected = "NAME\tVERSION\tBASE\tSIZE\tPATH\n"
+                                 "App.exe\t\t0x7FF6A0000000\t";
+    ProcessModulesView view;
+    ImGui::SetClipboardText("");
+    const auto pressCopy = [&]
+    {
+        const ImGuiWindow* window = nullptr;
+        for (const ImGuiWindow* candidate : GImGui->Windows)
+        {
+            if (candidate->StateStorage.GetInt(ImHashStr("###ProcessModules", 0, candidate->ID), 0) != 0)
+            {
+                window = candidate;
+            }
+        }
+        ASSERT_NE(window, nullptr);
+        ImGui::ActivateItemByID(ImHashStr(SectionCopyButton::LABEL, 0, ImHashStr("Modules", 0, window->ID)));
+        static_cast<void>(renderAndCapture(view, true));
+        static_cast<void>(renderAndCapture(view, true));
+    };
+    view.applyResult({.status = ModulesReadStatus::PermissionDenied, .modules = {}, .detail = {}});
+    EXPECT_FALSE(renderAndCapture(view, true).contains(SectionCopyButton::LABEL));
+
+    view.applyResult(sampleModules());
+    view.setFilter("ntdll"); // what the filter hides is copied too, as on the System tab
+    EXPECT_TRUE(renderAndCapture(view, true).contains(SectionCopyButton::LABEL));
+    pressCopy();
+    const std::string copied = ImGui::GetClipboardText();
+    EXPECT_EQ(copied, view.copyText());
+    EXPECT_TRUE(copied.starts_with(expected)) << copied;
+    EXPECT_TRUE(copied.contains("\nntdll.dll\t10.0.26100.1\t0x7FF8A1B20000\t")) << copied;
+    EXPECT_TRUE(copied.contains("\t/usr/lib/libgone.so\n")) << copied;
+    EXPECT_TRUE(renderAndCapture(view, true).contains("ntdll.dll")) << "still open";
+
+    view.applyResult(sampleModules(false)); // Linux: no Version column on screen, so none in the copy
+    EXPECT_TRUE(view.copyText().starts_with("NAME\tBASE\tSIZE\tPATH\n")) << view.copyText();
 }
 
 // #2403: a list the administrator helper cut to fit its reply says so, and a whole one doesn't.

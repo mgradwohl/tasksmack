@@ -18,6 +18,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -287,6 +288,18 @@ TEST(ProcessMemoryMapViewTest, SortsByAnyColumnAndFiltersIgnoringCase)
     EXPECT_TRUE(view.rows()[view.filteredRows()[0]].mapping.reserved);
     view.setFilter("");
     EXPECT_EQ(view.filteredRows().size(), 6U);
+}
+
+// #4033: Copy has every region, filtered out or not, and no RESIDENT column where none is measured.
+TEST(ProcessMemoryMapViewTest, CopyTextHasEveryRegion)
+{
+    ProcessMemoryMapView view;
+    view.applyResult(windowsMap(), true);
+    view.setFilter("NTDLL");
+    const std::string text = view.copyText();
+    EXPECT_TRUE(text.starts_with("ADDRESS\tSIZE\tKIND\tPROTECTION\tPATH\n")) << text;
+    EXPECT_TRUE(text.contains("\tD:\\Data\\cache.bin\n")) << text;
+    EXPECT_EQ(std::ranges::count(text, '\n'), 7) << "the column names and six regions";
 }
 
 TEST(ProcessMemoryMapViewTest, StatusLinesAndAFailedReadKeepsNoRows)

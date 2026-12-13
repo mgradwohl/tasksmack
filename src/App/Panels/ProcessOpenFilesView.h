@@ -102,6 +102,10 @@ class ProcessOpenFilesView
     /// time over its filter box and table or status line. Draws nothing when @p hasOpenFiles is false.
     void render(bool hasOpenFiles);
 
+    /// The section's rows as its Copy button copies them (#4033): tab-separated under the column names, in the current
+    /// sort order, the ones the filter hides included.
+    [[nodiscard]] std::string copyText() const;
+
     /// The panel's per-frame update. Never blocks: takes in a finished scan, notes a running one's
     /// progress, and starts the scan the button asked for. The caller keeps @p reader alive until a scan
     /// in flight finishes (the destructor waits for it).

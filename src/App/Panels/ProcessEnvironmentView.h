@@ -116,6 +116,10 @@ class ProcessEnvironmentView
     /// read environments: synthetic runs).
     void render(bool hasEnvironment);
 
+    /// The section's variables as its Copy button copies them (#4033): tab-separated under the column names, the ones the
+    /// filter hides included. A secret's value is the mask, as drawn, unless it is revealed.
+    [[nodiscard]] std::string copyText() const;
+
     /// The panel's per-frame update: takes in a read that has finished, then starts @p target's on a
     /// worker through @p reader when the section was drawn open on the last frame and a read is due --
     /// none yet since it opened or the selection changed, or PROCESS_ENVIRONMENT_REFRESH_MS since the
