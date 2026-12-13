@@ -11,6 +11,7 @@
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsDevicePaths.h"
 #include "Platform/Windows/WindowsNtQuery.h"
+#include "Platform/Windows/WindowsProcessSnapshot.h"
 #include "Platform/Windows/WindowsProcessSnapshotSize.h"
 
 // clang-format off
@@ -25,11 +26,10 @@
 #include <psapi.h> // GetPerformanceInfo (K32GetPerformanceInfo, in kernel32)
 // clang-format on
 
-#include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
@@ -40,15 +40,11 @@
 namespace Platform::WindowsCommitPaging
 {
 
-inline constexpr ULONG SYSTEM_PROCESS_INFORMATION_CLASS = 5;
+using Windows::SYSTEM_PROCESS_INFORMATION_CLASS;
 /// One session's processes, in SystemProcessInformation's layout (#3483).
 inline constexpr ULONG SYSTEM_SESSION_PROCESS_INFORMATION_CLASS = 53;
 inline constexpr ULONG SYSTEM_PAGE_FILE_INFORMATION_CLASS = 18;
 inline constexpr ULONG SYSTEM_PAGE_FILE_INFORMATION_EX_CLASS = 144;
-inline constexpr LONG STATUS_INFO_LENGTH_MISMATCH_VALUE = static_cast<LONG>(0xC0000004L);
-/// What SystemSessionProcessInformation may answer in STATUS_INFO_LENGTH_MISMATCH's place when the
-/// buffer the request names is too small (#3483); grown the same way.
-inline constexpr LONG STATUS_BUFFER_TOO_SMALL_VALUE = static_cast<LONG>(0xC0000023L);
 /// The first buffer for a SystemProcessInformation snapshot: every process with its threads, which grows
 /// it when they don't fit. The size every reader of the whole snapshot starts from (#4277).
 inline constexpr std::size_t PROCESS_INFORMATION_INITIAL_BYTES = Windows::PROCESS_SNAPSHOT_INITIAL_BYTES;
@@ -133,36 +129,23 @@ struct MemoryCompressionProcess
 findMemoryCompressionProcess(std::span<const std::byte> buffer, std::optional<std::uint64_t> processId = std::nullopt)
 {
     constexpr std::wstring_view NAME = L"Memory Compression";
-    const auto base = reinterpret_cast<std::uintptr_t>(buffer.data());
-    std::size_t offset = 0;
-    while (offset + sizeof(SYSTEM_PROCESS_INFORMATION) <= buffer.size())
-    {
-        SYSTEM_PROCESS_INFORMATION entry{};
-        std::memcpy(&entry, buffer.data() + offset, sizeof(entry));
-        const auto id = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(entry.UniqueProcessId));
-        const auto name = reinterpret_cast<std::uintptr_t>(entry.ImageName.Buffer);
-        const std::size_t nameBytes = entry.ImageName.Length;
-        if ((!processId.has_value() || id == *processId) && nameBytes == NAME.size() * sizeof(wchar_t) && name >= base &&
-            name - base <= buffer.size() && nameBytes <= buffer.size() - (name - base))
-        {
-            std::array<wchar_t, NAME.size()> text{};
-            std::memcpy(text.data(), buffer.data() + (name - base), nameBytes);
-            if (std::wstring_view(text.data(), text.size()) == NAME)
-            {
-                return MemoryCompressionProcess{
-                    .processId = id,
-                    .workingSet = static_cast<std::uint64_t>(entry.WorkingSetSize),
-                    .sessionId = entry.SessionId,
-                };
-            }
-        }
-        if (entry.NextEntryOffset < sizeof(SYSTEM_PROCESS_INFORMATION))
-        {
-            break;
-        }
-        offset += entry.NextEntryOffset;
-    }
-    return std::nullopt;
+    std::optional<MemoryCompressionProcess> found;
+    Windows::forEachProcess(buffer,
+                            [&](const Windows::ProcessSnapshotEntry& entry)
+                            {
+                                const auto id = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(entry.info.uniqueProcessId));
+                                if ((processId.has_value() && id != *processId) || entry.imageName != NAME)
+                                {
+                                    return true;
+                                }
+                                found = MemoryCompressionProcess{
+                                    .processId = id,
+                                    .workingSet = static_cast<std::uint64_t>(entry.info.workingSetSize),
+                                    .sessionId = entry.info.sessionId,
+                                };
+                                return false;
+                            });
+    return found;
 }
 
 /// The working set of the process named "Memory Compression" in a SystemProcessInformation buffer;
@@ -176,53 +159,10 @@ findMemoryCompressionProcess(std::span<const std::byte> buffer, std::optional<st
     return std::nullopt;
 }
 
-/// @p query(data, bytes, &returned) into @p buffer, which grows on STATUS_INFO_LENGTH_MISMATCH or
-/// STATUS_BUFFER_TOO_SMALL (to at least @p initialBytes, and never past PROCESS_SNAPSHOT_MAX_BYTES), and is never
-/// shrunk while calls succeed. The bytes written, or nullopt when the call fails: @p buffer is then put back to the
-/// size it had (#4277), so failures in a row can't each start bigger.
-template<typename Query>
-[[nodiscard]] std::optional<std::size_t> queryGrowingInto(std::vector<std::byte>& buffer, std::size_t initialBytes, const Query& query)
+/// The bytes a query wrote, for the readers that don't name the failure.
+[[nodiscard]] inline std::optional<std::size_t> bytesWritten(const std::expected<std::size_t, LONG>& written)
 {
-    if (buffer.size() < initialBytes)
-    {
-        buffer.resize(initialBytes);
-    }
-    const std::size_t keptBytes = buffer.size();
-    const auto failed = [&buffer, keptBytes] -> std::optional<std::size_t>
-    {
-        if (buffer.size() != keptBytes)
-        {
-            std::vector<std::byte>(keptBytes).swap(buffer); // The size it grew to goes, and its memory with it
-        }
-        return std::nullopt;
-    };
-    constexpr int ATTEMPTS = 6;
-    for (int attempt = 0; attempt < ATTEMPTS; ++attempt)
-    {
-        ULONG returned = 0;
-        const LONG status = query(buffer.data(), static_cast<ULONG>(buffer.size()), &returned);
-        if ((status == STATUS_INFO_LENGTH_MISMATCH_VALUE || status == STATUS_BUFFER_TOO_SMALL_VALUE) && attempt + 1 == ATTEMPTS)
-        {
-            break; // Out of tries: no buffer is grown for a try that won't come
-        }
-        if (status == STATUS_INFO_LENGTH_MISMATCH_VALUE || status == STATUS_BUFFER_TOO_SMALL_VALUE)
-        {
-            // The list can grow between calls: take what it asked for plus headroom, at least double.
-            const std::optional<std::size_t> next = Windows::grownProcessSnapshotBytes(buffer.size(), returned);
-            if (!next.has_value())
-            {
-                return failed();
-            }
-            buffer.resize(*next);
-            continue;
-        }
-        if (status < 0)
-        {
-            return failed();
-        }
-        return std::min<std::size_t>(returned, buffer.size());
-    }
-    return failed();
+    return written.has_value() ? std::optional<std::size_t>(*written) : std::nullopt;
 }
 
 /// NtQuerySystemInformation(@p infoClass) through @p query into @p buffer, which grows on
@@ -238,10 +178,10 @@ template<typename Query>
     {
         return std::nullopt;
     }
-    return queryGrowingInto(buffer,
-                            initialBytes,
-                            [query, infoClass](PVOID data, ULONG bytes, PULONG returned)
-                            { return query(infoClass, data, bytes, returned); });
+    return bytesWritten(Windows::queryGrowingInto(buffer,
+                                                  initialBytes,
+                                                  [query, infoClass](PVOID data, ULONG bytes, PULONG returned)
+                                                  { return query(infoClass, data, bytes, returned); }));
 }
 
 /// SYSTEM_SESSION_PROCESS_INFORMATION, SystemSessionProcessInformation's request (#3483): the session to
@@ -269,13 +209,14 @@ static_assert(sizeof(SessionProcessRequest) == (2 * sizeof(ULONG)) + sizeof(PVOI
     {
         return std::nullopt;
     }
-    return queryGrowingInto(buffer,
-                            initialBytes,
-                            [query, sessionId](PVOID data, ULONG bytes, PULONG returned)
-                            {
-                                SessionProcessRequest request{.sessionId = sessionId, .bufferBytes = bytes, .buffer = data};
-                                return query(SYSTEM_SESSION_PROCESS_INFORMATION_CLASS, &request, sizeof(request), returned);
-                            });
+    return bytesWritten(
+        Windows::queryGrowingInto(buffer,
+                                  initialBytes,
+                                  [query, sessionId](PVOID data, ULONG bytes, PULONG returned)
+                                  {
+                                      SessionProcessRequest request{.sessionId = sessionId, .bufferBytes = bytes, .buffer = data};
+                                      return query(SYSTEM_SESSION_PROCESS_INFORMATION_CLASS, &request, sizeof(request), returned);
+                                  }));
 }
 
 /// NtQuerySystemInformation(@p infoClass) into a buffer that grows on STATUS_INFO_LENGTH_MISMATCH, trimmed

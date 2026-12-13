@@ -137,6 +137,11 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     #     for mode Folder). A valid signature doesn't make an Uninstall.exe in
     #     a folder standard users can write safe to run elevated (#4660): they could swap the file between the
     #     check and the start, and the genuine one deletes by path, through any junction they planted.
+    #   TaskSmackCleanEnvironment: drops every environment variable but a few names of the account and the machine from
+    #     this process, and sets Windows' own places itself, before it starts any program (#5060). An elevated process's
+    #     environment has what the user set for their account, and Windows PowerShell loads the .NET profiler DLL that
+    #     COR_PROFILER_PATH names there. Everything started later, the old uninstaller included, gets the same. It runs
+    #     before the first page as well, for the DLLs the pages load.
     #   TaskSmackUnregisterOldInstall <folder>: the registry entries the uninstaller would remove: the Uninstall
     #     key, the install folder value, taskmgr.exe's Debugger and the Run value when they name that folder's
     #     TaskSmack.exe. It deletes no file (#4659): the folder is one standard users can write, where an elevated
@@ -151,6 +156,86 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   InstallDirRegKey HKLM "Software\TaskSmack Contributors\TaskSmack" ""
   ; #4669: an install folder that can't be made admin-only (ERROR_INVALID_PARAMETER's number; WinGet's invalidParameter).
   !define TASKSMACK_UNSAFE_FOLDER_EXIT_CODE 87
+  !macro TASKSMACK_CLEAN_ENVIRONMENT UN
+  Function ${UN}TaskSmackCleanEnvironment
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    Push $5
+    System::Call 'kernel32::GetEnvironmentStringsW() p .r0'
+    StrCpy $1 $0
+  tasksmack_env_next:
+    ; Each is "name=value", ended by a zero; an empty one ends the list. $4 is its whole length, which $2 may not hold.
+    System::Call 'kernel32::lstrlenW(p r1) i .r4'
+    IntCmp $4 0 tasksmack_env_done
+    System::Call 'kernel32::lstrcpynW(w .r2, p r1, i ${NSIS_MAX_STRLEN})'
+    ; The name: up to the first "=" past the first character (cmd.exe's hidden "=C:" ones start with one).
+    StrCpy $3 1
+  tasksmack_env_name:
+    StrCpy $5 $2 1 $3
+    StrCmp $5 "" tasksmack_env_named
+    StrCmp $5 "=" tasksmack_env_named
+    IntOp $3 $3 + 1
+    Goto tasksmack_env_name
+  tasksmack_env_named:
+    StrCpy $2 $2 $3
+    ; Names of the account and the machine, which no program loads code through; the rest is dropped or set below.
+    StrCmp $2 "TEMP" tasksmack_env_keep
+    StrCmp $2 "TMP" tasksmack_env_keep
+    StrCmp $2 "USERPROFILE" tasksmack_env_keep
+    StrCmp $2 "APPDATA" tasksmack_env_keep
+    StrCmp $2 "LOCALAPPDATA" tasksmack_env_keep
+    StrCmp $2 "USERNAME" tasksmack_env_keep
+    StrCmp $2 "USERDOMAIN" tasksmack_env_keep
+    StrCmp $2 "COMPUTERNAME" tasksmack_env_keep
+    StrCmp $2 "PROCESSOR_ARCHITECTURE" tasksmack_env_keep
+    StrCmp $2 "PROCESSOR_ARCHITEW6432" tasksmack_env_keep
+    StrCmp $2 "NUMBER_OF_PROCESSORS" tasksmack_env_keep
+    StrCmp $2 "OS" tasksmack_env_keep
+    System::Call 'kernel32::SetEnvironmentVariableW(w r2, p 0)'
+  tasksmack_env_keep:
+    IntOp $4 $4 + 1
+    IntOp $4 $4 * 2
+    IntPtrOp $1 $1 + $4
+    Goto tasksmack_env_next
+  tasksmack_env_done:
+    System::Call 'kernel32::FreeEnvironmentStringsW(p r0)'
+    ; Windows' own places, as Windows gives them and never as the user's variables had them: Windows loads its own DLLs
+    ; through some of these. PATHEXT too: without .EXE in it, PowerShell doesn't wait for icacls (TaskSmackTrustCheck).
+    StrCpy $1 $WINDIR 2
+    System::Call 'kernel32::SetEnvironmentVariableW(w "SystemRoot", w "$WINDIR")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "windir", w "$WINDIR")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "SystemDrive", w "$1")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "PATH", w "$SYSDIR;$WINDIR")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "PATHEXT", w ".COM;.EXE;.BAT;.CMD")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ProgramFiles", w "$PROGRAMFILES32")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ProgramFiles(x86)", w "$PROGRAMFILES32")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ProgramW6432", w "$PROGRAMFILES64")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "CommonProgramFiles", w "$COMMONFILES32")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "CommonProgramFiles(x86)", w "$COMMONFILES32")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "CommonProgramW6432", w "$COMMONFILES64")'
+    ; CSIDL_COMMON_APPDATA, after SystemDrive: Windows keeps that folder's path in terms of it.
+    System::Call 'shell32::SHGetFolderPathW(p 0, i 0x23, p 0, i 0, w .r2) i .r3'
+    StrCmp $3 "0" 0 tasksmack_env_set
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ProgramData", w "$2")'
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ALLUSERSPROFILE", w "$2")'
+  tasksmack_env_set:
+    Pop $5
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+  FunctionEnd
+  !macroend
+  !insertmacro TASKSMACK_CLEAN_ENVIRONMENT ""
+  !insertmacro TASKSMACK_CLEAN_ENVIRONMENT "un."
+  ; Before the first page too: the folder box and Browse load Windows' shell DLLs through SystemRoot. A silent run has
+  ; no pages and never gets here; TaskSmackTrustCheck's own call covers it.
+  !define MUI_CUSTOMFUNCTION_GUIINIT TaskSmackCleanEnvironment
+  !define MUI_CUSTOMFUNCTION_UNGUIINIT un.TaskSmackCleanEnvironment
   !macro TASKSMACK_TRUST_CHECK UN
   Function ${UN}TaskSmackTrustCheck
     Exch $0
@@ -158,6 +243,7 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
     Exch $1
     Push $2
     Push $3
+    Call ${UN}TaskSmackCleanEnvironment
     InitPluginsDir
     File "/oname=$PLUGINSDIR\TaskSmackUninstallerTrust.ps1" "${TASKSMACK_TRUST_SCRIPT}"
     nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\TaskSmackUninstallerTrust.ps1" -Mode $0 -Path "$1"'
@@ -307,6 +393,130 @@ tasksmack_run_done:
 ]=])
 endif()
 
+# "Also remove my TaskSmack settings and themes" (#4115): a box on the uninstaller's confirm page, not ticked, or
+# /REMOVESETTINGS on a silent uninstall's command line (with the page, the box decides). TaskSmack.exe removes them itself, started with
+# --remove-settings before it is deleted: the uninstaller is elevated and the folder is the user's, where a delete by path
+# follows any junction planted there, so it deletes only through the folders it holds open
+# (src/Platform/Windows/WindowsSettingsRemoval.h). It is started only when no one but an administrator can change it, as
+# the old Uninstall.exe is (#4660). Once the settings are gone, so is HKCU\Software\TaskSmack (TaskSmack.exe deletes
+# that too: a delete by path from here could be turned on another key by a registry link), and no uninstall mark is
+# written below: there is nothing for a later install to turn back on. If they can't be removed (TaskSmack's answer, in
+# the log, says why) the uninstall goes on and the mark is written. Never on an upgrade or a move. The account is the one
+# the uninstaller runs as. CPack's template has no hook for the confirm page, so the macro that
+# writes the page's functions is replaced by the same one calling the box's two; the box is a plain Windows button made with System::Call, under the page's folder.
+# Checked by tests/tools/test_nsis_remove_settings.py.
+if(CPACK_GENERATOR STREQUAL "NSIS")
+    string(APPEND CPACK_NSIS_DEFINES [=[
+  ; TaskSmack's settings removal (#4115): BEGIN
+  Var TaskSmackSettingsBox
+  Var TaskSmackRemoveSettings
+  Var TaskSmackSettingsRemoved
+  !macroundef MUI_UNFUNCTION_CONFIRMPAGE
+  !macro MUI_UNFUNCTION_CONFIRMPAGE PRE SHOW LEAVE
+    Function "${PRE}"
+      !insertmacro MUI_PAGE_FUNCTION_CUSTOM PRE
+      !insertmacro MUI_HEADER_TEXT_PAGE $(MUI_UNTEXT_CONFIRM_TITLE) $(MUI_UNTEXT_CONFIRM_SUBTITLE)
+    FunctionEnd
+    Function "${SHOW}"
+      Call un.TaskSmackSettingsBoxShow
+    FunctionEnd
+    Function "${LEAVE}"
+      Call un.TaskSmackSettingsBoxLeave
+    FunctionEnd
+  !macroend
+  Function un.TaskSmackSettingsBoxShow
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    Push $5
+    FindWindow $0 "#32770" "" $HWNDPARENT
+    ; Under the page's folder box (1000), as wide as it and the label before it; 24 dialog units high, for two lines.
+    GetDlgItem $1 $0 1000
+    System::Call '*(i, i, i, i) p .r2'
+    System::Call 'user32::GetWindowRect(p r1, p r2)'
+    System::Call 'user32::MapWindowPoints(p 0, p r0, p r2, i 2)'
+    System::Call '*$2(i, i, i .r3, i .r4)'
+    System::Call '*$2(i 0, i 10, i 0, i 24)'
+    System::Call 'user32::MapDialogRect(p r0, p r2)'
+    System::Call '*$2(i, i .r1, i, i .r5)'
+    System::Free $2
+    IntOp $4 $4 + $1
+    ; WS_CHILD, WS_VISIBLE, WS_TABSTOP, BS_MULTILINE, BS_TOP and BS_AUTOCHECKBOX
+    System::Call 'user32::CreateWindowExW(i 0, w "BUTTON", w "Also remove my TaskSmack &settings and themes (only for the Windows account running this uninstaller)", i 0x50012403, i 0, i r4, i r3, i r5, p r0, p 0, p 0, p 0) p .r1'
+    StrCpy $TaskSmackSettingsBox $1
+    SendMessage $0 ${WM_GETFONT} 0 0 $2
+    SendMessage $1 ${WM_SETFONT} $2 1
+    Pop $5
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+  FunctionEnd
+  Function un.TaskSmackSettingsBoxLeave
+    Push $0
+    SendMessage $TaskSmackSettingsBox ${BM_GETCHECK} 0 0 $0
+    StrCpy $TaskSmackRemoveSettings ""
+    StrCmp $0 ${BST_CHECKED} 0 +2
+    StrCpy $TaskSmackRemoveSettings "1"
+    Pop $0
+  FunctionEnd
+  ; TaskSmack's settings removal (#4115): END
+]=])
+    string(APPEND CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS [=[
+  ; TaskSmack's settings, when asked (#4115): BEGIN
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $0 $TaskSmackRemoveSettings
+  StrCpy $TaskSmackSettingsRemoved ""
+  StrCpy $2 0
+tasksmack_settings_scan:
+  StrCpy $1 $CMDLINE 18 $2
+  StrCmp $1 "" tasksmack_settings_scanned
+  StrCmp $1 "/TASKSMACK_UPGRADE" tasksmack_settings_done
+  StrCpy $1 $CMDLINE 15 $2
+  StrCmp $1 "/TASKSMACK_MOVE" tasksmack_settings_done
+  ; The whole argument: after a space, and before one or the end.
+  StrCpy $1 $CMDLINE 17 $2
+  StrCmp $1 " /REMOVESETTINGS" +2
+  StrCmp $1 " /REMOVESETTINGS " 0 tasksmack_settings_next
+  IfSilent 0 tasksmack_settings_next
+  StrCpy $0 "1"
+tasksmack_settings_next:
+  IntOp $2 $2 + 1
+  Goto tasksmack_settings_scan
+tasksmack_settings_scanned:
+  StrCmp $0 "1" 0 tasksmack_settings_done
+  ; TaskSmack.exe runs elevated here: only one that no one but an administrator can change.
+  StrCpy $1 "TaskSmack.exe isn't there, or users who aren't administrators can change it"
+  Push "$INSTDIR\TaskSmack.exe"
+  Push "Uninstaller"
+  Call un.TaskSmackTrustCheck
+  Pop $0
+  StrCmp $0 "1" 0 tasksmack_settings_failed
+  nsExec::ExecToStack /TIMEOUT=60000 '"$INSTDIR\TaskSmack.exe" --remove-settings'
+  Pop $0
+  Pop $1
+  StrCmp $1 "" 0 +2
+  StrCpy $1 "TaskSmack.exe answered $0"
+  StrCmp $0 "0" 0 tasksmack_settings_failed
+  StrCpy $TaskSmackSettingsRemoved "1"
+  DetailPrint "Removed this account's TaskSmack settings and themes."
+  Goto tasksmack_settings_done
+tasksmack_settings_failed:
+  DetailPrint "This account's TaskSmack settings weren't removed: $1"
+  MessageBox MB_OK|MB_ICONEXCLAMATION "TaskSmack's settings couldn't be removed: $1.$\r$\n$\r$\nTaskSmack itself is still being uninstalled. You can delete the settings yourself, in the folder %APPDATA%\TaskSmack." /SD IDOK
+tasksmack_settings_done:
+  Pop $2
+  Pop $1
+  Pop $0
+  ; TaskSmack's settings, when asked (#4115): END
+]=])
+endif()
+
 # The uninstall mark (#3276): a real uninstall, one no installer ran as an upgrade, writes the HKCU DWORD
 # Software\TaskSmack Uninstalled = 1 for the uninstalling user. config.toml (in %APPDATA%) outlives the
 # uninstall and remembers that the user had turned on Start at sign-in and Replace Task Manager; the next
@@ -331,6 +541,8 @@ tasksmack_mark_scan:
   IntOp $2 $2 + 1
   Goto tasksmack_mark_scan
 tasksmack_mark_write:
+  ; The settings are gone (#4115), so there is nothing to forget.
+  StrCmp $TaskSmackSettingsRemoved "1" tasksmack_mark_done
   WriteRegDWORD HKCU "Software\TaskSmack" "Uninstalled" 1
 tasksmack_mark_done:
   Pop $2

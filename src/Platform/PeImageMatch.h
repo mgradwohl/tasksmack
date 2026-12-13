@@ -59,6 +59,9 @@
 // process that rewrites its own pages to match the new file. A debugger's breakpoints, or a packer that decrypts its code, read as a
 // mismatch: the result says the image in memory isn't its file's, never that the file was changed.
 //
+// What a file can make this read or hold is limited (#5051): past those limits (a relocation table over 16 MB, over about a
+// million import slots in all) it is unreadable. They are several times the largest seen in real programs.
+//
 // Portable and with no Windows types, so it is tested on both platforms; the Windows image check supplies the two
 // readers (WindowsImageFile.cpp).
 

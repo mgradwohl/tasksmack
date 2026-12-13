@@ -97,6 +97,11 @@ constexpr std::uint64_t MAX_TABLE = 64ULL * 1024U * 1024U;
 /// A dynamic relocation table's: each 2 bytes of it may be a patch, held and sorted (#5044). Windows' own programs, DLLs
 /// and drivers have at most 129 KB (dxgkrnl.sys, build 26300).
 constexpr std::uint64_t MAX_DYNAMIC_TABLE = 4ULL * 1024U * 1024U;
+/// The base relocation table's: each 2 bytes of it may be a fixup, held in 16 (#5051). The largest of 27,000 installed
+/// programs and DLLs is 3.6 MB (Microsoft Office's msmdlocal.dll).
+constexpr std::uint64_t MAX_RELOCATION_TABLE = 16ULL * 1024U * 1024U;
+/// The import and delay-import slots counted in one image, over all its descriptors, since thousands of them may name
+/// one long name table (#5051). The same programs and DLLs have at most 8,333 import slots.
 constexpr std::uint64_t MAX_THUNKS = 1U << 20U;
 constexpr std::uint64_t MAX_DESCRIPTORS = 4096;
 constexpr std::uint64_t CHUNK = 1024ULL * 1024U;
@@ -152,6 +157,13 @@ struct Table
     Range range;
     std::size_t firstWrite = 0;
     std::size_t endWrite = 0;
+};
+
+/// A base relocation the loader applied: @p width bytes at @p rva.
+struct Fixup
+{
+    std::uint64_t rva = 0;
+    unsigned width = 0;
 };
 
 /// One change Windows makes to an ARM64X image for its EC view, the one an emulated x64 process gets (#5042).
@@ -1028,9 +1040,9 @@ void mergePatches(Layout& layout)
 }
 
 /// The thunk slots of one import table: @p count pointer-size slots from @p firstThunk, counted from the name table at
-/// @p nameTable (the IAT itself where there is none).
+/// @p nameTable (the IAT itself where there is none). @p slotsLeft is how many more may be counted in this image.
 [[nodiscard]] std::expected<Range, Unreadable>
-thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, std::uint64_t firstThunk)
+thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, std::uint64_t firstThunk, std::uint64_t& slotsLeft)
 {
     const std::uint64_t table = nameTable != 0 ? nameTable : firstThunk;
     const Section* section = sectionHolding(layout, {.begin = table, .end = table + layout.pointerSize});
@@ -1038,7 +1050,8 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
     {
         return std::unexpected(Unreadable{.why = "an import's name table isn't in its file"});
     }
-    const std::uint64_t room = std::min((section->virtualAddress + section->length - table) / layout.pointerSize, MAX_THUNKS);
+    const std::uint64_t inSection = (section->virtualAddress + section->length - table) / layout.pointerSize;
+    const std::uint64_t room = std::min(inSection, slotsLeft + 1); // the null that ends the table isn't counted
     constexpr std::uint64_t BLOCK = 512;
     std::vector<std::byte> block;
     for (std::uint64_t first = 0; first < room; first += BLOCK)
@@ -1054,11 +1067,12 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
             if (readLe(block, slot * layout.pointerSize, layout.pointerSize) == 0)
             {
                 const std::uint64_t count = first + slot;
+                slotsLeft -= count;
                 return Range{.begin = firstThunk, .end = firstThunk + (count * layout.pointerSize)};
             }
         }
     }
-    return std::unexpected(Unreadable{.why = "an import's name table has no end"});
+    return std::unexpected(Unreadable{.why = room < inSection ? "it has too many imports to check" : "an import's name table has no end"});
 }
 
 /// Whether the NUL-terminated module name at the start of @p bytes is Cygwin's or MSYS2's runtime, any case.
@@ -1087,14 +1101,14 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
 /// A stripped image says nowhere where the list is, so it is found in the file's bytes: the one place in read-only
 /// data that holds the header followed by an entry whose sym is an import's slot; it ends where the next entry's
 /// sym isn't. The list must lie in bytes compared as they are: none of it in @p skipped (what the loader writes, or
-/// Windows may patch) or @p relocated (base relocations, which the runtime would read relocated), or a file could
+/// Windows may patch) or @p fixups (base relocations, sorted, which the runtime would read relocated), or a file could
 /// name other targets than the image does. Each entry must patch whole bytes of one section, none another's, the
 /// list itself, a header field, any table this reads (the dynamic relocation table too) or anything in @p skipped.
 /// Unreadable when the list can't be found, is found twice, or breaks those rules; a version 1 list, which has no
 /// header, can't be found. Nothing at all happens for an image that doesn't import the runtime, or whose imports
 /// can't be followed (loaderWrites() refuses those).
 [[nodiscard]] std::expected<void, Unreadable>
-pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> skipped, std::span<const Range> relocated)
+pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> skipped, std::span<const Fixup> fixups)
 {
     const auto malformed = [](std::string why)
     {
@@ -1106,6 +1120,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         return {};
     }
     bool cygwin = false;
+    std::uint64_t slotsLeft = MAX_THUNKS;
     std::vector<Range> slots;
     std::vector<Range> fixed = layout.steering; // what no pseudo-relocation may patch
     constexpr std::uint64_t DESCRIPTOR = 20;
@@ -1128,7 +1143,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             fixed.push_back({.begin = imports.rva, .end = at + DESCRIPTOR});
             break;
         }
-        auto thunks = thunkSlots(layout, file, nameTable, firstThunk);
+        auto thunks = thunkSlots(layout, file, nameTable, firstThunk, slotsLeft);
         if (!thunks.has_value())
         {
             return {};
@@ -1163,12 +1178,19 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         fixed.insert(fixed.end(), layout.dynamicPlacing.begin(), layout.dynamicPlacing.end());
     }
     fixed.insert(fixed.end(), skipped.begin(), skipped.end());
+    // A search, not a scan: a file may hold a great many list headers (#5051). No two of these overlap, or loaderWrites()
+    // would have refused them, but for the same slots named twice.
+    std::erase_if(slots, [](const Range& range) { return range.begin == range.end; });
+    std::ranges::sort(slots, {}, &Range::begin);
     const auto isSlot = [&slots, &layout](std::uint64_t rva)
     {
-        return std::ranges::any_of(
-            slots,
-            [&](const Range& range)
-            { return rva >= range.begin && rva + layout.pointerSize <= range.end && (rva - range.begin) % layout.pointerSize == 0; });
+        const auto after = std::ranges::upper_bound(slots, rva, {}, &Range::begin);
+        if (after == slots.begin())
+        {
+            return false;
+        }
+        const Range& range = *std::prev(after);
+        return rva + layout.pointerSize <= range.end && (rva - range.begin) % layout.pointerSize == 0;
     };
 
     constexpr std::uint64_t ENTRY = 12; // the header is as long as an entry
@@ -1220,8 +1242,11 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
     {
         return malformed("its pseudo-relocation list can't be found");
     }
+    // The fixups don't overlap, so the first that ends past the list's start is the only one to ask.
+    const auto fixup =
+        std::ranges::partition_point(fixups, [&list](const Fixup& before) { return before.rva + before.width <= list->begin; });
     if (std::ranges::any_of(skipped, [&list](const Range& range) { return overlaps(range, *list); }) ||
-        std::ranges::any_of(relocated, [&list](const Range& range) { return overlaps(range, *list); }))
+        (fixup != fixups.end() && fixup->rva < list->end))
     {
         return malformed("its pseudo-relocation list lies where it isn't compared as it is");
     }
@@ -1248,6 +1273,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
 {
     std::vector<Range> writes;
     std::vector<Table> tables;
+    std::uint64_t slotsLeft = MAX_THUNKS;
     const auto table = [&](Range range, std::size_t firstWrite)
     {
         tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size()});
@@ -1294,7 +1320,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
                 table({.begin = imports.rva, .end = at + DESCRIPTOR}, first);
                 break;
             }
-            auto slots = thunkSlots(layout, file, nameTable, firstThunk);
+            auto slots = thunkSlots(layout, file, nameTable, firstThunk, slotsLeft);
             if (!slots.has_value())
             {
                 return std::unexpected(std::move(slots.error()));
@@ -1330,7 +1356,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
                 table({.begin = delay.rva, .end = at + DESCRIPTOR}, first);
                 break;
             }
-            auto slots = thunkSlots(layout, file, nameTable, iat);
+            auto slots = thunkSlots(layout, file, nameTable, iat, slotsLeft);
             if (!slots.has_value())
             {
                 return std::unexpected(std::move(slots.error()));
@@ -1555,22 +1581,17 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
     return writes;
 }
 
-/// A base relocation the loader applied: @p width bytes at @p rva.
-struct Fixup
-{
-    std::uint64_t rva = 0;
-    unsigned width = 0;
-};
-
 /// Whether the import and delay-import descriptor tables read differently from the file and from memory. Both hold only
 /// RVAs and the loader writes neither, so a difference means the file changed. A table that can't be read from either
-/// side counts as no difference: the caller then reports why it couldn't compare.
+/// side counts as no difference, as does one larger than any the comparison follows, which isn't read (#5051): the
+/// caller then reports why it couldn't compare.
 [[nodiscard]] bool importTablesDiffer(const Layout& layout, const ReadAt& file, const ReadAt& memory)
 {
     for (const std::uint32_t index : {DIRECTORY_IMPORT, DIRECTORY_DELAY_IMPORT})
     {
         const Directory& directory = layout.directories[index];
-        if (directory.rva == 0 || directory.size == 0)
+        constexpr std::uint64_t MAX_IMPORT_TABLE = (MAX_DESCRIPTORS + 1) * 32; // a delay-import descriptor, the larger, is 32 bytes
+        if (directory.rva == 0 || directory.size == 0 || directory.size > MAX_IMPORT_TABLE)
         {
             continue;
         }
@@ -1603,6 +1624,10 @@ struct Fixup
     {
         return fixups;
     }
+    if (directory.size > MAX_RELOCATION_TABLE)
+    {
+        return std::unexpected(Unreadable{.why = "its relocation table is too large to check"});
+    }
     const Range table{.begin = directory.rva, .end = directory.rva + directory.size};
     if (std::optional<Unreadable> notCompared = mustBeCompared(layout, table, "relocation table"); notCompared.has_value())
     {
@@ -1617,14 +1642,26 @@ struct Fixup
     {
         return std::unexpected(std::move(bytes.error()));
     }
+    // Counted first, padding left out: growing into the list could hold three times as much (#5051).
+    std::size_t entries = 0;
     for (std::uint64_t block = 0; block + 8 <= bytes->size();)
     {
-        const std::uint64_t page = u32(*bytes, block);
         const std::uint64_t blockSize = u32(*bytes, block + 4);
         if (blockSize < 8 || block + blockSize > bytes->size())
         {
             return std::unexpected(Unreadable{.why = "its relocations are damaged"});
         }
+        for (std::uint64_t entry = block + 8; entry + 2 <= block + blockSize; entry += 2)
+        {
+            entries += (u16(*bytes, entry) >> 12U) != REL_ABSOLUTE ? 1U : 0U;
+        }
+        block += blockSize;
+    }
+    fixups.reserve(entries);
+    for (std::uint64_t block = 0; block + 8 <= bytes->size();)
+    {
+        const std::uint64_t page = u32(*bytes, block);
+        const std::uint64_t blockSize = u32(*bytes, block + 4); // checked above
         for (std::uint64_t entry = block + 8; entry + 2 <= block + blockSize; entry += 2)
         {
             const std::uint16_t value = u16(*bytes, entry);
@@ -1633,7 +1670,8 @@ struct Fixup
             {
                 continue;
             }
-            if (type != REL_HIGHLOW && type != REL_DIR64)
+            // A DIR64 is wider than a PE32 image's pointers, so no linker writes one there.
+            if (type != REL_HIGHLOW && (type != REL_DIR64 || !layout.pe32Plus))
             {
                 return std::unexpected(Unreadable{.why = std::format("it has a relocation of a kind this can't apply ({})", type)});
             }
@@ -1922,13 +1960,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     {
         std::vector<Range> skipped = *writes;
         skipped.insert(skipped.end(), layout->patches.begin(), layout->patches.end());
-        std::vector<Range> relocated;
-        relocated.reserve(fixups.size());
-        for (const Fixup& fixup : fixups)
-        {
-            relocated.push_back({.begin = fixup.rva, .end = fixup.rva + fixup.width});
-        }
-        if (std::expected<void, Unreadable> pseudo = pseudoRelocations(*layout, view, skipped, relocated); !pseudo.has_value())
+        if (std::expected<void, Unreadable> pseudo = pseudoRelocations(*layout, view, skipped, fixups); !pseudo.has_value())
         {
             layout->patchedBy = std::format("its Cygwin or MSYS2 runtime's pseudo-relocations: {}", pseudo.error().why);
         }
@@ -1937,6 +1969,8 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     // A slot the loader writes is skipped below, but not what it holds: still the file's value (relocated), as an
     // unresolved delay import's is, or a pointer out of the image, to the DLL or ntdll routine it was resolved to. One
     // that points elsewhere into the image was written by something else, and could steer calls into chosen code.
+    std::vector<std::byte> fileSlots;
+    std::vector<std::byte> memorySlots;
     for (const Range& write : *writes)
     {
         const Section* section = sectionHolding(*layout, write);
@@ -1945,23 +1979,30 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
             continue;
         }
         const unsigned width = layout->pointerSize;
+        // In blocks, not a slot at a time: each read of the file or the process is a system call (#5051).
+        constexpr std::uint64_t BLOCK = 64ULL * 1024U;
         for (std::uint64_t slot = write.begin; slot + width <= write.end; slot += width)
         {
-            std::vector<std::byte> fileValue(width);
-            std::vector<std::byte> memoryValue(width);
-            if (!view(section->rawPointer + (slot - section->virtualAddress), fileValue) || !memory(slot, memoryValue))
+            const std::uint64_t at = (slot - write.begin) % BLOCK;
+            if (at == 0)
             {
-                return unreadable("a slot its loader fills can't be read");
+                const std::uint64_t whole = write.end - slot - ((write.end - slot) % width);
+                fileSlots.resize(static_cast<std::size_t>(std::min(BLOCK, whole)));
+                memorySlots.resize(fileSlots.size());
+                if (!view(section->rawPointer + (slot - section->virtualAddress), fileSlots) || !memory(slot, memorySlots))
+                {
+                    return unreadable("a slot its loader fills can't be read");
+                }
             }
             if (const auto fixup = std::ranges::lower_bound(fixups, slot, {}, &Fixup::rva); fixup != fixups.end() && fixup->rva == slot)
             {
-                addDelta(fileValue, 0, fixup->width, delta);
+                addDelta(fileSlots, at, fixup->width, delta);
             }
-            if (fileValue == memoryValue)
+            const std::uint64_t value = readLe(memorySlots, at, width);
+            if (readLe(fileSlots, at, width) == value)
             {
                 continue;
             }
-            const std::uint64_t value = readLe(memoryValue, 0, width);
             // Back into the image: unreadable, not a mismatch, as a program may hook its own imports (and Windows may patch
             // an image it marks, which says so).
             if (value >= mappedBase && value - mappedBase < layout->sizeOfImage)

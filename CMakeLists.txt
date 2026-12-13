@@ -397,6 +397,7 @@ set(PLATFORM_SOURCES_WINDOWS
     src/Platform/Windows/DllSearchPolicy.cpp # where WinMain lets a DLL loaded by name come from (#3897)
     src/Platform/Windows/SdlEnvironment.cpp # the SDL variables an elevated WinMain removes first (#4103)
     src/Platform/Windows/PinnedFolder.cpp # the handed-over config folder, opened only relative to its held handle (#3774)
+    src/Platform/Windows/WindowsSettingsRemoval.cpp # the uninstaller's "also remove my settings", through held folder handles (#4115)
     src/Platform/Windows/HandleRelativeFile.cpp # opens, renames and deletes relative to a held folder handle: PinnedFolder and the elevated log (#4143)
     src/Platform/Windows/WindowsProcessDump.cpp
     src/Platform/Windows/WindowsDumpFolder.cpp # an elevated dump's folder: held, checked, and who can read it (#4164)
@@ -732,6 +733,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsEventLogHandle.h
         src/Platform/Windows/WindowsPdhQuery.h
         src/Platform/Windows/WindowsNtQuery.h
+        src/Platform/Windows/WindowsProcessSnapshot.h
         src/Platform/Windows/WindowsProcessSnapshotSize.h
         src/Platform/Windows/WindowsDiskProbe.h
         src/Platform/Windows/WindowsBatteryInfo.h
