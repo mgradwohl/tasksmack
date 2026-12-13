@@ -1152,6 +1152,22 @@ TEST(PeImageMatchTest, ATruncatedDynamicRelocationTableIsUnreadableAsBefore)
     }
 }
 
+// #5044: a table of millions of patches would take minutes to check, so one far past any real file's is refused by its
+// Size alone, before it is read.
+TEST(PeImageMatchTest, AnImplausiblyLargeDynamicRelocationTableIsRefused)
+{
+    constexpr std::uint32_t LIMIT = 4U * 1024U * 1024U;
+    for (const auto& [size, refusedForSize] : {std::pair{LIMIT, false}, std::pair{LIMIT + 1U, true}})
+    {
+        SCOPED_TRACE(size);
+        auto file = withArm64xFixups();
+        put32(file, rawOf(DVRT_RVA) + 4, size); // past .reloc's end either way
+        const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+        ASSERT_FALSE(summary.has_value());
+        EXPECT_EQ(summary.error().contains("its dynamic relocation table is implausibly large"), refusedForSize) << summary.error();
+    }
+}
+
 TEST(PeImageMatchTest, ADynamicRelocationTableInWritableDataIsUnreadable)
 {
     auto file = withArm64xFixups();
@@ -1767,6 +1783,28 @@ TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheImportTablesAreNotTrusted)
     const auto result = compare(file, image, PREFERRED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_NE(result.why.find("dynamic relocations: they patch its import tables"), std::string::npos) << result.why;
+}
+
+// Patches are checked against every import table at once (#5044): one over each of two is dropped, the rest still hold.
+TEST(PeImageMatchTest, PatchesOverTwoImportTablesAreBothDropped)
+{
+    const auto file = withTable(makeFile(),
+                                tableOf(1,
+                                        concat({
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0, NAMES_RVA - RDATA_RVA}))),
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                                        })));
+    auto image = mapImage(file, PREFERRED_BASE);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto call = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(call.verdict, Verdict::Matches) << call.why;
+    for (const std::uint32_t at : {IMPORTS_RVA, NAMES_RVA})
+    {
+        SCOPED_TRACE(at);
+        auto changed = image;
+        changed[at] ^= std::byte{0xFF};
+        EXPECT_EQ(compare(file, changed, PREFERRED_BASE).verdict, Verdict::Unreadable);
+    }
 }
 
 TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheRelocationTableAreRefused)

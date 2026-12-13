@@ -76,6 +76,9 @@ constexpr std::uint64_t MAX_HEADERS = 64ULL * 1024U;
 constexpr std::uint16_t MAX_SECTIONS = 96;
 constexpr std::uint64_t MAX_IMAGE = 0x80000000ULL;
 constexpr std::uint64_t MAX_TABLE = 64ULL * 1024U * 1024U;
+/// A dynamic relocation table's: each 2 bytes of it may be a patch, held and sorted (#5044). Windows' own programs, DLLs
+/// and drivers have at most 129 KB (dxgkrnl.sys, build 26300).
+constexpr std::uint64_t MAX_DYNAMIC_TABLE = 4ULL * 1024U * 1024U;
 constexpr std::uint64_t MAX_THUNKS = 1U << 20U;
 constexpr std::uint64_t MAX_DESCRIPTORS = 4096;
 constexpr std::uint64_t CHUNK = 1024ULL * 1024U;
@@ -749,6 +752,10 @@ void mergePatches(Layout& layout)
     {
         return malformed(std::format("its dynamic relocation table is of an unknown version ({})", version));
     }
+    if (u32(*tableHeader, 4) > MAX_DYNAMIC_TABLE)
+    {
+        return malformed("its dynamic relocation table is implausibly large");
+    }
     const Range table{.begin = at, .end = at + 8 + u32(*tableHeader, 4)};
     layout.dynamicTable = table;
     if (std::optional<Unreadable> notCompared = mustBeCompared(layout, table, "dynamic relocation table"); notCompared.has_value())
@@ -1214,6 +1221,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
 
     // A table need only be compared where something it says to skip lies in a compared section: a writable .idata
     // (MinGW, Go, Delphi) holds both its tables and its slots, and neither is compared.
+    std::vector<Range> neverPatched;
     for (const Table& source : tables)
     {
         const bool steersAComparison =
@@ -1235,12 +1243,22 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             // are compared, the others still hold, and a mismatch is unreadable. An ARM64X image's EC view has patches
             // there that its native view never gets (#4927). The load configuration's fields that place them are held
             // to the same in dynamicRelocations(); the EC view patches others.
-            if (!source.patchable &&
-                std::erase_if(layout.patches, [&source](const Range& patch) { return overlaps(patch, source.range); }) != 0)
+            if (!source.patchable)
             {
-                layout.patchedBy = "dynamic relocations: they patch its import tables";
+                neverPatched.push_back({.begin = source.range.begin, .end = source.range.end});
             }
         }
+    }
+    // In one pass, not one per table: a file may have thousands of tables and millions of patches (#5044).
+    neverPatched = sortedAndMerged(std::move(neverPatched));
+    const auto patchesATable = [&neverPatched](const Range& patch)
+    {
+        const auto after = std::ranges::upper_bound(neverPatched, patch.begin, {}, &Range::end);
+        return after != neverPatched.end() && overlaps(patch, *after);
+    };
+    if (std::erase_if(layout.patches, patchesATable) != 0)
+    {
+        layout.patchedBy = "dynamic relocations: they patch its import tables";
     }
     // Nothing the loader writes lies in code: a slot there would skip code that runs. Nor past a section's data, where
     // what the slot holds isn't checked.
