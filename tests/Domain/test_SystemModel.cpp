@@ -8,6 +8,10 @@
 /// - History tracking
 /// - Thread-safe operations
 /// - Per-core CPU tracking
+///
+/// Each test makes its model on the heap, not the stack, for ThreadSanitizer. libc++'s mutex destructor does nothing on
+/// Linux, so TSan isn't told that a stack mutex is gone: when the next test's model lies a mutex or two further along, it
+/// joins both models' lock orders into one cycle and reports a deadlock that can't happen. Freed memory it does forget.
 
 #include "Domain/NumaNodes.h"
 #include "Domain/SamplingConfig.h"
@@ -151,7 +155,8 @@ TEST(CpuCountersTest, TotalWithZeroValues)
 TEST(SystemModelTest, ConstructWithValidProbe)
 {
     auto probe = std::make_unique<MockSystemProbe>();
-    const Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    const Domain::SystemModel& model = *modelOnHeap;
 
     const auto snap = model.snapshot();
     EXPECT_EQ(snap.coreCount, 0);
@@ -160,7 +165,8 @@ TEST(SystemModelTest, ConstructWithValidProbe)
 
 TEST(SystemModelTest, ConstructWithNullProbeDoesNotCrash)
 {
-    Domain::SystemModel model(nullptr);
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(nullptr);
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh(); // Should not crash
 
     const auto snap = model.snapshot();
@@ -177,7 +183,8 @@ TEST(SystemModelTest, SampleDelegatesToRefresh)
     const std::vector<Platform::CpuCounters> perCore(4, cpu);
     probe->setCounters(makeSystemCounters(cpu, makeMemoryCounters(16ULL * 1024 * 1024 * 1024, 8ULL * 1024 * 1024 * 1024), 0, perCore));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     static_cast<Domain::ISamplable&>(model).sample();
 
     const auto snap = model.snapshot();
@@ -187,7 +194,8 @@ TEST(SystemModelTest, SampleDelegatesToRefresh)
 TEST(SystemModelTest, CpuDetailsAreCopiedIntoTheSnapshot)
 {
     // The probe's static CPU facts reach the UI unchanged (#809)
-    Domain::SystemModel model(nullptr);
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(nullptr);
+    Domain::SystemModel& model = *modelOnHeap;
     auto counters = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1000, 400));
     counters.cpuDetails.sockets = 2;
     counters.cpuDetails.physicalCores = 32;
@@ -201,7 +209,8 @@ TEST(SystemModelTest, CpuDetailsAreCopiedIntoTheSnapshot)
 
 TEST(SystemModelTest, PublishesCoherentVersionedState)
 {
-    Domain::SystemModel model(nullptr);
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(nullptr);
+    Domain::SystemModel& model = *modelOnHeap;
     const auto counters = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1000, 400));
 
     model.updateFromCounters(counters, 1.0);
@@ -226,7 +235,8 @@ TEST(SystemModelTest, CapabilitiesAreExposedFromProbe)
     caps.hasIoWait = true;
     probe->setCapabilities(caps);
 
-    const Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    const Domain::SystemModel& model = *modelOnHeap;
 
     const auto& modelCaps = model.capabilities();
     EXPECT_TRUE(modelCaps.hasPerCoreCpu);
@@ -252,7 +262,8 @@ TEST(SystemModelTest, MemoryMetricsCalculatedCorrectly)
     );
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -272,7 +283,8 @@ TEST(SystemModelTest, MemoryPercentageEdgeCases)
     const auto mem = makeMemoryCounters(1024ULL * 1024, 0);
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -292,7 +304,8 @@ TEST(SystemModelTest, MemoryFallbackWhenNoAvailable)
     mem.hasAvailableBytes = false;
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -308,7 +321,8 @@ TEST(SystemModelTest, MemAvailableZeroIsMemoryExhaustedNotMissing)
     auto* rawProbe = probe.get();
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), makeMemoryCounters(100, 0, 20, 30, 10)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     EXPECT_EQ(model.snapshot().memoryUsedBytes, 100U);
@@ -321,7 +335,8 @@ TEST(SystemModelTest, MemoryUsedNeverWrapsBelowZero)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), makeMemoryCounters(100, 150)));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     EXPECT_EQ(model.snapshot().memoryUsedBytes, 0U);
 
@@ -330,7 +345,8 @@ TEST(SystemModelTest, MemoryUsedNeverWrapsBelowZero)
     auto legacy = makeMemoryCounters(100, 0, 60, 50, 10);
     legacy.hasAvailableBytes = false;
     rawLegacy->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), legacy));
-    Domain::SystemModel legacyModel(std::move(legacyProbe));
+    const auto legacyModelOnHeap = std::make_unique<Domain::SystemModel>(std::move(legacyProbe));
+    Domain::SystemModel& legacyModel = *legacyModelOnHeap;
     legacyModel.refresh();
     EXPECT_EQ(legacyModel.snapshot().memoryUsedBytes, 0U);
 
@@ -340,7 +356,8 @@ TEST(SystemModelTest, MemoryUsedNeverWrapsBelowZero)
     auto wrapping = makeMemoryCounters(100, 0, std::numeric_limits<std::uint64_t>::max(), 1, 0);
     wrapping.hasAvailableBytes = false;
     rawWrapping->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), wrapping));
-    Domain::SystemModel wrappingModel(std::move(wrappingProbe));
+    const auto wrappingModelOnHeap = std::make_unique<Domain::SystemModel>(std::move(wrappingProbe));
+    Domain::SystemModel& wrappingModel = *wrappingModelOnHeap;
     wrappingModel.refresh();
     EXPECT_EQ(wrappingModel.snapshot().memoryUsedBytes, 0U);
 }
@@ -375,7 +392,8 @@ TEST(SystemModelTest, SampleIsStampedBeforeThePowerRead)
     auto probe = std::make_unique<MockSystemProbe>();
     probe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), makeMemoryCounters(100, 50)));
     std::chrono::steady_clock::time_point powerReadAt;
-    Domain::SystemModel model(std::move(probe), std::make_unique<TimedPowerProbe>(&powerReadAt));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe), std::make_unique<TimedPowerProbe>(&powerReadAt));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     model.refresh();
 
@@ -404,7 +422,8 @@ TEST(SystemModelTest, SwapMetricsCalculatedCorrectly)
     );
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -429,7 +448,8 @@ TEST(SystemModelTest, SwapFreeAboveTotalReadsAsZeroUsed)
     );
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -460,7 +480,8 @@ namespace
     caps.hasCommitCharge = capability;
     probe->setCapabilities(caps);
     probe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     return model.snapshot();
 }
@@ -501,7 +522,8 @@ TEST(SystemModelTest, CompressedSwapPassesThroughWithItsRatioAndHistory)
     auto* rawProbe = probe.get();
     auto mem = makeMemoryCounters(16ULL << 30U, 8ULL << 30U);
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh(); // the seed: no history yet
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1500), mem));
     model.refresh();
@@ -540,7 +562,8 @@ TEST(SystemModelTest, WindowsCompressedMemoryPassesThroughWithoutARatio)
     mem.hasMemoryCompression = true;
     mem.memoryCompressionBytes = 300ULL << 20U;
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh(); // the seed: no history yet
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1500), mem));
     model.refresh();
@@ -570,7 +593,8 @@ TEST(SystemModelTest, SwapZeroWhenNoSwap)
     // swapTotal and swapFree default to 0
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), mem));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -588,7 +612,8 @@ TEST(SystemModelTest, FirstRefreshShowsZeroCpu)
     auto probe = std::make_unique<MockSystemProbe>();
     probe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -604,7 +629,8 @@ TEST(SystemModelTest, CpuPercentCalculatedFromDeltas)
     // First sample: user=1000, system=500, idle=8500 (total=10000)
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Second sample: user=2000, system=1000, idle=17000 (total=20000)
@@ -629,7 +655,8 @@ TEST(SystemModelTest, CpuPercentHighUsage)
     // First sample
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 1000, 8000), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Second sample: 90% busy (idle only 10%)
@@ -650,7 +677,8 @@ TEST(SystemModelTest, CpuPercentWithIoWaitAndSteal)
     // First sample
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8000, 300, 200), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Second sample with iowait and steal
@@ -671,7 +699,8 @@ TEST(SystemModelTest, CpuPercentCountsIowaitAsIdle)
     auto* rawProbe = probe.get();
 
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8000, 300, 200), makeMemoryCounters(1024, 512)));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Delta: user=1000, system=500, idle=7000, iowait=1000, steal=500 (total=10000)
@@ -699,7 +728,8 @@ TEST(SystemModelTest, CpuPercentCountsGuestTimeOnce)
     };
 
     rawProbe->setCounters(makeSystemCounters(withGuest(0, 0, 0), makeMemoryCounters(1024, 512)));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     rawProbe->setCounters(makeSystemCounters(withGuest(4000, 4000, 4000), makeMemoryCounters(1024, 512)));
@@ -719,7 +749,8 @@ TEST(SystemModelTest, CpuPercentClampsToValidRange)
     // First sample
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 10000), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Second sample: 100% idle
@@ -746,7 +777,8 @@ TEST(SystemModelTest, PerCoreCpuTracking)
     };
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(3000, 0, 1500, 15500), makeMemoryCounters(1024, 512), 0, cores1));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Second sample
@@ -797,7 +829,8 @@ namespace
         {makeCpuCounters(0, 0, 0, 1000), makeCpuCounters(0, 0, 0, 1000), makeCpuCounters(0, 0, 0, 1000), makeCpuCounters(0, 0, 0, 1000)});
     first.numaNodes = nodes();
     rawProbe->setCounters(first);
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     auto second =
@@ -890,7 +923,8 @@ TEST(SystemModelTest, HistoryTracksMultipleSamples)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
 
     // Sample 0 (baseline): total=10000, all idle
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 10000), makeMemoryCounters(1000, 500) // 50% memory
@@ -923,7 +957,8 @@ TEST(SystemModelTest, HistoryTracksMultipleSamples)
 TEST(SystemModelTest, HistoryInitiallyEmpty)
 {
     auto probe = std::make_unique<MockSystemProbe>();
-    const Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    const Domain::SystemModel& model = *modelOnHeap;
 
     EXPECT_TRUE(model.publication()->cpuHistory.empty());
     EXPECT_TRUE(model.publication()->memoryHistory.empty());
@@ -938,7 +973,8 @@ TEST(SystemModelTest, PerCoreHistoryTracked)
     const std::vector<Platform::CpuCounters> cores1 = {makeCpuCounters(0, 0, 0, 10000)};
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 10000), makeMemoryCounters(1024, 512), 0, cores1));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Second sample
@@ -965,7 +1001,8 @@ TEST(SystemModelTest, PerCoreHistoryStaysAlignedOnCoreCountDecrease)
     // Sample 1: baseline (no delta yet, first refresh is discarded)
     const std::vector<Platform::CpuCounters> cores1 = {makeCpuCounters(0, 0, 0, 10000), makeCpuCounters(0, 0, 0, 10000)};
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 20000), makeMemoryCounters(1024, 512), 0, cores1));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh(); // establishes baseline, no history entry
 
     // Sample 2: both cores active → 1 entry per core ring
@@ -1045,7 +1082,8 @@ TEST(SystemModelTest, OfflineInteriorCoreKeepsEveryOtherCoreOnItsOwnHistory)
     };
 
     setSample(0, {0, 1, 2, 3});
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh(); // baseline
     setSample(1, {0, 1, 2, 3});
     model.refresh();
@@ -1108,7 +1146,8 @@ TEST(SystemModelTest, ImplausibleCoreIdIsDropped)
     };
 
     setSample(0, 0);
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     setSample(500, 500);
     model.refresh();
@@ -1148,7 +1187,8 @@ TEST(SystemModelTest, SeenCoreIdsListOnlyTheIdsTheProbeReported)
     const std::vector<std::size_t> reported{0, 1, 2, 3, 6, 7, 8};
 
     setCoreSample(*rawProbe, 0, reported);
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     setCoreSample(*rawProbe, 1, reported);
     model.refresh();
@@ -1166,7 +1206,8 @@ TEST(SystemModelTest, SeenCoreIdsAreKnownFromTheFirstSample)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
     setCoreSample(*rawProbe, 0, {2, 0, 1}); // listed out of order: published ascending
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     EXPECT_EQ(model.snapshot().seenCoreIds, (std::vector<std::size_t>{0, 1, 2}));
@@ -1180,7 +1221,8 @@ TEST(SystemModelTest, ACoreSeenThenOfflineStaysInSeenCoreIds)
     auto* rawProbe = probe.get();
 
     setCoreSample(*rawProbe, 0, {0, 1, 2, 3});
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     setCoreSample(*rawProbe, 1, {0, 1, 2, 3});
     model.refresh();
@@ -1202,7 +1244,8 @@ TEST(SystemModelTest, ImplausibleCoreIdIsNotSeen)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
     setCoreSample(*rawProbe, 0, {0, std::numeric_limits<std::size_t>::max()});
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     EXPECT_EQ(model.snapshot().seenCoreIds, (std::vector<std::size_t>{0}));
@@ -1228,7 +1271,8 @@ TEST(SystemModelTest, HotAddedCoreIsBackfilledWithGaps)
     };
 
     oneCore(0, 0);
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh(); // baseline
     oneCore(100, 100);
     model.refresh();
@@ -1260,7 +1304,8 @@ TEST(SystemModelTest, HotAddedCoreIsBackfilledWithGaps)
 TEST(SystemModelTest, UpdateFromCountersWorks)
 {
     auto probe = std::make_unique<MockSystemProbe>();
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
 
     const auto counters = makeSystemCounters(
         makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(16ULL * 1024 * 1024 * 1024, 8ULL * 1024 * 1024 * 1024), 12345);
@@ -1274,7 +1319,8 @@ TEST(SystemModelTest, UpdateFromCountersWorks)
 TEST(SystemModelTest, UpdateFromCountersCalculatesDelta)
 {
     auto probe = std::make_unique<MockSystemProbe>();
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
 
     // First update
     model.updateFromCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(1024, 512)));
@@ -1296,7 +1342,8 @@ TEST(SystemModelTest, ConcurrentSnapshotAccess)
     probe->setCounters(
         makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(8ULL * 1024 * 1024 * 1024, 4ULL * 1024 * 1024 * 1024)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     std::vector<std::thread> readers;
@@ -1335,7 +1382,8 @@ TEST(SystemModelTest, ConcurrentRefreshAndRead)
 
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
 
     std::atomic<bool> done{false};
 
@@ -1392,7 +1440,8 @@ TEST(SystemModelTest, ZeroTotalCpuDeltaHandled)
 
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Same counters (no delta), as from a stalled or failing probe - shouldn't crash
@@ -1420,7 +1469,8 @@ TEST(SystemModelTest, RegressedCpuFieldDoesNotUnderflowIntoPinned100Percent)
     // user=1000 nice=0 system=500 idle=8500 iowait=100 steal=0 -> total=10100
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500, 100, 0), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Total still increases (10100 -> 11650), but iowait regresses (100 -> 50), simulating a
@@ -1443,7 +1493,8 @@ TEST(SystemModelTest, RegressedIowaitDoesNotCancelIdleGrowth)
     auto* rawProbe = probe.get();
     // user=1000 system=500 idle=8500 iowait=1000 -> total 11000
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500, 1000, 0), makeMemoryCounters(1024, 512)));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // user +1500, idle +500, iowait 1000 -> 400 (regressed, counted as 0). idle + iowait went
@@ -1466,7 +1517,8 @@ TEST(SystemModelTest, UptimeTracked)
     probe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(1024, 512), 86400 // 1 day
                                           ));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -1480,7 +1532,8 @@ TEST(SystemModelTest, CoreCountReported)
     const std::vector<Platform::CpuCounters> cores(8, makeCpuCounters(1000, 0, 500, 8500));
     probe->setCounters(makeSystemCounters(makeCpuCounters(8000, 0, 4000, 68000), makeMemoryCounters(1024, 512), 0, cores));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -1492,7 +1545,8 @@ TEST(SystemModelTest, MaxHistorySecondsClamped)
     auto probe = std::make_unique<MockSystemProbe>();
     probe->setCounters(makeSystemCounters(makeCpuCounters(100, 0, 50, 500), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
 
     // Default should match shared sampling default
     EXPECT_DOUBLE_EQ(model.maxHistorySeconds(), Domain::Sampling::HISTORY_SECONDS_DEFAULT);
@@ -1517,7 +1571,8 @@ TEST(SystemModelTest, MaxHistorySecondsIsSafeToReadWhileItChanges)
 {
     auto probe = std::make_unique<MockSystemProbe>();
     probe->setCounters(makeSystemCounters(makeCpuCounters(100, 0, 50, 500), makeMemoryCounters(1024, 512)));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     constexpr double SHORT_WINDOW = 60.0;
@@ -1554,7 +1609,8 @@ TEST(SystemModelTest, ShrinkingTheHistoryWindowRepublishesTheTrimmedHistory)
 {
     auto probe = std::make_unique<MockSystemProbe>();
     const auto counters = makeSystemCounters(makeCpuCounters(100, 0, 50, 500), makeMemoryCounters(1024, 512));
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxHistorySeconds(Domain::Sampling::HISTORY_SECONDS_DEFAULT);
 
     for (int i = 0; i <= 100; ++i)
@@ -1578,7 +1634,8 @@ TEST(SystemModelTest, ShrinkingTheHistoryWindowRepublishesTheTrimmedHistory)
 
 TEST(SystemModelTest, ChangingTheHistoryWindowBeforeAnySamplePublishesNothing)
 {
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxHistorySeconds(Domain::Sampling::HISTORY_SECONDS_MIN);
     EXPECT_EQ(model.publicationVersion(), 0U);
 }
@@ -1676,7 +1733,8 @@ struct PublishedValues
 // samples to new blocks.
 TEST(SystemModelTest, OlderPublicationIsUnchangedByLaterSamplesAndTrims)
 {
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxHistorySeconds(60.0);
     std::uint64_t step = 0;
     for (; step < 100; ++step)
@@ -1705,7 +1763,8 @@ TEST(SystemModelTest, OlderPublicationIsUnchangedByLaterSamplesAndTrims)
 // every series stays aligned with the timestamps.
 TEST(SystemModelTest, ConsecutivePublicationsShareTheirHistory)
 {
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxHistorySeconds(120.0);
     std::uint64_t step = 0;
     for (; step < 300; ++step)
@@ -1750,7 +1809,8 @@ TEST(SystemModelTest, ReadingPublishedHistoryWhileSamplingIsRaceFree)
 {
     constexpr int SAMPLES = 1998;
     constexpr int PACE_EVERY = 9;
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxHistorySeconds(Domain::Sampling::HISTORY_SECONDS_MIN);
     model.updateFromCounters(sharedHistoryCounters(0), 0.0);
     model.updateFromCounters(sharedHistoryCounters(1), 1.0);
@@ -1822,7 +1882,8 @@ TEST(SystemModelTest, NetworkCapabilityExposed)
     caps.hasNetworkCounters = true;
     probe->setCapabilities(caps);
 
-    const Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    const Domain::SystemModel& model = *modelOnHeap;
 
     const auto& modelCaps = model.capabilities();
     EXPECT_TRUE(modelCaps.hasNetworkCounters);
@@ -1843,7 +1904,8 @@ TEST(SystemModelTest, NetworkRatesZeroOnFirstSample)
     );
     rawProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto snap = model.snapshot();
@@ -1867,7 +1929,8 @@ TEST(SystemModelTest, NetworkRatesComputedFromDeltas)
     );
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 0.0); // t=0
 
     // Second sample: increased counters after 1 second
@@ -1901,7 +1964,8 @@ TEST(SystemModelTest, NetworkRatesHandleCounterRollback)
     );
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 0.0);
 
     // Second sample: counters lower (system restart or counter overflow)
@@ -1934,7 +1998,8 @@ TEST(SystemModelTest, NetworkHistoryTracked)
     );
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 0.0);
 
     // Add several samples
@@ -1979,7 +2044,8 @@ TEST(SystemModelTest, NetworkRatesWithVariableTimeDelta)
         makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 0, 0);
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 0.0);
 
     // 1000 bytes in 0.5 seconds = 2000 bytes/sec
@@ -2006,7 +2072,8 @@ TEST(SystemModelTest, NetworkRatesZeroWhenTimeDeltaIsZero)
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1000, 2000);
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     // Same timestamp - time delta is 0
@@ -2029,7 +2096,8 @@ TEST(SystemModelTest, NetworkHistoryTrimmedByTime)
         makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 0, 0);
     rawProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxHistorySeconds(10.0); // Short window for testing
 
     // First sample at t=0
@@ -2085,7 +2153,8 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesZeroOnFirstSample)
                                              {iface1, iface2});
     rawProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters, 1.0);
 
     auto snap = model.snapshot();
@@ -2125,7 +2194,8 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesComputedFromDeltas)
                                               {iface1_t1, iface2_t1});
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample 1 second later with increased counters
@@ -2173,7 +2243,8 @@ Domain::SystemSnapshot totalAfterOneSecond(const std::vector<std::pair<std::stri
     const auto cpu = makeCpuCounters(100, 0, 50, 850);
     const auto memory = makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024);
     auto probe = std::make_unique<MockSystemProbe>();
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(makeSystemCounters(cpu, memory, 0, {}, 0, 0, before), 1.0);
     model.updateFromCounters(makeSystemCounters(makeCpuCounters(200, 0, 100, 1700), memory, 0, {}, 0, 0, after), 2.0);
     return model.snapshot();
@@ -2220,7 +2291,8 @@ TEST(SystemModelTest, AnInterfaceCounterJumpAboveTheCeilingIsAGapNotASpike)
     // interface counter plotted an absurd spike that blew out the network chart's scale.
     constexpr uint64_t BASE = 1'000'000;
     const auto jump = static_cast<uint64_t>(2.0 * Domain::Sampling::MAX_SANE_RATE_BPS_DEFAULT); // 2x the ceiling in 1 s
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     sampleInterfaces(model, {{"eth0", BASE, BASE}, {"wlan0", BASE, BASE}}, 1.0);
     sampleInterfaces(model, {{"eth0", BASE + 5'000, BASE + 700}, {"wlan0", BASE + 100, BASE + 10}}, 2.0);
     sampleInterfaces(model, {{"eth0", BASE + 5'000 + jump, BASE + 1'400}, {"wlan0", BASE + 200, BASE + 20}}, 3.0);
@@ -2252,7 +2324,8 @@ TEST(SystemModelTest, ANewInterfacesFirstSampleIsAGapInItsHistoryNotAZero)
     // #2129: an interface appearing (a VPN connecting, WSL adding an adapter) has no rate on its first
     // sample. Its history starts with a gap there, not a 0 B/s point, and has a rate on the next.
     constexpr uint64_t BASE = 1'000'000;
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     sampleInterfaces(model, {{"eth0", BASE, BASE}}, 1.0);
     sampleInterfaces(model, {{"eth0", BASE + 1'000, BASE + 100}}, 2.0);                                  // history[0]
     sampleInterfaces(model, {{"eth0", BASE + 2'000, BASE + 200}, {"tun0", BASE, BASE}}, 3.0);            // history[1]
@@ -2283,7 +2356,8 @@ TEST(SystemModelTest, AnInterfaceCounterResetIsAGapAndRebaselinesNotAZero)
     // dip, and the next sample rates from the new counters.
     using Domain::InterfaceRateStatus;
     constexpr uint64_t BASE = 1'000'000;
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     sampleInterfaces(model, {{"eth0", BASE, BASE}, {"wlan0", BASE, BASE}}, 1.0);
     sampleInterfaces(model, {{"eth0", BASE + 1'000, BASE + 100}, {"wlan0", BASE + 50, BASE + 5}}, 2.0); // history[0]
     sampleInterfaces(model, {{"eth0", 500, 50}, {"wlan0", BASE + 100, BASE + 10}}, 3.0);                // history[1]: eth0 reset
@@ -2317,7 +2391,8 @@ TEST(SystemModelTest, AMeasuredZeroInterfaceRateStaysZeroInItsHistory)
     // 0 B/s, a point at 0 in its history and the Total, with status Measured (#1375).
     using Domain::InterfaceRateStatus;
     constexpr uint64_t BASE = 1'000'000;
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     sampleInterfaces(model, {{"eth0", BASE, BASE}}, 1.0);
     sampleInterfaces(model, {{"eth0", BASE, BASE}}, 2.0);
     sampleInterfaces(model, {{"eth0", BASE, BASE}}, 3.0);
@@ -2349,7 +2424,8 @@ TEST(SystemModelTest, InterfaceRateStatusTellsAMeasuredZeroFromNoReading)
     using Domain::InterfaceRateStatus;
     constexpr uint64_t BASE = 1'000'000;
     const auto jump = static_cast<uint64_t>(2.0 * Domain::Sampling::MAX_SANE_RATE_BPS_DEFAULT);
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
 
     sampleInterfaces(model, {{"eth0", BASE, BASE}}, 1.0);
     auto snap = model.snapshot();
@@ -2381,7 +2457,8 @@ TEST(SystemModelTest, TheConfiguredNetworkCeilingAppliesToInterfaceRates)
 {
     // The ceiling is [metrics] max_sane_rate_bps, shared with ProcessModel; lowered to its minimum,
     // a 2 GB/s interface sample is dropped, and one just under the ceiling is kept.
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxSaneNetworkRate(Domain::Sampling::MAX_SANE_RATE_BPS_MIN);
     const auto ceiling = static_cast<uint64_t>(Domain::Sampling::MAX_SANE_RATE_BPS_MIN);
     sampleInterfaces(model, {{"eth0", 0, 0}}, 1.0);
@@ -2399,7 +2476,8 @@ TEST(SystemModelTest, TheNetworkCeilingAppliesToTheAggregateCounterFallback)
     // #1337: a probe with no per-interface counters falls back to the summed netRxBytes/netTxBytes.
     // That branch applies the same ceiling (#1291): above it the snapshot reads 0 and the history
     // has a NaN gap; exactly at it the rate is kept.
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxSaneNetworkRate(Domain::Sampling::MAX_SANE_RATE_BPS_MIN);
     const auto ceiling = static_cast<uint64_t>(Domain::Sampling::MAX_SANE_RATE_BPS_MIN);
     const auto cpu = makeCpuCounters(100, 0, 50, 850);
@@ -2451,7 +2529,8 @@ TEST(SystemModelTest, InterfaceSnapshotsSayWhetherThePlatformClassifiedThem)
     const auto unclassified = makeInterfaceCounters("veth0", 1000, 1000);
     const auto cpu = makeCpuCounters(100, 0, 50, 850);
     const auto memory = makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024);
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(makeSystemCounters(cpu, memory, 0, {}, 0, 0, {classified, unclassified}), 1.0);
 
     const auto snap = model.snapshot();
@@ -2482,7 +2561,8 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesHandleNewInterface)
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1000, 500, {iface1});
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample adds a new interface (e.g., VPN connected)
@@ -2521,7 +2601,8 @@ TEST(SystemModelTest, TotalNetworkRateDoesNotSpikeWhenAnInterfaceAppears)
     const auto wifi1 = makeInterfaceCounters("Wi-Fi", 1'000'000, 500'000);
     const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), mem, 0, {}, 1'000'000, 500'000, {wifi1});
     probe->setCounters(counters1);
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     constexpr std::uint64_t WSL_LIFETIME_RX = 10'000'000'000ULL;
@@ -2550,7 +2631,8 @@ TEST(SystemModelTest, TotalNetworkRateKeepsTheRemainingInterfacesWhenOneDisappea
                                               1500,
                                               {makeInterfaceCounters("eth0", 1000, 500), makeInterfaceCounters("wlan0", 2000, 1000)});
     probe->setCounters(counters1);
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     const auto counters2 =
@@ -2580,7 +2662,8 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesHandleInterfaceRemoval)
                                               {iface1, iface2});
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample - wlan0 is gone (e.g., Wi-Fi disabled)
@@ -2616,7 +2699,8 @@ TEST(SystemModelTest, PerInterfaceHistoryPrunedAfterExtendedAbsence)
     auto probe = std::make_unique<MockSystemProbe>();
     auto* rawProbe = probe.get();
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.setMaxHistorySeconds(Domain::Sampling::HISTORY_SECONDS_MIN);
 
     const auto iface1 = makeInterfaceCounters("eth0", 1000, 500);
@@ -2657,7 +2741,8 @@ TEST(SystemModelTest, PerInterfaceHistoryPrunedAfterExtendedAbsence)
 TEST(SystemModelTest, PerInterfaceHistoryRecordsMissingSamplesAsNaN)
 {
     auto probe = std::make_unique<MockSystemProbe>();
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
 
     const auto eth0 = makeInterfaceCounters("eth0", 1000, 500);
     const auto wlan0 = makeInterfaceCounters("wlan0", 2000, 1000);
@@ -2712,7 +2797,8 @@ TEST(SystemModelTest, PerInterfaceNetworkRatesWithVariableTimeDelta)
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1000, 500, {iface1});
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample 0.5 seconds later
@@ -2747,7 +2833,8 @@ TEST(SystemModelTest, PerInterfaceMetadataPreserved)
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 1000, 500, {iface});
     rawProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters, 1.0);
 
     auto snap = model.snapshot();
@@ -2770,7 +2857,8 @@ TEST(SystemModelTest, PerInterfaceNetworkEmptyWhenNoInterfaces)
         makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024ULL * 1024 * 1024, 512ULL * 1024 * 1024), 0, {}, 0, 0, {});
     rawProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters, 1.0);
 
     const auto snap = model.snapshot();
@@ -2789,7 +2877,8 @@ TEST(SystemModelTest, CpuIowaitHistoryTracked)
     // First sample
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8000, 500), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Second sample with iowait delta
@@ -2808,7 +2897,8 @@ TEST(SystemModelTest, CpuIdleHistoryTracked)
     // First sample
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8000), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     // Second sample
@@ -2832,7 +2922,8 @@ TEST(SystemModelTest, MemoryCachedHistoryTracked)
                                         64ULL * 1024 * 1024);  // buffers
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), mem));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     model.refresh(); // Need two samples for history
 
@@ -2849,7 +2940,8 @@ TEST(SystemModelTest, PerInterfaceRxHistoryTracked)
     const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024, 512), 0, {}, 1000, 500, {iface});
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample
@@ -2876,7 +2968,8 @@ TEST(SystemModelTest, PerInterfaceTxHistoryTracked)
     const auto counters1 = makeSystemCounters(makeCpuCounters(100, 0, 50, 850), makeMemoryCounters(1024, 512), 0, {}, 1000, 500, {iface});
     rawProbe->setCounters(counters1);
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(counters1, 1.0);
 
     // Second sample
@@ -2898,7 +2991,8 @@ TEST(SystemModelTest, BatteryChargeHistoryTracked)
     // Setup basic counters
     rawProbe->setCounters(makeSystemCounters(makeCpuCounters(1000, 0, 500, 8500), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     model.refresh();
 
@@ -2917,7 +3011,8 @@ TEST(SystemModelTest, BatteryChargeHistoryIsNaNWithoutABattery)
     powerProbe->setCapabilities({}); // No battery
     powerProbe->setCounters(Platform::PowerCounters{});
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     model.refresh();
 
@@ -2942,7 +3037,8 @@ TEST(SystemModelTest, BatteryChargeHistoryHoldsTheChargeAndNaNForAnUnreadCharge)
     counters.chargePercent = 75;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh(); // The baseline: history starts with the second sample
     model.refresh();
     counters.chargePercent = -1;
@@ -2971,7 +3067,8 @@ TEST(SystemModelTest, ABatterysUnreportedValuesAreNoneAndAnEmptyBatteryIsZero)
     counters.timeToFullSec = 0;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     const Domain::PowerStatus unreported = model.snapshot().power;
     ASSERT_TRUE(unreported.hasBattery);
@@ -3011,7 +3108,8 @@ TEST(SystemModelTest, TheBatterysLiveValuesComeFromOneReadingAndGoWithTheirCapab
     counters.voltageNowMv = 12600;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     const Domain::PowerStatus live = model.snapshot().power;
     EXPECT_TRUE(live.reportsRate && live.reportsRemaining && live.reportsVoltage);
@@ -3059,7 +3157,8 @@ TEST(SystemModelTest, ABatteryInsertedAfterStartIsShown)
     counters.chargePercent = 60;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     EXPECT_FALSE(model.snapshot().power.hasBattery);
 
@@ -3083,7 +3182,8 @@ TEST(SystemModelTest, ABatteryWhoseReadingIsNotPresentIsNoBattery)
     counters.chargePercent = 60;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
     ASSERT_TRUE(model.snapshot().power.hasBattery);
 
@@ -3108,7 +3208,8 @@ TEST(SystemModelTest, PowerStatus_NoBattery_WhenNoPowerProbe)
     auto probe = std::make_unique<MockSystemProbe>();
     probe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), makeMemoryCounters(1024, 512)));
 
-    Domain::SystemModel model(std::move(probe)); // no power probe
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(probe)); // no power probe
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     EXPECT_FALSE(model.snapshot().power.hasBattery);
@@ -3136,7 +3237,8 @@ TEST(SystemModelTest, PowerStatus_HasBattery_WhenPowerProbeReportsIt)
     counters.timeToEmptySec = 7200;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto& power = model.snapshot().power;
@@ -3170,7 +3272,8 @@ TEST(SystemModelTest, PowerStatus_BatteryDetailsFollowTheProbesCapabilities)
         counters.cycleCount = 123;
         counters.manufacturer = "Contoso";
         powerProbe->setCounters(counters);
-        Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+        const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+        Domain::SystemModel& model = *modelOnHeap;
         model.refresh();
         return model.snapshot().power;
     };
@@ -3204,7 +3307,8 @@ TEST(SystemModelTest, PowerStatus_Charging)
     counters.timeToFullSec = 3600;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto& power = model.snapshot().power;
@@ -3232,7 +3336,8 @@ TEST(SystemModelTest, PowerStatus_Full)
     counters.chargePercent = 100;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto& power = model.snapshot().power;
@@ -3257,7 +3362,8 @@ TEST(SystemModelTest, PowerStatus_NoBatteryKeepsTheAdapterReport)
         counters.isOnAc = online;
         powerProbe->setCounters(counters);
 
-        Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+        const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+        Domain::SystemModel& model = *modelOnHeap;
         model.refresh();
 
         const auto& power = model.snapshot().power;
@@ -3283,7 +3389,8 @@ TEST(SystemModelTest, PowerStatus_NotCharging)
     counters.chargePercent = 80;
     powerProbe->setCounters(counters);
 
-    Domain::SystemModel model(std::move(sysProbe), std::move(powerProbe));
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
     model.refresh();
 
     const auto& power = model.snapshot().power;
@@ -3368,7 +3475,8 @@ TEST(SystemModelTest, PublicationDoesNotWaitForTheWriterToCopyHistory)
     constexpr std::size_t WRITES = 40;
     constexpr double STEP_SECONDS = static_cast<double>(Domain::Sampling::REFRESH_INTERVAL_MIN_MS) / 1000.0;
 
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     double now = 1000.0;
     std::uint64_t step = 0;
     for (std::size_t i = 0; i < PREFILL_SAMPLES; ++i)
@@ -3411,7 +3519,8 @@ TEST(SystemModelTest, ConcurrentWritersPublishEveryGenerationInOrder)
     constexpr int RESIZES = 300;
     constexpr double STEP_SECONDS = static_cast<double>(Domain::Sampling::REFRESH_INTERVAL_MIN_MS) / 1000.0;
 
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(makeManyInterfaces(INTERFACES, 1), 1000.0); // publish once so resizes republish
 
     TestPublication::ReadPacer pacer;
@@ -3511,7 +3620,8 @@ TEST(SystemModelTest, InterfaceRatesAndGapsHoldAtHundredsOfChurningInterfaces)
             makeCpuCounters(100 * second, 0, 50 * second, 850 * second), makeMemoryCounters(1024, 512), 0, {}, 0, 0, std::move(interfaces));
     };
 
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(countersAt(1, false), 1.0); // no history yet: nothing to take a delta against
     model.updateFromCounters(countersAt(2, false), 2.0); // history[0]
     model.updateFromCounters(countersAt(3, true), 3.0);  // history[1]: churned and reordered
@@ -3558,7 +3668,8 @@ TEST(SystemModelTest, InterfaceRatesAndGapsHoldAtHundredsOfChurningInterfaces)
 TEST(SystemModelTest, ARepeatedInterfaceNameTakesItsRateFromTheFirstPreviousEntry)
 {
     // The sorted lookup keeps the linear scan's answer when a probe repeats a name (#1415).
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     model.updateFromCounters(makeSystemCounters(makeCpuCounters(100, 0, 50, 850),
                                                 makeMemoryCounters(1024, 512),
                                                 0,
@@ -3605,7 +3716,8 @@ TEST(SystemModelTest, PreviousCountersAndInterfaceIndexStayPairedAsTheInterfaceL
     }
     const std::vector<std::size_t> few = {42, 7, 19};
 
-    Domain::SystemModel model(std::make_unique<MockSystemProbe>());
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::make_unique<MockSystemProbe>());
+    Domain::SystemModel& model = *modelOnHeap;
     const auto expectRates = [&model](std::size_t expectedCount)
     {
         const auto snap = model.snapshot();
