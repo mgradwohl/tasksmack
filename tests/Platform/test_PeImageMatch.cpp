@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -129,6 +130,7 @@ std::vector<std::byte> makeFile(std::uint16_t relocationType = 10)
     put16(file, OPTIONAL, 0x20B);    // PE32+
     put64(file, OPTIONAL + 24, PREFERRED_BASE);
     put32(file, OPTIONAL + 32, 0x1000); // SectionAlignment
+    put32(file, OPTIONAL + 36, 0x200);  // FileAlignment
     put32(file, OPTIONAL + 56, IMAGE_SIZE);
     put32(file, OPTIONAL + 60, HEADERS);
     put32(file, OPTIONAL + 108, 16); // NumberOfRvaAndSizes
@@ -388,6 +390,15 @@ Bytes withTable(Bytes file, const Bytes& table)
     put16(file, config + 0xE4, 4);
     directory(file, 10, DVRT_CONFIG_RVA, DVRT_CONFIG_SIZE);
     std::ranges::copy(table, file.begin() + static_cast<std::ptrdiff_t>(rawOf(DVRT_RVA)));
+    return file;
+}
+
+/// @p file with section @p index's VirtualSize and characteristics set.
+Bytes withSection(Bytes file, std::uint32_t index, std::uint32_t virtualSize, std::uint32_t characteristics)
+{
+    const std::size_t at = SECTION_TABLE + (static_cast<std::size_t>(index) * 40);
+    put32(file, at + 8, virtualSize);
+    put32(file, at + 36, characteristics);
     return file;
 }
 
@@ -885,6 +896,97 @@ TEST(PeImageMatchTest, X64ImportControlSkipsTheCallAndItsPadding)
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
 }
 
+// #5041: Windows maps a section's last page whole, so code can run past its VirtualSize: the file's bytes there, and
+// zeros past its raw data.
+TEST(PeImageMatchTest, TheRestOfASectionsLastPageIsCompared)
+{
+    for (const auto& [index, rva, flags] : {std::tuple{0U, TEXT_RVA, TEXT_FLAGS}, std::tuple{1U, RDATA_RVA, RDATA_FLAGS}})
+    {
+        SCOPED_TRACE(index);
+        const Bytes file = withSection(makeFile(), index, SECTION_SIZE - 0x20, flags);
+        const Bytes image = mapImage(file, RELOCATED_BASE);
+        const auto same = compare(file, image, RELOCATED_BASE);
+        EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+
+        for (const std::uint32_t at : {SECTION_SIZE - 0x20, SECTION_SIZE - 1, SECTION_SIZE, 0xFFFU})
+        {
+            SCOPED_TRACE(at);
+            Bytes changed = image;
+            changed[rva + at] ^= std::byte{0xFF};
+            EXPECT_EQ(compare(file, changed, RELOCATED_BASE).verdict, Verdict::Differs);
+        }
+    }
+}
+
+// A program may use the zeros after the raw data of a section it can write, but not the file's bytes before them.
+TEST(PeImageMatchTest, TheZerosAfterAWritableCodeSectionsDataAreNotCompared)
+{
+    constexpr std::uint32_t WRITABLE = 0x80000000U;
+    const Bytes file = withSection(makeFile(), 0, SECTION_SIZE - 0x20, TEXT_FLAGS | WRITABLE);
+    Bytes image = mapImage(file, PREFERRED_BASE);
+    image[TEXT_RVA + SECTION_SIZE] = std::byte{0xCC};
+    const auto used = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(used.verdict, Verdict::Matches) << used.why;
+    image[TEXT_RVA + SECTION_SIZE - 1] ^= std::byte{0xFF};
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+// Windows maps the file's bytes on to the next FileAlignment boundary, past SizeOfRawData.
+TEST(PeImageMatchTest, TheFilesBytesUpToItsAlignmentAreCompared)
+{
+    constexpr std::uint32_t WRITABLE = 0x80000000U;
+    struct Case
+    {
+        std::uint32_t alignment;
+        std::uint32_t rawSize;
+        std::uint32_t past; ///< Offset in .text of a byte past its raw data that Windows takes from the file
+    };
+    for (const Case& test :
+         {Case{.alignment = 0x200, .rawSize = 0x1F0, .past = 0x1F8}, Case{.alignment = 0x1000, .rawSize = 0x200, .past = 0x300}})
+    {
+        for (const std::uint32_t flags : {TEXT_FLAGS, TEXT_FLAGS | WRITABLE})
+        {
+            SCOPED_TRACE(test.alignment);
+            SCOPED_TRACE(flags);
+            Bytes file = withSection(makeFile(), 0, SECTION_SIZE, flags);
+            put32(file, OPTIONAL + 36, test.alignment);
+            put32(file, SECTION_TABLE + 16, test.rawSize);
+            Bytes image = mapImage(file, PREFERRED_BASE);
+            if (test.alignment > SECTION_SIZE)
+            {
+                for (const auto& [rva, raw] :
+                     {std::pair{TEXT_RVA, TEXT_RAW}, {RDATA_RVA, RDATA_RAW}, {DATA_RVA, DATA_RAW}, {RELOC_RVA, RELOC_RAW}})
+                {
+                    std::copy(file.begin() + raw + SECTION_SIZE, file.end(), image.begin() + rva + SECTION_SIZE);
+                }
+            }
+            const auto same = compare(file, image, PREFERRED_BASE);
+            EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+            image[TEXT_RVA + test.past] ^= std::byte{0xFF};
+            EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+        }
+    }
+}
+
+// A slot past a section's data isn't checked for where it points, so it can't be skipped there.
+TEST(PeImageMatchTest, ALoaderSlotPastItsSectionsDataIsUnreadable)
+{
+    Bytes file = makeFile();
+    put32(file, rawOf(IMPORTS_RVA) + 16, RDATA_RVA + SECTION_SIZE); // FirstThunk
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a slot its loader writes lies past its section's data");
+}
+
+TEST(PeImageMatchTest, ASectionThatDoesntStartOnAPageIsUnreadable)
+{
+    Bytes file = makeFile();
+    put32(file, SECTION_TABLE + (3 * 40) + 12, RELOC_RVA + 0x10);
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_NE(result.why.find("a section doesn't start on a page"), std::string::npos) << result.why;
+}
+
 TEST(PeImageMatchTest, AnArm64xFixupOfTheMachineFieldIsSkippedInTheHeaders)
 {
     // The EC view of an ARM64X image gets another Machine: in the headers, which are compared too.
@@ -1108,6 +1210,13 @@ TEST(PeImageMatchTest, DamagedHeadersAreRefusedWithTheirReason)
             "section past the file",
             [](Bytes& f) { put32(f, SECTION_TABLE + 20, 0xFFFFFF00U); },
             "a section runs past the end of its image or its file",
+        },
+        {"no file alignment", [](Bytes& f) { put32(f, OPTIONAL + 36, 0); }, "its file alignment is implausible"},
+        {"odd file alignment", [](Bytes& f) { put32(f, OPTIONAL + 36, 0x300); }, "its file alignment is implausible"},
+        {
+            "section data within a sector",
+            [](Bytes& f) { put32(f, SECTION_TABLE + 20, TEXT_RAW + 0x10); },
+            "a section's data doesn't start on a sector of its file",
         },
         {"sections overlap", [](Bytes& f) { put32(f, SECTION_TABLE + 40 + 12, TEXT_RVA + 0x100); }, "its file's sections overlap"},
         {"section over the headers", [](Bytes& f) { put32(f, SECTION_TABLE + 12, 0x100); }, "a section overlaps its file's headers"},
@@ -1701,8 +1810,8 @@ TEST(PeImageMatchTest, RelocationsOutsideTheComparedSectionsAreLeftAlone)
     auto file = makeFile();
     setRelocations(file,
                    {
-                       {TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x300), 0, 0}}, // the second is past .text's raw data
-                       {DATA_RVA, {relocEntry(10, 0x10), 0}},                           // in writable data
+                       {TEXT_RVA, {relocEntry(10, 0x10), 0}},
+                       {DATA_RVA, {relocEntry(10, 0x10), 0}}, // in writable data
                    });
     const auto result = compare(file, mapImage(file, RELOCATED_BASE), RELOCATED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Matches) << result.why;
@@ -1713,6 +1822,13 @@ TEST(PeImageMatchTest, ARelocationThatCrossesASectionOrHitsItsOwnTableIsRefused)
     auto crossing = makeFile();
     setRelocations(crossing, {{TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x1FC)}}});
     auto result = compare(crossing, mapImage(crossing, RELOCATED_BASE), RELOCATED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a relocation crosses the end of a section");
+
+    // Past .text's raw data, in its last page, which is compared (#5041).
+    auto past = makeFile();
+    setRelocations(past, {{TEXT_RVA, {relocEntry(10, 0x10), relocEntry(10, 0x300)}}});
+    result = compare(past, mapImage(past, RELOCATED_BASE), RELOCATED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_EQ(result.why, "a relocation crosses the end of a section");
 

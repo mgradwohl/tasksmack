@@ -1,6 +1,7 @@
 #include "Platform/PeImageMatch.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -46,6 +47,7 @@ constexpr std::uint16_t REL_ABSOLUTE = 0;
 constexpr std::uint16_t REL_HIGHLOW = 3;
 constexpr std::uint16_t REL_DIR64 = 10;
 constexpr std::uint64_t PAGE = 0x1000;
+constexpr std::uint64_t SECTOR = 0x200; ///< The least FileAlignment Windows takes, but for a low-alignment image
 constexpr std::uint16_t MACHINE_AMD64 = 0x8664;
 
 // The dynamic value relocation table's Symbols (winnt.h's IMAGE_DYNAMIC_RELOCATION_*; ARM64X's, 6, isn't in the Windows
@@ -143,6 +145,17 @@ struct Section
     std::uint64_t length = 0; ///< The raw data mapped: the smaller of SizeOfRawData and VirtualSize (when that is set)
     std::uint64_t rawPointer = 0;
     std::uint32_t characteristics = 0;
+    /// How far Windows maps it, past length: whole pages, with the file's bytes to the end of its raw data, rounded up
+    /// to FileAlignment, and zeros after that. Code there runs like any other, so it is compared too (#5041), though nothing is looked up
+    /// there.
+    std::uint64_t fileLength = 0;     ///< The file's bytes in those pages: at least length
+    std::uint64_t comparedLength = 0; ///< With the zeros, except in a writable section, which may use them: at least fileLength
+
+    /// What is compared of it, when it is compared().
+    [[nodiscard]] Range comparedRange() const noexcept
+    {
+        return {.begin = virtualAddress, .end = virtualAddress + comparedLength};
+    }
 
     /// Compared unless it is data the process may write (writable and not executable), or mapped with no access at
     /// all: neither readable, writable nor executable, as clang's coverage mapping (.lcovfun, .lcovmap) is. Windows
@@ -236,6 +249,7 @@ struct Layout
     layout.preferredBase = readLe(headers, layout.imageBaseAt, layout.pointerSize);
     layout.sizeOfImage = u32(headers, optional + 56);
     const std::uint64_t sectionAlignment = u32(headers, optional + 32);
+    const std::uint64_t fileAlignment = u32(headers, optional + 36);
     const std::uint16_t dllCharacteristics = u16(headers, optional + 70);
     if (layout.sizeOfImage == 0 || layout.sizeOfImage > MAX_IMAGE || layout.preferredBase % BASE_ALIGNMENT != 0)
     {
@@ -248,10 +262,14 @@ struct Layout
     {
         return damaged("its image is mapped executable throughout (section alignment below a page), so it can't be compared");
     }
+    if (fileAlignment < SECTOR || !std::has_single_bit(fileAlignment))
+    {
+        return damaged("its file alignment is implausible");
+    }
     layout.nxCompat = (dllCharacteristics & DLL_NX_COMPAT) != 0;
     layout.machine = u16(headers, nt + 4);
     // What the fields read here and below sit in: e_lfanew, the signature, NumberOfSections, SizeOfOptionalHeader, the
-    // magic, SectionAlignment, SizeOfImage and SizeOfHeaders, DllCharacteristics, NumberOfRvaAndSizes, the directories
+    // magic, SectionAlignment and FileAlignment, SizeOfImage and SizeOfHeaders, DllCharacteristics, NumberOfRvaAndSizes, the directories
     // that say what is skipped, and the section table.
     layout.steering = {
         {.begin = DOS_LFANEW, .end = DOS_LFANEW + 4},
@@ -259,7 +277,7 @@ struct Layout
         {.begin = nt + 4 + 2, .end = nt + 4 + 4},
         {.begin = nt + 4 + 16, .end = nt + 4 + 18},
         {.begin = optional, .end = optional + 2},
-        {.begin = optional + 32, .end = optional + 36},
+        {.begin = optional + 32, .end = optional + 40},
         {.begin = optional + 56, .end = optional + 64},
         {.begin = optional + 70, .end = optional + 72},
         {.begin = directoryCountAt, .end = directoryCountAt + 4},
@@ -283,7 +301,7 @@ struct Layout
         const std::uint64_t at = sectionsAt + (index * SECTION_HEADER_SIZE);
         const std::uint64_t virtualSize = u32(headers, at + 8);
         const std::uint64_t rawSize = u32(headers, at + 16);
-        const Section section{
+        Section section{
             .virtualAddress = u32(headers, at + 12),
             .length = virtualSize == 0 ? rawSize : std::min(rawSize, virtualSize),
             .rawPointer = u32(headers, at + 20),
@@ -293,13 +311,27 @@ struct Layout
         {
             return damaged("a section runs past the end of its image or its file");
         }
-        if (!layout.sections.empty() && section.virtualAddress < layout.sections.back().virtualAddress + layout.sections.back().length)
+        const std::uint64_t mappedLength = (section.length + PAGE - 1) / PAGE * PAGE;
+        const std::uint64_t rawEnd = (section.rawPointer + rawSize + fileAlignment - 1) / fileAlignment * fileAlignment;
+        section.fileLength = std::min({rawEnd - section.rawPointer, mappedLength, fileSize - section.rawPointer});
+        section.comparedLength = (section.characteristics & SCN_MEM_WRITE) != 0 ? section.fileLength : mappedLength;
+        if (!layout.sections.empty() && section.virtualAddress < layout.sections.back().comparedRange().end)
         {
             return damaged("its file's sections overlap");
         }
         if (section.virtualAddress < layout.headersSize)
         {
             return damaged("a section overlaps its file's headers");
+        }
+        // Windows maps no image whose sections don't start on a page.
+        if (section.virtualAddress % PAGE != 0)
+        {
+            return damaged("a section doesn't start on a page");
+        }
+        // Windows maps one that starts within a sector from the sector's start, so its bytes aren't where they'd be read.
+        if (section.length != 0 && section.rawPointer % SECTOR != 0)
+        {
+            return damaged("a section's data doesn't start on a sector of its file");
         }
         layout.sections.push_back(section);
     }
@@ -1184,18 +1216,14 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
     // (MinGW, Go, Delphi) holds both its tables and its slots, and neither is compared.
     for (const Table& source : tables)
     {
-        const bool steersAComparison = std::ranges::any_of(
-            std::span(writes).subspan(source.firstWrite, source.endWrite - source.firstWrite),
-            [&layout](const Range& write)
-            {
-                return std::ranges::any_of(
-                    layout.sections,
-                    [&write](const Section& section)
-                    {
-                        return section.compared() &&
-                               overlaps(write, {.begin = section.virtualAddress, .end = section.virtualAddress + section.length});
-                    });
-            });
+        const bool steersAComparison =
+            std::ranges::any_of(std::span(writes).subspan(source.firstWrite, source.endWrite - source.firstWrite),
+                                [&layout](const Range& write)
+                                {
+                                    return std::ranges::any_of(layout.sections,
+                                                               [&write](const Section& section)
+                                                               { return section.compared() && overlaps(write, section.comparedRange()); });
+                                });
         if (steersAComparison)
         {
             if (std::optional<Unreadable> notCompared = mustBeCompared(layout, source.range, "import or configuration table");
@@ -1214,15 +1242,20 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             }
         }
     }
-    // Nothing the loader writes lies in code: a slot there would skip code that runs.
+    // Nothing the loader writes lies in code: a slot there would skip code that runs. Nor past a section's data, where
+    // what the slot holds isn't checked.
     for (const Range& write : writes)
     {
         for (const Section& section : layout.sections)
         {
-            if ((section.characteristics & SCN_MEM_EXECUTE) != 0 &&
-                overlaps(write, {.begin = section.virtualAddress, .end = section.virtualAddress + section.length}))
+            if ((section.characteristics & SCN_MEM_EXECUTE) != 0 && overlaps(write, section.comparedRange()))
             {
                 return std::unexpected(Unreadable{.why = "a slot its loader writes lies in its code"});
+            }
+            if (section.compared() &&
+                overlaps(write, {.begin = section.virtualAddress + section.length, .end = section.comparedRange().end}))
+            {
+                return std::unexpected(Unreadable{.why = "a slot its loader writes lies past its section's data"});
             }
         }
     }
@@ -1338,11 +1371,11 @@ struct Fixup
             const Section* section = sectionHolding(layout, range);
             if (section == nullptr)
             {
-                // Not wholly in one section's raw data: in one that isn't compared, or past its raw data, it's left
-                // alone; across a compared section's end, refused.
+                // Not wholly in one section's data: in one that isn't compared, or past what is compared, it's left
+                // alone; across the end of a compared section's data, or past it in its last page, refused.
                 for (const Section& other : layout.sections)
                 {
-                    if (other.compared() && overlaps(range, {.begin = other.virtualAddress, .end = other.virtualAddress + other.length}))
+                    if (other.compared() && overlaps(range, other.comparedRange()))
                     {
                         return std::unexpected(Unreadable{.why = "a relocation crosses the end of a section"});
                     }
@@ -1635,7 +1668,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         {
             continue;
         }
-        const std::uint64_t sectionEnd = section.virtualAddress + section.length;
+        const std::uint64_t sectionEnd = section.comparedRange().end;
         for (std::uint64_t rva = section.virtualAddress; rva < sectionEnd;)
         {
             std::uint64_t end = std::min(rva + CHUNK, sectionEnd);
@@ -1649,9 +1682,12 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
                 }
             }
             const auto size = static_cast<std::size_t>(end - rva);
-            fromFile.resize(size);
+            fromFile.assign(size, std::byte{0});
             fromMemory.resize(size);
-            if (!file(section.rawPointer + (rva - section.virtualAddress), fromFile))
+            // Past the file's bytes, Windows fills the last page with zeros.
+            const std::uint64_t offset = rva - section.virtualAddress;
+            const std::uint64_t inFile = offset < section.fileLength ? std::min<std::uint64_t>(size, section.fileLength - offset) : 0;
+            if (inFile != 0 && !file(section.rawPointer + offset, std::span(fromFile).first(static_cast<std::size_t>(inFile))))
             {
                 return unreadable("its file can't be read");
             }
