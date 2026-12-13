@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -171,6 +172,93 @@ TEST_F(LinuxHeldFolderTest, TheInstanceLockIsTakenThroughTheFolderHeld)
     const InstanceLock linked(*m_Held, "linked.lock");
     EXPECT_EQ(linked.status(), InstanceLock::Status::Unavailable) << "a link where the lock goes is never followed";
     EXPECT_FALSE(std::filesystem::exists(m_Dir.path / "elsewhere.lock"));
+}
+
+/// What openLockFile() said of @p name, or "" when it opened one (closed again here).
+[[nodiscard]] std::string lockRefusal(const LinuxHeldFolder& held, const std::filesystem::path& name)
+{
+    const auto opened = held.openLockFile(name);
+    if (!opened.has_value())
+    {
+        return opened.error();
+    }
+    ::close(static_cast<int>(reinterpret_cast<std::intptr_t>(*opened)));
+    return {};
+}
+
+// The #4166 review: as root, the lock is given to the user, so a second name for another file must never be taken as it.
+TEST_F(LinuxHeldFolderTest, OnlyAPlainFileOfItsOwnIsUsedAsTheLock)
+{
+    const std::filesystem::path elsewhere = m_Dir.path / "elsewhere.lock";
+    std::ofstream(elsewhere) << "not the lock's\n";
+    std::filesystem::create_hard_link(elsewhere, in("hard.lock"));
+    EXPECT_TRUE(lockRefusal(*m_Held, "hard.lock").contains("isn't a plain file of its own"));
+    ASSERT_EQ(::mkfifo(in("fifo.lock").c_str(), S_IRUSR | S_IWUSR), 0);
+    EXPECT_TRUE(lockRefusal(*m_Held, "fifo.lock").contains("isn't a plain file of its own"));
+    std::filesystem::create_directory(in("folder.lock"));
+    EXPECT_TRUE(lockRefusal(*m_Held, "folder.lock").contains("can't be opened"));
+
+    EXPECT_EQ(lockRefusal(*m_Held, "plain.lock"), "");
+    std::filesystem::remove(in("hard.lock")); // its other name gone, the same file is a plain one
+    EXPECT_TRUE(std::filesystem::exists(elsewhere));
+    std::filesystem::rename(elsewhere, in("was-hard.lock"));
+    EXPECT_EQ(lockRefusal(*m_Held, "was-hard.lock"), "") << "the second name was all that was wrong with it";
+}
+
+// Every way in walks the same way: nothing is made, listed or locked by a name that climbs out, or past a folder that
+// isn't there or isn't a folder.
+TEST_F(LinuxHeldFolderTest, NothingIsMadeListedOrLockedOutsideOrPastWhatIsntAFolder)
+{
+    for (const char* name : {"../outside", "/tmp/outside", "themes/../../outside"})
+    {
+        SCOPED_TRACE(name);
+        EXPECT_FALSE(m_Held->createFolder(name).has_value());
+        EXPECT_FALSE(m_Held->listFiles(name).has_value());
+        EXPECT_NE(lockRefusal(*m_Held, name), "");
+    }
+    EXPECT_FALSE(std::filesystem::exists(m_Dir.path / "outside"));
+
+    const auto noParent = m_Held->createFolder("absent/sub");
+    ASSERT_FALSE(noParent.has_value());
+    EXPECT_TRUE(noParent.error().contains("isn't there")) << noParent.error();
+    EXPECT_TRUE(lockRefusal(*m_Held, "absent/a.lock").contains("isn't there"));
+    const auto none = m_Held->listFiles("absent/sub");
+    ASSERT_TRUE(none.has_value()) << none.error();
+    EXPECT_TRUE(none->empty());
+    EXPECT_FALSE(std::filesystem::exists(in("absent"))) << "the folder on the way isn't made";
+
+    std::ofstream(in("afile")) << "";
+    EXPECT_FALSE(m_Held->readFile("afile/a.toml").has_value());
+    EXPECT_FALSE(m_Held->createFolder("afile/sub").has_value());
+    EXPECT_FALSE(m_Held->listFiles("afile").has_value()) << "a file isn't listed";
+}
+
+TEST_F(LinuxHeldFolderTest, AnEmptyNameListsTheHeldFolderItself)
+{
+    std::ofstream(in("config.toml")) << "";
+    ASSERT_TRUE(m_Held->createFolder("themes").has_value());
+    const auto names = m_Held->listFiles({});
+    ASSERT_TRUE(names.has_value()) << names.error();
+    EXPECT_EQ(*names, std::vector<std::filesystem::path>{"config.toml"});
+}
+
+TEST_F(LinuxHeldFolderTest, WhatPermissionsForbidIsAnErrorNotAMissingFile)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root isn't refused by permissions";
+    }
+    std::ofstream(in("config.toml")) << "";
+    std::filesystem::permissions(in("config.toml"), std::filesystem::perms::none);
+    const auto unreadable = m_Held->readFile("config.toml");
+    ASSERT_FALSE(unreadable.has_value()) << "taken for missing, the settings would be saved over with the defaults";
+    EXPECT_TRUE(unreadable.error().contains("can't be opened")) << unreadable.error();
+
+    std::filesystem::permissions(m_Dir.path / "cfg", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    const auto refused = m_Held->createFolder("themes");
+    std::filesystem::permissions(m_Dir.path / "cfg", std::filesystem::perms::owner_all);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error().contains("couldn't create themes")) << refused.error();
 }
 
 // Held on a path that has a link of the user's on the way, the hold is refused as root's walk refuses it: openDirectoryForUser

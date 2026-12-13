@@ -834,6 +834,24 @@ TEST(DebugLogFileTest, AGroupWritableLinuxLogParentIsRefusedAndTheTempFolderIsNe
     EXPECT_FALSE(tempAsked) << "a root session's log is never in the temp folder";
 }
 
+TEST(DebugLogFileTest, AMissingLinuxLogParentOrAFolderInTheLogsPlaceIsRefused)
+{
+    const ScratchFolder scratch;
+    App::DebugLogFile::Functions functions = linuxRootFunctionsIn(scratch);
+    const std::filesystem::path inTheWay = functions.linuxLogParent / "tasksmack" / App::DebugLogFile::rootLogName(std::nullopt);
+    std::filesystem::create_directories(inTheWay);
+    const auto blocked = App::DebugLogFile::open(true, functions);
+    ASSERT_FALSE(blocked.has_value());
+    EXPECT_TRUE(blocked.error().contains("can't be removed")) << blocked.error();
+    EXPECT_TRUE(std::filesystem::is_directory(inTheWay)) << "only a file is replaced";
+
+    functions.linuxLogParent = scratch.root() / "absent";
+    const auto missing = App::DebugLogFile::open(true, functions);
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_TRUE(missing.error().contains("can't be opened")) << missing.error();
+    EXPECT_FALSE(std::filesystem::exists(functions.linuxLogParent)) << "the parent is never made";
+}
+
 TEST(DebugLogFileTest, TheLinuxLogParentIsRun)
 {
     EXPECT_EQ(App::DebugLogFile::LINUX_LOG_PARENT, "/run");
