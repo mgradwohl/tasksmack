@@ -563,7 +563,8 @@ void ShellLayer::onSDLEvent(SDL_Event* event)
 
 void ShellLayer::onHiddenUpdate()
 {
-    // Nothing else of onUpdate() has to happen without frames (#3156): the startup settings and notice
+    // The alerts' notifications and the watched process's samples. Nothing else of onUpdate() has to happen without
+    // frames (#3156): the startup settings and notice
     // wait for the first frame, which the loop always draws; the panels adopt the newest publication
     // when they next draw; and the rest follows input, which a hidden window doesn't get.
     m_Panels.updateWhileHidden();

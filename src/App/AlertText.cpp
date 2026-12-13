@@ -2,6 +2,7 @@
 
 #include "Domain/AlertMonitor.h"
 #include "Domain/Numeric.h"
+#include "Domain/Utf8Sanitize.h"
 #include "UI/Format.h"
 #include "UI/IconsFontAwesome6.h"
 
@@ -22,18 +23,6 @@ namespace
 [[nodiscard]] std::string timeText(std::int64_t unixSeconds)
 {
     return UI::Format::formatEpochDateTime(Domain::Numeric::narrowOr<std::uint64_t>(unixSeconds, std::uint64_t{0}));
-}
-
-[[nodiscard]] std::string whatText(const Domain::AlertRecord& record)
-{
-    const bool oneProcess = record.kind == Domain::AlertKind::ProcessCpu;
-    const std::string condition =
-        std::format("{} at or over {}{} for {}",
-                    oneProcess ? "CPU" : kindName(record.kind),
-                    record.threshold,
-                    kindUnit(record.kind),
-                    UI::Format::formatDuration(static_cast<double>(record.holdSeconds), UI::Format::DurationStyle::Compact));
-    return oneProcess ? std::format("{} ({}): {}", record.processName, record.pid, condition) : condition;
 }
 
 [[nodiscard]] std::string endedText(const Domain::AlertRecord& record)
@@ -70,6 +59,24 @@ const char* kindUnit(Domain::AlertKind kind) noexcept
     return kind == Domain::AlertKind::CpuTemperature ? "°C" : "%";
 }
 
+std::string whatText(const Domain::AlertRecord& record)
+{
+    const bool oneProcess = record.kind == Domain::AlertKind::ProcessCpu;
+    const std::string condition =
+        std::format("{} at or over {}{} for {}",
+                    oneProcess ? "CPU" : kindName(record.kind),
+                    record.threshold,
+                    kindUnit(record.kind),
+                    UI::Format::formatDuration(static_cast<double>(record.holdSeconds), UI::Format::DurationStyle::Compact));
+    return oneProcess ? std::format("{} ({}): {}", Domain::sanitizedUtf8(record.processName), record.pid, condition) : condition;
+}
+
+std::string highestText(const Domain::AlertRecord& record)
+{
+    return record.kind == Domain::AlertKind::CpuTemperature ? UI::Format::formatCelsius(record.peak)
+                                                            : UI::Format::formatPercent(record.peak);
+}
+
 std::vector<Row> rows(const Domain::AlertPublication& alerts)
 {
     std::vector<Row> result;
@@ -78,8 +85,7 @@ std::vector<Row> rows(const Domain::AlertPublication& alerts)
     {
         result.push_back({
             .what = whatText(record),
-            .highest = record.kind == Domain::AlertKind::CpuTemperature ? UI::Format::formatCelsius(record.peak)
-                                                                        : UI::Format::formatPercent(record.peak),
+            .highest = highestText(record),
             .started = timeText(record.startedAt),
             .ended = endedText(record),
             .active = !record.endedAt.has_value(),

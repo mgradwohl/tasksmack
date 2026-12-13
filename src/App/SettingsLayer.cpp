@@ -570,6 +570,11 @@ void SettingsLayer::applySettings()
         settings.alerts = alerts;
         spdlog::info("Settings: alerts changed");
     }
+    if (m_State.alertNotifications != settings.alertNotifications)
+    {
+        settings.alertNotifications = m_State.alertNotifications;
+        spdlog::info("Settings: alerts' desktop notifications {}", m_State.alertNotifications ? "on" : "off");
+    }
 
     // The opt-in update check (#3093): the shell's checker reads the setting each frame, so a check that is
     // due starts at once, and turning it off stops any further request and hides the notice.
