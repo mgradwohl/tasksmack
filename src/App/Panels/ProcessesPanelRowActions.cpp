@@ -18,6 +18,8 @@
 #include "App/Panels/ProcessesPanel.h"
 #include "App/Panels/ProcessesPanelActions.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
+#include "App/Panels/SessionActionControl.h"
 #include "App/Panels/VirusTotalLookup.h"
 #include "App/PlatformOpen.h"
 #include "App/UserConfig.h"
@@ -436,13 +438,31 @@ void ProcessesPanel::retryRowActionAuthorized()
 
 void ProcessesPanel::showRowActionResult(Detail::ActionResultMessage message, bool succeeded)
 {
-    m_RowWithheldPath.clear();
-    m_RowActionResult = std::move(message);
-    m_RowOffer.showLine(ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS); // the last row action's offer goes with its line
+    setRowResultLine(std::move(message));
     if (succeeded)
     {
         requestRefresh(); // Show the process changed or gone without waiting for the next sample
     }
+}
+
+void ProcessesPanel::setRowResultLine(Detail::ActionResultMessage message)
+{
+    m_RowWithheldPath.clear();
+    m_RowActionResult = std::move(message);
+    // The last row action's offer goes with its line
+    m_RowOffer.showLine(ResultLine::secondsFor(m_RowActionResult.failed(), ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS));
+    // A session action's line (#3377) stands in the same place, before this one: the newer of the two is shown
+    if (SessionActionControl* const sessions = m_UserSessions != nullptr ? m_UserSessions->actions() : nullptr; sessions != nullptr)
+    {
+        sessions->dismissResult();
+    }
+}
+
+void ProcessesPanel::dismissRowResult()
+{
+    m_RowWithheldPath.clear();
+    m_RowActionResult = {};
+    m_RowOffer.showLine(0.0F);
 }
 
 void ProcessesPanel::renderRowActionConfirm()

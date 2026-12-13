@@ -11,6 +11,7 @@
 #include "ProcessSchedPolicyDialog.h"
 #include "ProcessWaitChainDialog.h"
 #include "RefusalOffer.h"
+#include "ResultLine.h"
 #include "UI/Theme.h"
 #include "UI/Widgets.h"
 #include "VirusTotalLookup.h"
@@ -380,6 +381,15 @@ void ProcessActionsView::renderResultFeedback()
         return;
     }
 
+    if (m_LastResult.failed())
+    {
+        if (ResultLine::drawDismiss())
+        {
+            dismissResult();
+            return;
+        }
+        ImGui::SameLine();
+    }
     // The colour comes from the result's flag, not from searching its text for "Error" (#1203).
     const ImVec4 color = m_LastResult.ok ? theme.scheme().textSuccess : theme.scheme().textError;
     ImGui::TextColored(color, "%s", m_LastResult.text.c_str());

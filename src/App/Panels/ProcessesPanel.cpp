@@ -43,6 +43,7 @@
 #include "App/Panels/ProcessTypeColor.h"
 #include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/RunTaskDialog.h"
 #include "App/Panels/RunTaskHistory.h"
 #include "App/Panels/SessionActionControl.h"
@@ -2050,11 +2051,18 @@ void ProcessesPanel::renderContent()
                                 style.ItemSpacing.x + listSegmentWidth + treeSegmentWidth + foldButtonsWidth +
                                 (offerRetryButton ? retryButtonWidth + style.ItemSpacing.x : 0.0F);
 
+    // A failure stays until the next action or its Dismiss button (#4757), which takes its room from the status too.
+    const bool batchRunning = rowActionRunning();
+    const bool showActionResult = !batchRunning && m_RowOffer.lineShown() && !m_RowActionResult.empty();
+    const bool offerDismiss = !batchRunning && !sessionBusy &&
+                              (showSessionResult ? sessionActions->result().failed() : showActionResult && m_RowActionResult.failed());
+    const float dismissWidth =
+        offerDismiss ? ImGui::CalcTextSize(ResultLine::DISMISS_LABEL, nullptr, true).x + (style.FramePadding.x * 2.0F) + style.ItemSpacing.x
+                     : 0.0F;
+
     // An action's result takes no more room than the count text it stands in for, ellipsized with
     // the full text as its tooltip, so a long platform error cannot push the controls off-screen.
     // While a batch runs (#2142), its progress stands there instead, uncoloured.
-    const bool batchRunning = rowActionRunning();
-    const bool showActionResult = !batchRunning && m_RowOffer.lineShown() && !m_RowActionResult.empty();
     const std::string* statusSource = &m_CachedSummaryStr;
     const Detail::ActionResultMessage* shownResult = nullptr; // the result the line shows, in its colour
     if (batchRunning)
@@ -2083,7 +2091,7 @@ void ProcessesPanel::renderContent()
                           : summaryW;
     const float statusMinX = ImGui::GetCursorPosX();
     const ProcessTableLayout::ToolbarStatusLayout statusLayout =
-        ProcessTableLayout::layoutToolbarStatus(statusMinX, rightEdgeX, controlsWidth, style.ItemSpacing.x, textW, summaryW);
+        ProcessTableLayout::layoutToolbarStatus(statusMinX, rightEdgeX, controlsWidth + dismissWidth, style.ItemSpacing.x, textW, summaryW);
     // While Ctrl freezes the pane (#928) the paused label sits left of the status text, so the text
     // and the controls keep their places. On a row too narrow for the full label it shrinks to its icon.
     auto pausedForm = ProcessTableLayout::PausedLabelForm::Hidden;
@@ -2151,6 +2159,21 @@ void ProcessesPanel::renderContent()
             UI::setClipboardUtf8(m_RowWithheldPath);
         }
         ImGui::SetItemTooltip("Copy its path, to open it yourself");
+    }
+    if (offerDismiss)
+    {
+        ImGui::SameLine();
+        if (ResultLine::drawDismiss())
+        {
+            if (showSessionResult)
+            {
+                sessionActions->dismissResult();
+            }
+            else
+            {
+                dismissRowResult();
+            }
+        }
     }
 
     // Group by (#3068): processes under group header rows with Σ totals.

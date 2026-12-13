@@ -9,6 +9,7 @@
 #include "App/Panels/ConnectionsView.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/RestartAsAdministratorButton.h"
+#include "App/Panels/ResultLine.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
 #include "Domain/ConnectionsModel.h"
@@ -1056,8 +1057,12 @@ TEST_F(ConnectionsPanelRenderTest, WithNoHelperARefusedCloseOffersRestartAsAdmin
     static_cast<void>(frame(panel));
     EXPECT_TRUE(offered.raisedTheNoticeOnce());
 
-    // The line, and the offer with it, goes after a while.
-    panel.closeControl().update(Detail::AUTHORIZE_RESULT_SECONDS + 1.0F);
+    // The line stays, and the offer with it, until Dismiss takes both away (#4757).
+    panel.closeControl().update(3600.0F);
+    EXPECT_TRUE(panel.closeControl().offersRestartAsAdministrator());
+    ImGui::ActivateItemByID(ImHashStr(ResultLine::DISMISS_LABEL, 0, ImGui::FindWindowByName("Shell")->ID));
+    static_cast<void>(frame(panel));
+    EXPECT_TRUE(panel.closeControl().result().empty());
     EXPECT_FALSE(panel.closeControl().offersRestartAsAdministrator());
     panel.onDetach();
 }

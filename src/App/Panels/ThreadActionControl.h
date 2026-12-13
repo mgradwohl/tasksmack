@@ -13,6 +13,7 @@
 #include "App/Panels/ProcessActionRun.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "Platform/IProcessActions.h"
 
 #include <cstdint>
@@ -298,7 +299,14 @@ class ThreadActionControl
         return std::exchange(m_Acted, false);
     }
 
-    /// How long the result line stays, in seconds.
+    /// The result line's Dismiss (#4757): the line goes, with what it offered.
+    void dismissResult()
+    {
+        m_Result = {};
+        m_Offer.showLine(0.0F);
+    }
+
+    /// How long a success's result line stays, in seconds; a failure's stays (ResultLine.h, #4757).
     static constexpr float RESULT_SECONDS = 6.0F;
 
   private:
@@ -366,7 +374,7 @@ class ThreadActionControl
         {
             m_Result = {.ok = false, .text = std::format("Couldn't {} {}: {}", verb(m_RunRequest.action), thread, result.errorMessage)};
         }
-        m_Offer.showLine(RESULT_SECONDS); // the last action's offer goes with its line
+        m_Offer.showLine(ResultLine::secondsFor(m_Result.failed(), RESULT_SECONDS)); // the last action's offer goes with its line
         m_Acted = m_Acted || result.success;
     }
 

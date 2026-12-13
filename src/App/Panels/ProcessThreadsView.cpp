@@ -6,6 +6,7 @@
 #include "ProcessActionConfirm.h"
 #include "ProcessDetailsPanel_ActionHelpers.h"
 #include "RefusalOffer.h"
+#include "ResultLine.h"
 #include "ThreadActionControl.h"
 #include "UI/CellText.h"
 #include "UI/FrameOutline.h"
@@ -232,6 +233,15 @@ void ProcessThreadsView::renderActionResult()
     if (result.empty())
     {
         return;
+    }
+    if (result.failed())
+    {
+        if (ResultLine::drawDismiss())
+        {
+            m_ActionControl.dismissResult();
+            return;
+        }
+        ImGui::SameLine();
     }
     // The colour comes from the result's flag, not its text (#1203).
     ImGui::PushStyleColor(ImGuiCol_Text, result.ok ? scheme.textSuccess : scheme.textError);

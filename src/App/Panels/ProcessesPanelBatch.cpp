@@ -242,9 +242,7 @@ void ProcessesPanel::renderBatchIoPriorityDialog()
 
 void ProcessesPanel::showBatchOutcome(ProcessBatch::BatchRunOutcome outcome)
 {
-    m_RowWithheldPath.clear();
-    m_RowActionResult = std::move(outcome.message);
-    m_RowOffer.showLine(ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS); // the last row action's offer goes with its line
+    setRowResultLine(std::move(outcome.message));
     if (outcome.anySucceeded)
     {
         requestRefresh(); // Show the processes acted on without waiting for the next sample

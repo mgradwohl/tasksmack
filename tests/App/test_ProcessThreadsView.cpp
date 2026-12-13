@@ -645,8 +645,10 @@ TEST(ThreadActionControlTest, NoActionsOrNoCapabilityRefusesAndACancelDoesNothin
     EXPECT_EQ(noThreadActions.threadActionCount(), 0);
     EXPECT_FALSE(control.result().ok);
 
-    // The result line goes after a while, and a new selection drops it at once.
-    control.update(ThreadActionControl::RESULT_SECONDS + 1.0F);
+    // A failure's line stays until it is dismissed (#4757), and a new selection drops it at once.
+    control.update(3600.0F);
+    EXPECT_FALSE(control.result().empty());
+    control.dismissResult();
     EXPECT_TRUE(control.result().empty());
     control.request(
         {.target = THREADS_VIEW_TARGET, .tid = 7, .threadName = {}, .processName = "svc", .action = Platform::ThreadAction::Resume});
@@ -992,9 +994,9 @@ TEST(ThreadActionControlTest, WithNoHelperARefusalOffersRestartAsAdministrator)
     control.update(0.0F, true);
     EXPECT_FALSE(control.offersAuthenticateAndRetry());
     ASSERT_TRUE(control.offersRestartAsAdministrator());
-    control.update(ThreadActionControl::RESULT_SECONDS + 1.0F); // as long as a retry's: time to decide
+    control.update(3600.0F); // a failure's line stays (#4757)
     EXPECT_TRUE(control.offersRestartAsAdministrator());
-    control.update(Detail::AUTHORIZE_RESULT_SECONDS);
+    control.dismissResult();
     EXPECT_FALSE(control.offersRestartAsAdministrator());
 
     control.request(end);

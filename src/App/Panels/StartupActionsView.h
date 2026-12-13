@@ -39,7 +39,7 @@ struct StartupActionMessage
 namespace StartupActionsDetail
 {
 
-/// How long a finished action's result line stays up, in seconds (as on the Services tab).
+/// How long a success's result line stays up, in seconds (as on the Services tab); a failure's stays (ResultLine.h, #4757).
 inline constexpr float RESULT_SECONDS = 8.0F;
 
 /// Why a per-user entry can't be changed in a TaskSmack elevated as another account (#3671): the menu, the bar,
@@ -160,7 +160,7 @@ class StartupActionsView
     /// The line saying whose the per-user entries are, in a TaskSmack elevated as another account (#3671).
     void renderAccountNote() const;
     /// The progress or result line, when there is one.
-    void renderResultLine() const;
+    void renderResultLine();
     /// The confirm dialog while one is pending; call every frame outside the table.
     void renderConfirmation();
 
@@ -172,6 +172,8 @@ class StartupActionsView
     {
         return m_Confirm;
     }
+    /// The result line's Dismiss (#4757).
+    void dismissResult() noexcept;
     [[nodiscard]] const StartupActionMessage& lastResult() const noexcept
     {
         return m_Result;

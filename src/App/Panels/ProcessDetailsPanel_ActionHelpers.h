@@ -475,6 +475,12 @@ struct ActionResultMessage
     {
         return text.empty();
     }
+
+    /// Whether it says something went wrong: such a line stays until it is dismissed or replaced (ResultLine.h, #4757).
+    [[nodiscard]] bool failed() const noexcept
+    {
+        return !ok && !neutral && !empty();
+    }
 };
 
 /// What a dialog's Apply runs (#3886): the line shown meanwhile, the platform call, the result line, and the action
