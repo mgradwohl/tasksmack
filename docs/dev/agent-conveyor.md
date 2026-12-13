@@ -222,6 +222,7 @@ These are bash only:
 |---|---|
 | `analyze-perf.sh`, `profile-perf.sh` | Linux `perf`. Windows' profiler is ETW: `profile-etw.ps1` and `analyze-etw.ps1`. |
 | `profile-heap.sh` | heaptrack, which is Linux only. |
+| `aur-package.sh` | Updates the Arch Linux package for a release, agent:WSL's step ([release-process.md](release-process.md#publishing-to-the-aur)). Windows' package is WinGet's, which `release.yml` submits. |
 | `wayland-matrix.sh` | Wayland compositors (sway, labwc), Linux only. |
 | `install-local.sh` | Installs the optimized build and registers its desktop entry and icon under `~/.local/share`, the Linux desktop's layout. Windows has the installer. |
 | `merge-profraw.sh` | `coverage.sh`'s merge step. `coverage.ps1` does the same merge inline: it skips an unreadable profile and names it (#4080). |

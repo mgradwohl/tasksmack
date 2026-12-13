@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tools/aur-package.sh -- Point the AUR package (packaging/aur) at a release: its version and its .debs' checksums,
 # in PKGBUILD and .SRCINFO (#3488). It edits files only; it never talks to the AUR or the network.
+# Linux only (#4512): it updates an Arch Linux package, a step of agent:WSL's in every release.
 #
 # Usage:
 #   tools/aur-package.sh <version> <SHA256SUMS> [directory]

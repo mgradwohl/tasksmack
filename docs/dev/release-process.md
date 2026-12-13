@@ -804,6 +804,7 @@ before then:
 
 A missing or expired token doesn't fail a release. An empty secret skips the job, and an expired one fails only
 `publish-winget`, after the release is published. To stop the automatic updates, delete the secret.
+
 ## Publishing to the AUR
 
 The Arch Linux package, `tasksmack-bin`, is in
