@@ -33,16 +33,16 @@
        them from main, so these names stay: an installed TaskSmack's metainfo keeps pointing at them. -->
   <screenshots>
     <screenshot type="default">
-      <caption>The whole machine's CPU, memory and battery history</caption>
-      <image type="source" width="1440" height="900">https://mgradwohl.github.io/tasksmack/images/screenshots/linux/appstream/overview.png</image>
-    </screenshot>
-    <screenshot>
       <caption>Every process, with sorting, filtering and grouping</caption>
       <image type="source" width="1440" height="900">https://mgradwohl.github.io/tasksmack/images/screenshots/linux/appstream/processes.png</image>
     </screenshot>
     <screenshot>
       <caption>One process's details, actions and history</caption>
       <image type="source" width="1440" height="900">https://mgradwohl.github.io/tasksmack/images/screenshots/linux/appstream/details-overview.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The whole machine's CPU, memory and battery history</caption>
+      <image type="source" width="1440" height="900">https://mgradwohl.github.io/tasksmack/images/screenshots/linux/appstream/overview.png</image>
     </screenshot>
   </screenshots>
   <launchable type="desktop-id">app.tasksmack.TaskSmack.desktop</launchable>
