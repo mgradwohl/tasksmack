@@ -512,6 +512,44 @@ TEST_F(SettingsDialogRenderTest, TheAlertsAreLoadedEditedAndReset)
     EXPECT_EQ(m_State.alerts, Domain::AlertSettings{});
 }
 
+// Review of #5108: with text doubled in a 480x320 window the whole rule didn't fit on a line, and the body doesn't
+// scroll sideways, so the seconds were out of reach.
+TEST_F(SettingsDialogRenderTest, EveryAlertFieldIsInsideASmallWindowWithLargeText)
+{
+    for (Domain::AlertSetting& alert : m_State.alerts.byKind)
+    {
+        alert.enabled = true;
+    }
+    for (const bool small : {false, true})
+    {
+        SCOPED_TRACE(small);
+        if (small)
+        {
+            ImGui::GetIO().DisplaySize = ImVec2(480.0F, 320.0F);
+            ImGui::GetStyle().FontScaleMain = 2.0F;
+        }
+        ASSERT_TRUE(openAndSettle().open);
+        for (int kind = 0; kind < static_cast<int>(Domain::ALERT_KIND_COUNT); ++kind)
+        {
+            for (const char* field : {SettingsDialog::ALERT_THRESHOLD_ID, SettingsDialog::ALERT_SECONDS_ID})
+            {
+                const ImGuiWindow* window = body();
+                ASSERT_NE(window, nullptr);
+                const ImGuiID id = ImHashStr(field, 0, ImHashData(&kind, sizeof(kind), window->ID));
+                ImGui::ActivateItemByID(id);
+                static_cast<void>(runFrame());
+                static_cast<void>(runFrame());
+                ASSERT_EQ(GImGui->NavId, id) << field << " of kind " << kind << " wasn't drawn";
+                ImGuiWindow* drawn = ImGui::FindWindowByID(window->ID);
+                ASSERT_NE(drawn, nullptr);
+                const ImRect bounds = ImGui::WindowRectRelToAbs(drawn, drawn->NavRectRel[ImGuiNavLayer_Main]);
+                EXPECT_GE(bounds.Min.x, drawn->InnerRect.Min.x) << field << " of kind " << kind;
+                EXPECT_LE(bounds.Max.x, drawn->InnerRect.Max.x) << field << " of kind " << kind;
+            }
+        }
+    }
+}
+
 TEST(SettingsDialogStateTest, AnAlertsNumbersAreBroughtInsideWhatIsOffered)
 {
     using Domain::AlertKind;
