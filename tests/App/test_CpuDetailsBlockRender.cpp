@@ -5,6 +5,7 @@
 
 #include "App/Panels/CpuDetailsBlock.h"
 #include "App/Panels/CpuDetailsText.h"
+#include "App/Panels/SectionCopyButton.h"
 #include "Domain/SystemSnapshot.h"
 #include "UI/Card.h"
 #include "UI/FillPlotLayout.h"
@@ -13,6 +14,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -270,6 +272,61 @@ TEST_F(CpuDetailsBlockRenderTest, ClickingCopyCopiesAndDoesNotToggleTheBlock)
     click(copyAt, false);
     EXPECT_EQ(toggles, 2);
     EXPECT_STREQ(ImGui::GetClipboardText(), "");
+}
+
+// #4033: a long CPU model ends in an ellipsis before the Copy button, rather than running under it, and the heading's
+// tooltip then has the whole of it.
+TEST_F(CpuDetailsBlockRenderTest, ALongModelStopsShortOfTheCopyButton)
+{
+    m_Snapshot.cpuModel = "A CPU Model With A Long Name @ 3.70GHz";
+    // Whether the block, @p width wide with the mouse on its heading, cut the model short: its tooltip names it then.
+    const auto cutShort = [this](float width, bool withCopy)
+    {
+        std::string captured;
+        const auto frame = [&]
+        {
+            runFrame(
+                [&]
+                {
+                    ImGui::BeginChild("##Body", ImVec2(width, 400.0F));
+                    const ImVec2 start = ImGui::GetCursorScreenPos();
+                    ImGui::GetIO().AddMousePosEvent(start.x + 5.0F, start.y + (ImGui::GetTextLineHeight() * 0.5F));
+                    CpuDetailsBlock::Content shown = content(true);
+                    if (!withCopy)
+                    {
+                        shown.rows = {}; // nothing to copy, so no button
+                    }
+                    ImGui::LogToBuffer();
+                    (void) CpuDetailsBlock::render(shown, m_Measured);
+                    captured = GImGui->LogBuffer.c_str();
+                    ImGui::LogFinish();
+                    ImGui::EndChild();
+                });
+        };
+        for (int i = 0; i < 60; ++i) // long enough for a tooltip's delay
+        {
+            frame();
+        }
+        EXPECT_TRUE(captured.contains("Collapse CPU Details")) << "the tooltip is up at " << width;
+        const std::size_t first = captured.find(m_Snapshot.cpuModel);
+        return first != std::string::npos && captured.find(m_Snapshot.cpuModel, first + 1) != std::string::npos;
+    };
+    const auto narrowestWhole = [&](bool withCopy)
+    {
+        float cut = 100.0F;
+        float whole = 1000.0F;
+        EXPECT_TRUE(cutShort(cut, withCopy));
+        EXPECT_FALSE(cutShort(whole, withCopy));
+        while (whole - cut > 1.0F)
+        {
+            const float middle = std::floor((cut + whole) * 0.5F);
+            (cutShort(middle, withCopy) ? cut : whole) = middle;
+        }
+        return whole;
+    };
+    float button = 0.0F;
+    runFrame([&] { button = SectionCopyButton::width() + ImGui::GetStyle().ItemSpacing.x; });
+    EXPECT_NEAR(narrowestWhole(true) - narrowestWhole(false), button, 1.5F) << "the model gives up the button's room";
 }
 
 TEST_F(CpuDetailsBlockRenderTest, ClickingTheHeadingIsReportedOnlyOnClick)
