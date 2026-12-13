@@ -1132,6 +1132,51 @@ TEST_F(ProcessesPanelUserGroupsTest, ARunningKillNeverShowsARefusedSignOutsRetry
     feed.stop();
 }
 
+// #4757: a sign-out started while a Kill runs is the newer action: its refusal is still there once the older Kill is done,
+// and the Kill's own line shows after it.
+TEST_F(ProcessesPanelUserGroupsTest, AnOlderKillsResultDoesntHideANewerRefusedSignOut)
+{
+    const auto fake =
+        std::make_shared<TestMocks::FakeUserSessions>(std::vector<Platform::UserSession>{signIn("2", "alice"), signIn("5", "carol")});
+    UserSessionsFeed feed(sessionsFactory(fake));
+    feed.start();
+    UserConfig::get().settings().processGroupBy = ProcessGrouping::GroupBy::User;
+    std::promise<void> go;
+    auto gated = std::make_unique<GatedKillActions>(go.get_future().share());
+    gated->setCapabilities({.canTerminate = true, .canKill = true});
+    const auto panel = userSessionsPanel(feed, std::move(gated));
+    renderUntilLoaded(*panel);
+    ASSERT_TRUE(renderUntil(*panel, "carol (0)").contains("carol (0)"));
+    ASSERT_NE(feed.actions(), nullptr);
+    static_cast<void>(rightClickRow(*panel, 2)); // server, after alice's header and session
+    ASSERT_NE(topPopup(), nullptr);
+    pressPopupItem(*panel, std::format("{} Kill...###Kill", ICON_FA_SKULL));
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    pressModalFilledButton(*panel, "Kill");
+
+    feed.actions()->requestSignOut(signIn("5", "carol"));
+    feed.actions()->confirm();
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do
+    {
+        static_cast<void>(renderAndCapture(*panel));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (feed.actions()->busy() && std::chrono::steady_clock::now() < giveUp);
+    ASSERT_TRUE(feed.actions()->result().failed());
+
+    go.set_value();
+    panel->waitForRowActionForTesting();
+    const std::string refused = renderAndCapture(*panel);
+    EXPECT_TRUE(refused.contains("Couldn't sign out carol's session")) << refused;
+    EXPECT_TRUE(refused.contains(App::AuthorizeWording::RETRY_TEXT)) << refused;
+    feed.actions()->dismissResult();
+    const std::string killed = renderAndCapture(*panel);
+    EXPECT_TRUE(killed.contains("Kill sent to PID 100")) << killed;
+    panel->onDetach();
+    feed.stop();
+}
+
 // #3803: an action started under Group: User that finishes after the grouping changed still runs out its result line
 // and asks for a fresh read, so Group: User doesn't come back to a stale line.
 TEST_F(ProcessesPanelUserGroupsTest, AnActionThatFinishesAfterTheGroupingChangesLeavesNoStaleLine)

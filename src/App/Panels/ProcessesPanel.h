@@ -1124,6 +1124,8 @@ class ProcessesPanel : public Panel
     /// The line under an account whose processes the filter hides all of (#3377).
     static void renderNoMatchesRow();
     bool m_SessionActionSeen = false; ///< refreshSessions() has seen the running session action start (#4757)
+    /// The last session action started while a row action ran: that row action's result doesn't clear its line (#4757).
+    bool m_SessionStartedDuringRowAction = false;
     /// The sessions' newest publication while grouped by User, and the feed told what the table needs (#3377).
     void refreshSessions();
     /// The sessions' read failure above the table, while grouped by User (#3377).

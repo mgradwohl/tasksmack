@@ -452,8 +452,11 @@ void ProcessesPanel::setRowResultLine(Detail::ActionResultMessage message)
     m_RowActionResult = std::move(message);
     // The last row action's offer goes with its line
     m_RowOffer.showLine(ResultLine::secondsFor(m_RowActionResult.failed(), ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS));
-    // A session action's line (#3377) stands in the same place, before this one: the newer of the two is shown
-    if (SessionActionControl* const sessions = m_UserSessions != nullptr ? m_UserSessions->actions() : nullptr; sessions != nullptr)
+    // A session action's line (#3377) stands in the same place, before this one, so an older one goes. One started while
+    // this row action ran is the newer: it stays, and this line shows once it is dismissed or times out.
+    const bool sessionIsNewer = std::exchange(m_SessionStartedDuringRowAction, false);
+    if (SessionActionControl* const sessions = m_UserSessions != nullptr ? m_UserSessions->actions() : nullptr;
+        sessions != nullptr && !sessionIsNewer)
     {
         sessions->dismissResult();
     }

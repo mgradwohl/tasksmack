@@ -57,6 +57,7 @@ void ProcessesPanel::refreshSessions()
         if (actions->busy() && !std::exchange(m_SessionActionSeen, true))
         {
             dismissRowResult(); // the last row action's line: this later action's takes its place (#4757)
+            m_SessionStartedDuringRowAction = rowActionRunning();
         }
         actions->update(ImGui::GetIO().DeltaTime);
         m_SessionActionSeen = actions->busy();
