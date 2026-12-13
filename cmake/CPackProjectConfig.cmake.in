@@ -593,6 +593,32 @@ tasksmack_upgrade_locked:
 ]=])
 endif()
 
+# The rest of TaskSmack's entry in Settings > Apps > Installed apps (#4455). CPack's template writes its name, version,
+# publisher and UninstallString; these lines, the install section's last, add what other programs read there:
+#   InstallLocation: the install folder, for inventory tools.
+#   QuietUninstallString: the uninstaller with /S, for winget, Intune and scripts. Without it, winget uninstall --silent
+#     started a copy it knew only by this entry with no arguments, so the uninstaller asked its questions.
+#   EstimatedSize: the install folder's size in KB (a DWORD), which the Settings page shows.
+# The uninstaller needs no line for them: it deletes the whole key. FileFunc.nsh has GetSize. Checked by
+# tests/tools/test_nsis_arp.py, and on an installed release by tools/windows-upgrade-check.ps1.
+if(CPACK_GENERATOR STREQUAL "NSIS")
+    string(APPEND CPACK_NSIS_DEFINES "  !include FileFunc.nsh\n")
+    set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS [=[
+  ; TaskSmack's installed apps entry (#4455): BEGIN
+  Push $0
+  Push $1
+  Push $2
+  WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\TaskSmack" "InstallLocation" "$INSTDIR"
+  WriteRegStr SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\TaskSmack" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  WriteRegDWORD SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\TaskSmack" "EstimatedSize" $0
+  Pop $2
+  Pop $1
+  Pop $0
+  ; TaskSmack's installed apps entry (#4455): END
+]=])
+endif()
+
 # The ARM64 installer on x64 Windows (#4446): both installers use NSIS's x86 stub, which runs on x64 and ARM64 alike, so
 # the windows-arm64 one, downloaded by hand to an x64 PC (WinGet picks by architecture), used to install and "succeed",
 # leaving a TaskSmack.exe that won't start. Only that installer, named by CPACK_SYSTEM_NAME (cmake/Packaging.cmake), gets

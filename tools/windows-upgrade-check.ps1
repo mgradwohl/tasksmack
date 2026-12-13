@@ -26,7 +26,8 @@
     3. This run's installer, with /S, over it.
     4. Checked: one Programs and Features entry, with the new version, the sentinel gone (the old
        uninstaller ran), its DisplayName, Publisher and key name as the winget manifest's
-       AppsAndFeaturesEntries give them, and its UninstallString the installed Uninstall.exe; the
+       AppsAndFeaturesEntries give them, its UninstallString and QuietUninstallString the installed
+       Uninstall.exe, and its InstallLocation and EstimatedSize the install folder's (#4455); the
        install folder holds exactly the new .zip's files, byte for byte, plus the expected Uninstall.exe,
        so every file was replaced and no stale one is left; TaskSmack.exe's ProductVersion is the new
        version; %APPDATA%\TaskSmack unchanged; the Run value still names the installed TaskSmack.exe;
@@ -120,6 +121,21 @@ function Get-FileTree([string]$Root) {
         $tree[$_.FullName.Substring($full.Length).TrimStart('\')] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
     }
     return $tree
+}
+
+# The problems with the values the installer adds to its Programs and Features entry (#4455): the install folder, the
+# silent uninstall command, and the folder's size in KB, to 5% of $SizeBytes (it counts each file its own way).
+# $Values has the entry's values by name.
+function Test-UninstallValues([System.Collections.IDictionary]$Values, [string]$InstallDir, [long]$SizeBytes) {
+    $problems = [System.Collections.Generic.List[string]]::new()
+    if ("$($Values['InstallLocation'])" -ne $InstallDir) { $problems.Add("its InstallLocation is [$($Values['InstallLocation'])], not $InstallDir") }
+    $quiet = "`"$InstallDir\Uninstall.exe`" /S"
+    if ("$($Values['QuietUninstallString'])" -ne $quiet) { $problems.Add("its QuietUninstallString is [$($Values['QuietUninstallString'])], not $quiet") }
+    $size = $Values['EstimatedSize']
+    $expected = $SizeBytes / 1KB
+    if ($size -isnot [int]) { $problems.Add("its EstimatedSize is [$size], not a DWORD") }
+    elseif ([math]::Abs($size - $expected) -gt $expected * 0.05) { $problems.Add("its EstimatedSize is $size KB, but $InstallDir holds $([math]::Round($expected)) KB") }
+    return , $problems.ToArray()
 }
 
 # The problems with an installed folder ($Installed, a Get-FileTree) after an upgrade, against what this
@@ -372,6 +388,10 @@ try {
         if ("$($entry.GetValue('Publisher'))" -cne $winget.Publisher) { $problems += "its Publisher is $($entry.GetValue('Publisher')), not the winget manifest's $($winget.Publisher)" }
         $uninstallString = "$($entry.GetValue('UninstallString'))".Trim('"')
         if ($uninstallString -ne (Join-Path $installDir 'Uninstall.exe')) { $problems += "its UninstallString is $($entry.GetValue('UninstallString')), not $installDir\Uninstall.exe" }
+        $values = @{}
+        foreach ($name in $entry.GetValueNames()) { $values[$name] = $entry.GetValue($name) }
+        $size = (Get-ChildItem -LiteralPath $installDir -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
+        $problems += Test-UninstallValues $values $installDir $size
     }
     Add-Result 'Programs and Features after the upgrade' $problems "one entry, $newVersion, matching the winget manifest's AppsAndFeaturesEntries"
 
