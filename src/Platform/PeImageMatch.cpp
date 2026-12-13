@@ -53,7 +53,8 @@ constexpr std::uint64_t SECTOR = 0x200; ///< The least FileAlignment Windows tak
 constexpr std::uint16_t MACHINE_AMD64 = 0x8664;
 // An ARM64X image's IMAGE_ARM64EC_METADATA, which its load configuration points to (CHPEMetadataPointer): the RVAs of the
 // slots the loader fills in an emulated x64 process, with the emulator's and ntdll's routines, and of the auxiliary
-// import table, filled beside the import table and laid out as it is.
+// import table, filled beside the import address table and laid out as it is (in cmd.exe, the one measured).
+constexpr std::uint32_t EC_METADATA_VERSION = 2; ///< The one measured
 constexpr std::uint64_t EC_METADATA_SIZE = 76;
 constexpr std::array<std::uint64_t, 8> EC_ROUTINE_SLOTS = {
     20, // __os_arm64x_dispatch_call_no_redirect
@@ -66,7 +67,6 @@ constexpr std::array<std::uint64_t, 8> EC_ROUTINE_SLOTS = {
     72, // __os_arm64x_dispatch_fptr
 };
 constexpr std::uint64_t EC_AUXILIARY_IAT = 44;
-constexpr std::uint64_t MAX_AUXILIARY_IAT = 0x100000; ///< 131072 imports: far more than any program has
 
 // The dynamic value relocation table's Symbols (winnt.h's IMAGE_DYNAMIC_RELOCATION_*; ARM64X's, 6, isn't in the Windows
 // SDK's winnt.h, and follows LLVM's COFF::IMAGE_DYNAMIC_RELOCATION_ARM64X and Object/COFF.h's Arm64XRelocRef).
@@ -317,7 +317,7 @@ struct Layout
         {.begin = sectionsAt, .end = sectionsEnd},
     };
     for (const std::uint32_t index :
-         {DIRECTORY_IMPORT, DIRECTORY_BASE_RELOCATION, DIRECTORY_TLS, DIRECTORY_LOAD_CONFIG, DIRECTORY_DELAY_IMPORT})
+         {DIRECTORY_IMPORT, DIRECTORY_BASE_RELOCATION, DIRECTORY_TLS, DIRECTORY_LOAD_CONFIG, DIRECTORY_IAT, DIRECTORY_DELAY_IMPORT})
     {
         layout.steering.push_back({.begin = directoriesAt + (index * 8ULL), .end = directoriesAt + (index * 8ULL) + 8});
     }
@@ -900,10 +900,10 @@ void mergePatches(Layout& layout)
 
 /// The file as Windows maps an ARM64X image for an emulated x64 process: @p file with every ARM64X fixup applied, read
 /// at the same file offsets (#5042). Measured on Windows 11 ARM64: such a process has all of them, a native one none,
-/// and no byte holds anything else until the loader fills the slots loaderWrites() lists. Unreadable when what Windows would map can't be
-/// said for certain: fixups that overlap, one across what a section's data holds, one over a header field other than the machine, the entry
-/// point and the directories (@p layout was read from the rest) or over what says where the fixups are, and sections that share the file's
-/// bytes, which a fixup to one would change in both.
+/// and no byte a fixup covers holds anything else, until the loader fills the slots loaderWrites() lists. Unreadable when what Windows
+/// would map can't be said for certain: fixups that overlap, one across what a section's data holds, one over a header field other than the
+/// machine, the entry point and the directories (@p layout was read from the rest) or over what says where the fixups are, and sections
+/// that share the file's bytes, which a fixup to one would change in both.
 [[nodiscard]] std::expected<ReadAt, Unreadable> emulatedView(const Layout& layout, const ReadAt& file)
 {
     const auto uncertain = [](std::string_view why)
@@ -1306,6 +1306,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             }
         }
     }
+    const std::size_t importSlots = writes.size(); // the writes before this are the imports' slots
     if (const Directory& delay = layout.directories[DIRECTORY_DELAY_IMPORT]; delay.rva != 0 && delay.size != 0)
     {
         constexpr std::uint64_t DESCRIPTOR = 32;
@@ -1401,9 +1402,10 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
                 return std::unexpected(std::move(*outside));
             }
         }
-        // Measured on Windows 11 ARM64 (#5042): a running emulated process differs from emulatedView() in these slots and
-        // the ones above alone, and a native one has none of them filled. The auxiliary delay-load table isn't listed:
-        // nothing measured had used it, and a mismatch in an image with this metadata is unreadable, not a change.
+        // Measured with one program, cmd.exe, on Windows 11 ARM64 (#5042): run emulated, what is compared differs from
+        // emulatedView() in these slots, the ones above, and a few words that differ in a native one too. A native one has
+        // none of these filled. The auxiliary delay-load table isn't listed: cmd.exe hadn't used it, and a mismatch in an
+        // image with this metadata is unreadable, not a change.
         if (const std::uint64_t metadata = emulated && wide ? field(0xC8) : 0; metadata != 0)
         {
             if (!inImage(metadata, EC_METADATA_SIZE))
@@ -1416,7 +1418,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             {
                 return std::unexpected(std::move(ec.error()));
             }
-            if (const std::uint32_t version = u32(*ec, 0); version != 1 && version != 2)
+            if (const std::uint32_t version = u32(*ec, 0); version != EC_METADATA_VERSION)
             {
                 return std::unexpected(Unreadable{.why = std::format("its ARM64X metadata has an unknown version ({})", version)});
             }
@@ -1428,14 +1430,22 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
                     writes.push_back({.begin = slot, .end = slot + p});
                 }
             }
-            const Directory& thunks = layout.directories[DIRECTORY_IAT];
-            if (const std::uint64_t auxiliary = u32(*ec, EC_AUXILIARY_IAT); auxiliary != 0 && thunks.size != 0)
+            // Beside each import slot, at the same place in the auxiliary table as in the import address table. Only the
+            // slots: what else lies there (the zeros that end each module's, padding) is compared. And only where the
+            // import slot itself is compared, as then the tables that name it are too (steersAComparison, below).
+            if (const std::uint64_t auxiliary = u32(*ec, EC_AUXILIARY_IAT); auxiliary != 0)
             {
-                if (thunks.size > MAX_AUXILIARY_IAT || thunks.size % p != 0)
+                const Directory& thunks = layout.directories[DIRECTORY_IAT];
+                for (std::size_t index = 0; index < importSlots; ++index)
                 {
-                    return std::unexpected(Unreadable{.why = "its auxiliary import table's size isn't plausible"});
+                    const Range slots = writes[index];
+                    const Section* section = sectionHolding(layout, slots);
+                    if (section != nullptr && section->compared() && slots.begin >= thunks.rva && slots.end <= thunks.rva + thunks.size)
+                    {
+                        const std::uint64_t begin = auxiliary + (slots.begin - thunks.rva);
+                        writes.push_back({.begin = begin, .end = begin + (slots.end - slots.begin)});
+                    }
                 }
-                writes.push_back({.begin = auxiliary, .end = auxiliary + thunks.size});
             }
             if (std::ranges::any_of(std::span(writes).subspan(firstSlot),
                                     [&layout](const Range& write) { return write.end > layout.sizeOfImage; }))
@@ -1500,7 +1510,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         layout.patchedBy = "dynamic relocations: they patch its import tables";
     }
     // Nothing the loader writes lies in code: a slot there would skip code that runs. Nor past a section's data, where
-    // what the slot holds isn't checked.
+    // what the slot holds isn't checked, nor across a section's start, where no one section holds it.
     for (const Range& write : writes)
     {
         for (const Section& section : layout.sections)
@@ -1513,6 +1523,10 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
                 overlaps(write, {.begin = section.virtualAddress + section.length, .end = section.comparedRange().end}))
             {
                 return std::unexpected(Unreadable{.why = "a slot its loader writes lies past its section's data"});
+            }
+            if (section.compared() && write.begin < section.virtualAddress && write.end > section.virtualAddress)
+            {
+                return std::unexpected(Unreadable{.why = "a slot its loader writes starts before its section"});
             }
         }
     }

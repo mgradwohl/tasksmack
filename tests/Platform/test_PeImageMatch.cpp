@@ -517,6 +517,7 @@ Bytes withEcMetadata(std::uint32_t version = 2)
         put32(file, at + field, slot);
     }
     put32(file, at + 44, EC_AUXILIARY_IAT_RVA);
+    directory(file, 12, IAT_RVA, (IAT_SLOTS + 1) * 8); // with the zero that ends the import's slots
     for (std::uint32_t slot = 0; slot < IAT_SLOTS; ++slot)
     {
         put64(file, rawOf(EC_AUXILIARY_IAT_RVA) + (static_cast<std::size_t>(slot) * 8), PREFERRED_BASE + TEXT_RVA + 0x80 + (slot * 8ULL));
@@ -1009,39 +1010,43 @@ TEST(PeImageMatchTest, AnEmulatedArm64xImageHasItsOwnLoadConfiguration)
 TEST(PeImageMatchTest, TheSlotsAnEmulatedImagesMetadataNamesAreFilledByTheLoader)
 {
     constexpr std::uint64_t ROUTINE = 0x7FFA12345678ULL; // in another module
-    for (const std::uint32_t version : {1U, 2U})
-    {
-        SCOPED_TRACE(version);
-        const auto file = withEcMetadata(version);
-        const auto before = emulatedImage(file, PREFERRED_BASE);
-        const auto suspended = compare(file, before, PREFERRED_BASE);
-        EXPECT_EQ(suspended.verdict, Verdict::Matches) << suspended.why;
+    const auto file = withEcMetadata();
+    const auto before = emulatedImage(file, PREFERRED_BASE);
+    const auto suspended = compare(file, before, PREFERRED_BASE);
+    EXPECT_EQ(suspended.verdict, Verdict::Matches) << suspended.why;
 
-        std::vector<std::uint32_t> slots = {EC_AUXILIARY_IAT_RVA, EC_AUXILIARY_IAT_RVA + 8};
-        const auto native = mapImage(file, PREFERRED_BASE);
-        auto running = before;
-        for (const auto& [field, slot] : EC_ROUTINES)
-        {
-            slots.push_back(slot);
-        }
-        for (const std::uint32_t slot : slots)
-        {
-            SCOPED_TRACE(slot);
-            put64(running, slot, ROUTINE);
-            auto redirected = before;
-            put64(redirected, slot, PREFERRED_BASE + TEXT_RVA + 0x90);
-            const auto own = compare(file, redirected, PREFERRED_BASE);
-            EXPECT_EQ(own.verdict, Verdict::Unreadable) << "back into its own code";
-            EXPECT_TRUE(own.why.contains("a slot its loader fills was redirected")) << own.why;
-            auto filledNative = native;
-            put64(filledNative, slot, ROUTINE);
-            EXPECT_NE(compare(file, filledNative, PREFERRED_BASE).verdict, Verdict::Matches) << "a native one has none filled";
-        }
-        const auto filled = compare(file, running, PREFERRED_BASE);
-        EXPECT_EQ(filled.verdict, Verdict::Matches) << filled.why;
-        running[EC_AUXILIARY_IAT_RVA + 16] ^= std::byte{1}; // just past the table
-        EXPECT_NE(compare(file, running, PREFERRED_BASE).verdict, Verdict::Matches);
+    std::vector<std::uint32_t> slots = {EC_AUXILIARY_IAT_RVA, EC_AUXILIARY_IAT_RVA + 8};
+    const auto native = mapImage(file, PREFERRED_BASE);
+    auto running = before;
+    for (const auto& [field, slot] : EC_ROUTINES)
+    {
+        slots.push_back(slot);
     }
+    for (const std::uint32_t slot : slots)
+    {
+        SCOPED_TRACE(slot);
+        put64(running, slot, ROUTINE);
+        auto redirected = before;
+        put64(redirected, slot, PREFERRED_BASE + TEXT_RVA + 0x90);
+        const auto own = compare(file, redirected, PREFERRED_BASE);
+        EXPECT_EQ(own.verdict, Verdict::Unreadable) << "back into its own code";
+        EXPECT_TRUE(own.why.contains("a slot its loader fills was redirected")) << own.why;
+        auto filledNative = native;
+        put64(filledNative, slot, ROUTINE);
+        EXPECT_NE(compare(file, filledNative, PREFERRED_BASE).verdict, Verdict::Matches) << "a native one has none filled";
+    }
+    const auto filled = compare(file, running, PREFERRED_BASE);
+    EXPECT_EQ(filled.verdict, Verdict::Matches) << filled.why;
+    running[EC_AUXILIARY_IAT_RVA + 16] ^= std::byte{1}; // the zero after its slots, which the loader leaves
+    EXPECT_NE(compare(file, running, PREFERRED_BASE).verdict, Verdict::Matches);
+
+    // An import slot outside the import address table has no place in the auxiliary one.
+    auto elsewhere = file;
+    directory(elsewhere, 12, RDATA_RVA + 0x1E0, 16);
+    auto auxiliaryFilled = emulatedImage(elsewhere, PREFERRED_BASE);
+    EXPECT_EQ(compare(elsewhere, auxiliaryFilled, PREFERRED_BASE).verdict, Verdict::Matches);
+    put64(auxiliaryFilled, EC_AUXILIARY_IAT_RVA, ROUTINE);
+    EXPECT_NE(compare(elsewhere, auxiliaryFilled, PREFERRED_BASE).verdict, Verdict::Matches);
 }
 
 TEST(PeImageMatchTest, ArmMetadataThatCantBeFollowedIsUnreadable)
@@ -1052,6 +1057,7 @@ TEST(PeImageMatchTest, ArmMetadataThatCantBeFollowedIsUnreadable)
         EXPECT_EQ(result.verdict, Verdict::Unreadable);
         return result.why;
     };
+    EXPECT_EQ(why(withEcMetadata(1)), "its ARM64X metadata has an unknown version (1)");
     EXPECT_EQ(why(withEcMetadata(3)), "its ARM64X metadata has an unknown version (3)");
 
     auto file = withEcMetadata();
@@ -1066,12 +1072,9 @@ TEST(PeImageMatchTest, ArmMetadataThatCantBeFollowedIsUnreadable)
     put32(file, rawOf(EC_METADATA_RVA) + 20, TEXT_RVA + 0x80);
     EXPECT_EQ(why(file), "a slot its loader writes lies in its code");
 
-    for (const std::uint32_t size : {12U, 0x100008U})
-    {
-        file = withEcMetadata();
-        directory(file, 12, IAT_RVA, size);
-        EXPECT_EQ(why(file), "its auxiliary import table's size isn't plausible") << size;
-    }
+    file = withEcMetadata();
+    put32(file, rawOf(EC_METADATA_RVA) + 44, IMAGE_SIZE - 8);
+    EXPECT_EQ(why(file), "its ARM64X metadata points outside its image") << "the auxiliary table";
 
     // Where the process may change the metadata, what it names could be anything.
     file = withEcMetadata();
@@ -1320,6 +1323,28 @@ TEST(PeImageMatchTest, ALoaderSlotPastItsSectionsDataIsUnreadable)
     const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
     EXPECT_EQ(result.why, "a slot its loader writes lies past its section's data");
+}
+
+// No one section holds such a slot, so what it holds wouldn't be checked, though its bytes would be skipped.
+TEST(PeImageMatchTest, ALoaderSlotAcrossASectionsStartIsUnreadable)
+{
+    auto file = withLoadConfig(makeFile(), 0xF8);
+    put64(file, rawOf(DVRT_CONFIG_RVA) + 0x70, PREFERRED_BASE + RELOC_RVA - 4);
+    const auto result = compare(file, mapImage(file, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable);
+    EXPECT_EQ(result.why, "a slot its loader writes starts before its section");
+}
+
+// The import address table's directory places an emulated image's auxiliary slots, so a patch over it is dropped.
+TEST(PeImageMatchTest, APatchOverTheImportAddressTablesDirectoryCantHideAChange)
+{
+    constexpr std::uint32_t IAT_DIRECTORY = OPTIONAL + 112 + (12 * 8);
+    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(0, dwords({IAT_DIRECTORY})))));
+    auto image = mapImage(file, PREFERRED_BASE);
+    const auto same = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(same.verdict, Verdict::Matches) << same.why;
+    put32(image, IAT_DIRECTORY + 4, 0x1000);
+    EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
 }
 
 TEST(PeImageMatchTest, ASectionThatDoesntStartOnAPageIsUnreadable)

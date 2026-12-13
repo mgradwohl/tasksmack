@@ -30,7 +30,7 @@
 // with the file changed by all of them. Unreadable when they can't be applied for certain: they overlap, they change where the
 // sections or the fixups themselves are, or the file's sections share data. Once the emulated process runs, the loader
 // has also filled the slots its ARM64X metadata names (the emulator's and ntdll's routines, and the auxiliary import
-// table): each must hold its file's value or point out of the image, as an import's does.
+// table's, one beside each import slot): each must hold its file's value or point out of the image, as an import's does.
 //
 // Also skipped: what that table says of other kinds (x64 and ARM64 import control, x64 indirect-branch and
 // switch-table fixups, function overrides) Windows may patch, byte range by byte range, in the
