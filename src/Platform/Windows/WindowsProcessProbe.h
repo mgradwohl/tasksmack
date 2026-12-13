@@ -52,7 +52,10 @@
 #include "WindowsAppIdentity.h"
 #include "WindowsEnergyMeter.h"
 #include "WindowsHandles.h"
+#include "WindowsInferredOwner.h"
 #include "WindowsNtQuery.h"
+#include "WindowsProcessSnapshot.h"
+#include "WindowsServiceConfig.h"
 #include "WindowsSignatureWorker.h"
 
 namespace Platform
@@ -108,6 +111,9 @@ struct WindowsProcessProbeFunctions
         /// AppUserModelID lookup (#3457) both read. Nullable: no process is ever Not responding, and no window
         /// gives an AppUserModelID.
         void (*topLevelWindows)(std::vector<Windows::TopLevelWindow>& windows) = nullptr;
+        /// Windows::kernelSystemDirectory(), against which dwm.exe's and fontdrvhost.exe's paths are checked (#4786).
+        /// Nullable: neither's account is then worked out.
+        std::wstring (*kernelSystemDirectory)() = nullptr;
     } system;
 
     struct Token
@@ -115,6 +121,8 @@ struct WindowsProcessProbeFunctions
         BOOL(WINAPI* openProcessToken)(HANDLE, DWORD, PHANDLE) = nullptr;
         BOOL(WINAPI* getTokenInformation)(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID, DWORD, PDWORD) = nullptr;
         BOOL(WINAPI* lookupAccountSidW)(LPCWSTR, PSID, LPWSTR, LPDWORD, LPWSTR, LPDWORD, PSID_NAME_USE) = nullptr;
+        /// A service's configured account, by name (#4786). Nullable: only the well-known ones are then named.
+        Windows::AccountNameLookupFn lookupAccountNameW = nullptr;
     } token;
 
     struct Process
@@ -163,6 +171,10 @@ struct WindowsProcessProbeFunctions
     /// one-shot opener thread. Nullable (nullopt): no energy meter is looked for, and power is not
     /// claimed, so a test's fake probe starts no thread and touches no device.
     std::optional<Windows::EnergyMeterFunctions> energyMeter = std::nullopt;
+
+    /// The Service Control Manager calls that name the account of a service's process Windows won't let this one
+    /// read (#4786). Nullable (nullopt): such a process then has no user name, as a fake probe's hasn't.
+    std::optional<Windows::ServiceConfigFunctions> services = std::nullopt;
 
     /// The image signature check behind the Signature column (#3070): WinVerifyTrust, embedded and through
     /// the catalogs (Windows::systemSignatureFunctions()), run on the probe's ts-sig-check worker, paced by
@@ -337,6 +349,9 @@ class WindowsProcessProbe : public IProcessProbe
         std::string name; // Cached UTF-8 conversion of the image name (immutable per process)
         std::string user;
         std::string userDomain;
+        bool userInferred = false; // user was worked out (#4786), not read from the process
+        int ownerLooks = 0;        // How often inferOwner() has looked for it
+        std::chrono::steady_clock::time_point nextOwnerLook;
         std::string command;
         std::string status;
         ProcessImage image; // Image path and publisher (#2982): read once, with the first heavy read that succeeds
@@ -407,6 +422,15 @@ class WindowsProcessProbe : public IProcessProbe
                                          std::int32_t basePriority,
                                          std::span<const std::byte> threadRecords);
 
+    /// Works out the account of @p entry's process when it couldn't be read (#4786, WindowsInferredOwner.h), and keeps
+    /// it in the detail cache. One it can't name is looked at in its first samples, as a service may be listed a moment
+    /// after its process starts, then every OPEN_REFUSED_RETRY_SECONDS. @p snapshot is the list @p entry is in.
+    void inferOwner(const Windows::ProcessSnapshotEntry& entry, std::span<const std::byte> snapshot, ProcessCounters& counters);
+    /// The account @p sid names, through m_AccountNames; nullopt without one.
+    [[nodiscard]] std::optional<AccountName> accountOfSid(const std::vector<std::byte>& sid, std::chrono::steady_clock::time_point now);
+    /// The SID of the account called @p name, through m_AccountSids; empty when it can't be found.
+    [[nodiscard]] std::vector<std::byte> sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now);
+
     /// The process's CPU affinity, numbered as the per-core CPU figures are (#1247). One processor
     /// group: GetProcessAffinityMask, as ever. Several: GetProcessGroupAffinity's groups with
     /// their masks (groupMasksFromProcess(); the threads' GetThreadGroupAffinity only when that
@@ -464,6 +488,17 @@ class WindowsProcessProbe : public IProcessProbe
     std::vector<Windows::TopLevelWindow> m_Windows; // This sample's visible top-level windows (#3705); reused
     std::vector<std::uint32_t> m_HungWindowPids;    // This sample's processes with a hung window (#3084), sorted; reused
     AccountNameCache m_AccountNames;                // Owners' account names by SID, for the heavy reads (#2982)
+    // The accounts of the processes that host services (#4786); empty without the calls.
+    std::optional<Windows::ServiceHostAccounts> m_ServiceAccounts;
+    std::optional<std::wstring> m_KernelSystemDirectory; // Read once, when inferOwner() first needs it
+    /// The services' configured accounts already looked up. One that wasn't found isn't looked up again for
+    /// OPEN_REFUSED_RETRY_SECONDS, however many processes have it: an unreachable domain controller takes seconds.
+    struct AccountSid
+    {
+        std::vector<std::byte> sid;
+        std::chrono::steady_clock::time_point retry;
+    };
+    std::unordered_map<std::wstring, AccountSid> m_AccountSids;
     // The Start menu's names by AppUserModelID (#3457), looked up on a worker of their own (#3718); null without
     // the call. m_AskAppNames is false on the first sample, which asks for none (#3714).
     std::unique_ptr<Domain::KeyedLookup<std::string>> m_AppNameLookup;

@@ -1364,6 +1364,7 @@ ProcessSnapshot ProcessModel::computeSnapshot(const Platform::ProcessCounters& c
     // name and command are set by computeSnapshotsLocked(), from the process's SingleLineMemos.
     snapshot.user = current.user;
     snapshot.userDomain = current.userDomain;
+    snapshot.userInferred = current.userInferred;
     snapshot.realUser = current.realUser;
     snapshot.displayState = translateState(current.state);
     snapshot.status = processStatusText(current.status, current.notResponding); // The probe's, and Not responding (#3084)

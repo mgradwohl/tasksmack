@@ -1432,7 +1432,7 @@ void SystemMetricsPanel::renderOverview()
                     // The battery's own sensors (#4876): its temperature, voltage and current, as the driver reads them.
                     if (homes != nullptr)
                     {
-                        BatteryDetailsText::appendSensorRows(homes->battery, rows);
+                        BatteryDetailsText::appendSensorRows(homes->battery, snap.power.voltageBattery, rows);
                     }
                     m_BatteryDetails.sensorsVersion = sensorsVersion;
                     if (m_BatteryDetails.generation == 0 || rows != m_BatteryDetails.rows)

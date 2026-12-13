@@ -142,6 +142,22 @@ void leaveAppNameWork()
     return std::as_bytes(buffer.subspan(sidBegin - bufferBegin, length));
 }
 
+/// The user name and domain LookupAccountSidW gives @p sid; both empty when it gives none.
+[[nodiscard]] AccountName lookUpAccount(const TokenFunctions& fns, PSID sid)
+{
+    std::array<WCHAR, 256> userName{};
+    std::array<WCHAR, 256> domainName{};
+    // Fallback to the actual array size constant (256) if conversion fails
+    auto userNameLen = Domain::Numeric::narrowOr<DWORD>(userName.size(), DWORD{256});
+    auto domainNameLen = Domain::Numeric::narrowOr<DWORD>(domainName.size(), DWORD{256});
+    SID_NAME_USE sidType{SidTypeUnknown}; // LookupAccountSidW will overwrite this; SidTypeUnknown is the nearest valid zero-like sentinel
+    if (fns.lookupAccountSidW(nullptr, sid, userName.data(), &userNameLen, domainName.data(), &domainNameLen, &sidType) == 0)
+    {
+        return {};
+    }
+    return {.user = WinString::wideToUtf8(userName.data()), .domain = WinString::wideToUtf8(domainName.data())};
+}
+
 /// Get the account (owner) of a process: its user name and domain (#3310). With @p names, a SID it named
 /// less than its TTL before @p now isn't looked up again, and a successful lookup is stored in it (#2982).
 [[nodiscard]] AccountName
@@ -192,19 +208,7 @@ getProcessOwner(const TokenFunctions& fns, HANDLE hProcess, AccountNameCache* na
         }
     }
 
-    std::array<WCHAR, 256> userName{};
-    std::array<WCHAR, 256> domainName{};
-    // Fallback to the actual array size constant (256) if conversion fails
-    auto userNameLen = Domain::Numeric::narrowOr<DWORD>(userName.size(), DWORD{256});
-    auto domainNameLen = Domain::Numeric::narrowOr<DWORD>(domainName.size(), DWORD{256});
-    SID_NAME_USE sidType{SidTypeUnknown}; // LookupAccountSidW will overwrite this; SidTypeUnknown is the nearest valid zero-like sentinel
-
-    if (fns.lookupAccountSidW(nullptr, tokenUser.User.Sid, userName.data(), &userNameLen, domainName.data(), &domainNameLen, &sidType) == 0)
-    {
-        return {};
-    }
-
-    AccountName owner{.user = WinString::wideToUtf8(userName.data()), .domain = WinString::wideToUtf8(domainName.data())};
+    AccountName owner = lookUpAccount(fns, tokenUser.User.Sid);
     if (names != nullptr && !sid.empty())
     {
         names->store(sid, owner, now);
@@ -905,12 +909,14 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .steadyNow = &steadyNow,
                 .nativeMachine = &Windows::nativeMachine,
                 .topLevelWindows = &WindowsProcessDetailReads::topLevelWindows,
+                .kernelSystemDirectory = &Windows::kernelSystemDirectory,
             },
         .token =
             {
                 .openProcessToken = &OpenProcessToken,
                 .getTokenInformation = &GetTokenInformation,
                 .lookupAccountSidW = &LookupAccountSidW,
+                .lookupAccountNameW = &LookupAccountNameW,
             },
         .process =
             {
@@ -936,6 +942,7 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .appDisplayName = &Windows::appDisplayName,
             },
         .energyMeter = Windows::EnergyMeterFunctions{},
+        .services = Windows::ServiceConfigFunctions{},
         .signature = signatureFunctionsWithPublisher(),
         .signatureWorker =
             {
@@ -978,6 +985,10 @@ WindowsProcessProbe::WindowsProcessProbe(const WindowsProcessProbeFunctions& fun
         "Detail cache TTLs tuned for total physical RAM: light={}ms, heavy={}ms", m_LightDetailTTL.count(), m_HeavyDetailTTL.count());
 
     // The image signature worker (#3070); its thread starts with the first image it is asked to check.
+    if (functions.services.has_value())
+    {
+        m_ServiceAccounts.emplace(*functions.services);
+    }
     if (functions.signature.has_value())
     {
         m_Signatures = std::make_unique<WindowsSignature::SignatureWorker>(*functions.signature, functions.signatureWorker);
@@ -1103,6 +1114,10 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
     const bool firstSample = m_DetailCacheGeneration == 1; // Counted at the top of this call
     m_AskAppNames = !firstSample;
     lookForWindowAppIds(m_Fns.system.steadyNow());
+    if (m_ServiceAccounts.has_value())
+    {
+        m_ServiceAccounts->startSample();
+    }
 
     const auto addProcess = [&](const Windows::ProcessSnapshotEntry& entry)
     {
@@ -1180,6 +1195,10 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         // Refresh TTL-cached details (owner, command, publisher, ...) - may fail for protected processes
         // Ignore return value - we still want to include the process even if details fail
         (void) getProcessDetails(pid, counters, imageName, static_cast<std::int32_t>(info.basePriority), threadRecords);
+        if (counters.user.empty())
+        {
+            inferOwner(entry, *snapshot, counters);
+        }
 
         results.push_back(std::move(counters));
 
@@ -1241,6 +1260,7 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         // snapshot every sample (#1156).
         counters.user = cache.user;
         counters.userDomain = cache.userDomain;
+        counters.userInferred = cache.userInferred;
         counters.command = cache.command;
         counters.status = cache.status;
         counters.publisher = cache.image.publisher;
@@ -1357,8 +1377,12 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
             updateSignature(cache, counters); // Asks for the image's check once its path is known (#3070)
         }
         AccountName owner = getProcessOwner(m_Fns.token, hProcess.get(), &m_AccountNames, now);
-        counters.user = std::move(owner.user);
-        counters.userDomain = std::move(owner.domain);
+        if (!owner.user.empty() || !counters.userInferred) // what was worked out stays until the process's own is read
+        {
+            counters.user = std::move(owner.user);
+            counters.userDomain = std::move(owner.domain);
+            counters.userInferred = false;
+        }
 
         // The command line, as Linux shows it (#1156); the image path where it can't be read.
         counters.command = getProcessCommandLine(m_Fns.process, hProcess.get());
@@ -1419,6 +1443,7 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     {
         cache.user = counters.user;
         cache.userDomain = counters.userDomain;
+        cache.userInferred = counters.userInferred;
         cache.command = counters.command;
         cache.processType = counters.processType;
         cache.cpuAffinity = counters.cpuAffinity;
@@ -1429,6 +1454,108 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     }
 
     return true;
+}
+
+std::optional<AccountName> WindowsProcessProbe::accountOfSid(const std::vector<std::byte>& sid, std::chrono::steady_clock::time_point now)
+{
+    if (sid.empty())
+    {
+        return std::nullopt;
+    }
+    if (std::optional<AccountName> cached = m_AccountNames.find(sid, now); cached.has_value())
+    {
+        return cached;
+    }
+    std::vector<std::byte> bytes = sid; // PSID isn't const; LookupAccountSidW only reads it
+    AccountName name = lookUpAccount(m_Fns.token, bytes.data());
+    if (name.user.empty())
+    {
+        return std::nullopt;
+    }
+    m_AccountNames.store(sid, name, now);
+    return name;
+}
+
+std::vector<std::byte> WindowsProcessProbe::sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now)
+{
+    if (m_Fns.token.lookupAccountNameW == nullptr)
+    {
+        return {};
+    }
+    if (const auto known = m_AccountSids.find(name);
+        known != m_AccountSids.end() && (!known->second.sid.empty() || now < known->second.retry))
+    {
+        return known->second.sid;
+    }
+    std::vector<std::byte> sid = Windows::sidOfAccountName(m_Fns.token.lookupAccountNameW, name);
+    m_AccountSids.insert_or_assign(
+        name, AccountSid{.sid = sid, .retry = now + std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS}});
+    return sid;
+}
+
+void WindowsProcessProbe::inferOwner(const Windows::ProcessSnapshotEntry& entry,
+                                     std::span<const std::byte> snapshot,
+                                     ProcessCounters& counters)
+{
+    const auto cached = m_DetailCache.find({.pid = entry.pid, .startTimeTicks = counters.startTimeTicks});
+    if (cached == m_DetailCache.end())
+    {
+        return; // a pseudo-process, or one just gone
+    }
+    DetailCacheEntry& cache = cached->second;
+    const auto now = m_Fns.system.steadyNow();
+    constexpr int EARLY_LOOKS = 3;
+    if (cache.ownerLooks >= EARLY_LOOKS && now < cache.nextOwnerLook)
+    {
+        return;
+    }
+    cache.ownerLooks = std::min(cache.ownerLooks + 1, EARLY_LOOKS);
+    cache.nextOwnerLook = now + std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS};
+
+    const Windows::NameOfSid nameOf = [this, now](const std::vector<std::byte>& sid)
+    {
+        return accountOfSid(sid, now);
+    };
+    std::optional<AccountName> account;
+    if (Windows::hasSessionAccount(entry.imageName))
+    {
+        if (!m_KernelSystemDirectory.has_value())
+        {
+            m_KernelSystemDirectory = m_Fns.system.kernelSystemDirectory != nullptr ? m_Fns.system.kernelSystemDirectory() : std::wstring{};
+        }
+        const auto parent = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(entry.info.inheritedFromUniqueProcessId));
+        std::wstring parentPath;
+        Windows::forEachProcess(snapshot,
+                                [&](const Windows::ProcessSnapshotEntry& other)
+                                {
+                                    // Started first, or it is another process with the parent's number.
+                                    if (other.pid != parent || other.info.createTime.QuadPart > entry.info.createTime.QuadPart)
+                                    {
+                                        return true;
+                                    }
+                                    parentPath = Windows::kernelImagePath(m_Fns.system.ntQuerySystemInformation, parent);
+                                    return false;
+                                });
+        account = nameOf(Windows::sessionAccountSid(Windows::kernelImagePath(m_Fns.system.ntQuerySystemInformation, entry.pid),
+                                                    parentPath,
+                                                    *m_KernelSystemDirectory,
+                                                    entry.info.sessionId));
+    }
+    else if (m_ServiceAccounts.has_value())
+    {
+        const Windows::SidOfName sidOf = [this, now](const std::wstring& name)
+        {
+            return sidOfAccount(name, now);
+        };
+        account = m_ServiceAccounts->accountOf(entry.pid, nameOf, sidOf);
+    }
+    if (!account.has_value())
+    {
+        return;
+    }
+    counters.user = cache.user = std::move(account->user);
+    counters.userDomain = cache.userDomain = std::move(account->domain);
+    counters.userInferred = cache.userInferred = true;
 }
 
 void WindowsProcessProbe::updateSignature(DetailCacheEntry& cache, ProcessCounters& counters)

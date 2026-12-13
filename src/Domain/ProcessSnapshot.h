@@ -158,6 +158,8 @@ struct ProcessSnapshot
     bool notResponding = false;
     /// Windows: at least one thread is suspended, though the state says so only when all are (#4757): Resume has work to do.
     bool someThreadsSuspended = false;
+    // Windows: `user` was worked out from the process's service or session, not read from it (#4786).
+    bool userInferred = false;
     // Its CPU time is the CPUs' idle time, not work: Windows' System Idle Process (PID 0,
     // Platform::ProcessCounters::cpuTimeIsIdle). Its CPU % is shown muted and with no meter, so a mostly idle
     // machine doesn't read as one at 90% load (#4753). Always false on Linux.

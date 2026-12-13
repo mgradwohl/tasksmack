@@ -670,6 +670,12 @@ Action render(State& state)
             }
             ImGui::EndDisabled();
             ImGui::PopStyleColor();
+            // Disabled, it says why (#4757)
+            if ((!state.checkForUpdates || state.updateChecking) &&
+                ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+            {
+                ImGui::SetTooltip("%s", state.updateChecking ? CHECK_NOW_RUNNING : CHECK_NOW_NEEDS_DAILY);
+            }
             if (!state.updateSummary.empty())
             {
                 ImGui::SameLine();
