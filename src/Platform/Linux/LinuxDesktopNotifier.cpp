@@ -14,6 +14,7 @@
 
 #include <format>
 
+#include <systemd/sd-bus-protocol.h> // NOLINT(misc-include-cleaner) - sd_bus is here on newer libsystemd, in sd-bus.h on older
 #include <systemd/sd-bus.h>
 #endif
 

@@ -17,6 +17,12 @@ namespace App::AlertText
 /// The unit after a threshold: "%" or "°C".
 [[nodiscard]] const char* kindUnit(Domain::AlertKind kind) noexcept;
 
+/// "CPU at or over 90% for 1m"; a process's: "make (4242): CPU at or over 50% for 1m". Always valid UTF-8.
+[[nodiscard]] std::string whatText(const Domain::AlertRecord& record);
+
+/// An alert's highest reading with its unit: "97%", "91°C".
+[[nodiscard]] std::string highestText(const Domain::AlertRecord& record);
+
 /// One line of the list.
 struct Row
 {

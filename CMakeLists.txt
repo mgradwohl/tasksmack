@@ -194,6 +194,7 @@ set(TASKSMACK_SOURCES
     src/UI/IconLoader.cpp
     src/UI/IconTextureCache.cpp
     src/App/AboutDialog.cpp
+    src/App/AlertNotifications.cpp
     src/App/AlertText.cpp
     src/App/AlertsDialog.cpp
     src/App/AboutLayer.cpp

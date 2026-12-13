@@ -259,9 +259,9 @@ void readAlerts(const toml::table& config, Domain::AlertSettings& alerts)
     }
 }
 
-[[nodiscard]] toml::table alertsTable(const Domain::AlertSettings& alerts)
+[[nodiscard]] toml::table alertsTable(const Domain::AlertSettings& alerts, bool notify)
 {
-    toml::table table;
+    toml::table table{{"notify", notify}};
     for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
     {
         const auto kind = static_cast<Domain::AlertKind>(index);
@@ -280,6 +280,7 @@ void readAlerts(const toml::table& config, Domain::AlertSettings& alerts)
 void readSettings(const toml::table& config, UserSettings& settings)
 {
     readAlerts(config, settings.alerts);
+    settings.alertNotifications = config["alerts"]["notify"].value<bool>().value_or(settings.alertNotifications);
 
     // Sampling / refresh interval
     UserConfigHelpers::loadAndNarrowInt64(config,
@@ -678,7 +679,7 @@ void readSettings(const toml::table& config, UserSettings& settings)
                 {"interface_scale", settings.interfaceScalePercent},
             },
         },
-        {"alerts", alertsTable(settings.alerts)},
+        {"alerts", alertsTable(settings.alerts, settings.alertNotifications)},
         {"theme", toml::table{{"id", settings.themeId}}},
         {"font", toml::table{{"point_size", UI::clampFontPointSize(settings.fontPointSize)}}},
         {"window", windowTable},
@@ -781,7 +782,9 @@ renderConfig(toml::table& document, bool fileExists, const UserSettings& setting
             "through a kernel network event trace when TaskSmack runs as administrator, on Linux through an "
             "eBPF counter in an Administrator session\n";
     text << "#   [alerts] cpu, memory, cpu_temperature, process_cpu: each alert on or off (true/false, default false), with "
-            "<name>_threshold (percent; degrees Celsius for the temperature) and <name>_seconds, how long it must last\n";
+            "<name>_threshold (percent; degrees Celsius for the temperature) and <name>_seconds, how long it must last; notify: a desktop "
+            "notification when one starts (true/false, default true; "
+            "Linux only)\n";
     text << "#   [metrics] max_sane_rate_bps: network rate ceiling for process and interface rates "
             "(1e9-1e11 bytes/sec); a higher rate is taken for a bad reading and shown as 0 (an interface's is also "
             "a gap in its chart); read at startup\n";

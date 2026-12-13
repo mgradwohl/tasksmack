@@ -16,6 +16,7 @@
 // includes what it uses of the types below.
 namespace Platform
 {
+class IDesktopNotifier;
 class IDiskProbe;
 class IElevatedRestart;
 class IGPUProbe;
@@ -107,6 +108,10 @@ void preparePanelPlatforms(const Synthetic::Scenario* scenario);
 /// the last of them is gone starts another. In every run, a synthetic one too: the Startup tab reads the real
 /// platform there. Call it on the UI thread.
 [[nodiscard]] std::shared_ptr<SessionAccountCheck> sessionAccountCheck();
+
+/// What an alert's desktop notification is sent with (#3078): the platform's, or null where there is none and in a
+/// synthetic run, whose alerts are of nothing real.
+[[nodiscard]] std::shared_ptr<Platform::IDesktopNotifier> makeDesktopNotifier(const Synthetic::Scenario* scenario);
 
 /// The probe the shared crash history reads (#1675), or null in a synthetic run: no crash history.
 [[nodiscard]] std::shared_ptr<Platform::ISystemInfoProbe> makeCrashHistoryProbe(const Synthetic::Scenario* scenario);

@@ -97,6 +97,8 @@ struct UserSettings
 
     // The alerts (#3078), [alerts]: all off until the user turns them on.
     Domain::AlertSettings alerts;
+    // A desktop notification when one starts, [alerts] notify. Linux only so far: elsewhere it is kept and has no effect.
+    bool alertNotifications = true;
 
     // Maximum duration of in-memory history buffers (seconds)
     // Controls how much timeline data is retained and shown in plots.

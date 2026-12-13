@@ -740,11 +740,14 @@ TEST_F(UserConfigSaveLoadFixture, TheAlertsAreSavedAndLoadedAndOffUntilTurnedOn)
     chosen[AlertKind::CpuTemperature] = {.enabled = true, .threshold = 105, .holdSeconds = 5};
     chosen[AlertKind::ProcessCpu] = {.enabled = false, .threshold = 33, .holdSeconds = 600};
     config.settings().alerts = chosen;
+    config.settings().alertNotifications = false;
     config.save();
     config.settings().alerts = {};
     UserConfig::get().resetConfigPathForTesting(m_TempDir / "config.toml"); // load() reads a file once per run
     config.load();
     EXPECT_EQ(config.settings().alerts, chosen);
+    EXPECT_FALSE(config.settings().alertNotifications);
+    config.settings().alertNotifications = true;
     config.settings().alerts = {};
 
     UserSettings settings;
@@ -1308,6 +1311,7 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
                  pinnedProcesses,
                  refreshIntervalMs,
                  alerts,
+                 alertNotifications,
                  maxHistorySeconds,
                  socketStatsCacheTtlMs,
                  udpEventTrace,
@@ -1358,6 +1362,7 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
     EXPECT_EQ(alerts[AlertKind::Memory], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 60}));
     EXPECT_EQ(alerts[AlertKind::CpuTemperature], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 30}));
     EXPECT_EQ(alerts[AlertKind::ProcessCpu], (AlertSetting{.enabled = false, .threshold = 50, .holdSeconds = 60}));
+    EXPECT_TRUE(alertNotifications);
     EXPECT_EQ(maxHistorySeconds, Domain::Sampling::HISTORY_SECONDS_DEFAULT);
     EXPECT_EQ(maxHistorySeconds, 300);
     EXPECT_EQ(socketStatsCacheTtlMs, Domain::Sampling::SOCKET_STATS_CACHE_TTL_MS_DEFAULT);

@@ -109,8 +109,9 @@ constexpr const char* NATIVE_DECORATIONS_LABEL = "Use native window decorations 
 /// while it is off; one out of range is brought in when the field is left. Where a row would be wider than
 /// @p maxRowWidth (large text in a small window) the condition goes under the switch, on one line or two, so every field
 /// stays in reach.
-void renderAlerts(Domain::AlertSettings& alerts, float maxRowWidth)
+void renderAlerts(State& state, float maxRowWidth)
 {
+    Domain::AlertSettings& alerts = state.alerts;
     (void) UI::Widgets::sectionHeader(ICON_FA_TRIANGLE_EXCLAMATION, "Alerts");
     ImGui::Separator();
     ImGui::Spacing();
@@ -176,6 +177,9 @@ void renderAlerts(Domain::AlertSettings& alerts, float maxRowWidth)
             alerts = clampedAlerts(alerts);
         }
     }
+#ifndef _WIN32
+    UI::Widgets::outlinedCheckbox(ALERT_NOTIFY_LABEL, &state.alertNotifications);
+#endif
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + maxRowWidth);
     ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", ALERTS_NOTE);
     ImGui::PopTextWrapPos();
@@ -223,6 +227,7 @@ void load(State& state, const UserSettings& settings, std::vector<UI::Discovered
     state.showProcessIcons = settings.showProcessIcons;
     state.highlightNewProcesses = settings.highlightNewProcesses;
     state.alerts = settings.alerts;
+    state.alertNotifications = settings.alertNotifications;
     state.checkForUpdates = settings.updates.enabled;
     state.virusTotalApiKey.fill('\0');
     settings.virusTotalApiKey.copy(state.virusTotalApiKey.data(),
@@ -249,6 +254,7 @@ void resetToDefaults(State& state)
     state.showProcessIcons = defaults.showProcessIcons;
     state.highlightNewProcesses = defaults.highlightNewProcesses;
     state.alerts = defaults.alerts;
+    state.alertNotifications = defaults.alertNotifications;
     state.checkForUpdates = defaults.updates.enabled;
     state.virusTotalApiKey.fill('\0'); // the default is no key: Look up on VirusTotal off
 }
@@ -412,6 +418,7 @@ Action render(State& state)
             checkboxWidth(UDP_EVENT_TRACE_LABEL), // #3366
             state.updateCheckOffered ? checkboxWidth(CHECK_UPDATES_LABEL) : 0.0F,
             state.startAtLoginOffered ? checkboxWidth(START_AT_LOGIN_LABEL) : 0.0F,
+            checkboxWidth(ALERT_NOTIFY_LABEL),
             Core::VideoBackend::isWayland() ? checkboxWidth(NATIVE_DECORATIONS_LABEL) : 0.0F,
         });
 #else
@@ -690,7 +697,7 @@ Action render(State& state)
 
         UI::Widgets::sectionGap();
 
-        renderAlerts(state.alerts, UI::DialogMetrics::computeDialogMaxExtent(viewport->WorkSize.x) - rowSurrounding);
+        renderAlerts(state, UI::DialogMetrics::computeDialogMaxExtent(viewport->WorkSize.x) - rowSurrounding);
         UI::Widgets::sectionGap();
 
         // ========================================
