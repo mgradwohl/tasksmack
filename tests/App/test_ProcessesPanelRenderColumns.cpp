@@ -400,6 +400,42 @@ TEST_F(ProcessesPanelRenderTest, AUserNoAccountWasReadForShowsTheDashAndSaysWhy)
     panel->onDetach();
 }
 
+// #4786: an account that was worked out, not read from the process, is shown by name and says so on hover.
+TEST_F(ProcessesPanelRenderTest, AUserThatWasWorkedOutSaysSoOnHover)
+{
+    ProcessColumnSettings& columns = UserConfig::get().settings().processColumns;
+    for (const ProcessColumn col : allProcessColumns())
+    {
+        if (getColumnInfo(col).canHide)
+        {
+            columns.setVisible(col, col == ProcessColumn::User);
+        }
+    }
+    const auto panel = attachedPanelWithOwners();
+    renderUntilLoaded(*panel);
+    EXPECT_TRUE(renderAndCapture(*panel).contains("bob"));
+
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.HoverDelayShort = 0.0F;
+    style.HoverDelayNormal = 0.0F;
+    style.HoverStationaryDelay = 0.0F;
+    bool shown = false;
+    ImGuiIO& io = ImGui::GetIO();
+    for (int y = 20; y <= 140 && !shown; y += 6)
+    {
+        for (int x = 10; x <= static_cast<int>(PANEL_RENDER_DISPLAY_WIDTH) && !shown; x += 6)
+        {
+            io.AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
+            for (int frame = 0; frame < 3 && !shown; ++frame)
+            {
+                shown = renderAndCapture(*panel).contains(ProcessRowFormat::USER_INFERRED_CELL_REASON);
+            }
+        }
+    }
+    EXPECT_TRUE(shown) << "bob's User cell's tooltip";
+    panel->onDetach();
+}
+
 // #1891: with per-process GPU data supported but not read yet for a process (it was first listed after
 // the GPU sampler's last read), the GPU Engine and GPU Device cells read as the dash, and hovering one
 // says why -- not the generic "couldn't be read" an empty list would get.

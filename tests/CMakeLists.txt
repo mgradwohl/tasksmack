@@ -1279,6 +1279,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_WindowsServiceActions.cpp
     Platform/test_WindowsServiceProbe.cpp
     Platform/test_WindowsServiceConfig.cpp
+    Platform/test_WindowsInferredOwner.cpp  # a service's, DWM's and the font driver's accounts, worked out (#4786)
     Platform/test_WindowsHandles.cpp
     Platform/test_WindowsNetworkAdapters.cpp
     Platform/test_WindowsPublicIp.cpp

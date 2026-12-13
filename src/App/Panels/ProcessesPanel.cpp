@@ -632,7 +632,7 @@ void priorityCell(const Domain::ProcessSnapshot& proc, const RowFormatCache& /*f
 
 /// The owner, left-aligned: its user name, or "CORP\alice" when two accounts with processes share that
 /// name (RowFormatCache::qualifiedUser, #3328). The unreadable dash, saying why on hover, when no account
-/// could be read for it (#4754).
+/// could be read for it (#4754). An account that was worked out, not read, says so on hover (#4786).
 void userCell(const Domain::ProcessSnapshot& proc, const RowFormatCache& fmt, const ProcessCellWidths& widths)
 {
     if (proc.user.empty())
@@ -641,6 +641,10 @@ void userCell(const Domain::ProcessSnapshot& proc, const RowFormatCache& fmt, co
         return;
     }
     renderLeftAlignedText(fmt.qualifiedUser.empty() ? std::string_view{proc.user} : std::string_view{fmt.qualifiedUser}, fmt.userWidth);
+    if (proc.userInferred)
+    {
+        setUnavailableReasonTooltip(ProcessRowFormat::USER_INFERRED_CELL_REASON);
+    }
 }
 
 /// The command line, left-aligned, or the name in brackets when there is none

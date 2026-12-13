@@ -48,6 +48,7 @@
 #include "ProcessOpenFilesView.h"
 #include "ProcessOverviewCard.h"
 #include "ProcessPriorityView.h"
+#include "ProcessRowFormat.h"
 #include "ProcessRowSelection.h"
 #include "ProcessSecurityView.h"
 #include "ProcessSmoothedUsage.h"
@@ -962,6 +963,7 @@ void ProcessDetailsPanel::renderBasicInfo(const Domain::ProcessSnapshot& proc)
         .label = "User",
         .value = text.user,
         .color = theme.scheme().textPrimary,
+        .tooltip = proc.userInferred ? std::string_view{ProcessRowFormat::USER_INFERRED_CELL_REASON} : std::string_view{}, // #4786
     });
     if (!proc.realUser.empty())
     {

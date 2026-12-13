@@ -51,6 +51,8 @@ struct ProcessCounters
     // A top-level window of the process has stopped answering its messages (Windows: IsHungAppWindow,
     // #3084): Task Manager's "Not responding". Always false on Linux. Domain words it into the Status.
     bool notResponding = false;
+    // Windows: `user` was worked out from the process's service or session, not read from it (#4786).
+    bool userInferred = false;
     std::string status;    // Process status (e.g., "Suspended", "Efficiency Mode")
     std::int32_t nice = 0; // Nice value (-20 to 19 on Linux)
     // Windows: the class nice stands for, which nice alone can't name (Realtime and High both sit

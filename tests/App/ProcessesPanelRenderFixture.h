@@ -208,7 +208,7 @@ class ProcessesPanelRenderTest : public ::testing::Test
     }
 
     /// An attached panel reading three processes with Windows owners (#3328): init (1) as PC\bob, server (100)
-    /// as PC\alice and worker (101) as CORP\alice, so two accounts share the name alice.
+    /// as PC\alice and worker (101) as CORP\alice, so two accounts share the name alice. bob's was worked out (#4786).
     [[nodiscard]] static std::unique_ptr<ProcessesPanel> attachedPanelWithOwners()
     {
         auto panel = std::make_unique<ProcessesPanel>(
@@ -218,6 +218,7 @@ class ProcessesPanelRenderTest : public ::testing::Test
                 {
                     counters.userDomain = std::move(domain);
                     counters.user = std::move(user);
+                    counters.userInferred = counters.user == "bob";
                     return counters;
                 };
                 auto probe = std::make_unique<TestMocks::MockProcessProbe>();
