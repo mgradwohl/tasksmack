@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -250,6 +251,13 @@ const HomedSensor* firstTemperature(const std::vector<HomedSensor>& sensors) noe
     const auto it =
         std::ranges::find(sensors, Platform::SensorKind::Temperature, [](const HomedSensor& sensor) { return sensor.reading.kind; });
     return it == sensors.end() ? nullptr : &*it;
+}
+
+std::string sensorDiskName(std::string_view storageName)
+{
+    const std::string_view number = storageName.substr(0, storageName.find(' '));
+    const bool numbered = !number.empty() && number.find_first_not_of("0123456789") == std::string_view::npos;
+    return numbered ? std::format("Disk {}", number) : std::string(storageName);
 }
 
 const HomedSensor* cpuTemperature(const SensorHomes& homes) noexcept

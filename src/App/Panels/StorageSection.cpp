@@ -166,17 +166,17 @@ void renderUnlistedDiskSensors(const RenderContext& ctx, const UI::Theme& theme)
     }
     for (const auto& [disk, sensors] : ctx.sensorHomes->disks)
     {
-        const bool drawn = std::ranges::any_of(listed, [&disk](const auto& history) { return history.deviceName == disk; });
+        const bool drawn =
+            std::ranges::any_of(listed, [&disk](const auto& history) { return Domain::sensorDiskName(history.deviceName) == disk; });
         if (drawn || sensors.empty())
         {
             continue;
         }
         const std::string line = SensorOverlay::summaryLine(sensors);
-        ImGui::TextColored(theme.scheme().textMuted,
-                           ICON_FA_TEMPERATURE_HALF "  %s (%s): %s",
-                           disk.c_str(),
-                           sensors.front().deviceName.c_str(),
-                           line.c_str());
+        // Windows' sensor device is the disk itself ("Disk 1"); Linux's is the drive's driver ("nvme").
+        const std::string& device = sensors.front().deviceName;
+        const std::string name = device == disk ? disk : std::format("{} ({})", disk, device);
+        ImGui::TextColored(theme.scheme().textMuted, ICON_FA_TEMPERATURE_HALF "  %s: %s", name.c_str(), line.c_str());
     }
 }
 

@@ -1,9 +1,10 @@
 #pragma once
 
 // The Windows Sensors facts (#1522), unprivileged: the ACPI thermal zones' temperatures from the PDH
-// counter "\Thermal Zone Information(*)\Temperature" (kelvin), as one "Thermal zones" device. That is all
-// Windows itself exposes: fans, voltages and most motherboard temperatures need the board vendor's
-// driver, and the section says so. Read once per refresh; min/max and charts need a sampled model.
+// counter "\Thermal Zone Information(*)\Temperature" (kelvin), as one "Thermal zones" device. With the
+// disks' and batteries' own temperatures (WindowsDeviceSensors.h, #4893), that is all Windows itself
+// exposes: fans, voltages and most motherboard temperatures need the board vendor's driver, and the
+// section says so. Read once per refresh; min/max and charts need a sampled model.
 // The PDH calls go through an injectable table; WindowsThermalZones.cpp supplies the real one, tests
 // substitute fakes. The rest is standard library only, so its tests run on every platform.
 
