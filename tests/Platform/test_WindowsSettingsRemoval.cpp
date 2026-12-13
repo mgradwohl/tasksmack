@@ -151,6 +151,21 @@ TEST_F(WindowsSettingsRemovalTest, ARunningTaskSmackKeepsEverything)
     expectUntouched();
 }
 
+// All or nothing: a file another program has open, without sharing its deletion, stops it before anything goes.
+TEST_F(WindowsSettingsRemovalTest, AFileOpenInAnotherProgramKeepsEverything)
+{
+    for (const std::filesystem::path& file : {settings() / "config.toml", settings() / "themes" / "mine.toml"})
+    {
+        const UniqueHandle held(
+            CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        ASSERT_TRUE(held) << file;
+        const auto removed = removeSettings(m_Folders, &acceptOwner);
+        ASSERT_FALSE(removed.has_value()) << file;
+        EXPECT_EQ(removed.error(), std::format("{} is open in another program", file.filename().string()));
+        expectUntouched();
+    }
+}
+
 TEST_F(WindowsSettingsRemovalTest, AnotherAccountsFolderIsRefused)
 {
     EXPECT_FALSE(removeSettings(m_Folders, [](HANDLE) -> std::optional<bool> { return false; }).has_value());

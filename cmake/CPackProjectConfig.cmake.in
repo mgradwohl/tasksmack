@@ -413,7 +413,10 @@ tasksmack_settings_scanned:
   StrCmp $1 "" 0 +2
   StrCpy $1 "TaskSmack.exe answered $0"
   StrCmp $0 "0" 0 tasksmack_settings_failed
-  DeleteRegKey HKCU "Software\TaskSmack"
+  ; The one value TaskSmack keeps there, then the key if nothing else is in it: an elevated recursive delete in the
+  ; user's own hive could be turned on another key by a registry link.
+  DeleteRegValue HKCU "Software\TaskSmack" "Uninstalled"
+  DeleteRegKey /ifempty HKCU "Software\TaskSmack"
   StrCpy $TaskSmackSettingsRemoved "1"
   DetailPrint "Removed this account's TaskSmack settings and themes."
   Goto tasksmack_settings_done

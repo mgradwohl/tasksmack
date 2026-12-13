@@ -99,29 +99,39 @@ constexpr auto NT_SHARING_VIOLATION = static_cast<NTSTATUS>(0xC0000043L);
     return names;
 }
 
-/// Deletes the file @p name in the held @p folder, itself and never what a link names. Not there is a success.
-[[nodiscard]] std::expected<void, std::string> deleteFile(HANDLE folder, std::wstring_view name)
+/// The file @p name in the held @p folder, opened to be deleted: itself, never what a link names. An empty handle when
+/// it isn't there.
+[[nodiscard]] std::expected<UniqueHandle, std::string> openToDelete(HANDLE folder, std::wstring_view name)
 {
-    const auto file = openRelative(
+    auto file = openRelative(
         folder, name, {.access = DELETE, .share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, .kind = EntryKind::File});
-    if (!file.has_value())
+    if (file.has_value())
     {
-        return isNotFound(file.error())
-                 ? std::expected<void, std::string>{}
-                 : std::unexpected(std::format("{} can't be deleted: {}", WinString::wideToUtf8(name), ntStatusText(file.error())));
+        return std::move(file->handle);
     }
-    if (!deleteThroughHandle(file->handle.get()))
+    if (isNotFound(file.error()))
     {
-        return std::unexpected(std::format("{} can't be deleted", WinString::wideToUtf8(name)));
+        return UniqueHandle{};
     }
-    return {};
+    return std::unexpected(file.error() == NT_SHARING_VIOLATION
+                               ? std::format("{} is open in another program", WinString::wideToUtf8(name))
+                               : std::format("{} can't be deleted: {}", WinString::wideToUtf8(name), ntStatusText(file.error())));
 }
 
-/// Whether the held @p folder really is in @p profile, however it was reached.
+/// The log in the held @p folder goes when it can: it has no settings in it, so one that stays is no failure.
+void deleteLog(HANDLE folder)
+{
+    if (const auto log = openToDelete(folder, LOG_FILE); log.has_value() && *log)
+    {
+        static_cast<void>(deleteThroughHandle(log->get()));
+    }
+}
+
+/// Whether the held @p folder is a plain folder, no link, and really is in @p profile.
 [[nodiscard]] bool isInProfile(HANDLE folder, const std::filesystem::path& profile)
 {
     const std::optional<std::wstring> held = finalPathOf(folder);
-    return held.has_value() && ElevatedRestart::pathIsInside(*held, profile);
+    return isPlainFolder(folder) == std::optional<bool>{true} && held.has_value() && ElevatedRestart::pathIsInside(*held, profile);
 }
 
 /// A Standard session's log, in the temp folder. One that can't be deleted stays: it has no settings in it.
@@ -133,7 +143,7 @@ void removeTempLog(const Folders& folders)
     }
     if (const auto temp = openFolderByPath(*folders.temp); temp.has_value() && isInProfile(temp->get(), folders.profile))
     {
-        static_cast<void>(deleteFile(temp->get(), LOG_FILE).has_value());
+        deleteLog(temp->get());
     }
 }
 
@@ -146,7 +156,7 @@ void removeElevatedLog(const Folders& folders)
         return;
     }
     const auto programData = openFolderByPath(*folders.programData);
-    if (!programData.has_value())
+    if (!programData.has_value() || isPlainFolder(programData->get()) != std::optional<bool>{true})
     {
         return;
     }
@@ -167,17 +177,17 @@ void removeElevatedLog(const Folders& folders)
     }
     if (const auto logs = held(taskSmack->get(), L"Logs"); logs.has_value())
     {
-        static_cast<void>(deleteFile(logs->get(), LOG_FILE).has_value());
+        deleteLog(logs->get());
         static_cast<void>(deleteThroughHandle(logs->get())); // refused while it holds anything
     }
     static_cast<void>(deleteThroughHandle(taskSmack->get()));
 }
 
-/// The settings folder, held in the held @p roaming, emptied of what TaskSmack makes there.
+/// The held settings folder emptied of what TaskSmack makes there.
 [[nodiscard]] std::expected<void, std::string> emptySettingsFolder(HANDLE folder)
 {
     // The lock first: a running TaskSmack holds it without sharing its deletion, and would save its settings again as it
-    // closes. Held until the end, so one that starts meanwhile can't take it.
+    // closes. (One that starts while this runs isn't kept out: it starts without the lock, and may save a new file.)
     const auto lock = openRelative(folder, LOCK_FILE, {.access = DELETE, .kind = EntryKind::File});
     if (!lock.has_value() && !isNotFound(lock.error()))
     {
@@ -185,12 +195,34 @@ void removeElevatedLog(const Folders& folders)
                                    ? std::string("TaskSmack is running")
                                    : std::format("its lock file can't be opened: {}", ntStatusText(lock.error())));
     }
-    // Both folders are held and listed before anything is deleted, so a refusal leaves everything as it was.
-    const auto files = filesIn(folder);
-    if (!files.has_value())
+    // Everything is opened to be deleted before anything is, so a refusal, a file another program has open included,
+    // leaves everything as it was.
+    std::vector<UniqueHandle> toDelete;
+    const auto open = [&toDelete](HANDLE in, const auto& ours) -> std::expected<void, std::string>
     {
-        return std::unexpected(files.error());
-    }
+        const auto files = filesIn(in);
+        if (!files.has_value())
+        {
+            return std::unexpected(files.error());
+        }
+        for (const std::wstring& name : *files)
+        {
+            if (!ours(std::wstring_view(name)))
+            {
+                continue;
+            }
+            auto file = openToDelete(in, name);
+            if (!file.has_value())
+            {
+                return std::unexpected(file.error());
+            }
+            if (*file)
+            {
+                toDelete.push_back(std::move(*file));
+            }
+        }
+        return {};
+    };
     bool noThemes = false;
     const auto themes = holdFolder(folder, THEMES_FOLDER, noThemes);
     if (!themes.has_value() && !noThemes)
@@ -199,32 +231,33 @@ void removeElevatedLog(const Folders& folders)
     }
     if (themes.has_value())
     {
-        const auto themeFiles = filesIn(themes->get());
-        if (!themeFiles.has_value())
+        if (auto opened = open(themes->get(), [](std::wstring_view name) { return isNamed(name, L"", L".toml"); }); !opened.has_value())
         {
-            return std::unexpected(themeFiles.error());
+            return opened;
         }
-        for (const std::wstring& name : *themeFiles)
-        {
-            if (isNamed(name, L"", L".toml"))
-            {
-                if (auto deleted = deleteFile(themes->get(), name); !deleted.has_value())
-                {
-                    return deleted;
-                }
-            }
-        }
-        static_cast<void>(deleteThroughHandle(themes->get())); // refused while it holds anything: the user's own
     }
-    for (const std::wstring& name : *files)
+    const auto isSettings = [](std::wstring_view name)
     {
-        if (equalsOrdinalIgnoreCase(std::wstring_view(name), CONFIG_FILE) || isNamed(name, L".tasksmack-config.", L".tmp"))
-        {
-            if (auto deleted = deleteFile(folder, name); !deleted.has_value())
-            {
-                return deleted;
-            }
-        }
+        return equalsOrdinalIgnoreCase(name, CONFIG_FILE) || isNamed(name, L".tasksmack-config.", L".tmp");
+    };
+    if (auto opened = open(folder, isSettings); !opened.has_value())
+    {
+        return opened;
+    }
+
+    bool allDeleted = true;
+    for (UniqueHandle& file : toDelete)
+    {
+        allDeleted = deleteThroughHandle(file.get()) && allDeleted;
+        file.reset(); // gone once its handle closes, so the folder can be empty below
+    }
+    if (!allDeleted)
+    {
+        return std::unexpected(std::string("Windows refused to delete some of the files; the others are gone"));
+    }
+    if (themes.has_value())
+    {
+        static_cast<void>(deleteThroughHandle(themes->get())); // refused while it holds anything: the user's own
     }
     if (lock.has_value())
     {

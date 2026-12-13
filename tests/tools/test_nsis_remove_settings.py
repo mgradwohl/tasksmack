@@ -111,8 +111,10 @@ class Uninstaller:
             elif op == "nsExec::ExecToStack":
                 self.ran.append(self.value(args[-1]))
                 self.stack += [self.answer[1], self.answer[0]]
-            elif op == "DeleteRegKey" and args[0] == "HKCU":
-                self.deleted_keys.append(args[1])
+            elif op == "DeleteRegValue" and args == ["HKCU", KEY, "Uninstalled"]:
+                self.mark = False
+            elif op == "DeleteRegKey" and args[:2] == ["/ifempty", "HKCU"]:  # never a recursive delete
+                self.deleted_keys.append(args[2])
             elif op == "WriteRegDWORD" and args == ["HKCU", KEY, "Uninstalled", "1"]:
                 self.mark = True
             elif op == "DetailPrint":
