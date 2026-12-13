@@ -615,5 +615,28 @@ TEST(BrokerRequestMappingTest, AnActionThatThrowsANonStandardExceptionIsAFailedR
     EXPECT_EQ(result.errorMessage, "The action failed");
 }
 
+// #4425 review: the two handlers caught only std::exception, which broke handleRequest()'s no-throw promise.
+TEST(BrokerRequestMappingTest, ATaskManagerOrSessionHandlerThatThrowsANonStandardExceptionIsAFailedResult)
+{
+    TestMocks::MockProcessActions actions;
+    BrokerServer::Readers readers;
+    readers.taskManagerReplacement = [](const Broker::TaskManagerReplacementRequest&) -> Broker::ActionResult
+    {
+        throw 1; // NOLINT(hicpp-exception-baseclass,bugprone-std-exception-baseclass) - not one, on purpose
+    };
+    readers.sessionAction = [](const Broker::SessionActionRequest&) -> ServiceActionResult
+    {
+        throw 1; // NOLINT(hicpp-exception-baseclass,bugprone-std-exception-baseclass) - not one, on purpose
+    };
+    const Broker::ActionResult replaced =
+        actionResult(BrokerServer::handleRequest(Broker::TaskManagerReplacementRequest{}, actions, readers));
+    EXPECT_FALSE(replaced.success);
+    EXPECT_EQ(replaced.errorMessage, "Replacing Task Manager failed");
+    const Broker::Response session = BrokerServer::handleRequest(Broker::SessionActionRequest{}, actions, readers);
+    ASSERT_TRUE(std::holds_alternative<Broker::ServiceActionReply>(session));
+    EXPECT_FALSE(std::get<Broker::ServiceActionReply>(session).result.ok);
+    EXPECT_EQ(std::get<Broker::ServiceActionReply>(session).result.message, "The session action failed");
+}
+
 } // namespace
 } // namespace Platform
