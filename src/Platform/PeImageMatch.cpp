@@ -180,7 +180,9 @@ struct Layout
     std::uint16_t machine = 0;
     std::vector<Range> steering; ///< Header fields this reads to decide what is compared: never patched
     std::string patchedBy;       ///< Set when Windows may patch its code in memory: then a mismatch isn't evidence
-    std::vector<Range> patches;  ///< What its dynamic relocations say Windows may patch: sorted, merged, never compared
+    /// What its dynamic relocations say Windows may patch, never compared. One range per fixup while any may still be
+    /// dropped for lying over what must be compared, so that a neighbour it touches stays; then mergePatches().
+    std::vector<Range> patches;
     std::vector<std::pair<std::uint64_t, std::size_t>> patchKinds; ///< Each dynamic relocation's Symbol, and its fixups
     bool dynamicRelocations = false;                               ///< Its load configuration locates a table of them
     std::optional<Range> dynamicTable;                             ///< Where that table is, once it is placed
@@ -629,13 +631,20 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
     return merged;
 }
 
+/// Merges @p layout's patches once none of them can be dropped any more: the generous widths above may overlap.
+void mergePatches(Layout& layout)
+{
+    layout.patches = sortedAndMerged(std::move(layout.patches));
+}
+
 /// What Windows may patch in the image itself, from the dynamic value relocation table its load configuration locates
 /// (DynamicValueRelocTable, a VA, or DynamicValueRelocTableOffset into the 1-based DynamicValueRelocTableSection), into
 /// @p layout's patches. The table follows winnt.h's IMAGE_DYNAMIC_RELOCATION_TABLE (Version 1 or 2, Size), then its
 /// entries: version 1's IMAGE_DYNAMIC_RELOCATION32/64 (Symbol, BaseRelocSize, then the fixups), version 2's
 /// IMAGE_DYNAMIC_RELOCATION32/64_V2 (HeaderSize, FixupInfoSize, Symbol, ..., the fixups at HeaderSize), the Symbol a
-/// pointer wide. The load configuration and the table must be compared, so the file can't steer what is skipped; no
-/// patch may lie on them or on a header field this reads. Unreadable when any of that fails, or a kind can't be sized.
+/// pointer wide. The load configuration and the table must be compared, so the file can't steer what is skipped; a
+/// patch over them, or over a header field this reads, is dropped, with layout.patchedBy saying so. Unreadable when they
+/// aren't compared or are damaged, or a kind can't be sized.
 [[nodiscard]] std::expected<void, Unreadable> dynamicRelocations(Layout& layout, const ReadAt& file)
 {
     const auto malformed = [](std::string why)
@@ -747,22 +756,37 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
         entry += headerSize + fixupSize;
     }
 
-    // Sorted and merged: the generous widths above may overlap.
-    std::vector<Range> merged = sortedAndMerged(std::move(patches));
-    // Nothing that says where the table is, or what is compared, may be patched.
+    // What says where the table is, or what is compared, is never skipped: a patch over it is dropped, so its bytes are
+    // compared with the rest, and the others still hold. An ARM64X image's EC view has another load configuration, so
+    // its table patches that directory, and the native view, where Windows applies none of it, reads as its file there
+    // (dllhost.exe, WWAHost.exe: #4927). A mismatch in a section is then unreadable, not a change; one in the headers,
+    // under a dropped patch too, is still a change.
     std::vector<Range> fixed = layout.steering;
     fixed.push_back(table);
     fixed.push_back({.begin = config.rva, .end = config.rva + 4});
     fixed.push_back({.begin = config.rva + vaAt, .end = config.rva + vaAt + p});
     fixed.push_back({.begin = config.rva + offsetAt, .end = config.rva + offsetAt + 6});
-    for (const Range& patch : merged)
-    {
-        if (std::ranges::any_of(fixed, [&patch](const Range& field) { return overlaps(patch, field); }))
-        {
-            return malformed("a dynamic relocation patches what says what is compared");
-        }
-    }
-    layout.patches = std::move(merged);
+    std::erase_if(patches,
+                  [&fixed, &layout](const Range& patch)
+                  {
+                      const auto field = std::ranges::find_if(fixed, [&patch](const Range& range) { return overlaps(patch, range); });
+                      if (field == fixed.end())
+                      {
+                          return false;
+                      }
+                      if (!layout.patchedBy.empty())
+                      {
+                          return true; // told of the first: a table may hold millions
+                      }
+                      // Which one, for whoever reads the refusal: its RVA, and in the optional header its offset there.
+                      const bool inOptional = field->begin >= layout.optionalAt && field->end <= layout.optionalAt + layout.optionalSize;
+                      layout.patchedBy =
+                          std::format("dynamic relocations: a dynamic relocation patches what says what is compared, at RVA 0x{:X}{}",
+                                      field->begin,
+                                      inOptional ? std::format(" (optional header + 0x{:X})", field->begin - layout.optionalAt) : "");
+                      return true;
+                  });
+    layout.patches = std::move(patches);
     return {};
 }
 
@@ -1106,7 +1130,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         const bool wide = layout.pe32Plus;
         if (!layout.patchedBy.empty())
         {
-            // Already: dynamic relocations this couldn't read.
+            // Already: dynamic relocations this couldn't read, or that patch what says what is compared.
         }
         else if (field32(wide ? 0xF0 : 0x94) != 0)
         {
@@ -1179,13 +1203,13 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             {
                 return std::unexpected(std::move(*notCompared));
             }
-            // Nor may Windows patch it, or the file could change it there unseen: then nothing is skipped for them, and
-            // a mismatch is unreadable, as before they were read. The load configuration's fields that place them are
-            // held to that in dynamicRelocations(); an ARM64X image's EC view patches others.
+            // Nor may Windows patch it, or the file could change it there unseen: a patch over it is dropped, so its bytes
+            // are compared, the others still hold, and a mismatch is unreadable. An ARM64X image's EC view has patches
+            // there that its native view never gets (#4927). The load configuration's fields that place them are held
+            // to the same in dynamicRelocations(); the EC view patches others.
             if (!source.patchable &&
-                std::ranges::any_of(layout.patches, [&source](const Range& patch) { return overlaps(patch, source.range); }))
+                std::erase_if(layout.patches, [&source](const Range& patch) { return overlaps(patch, source.range); }) != 0)
             {
-                layout.patches.clear();
                 layout.patchedBy = "dynamic relocations: they patch its import tables";
             }
         }
@@ -1527,6 +1551,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         }
         return unreadable(std::move(writes.error().why));
     }
+    mergePatches(*layout);                                          // the last that could be dropped have been
     const std::uint64_t delta = mappedBase - layout->preferredBase; // modulo 2^64, as the loader adds it
     std::vector<Fixup> fixups;
     if (delta != 0 && !asPe32Plus)
@@ -1692,6 +1717,7 @@ std::expected<DynamicRelocationSummary, std::string> readDynamicRelocations(cons
         return std::unexpected(std::move(dynamic.error().why));
     }
     DynamicRelocationSummary summary{.declared = layout->dynamicRelocations, .fixupsBySymbol = std::move(layout->patchKinds)};
+    mergePatches(*layout);
     for (const Range& patch : layout->patches)
     {
         summary.skippedBytes += patch.end - patch.begin;

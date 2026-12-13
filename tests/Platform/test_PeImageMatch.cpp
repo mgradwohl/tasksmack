@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <initializer_list>
@@ -896,13 +897,124 @@ TEST(PeImageMatchTest, AnArm64xFixupOfTheMachineFieldIsSkippedInTheHeaders)
 
 TEST(PeImageMatchTest, ADynamicFixupOverWhatSteersTheComparisonIsntSkipped)
 {
-    // A zero fill over NumberOfSections: the table is refused, so the headers' mismatch there is a change.
+    // A zero fill over NumberOfSections: those bytes are compared all the same, so the headers' mismatch is a change.
     const auto file = withDynamicRelocations(makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 6)), 0x0000}, 0);
     const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
-    EXPECT_FALSE(summary.has_value());
+    ASSERT_TRUE(summary.has_value()) << summary.error();
+    EXPECT_EQ(summary->skippedBytes, 0U);
     auto image = mapImage(file, PREFERRED_BASE);
     put16(image, NT + 6, 0);
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Differs);
+}
+
+// #4927: dllhost.exe and WWAHost.exe on ARM64. Their EC view's patches take in the load configuration's directory, and
+// the native view, which has none of them applied, still has its import calls patched.
+TEST(PeImageMatchTest, APatchOverASteeringFieldLeavesTheOtherPatchesSkipped)
+{
+    constexpr std::uint32_t LOAD_CONFIG_DIRECTORY = OPTIONAL + 112 + (10 * 8);
+    const std::string overDirectory = std::format(
+        "a dynamic relocation patches what says what is compared, at RVA 0x{:X} (optional header + 0xC0)", LOAD_CONFIG_DIRECTORY);
+    const auto file = withTable(
+        makeFile(),
+        tableOf(1,
+                concat({
+                    entryV1(SYMBOL_ARM64X, relocBlock(0, words({static_cast<std::uint16_t>(0x4000 | LOAD_CONFIG_DIRECTORY), 0x0000}))),
+                    entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                })));
+    const auto summary = Platform::PeImage::readDynamicRelocations(reader(file), file.size());
+    ASSERT_TRUE(summary.has_value()) << summary.error();
+    EXPECT_EQ(summary->skippedBytes, 12U) << "the import call alone";
+
+    auto image = mapImage(file, PREFERRED_BASE);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto native = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(native.verdict, Verdict::Matches) << native.why;
+
+    // The directory itself isn't skipped.
+    auto otherDirectory = image;
+    put32(otherDirectory, LOAD_CONFIG_DIRECTORY, 0);
+    EXPECT_EQ(compare(file, otherDirectory, PREFERRED_BASE).verdict, Verdict::Differs);
+
+    // Nor is code outside the import call, where a mismatch stays unreadable: the table said more than could be used.
+    image[TEXT_RVA + 0x80] ^= std::byte{0xFF};
+    const auto changed = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(changed.verdict, Verdict::Unreadable);
+    EXPECT_NE(changed.why.find(overDirectory), std::string::npos) << changed.why;
+}
+
+// A patch dropped for lying over what must be compared leaves one that only touches it: neighbouring fixups aren't
+// merged until then.
+TEST(PeImageMatchTest, ADroppedPatchLeavesTheOneNextToItSkipped)
+{
+    // Zero fills over Machine, which is skipped, and NumberOfSections right after it, which is compared.
+    const auto headers = withDynamicRelocations(
+        makeFile(), SYMBOL_ARM64X, {static_cast<std::uint16_t>(0x4000 | (NT + 4)), static_cast<std::uint16_t>(0x4000 | (NT + 6))}, 0);
+    auto machine = mapImage(headers, PREFERRED_BASE);
+    put16(machine, NT + 4, 0xAA64);
+    const auto skipped = compare(headers, machine, PREFERRED_BASE);
+    EXPECT_EQ(skipped.verdict, Verdict::Matches) << skipped.why;
+    put16(machine, NT + 6, 0);
+    EXPECT_EQ(compare(headers, machine, PREFERRED_BASE).verdict, Verdict::Differs);
+
+    // The end of the import descriptors, and the 12 bytes after them, which no table holds.
+    constexpr std::uint32_t DESCRIPTORS_SIZE = 40;
+    const auto imports = withTable(
+        makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({DESCRIPTORS_SIZE - 12, DESCRIPTORS_SIZE})))));
+    auto after = mapImage(imports, PREFERRED_BASE);
+    after[RDATA_RVA + DESCRIPTORS_SIZE] ^= std::byte{0xFF};
+    const auto kept = compare(imports, after, PREFERRED_BASE);
+    EXPECT_EQ(kept.verdict, Verdict::Matches) << kept.why;
+    after[RDATA_RVA + DESCRIPTORS_SIZE - 1] ^= std::byte{0xFF};
+    EXPECT_NE(compare(imports, after, PREFERRED_BASE).verdict, Verdict::Matches);
+}
+
+// A table that patches itself would hide that the file's record isn't the one that runs, and so a change to the code
+// the file's record names.
+TEST(PeImageMatchTest, APatchOverTheDynamicRelocationTableCantHideAChangedRecord)
+{
+    constexpr std::uint32_t RECORD_RVA = DVRT_RVA + 28; // the first entry's one record
+    const auto build = [](std::uint32_t call)
+    {
+        return withTable(makeFile(),
+                         tableOf(1,
+                                 concat({
+                                     entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({call}))),
+                                     entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RELOC_RVA, dwords({RECORD_RVA - RELOC_RVA}))),
+                                 })));
+    };
+    const Bytes running = build(0x100);
+    EXPECT_EQ(compare(running, mapImage(running, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Matches);
+
+    Bytes file = build(0x180);
+    file[rawOf(TEXT_RVA + 0x180)] ^= std::byte{0xFF};
+    const auto result = compare(file, mapImage(running, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_NE(result.why.find("a dynamic relocation patches what says what is compared"), std::string::npos) << result.why;
+}
+
+// The same for the load configuration's field that places the table: the image holds two, and the file names the other.
+TEST(PeImageMatchTest, APatchOverTheFieldThatPlacesTheTableCantHideAnotherTable)
+{
+    constexpr std::uint32_t PLACE_RVA = DVRT_CONFIG_RVA + 0xE0;
+    constexpr std::uint32_t OTHER_TABLE = 0x140; // in .reloc
+    const auto table = [](std::uint32_t call)
+    {
+        return tableOf(1,
+                       concat({
+                           entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({call}))),
+                           entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({PLACE_RVA - RDATA_RVA}))),
+                       }));
+    };
+    Bytes running = withTable(makeFile(), table(0x100));
+    std::ranges::copy(table(0x180), running.begin() + static_cast<std::ptrdiff_t>(rawOf(RELOC_RVA + OTHER_TABLE)));
+    EXPECT_EQ(compare(running, mapImage(running, PREFERRED_BASE), PREFERRED_BASE).verdict, Verdict::Matches);
+
+    Bytes file = running;
+    put32(file, rawOf(PLACE_RVA), OTHER_TABLE);
+    file[rawOf(TEXT_RVA + 0x180)] ^= std::byte{0xFF};
+    const auto result = compare(file, mapImage(running, PREFERRED_BASE), PREFERRED_BASE);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_NE(result.why.find("a dynamic relocation patches what says what is compared"), std::string::npos) << result.why;
 }
 
 TEST(PeImageMatchTest, ADynamicRelocationOfAnUnknownKindIsUnreadableAsBefore)
@@ -1523,11 +1635,25 @@ TEST(PeImageMatchTest, TheBytesAFunctionOverrideAndASwitchTablePatchAreSkipped)
 
 TEST(PeImageMatchTest, DynamicRelocationsThatPatchTheImportTablesAreNotTrusted)
 {
-    // Import control at the start of .rdata, over the import descriptors: nothing is skipped, and a mismatch is
-    // unreadable, not a change.
-    const auto file = withTable(makeFile(), tableOf(1, entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0})))));
+    // Import control at the start of .rdata, over the import descriptors, and over a call in .text: only the call is
+    // skipped (#4927), and a mismatch elsewhere is unreadable, not a change.
+    const auto file = withTable(makeFile(),
+                                tableOf(1,
+                                        concat({
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(RDATA_RVA, dwords({0}))),
+                                            entryV1(SYMBOL_IMPORT_CONTROL, relocBlock(TEXT_RVA, dwords({0x100}))),
+                                        })));
     auto image = mapImage(file, PREFERRED_BASE);
     EXPECT_EQ(compare(file, image, PREFERRED_BASE).verdict, Verdict::Matches);
+    std::fill_n(image.begin() + TEXT_RVA + 0x100, 12, std::byte{0xE8});
+    const auto call = compare(file, image, PREFERRED_BASE);
+    EXPECT_EQ(call.verdict, Verdict::Matches) << call.why;
+
+    // The descriptors' own bytes aren't skipped.
+    auto otherTables = image;
+    otherTables[RDATA_RVA + 4] ^= std::byte{0xFF};
+    EXPECT_NE(compare(file, otherTables, PREFERRED_BASE).verdict, Verdict::Matches);
+
     image[TEXT_RVA + 0x80] ^= std::byte{0xFF};
     const auto result = compare(file, image, PREFERRED_BASE);
     EXPECT_EQ(result.verdict, Verdict::Unreadable);
