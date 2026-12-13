@@ -143,6 +143,18 @@ TEST(AlertWatchTest, PeakIsTheHighestSinceTheCrossing)
     EXPECT_DOUBLE_EQ(watch.peak(), 91.0) << "the next one starts afresh";
 }
 
+TEST(AlertWatchTest, PeakCountsReadingsUnderARaisedThreshold)
+{
+    AlertWatch watch;
+    const AlertRule low{.threshold = 50.0, .hold = {}};
+    const AlertRule high{.threshold = 90.0, .hold = seconds(2)};
+    ASSERT_EQ(watch.observe(low, at(0), 60.0), AlertChange::Started);
+    static_cast<void>(watch.observe(high, at(1), 80.0));
+    static_cast<void>(watch.observe(high, at(2), 75.0));
+    EXPECT_EQ(watch.observe(high, at(3), 70.0), AlertChange::Ended);
+    EXPECT_DOUBLE_EQ(watch.peak(), 80.0);
+}
+
 [[nodiscard]] ProcessAlertWatch::Reading
 process(std::uint64_t startTicks, std::int32_t pid, std::string_view name, std::optional<double> value)
 {
@@ -187,6 +199,24 @@ TEST(ProcessAlertWatchTest, AnExitEndsTheAlertAndAReusedPidIsAnotherProcess)
     EXPECT_EQ(events[0].name, "first");
     EXPECT_TRUE(events[0].exited);
     EXPECT_EQ(watch.activeCount(), 0U) << "the new process waits out its own hold";
+}
+
+TEST(ProcessAlertWatchTest, EventsSayWhichProcessHadAReusedPid)
+{
+    ProcessAlertWatch watch;
+    const AlertRule rule{.threshold = 50.0, .hold = {}};
+    const std::vector<ProcessAlertWatch::Event> first = watch.observe(rule, at(0), std::vector{process(111, 10, "same", 80.0)});
+    ASSERT_EQ(first.size(), 1U);
+    EXPECT_EQ(first[0].startTimeTicks, 111U);
+
+    const std::vector<ProcessAlertWatch::Event> events = watch.observe(rule, at(1), std::vector{process(222, 10, "same", 80.0)});
+    ASSERT_EQ(events.size(), 2U);
+    for (const ProcessAlertWatch::Event& event : events)
+    {
+        EXPECT_EQ(event.pid, 10);
+        EXPECT_EQ(event.startTimeTicks, event.change == AlertChange::Started ? 222U : 111U);
+        EXPECT_EQ(event.exited, event.change == AlertChange::Ended);
+    }
 }
 
 TEST(ProcessAlertWatchTest, AnEmptyListIsAFailedReadNotEveryProcessExiting)

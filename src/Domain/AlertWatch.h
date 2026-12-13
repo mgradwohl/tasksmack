@@ -76,7 +76,7 @@ class AlertWatch
         }
 
         const bool over = *value >= rule.threshold;
-        if (over)
+        if (over || m_Active) // an alert's readings under the threshold count too: a raised one can be over the old peak
         {
             const bool first = !m_Active && !m_CrossedAt.has_value();
             m_Peak = first ? *value : std::max(m_Peak, *value);
@@ -111,7 +111,7 @@ class AlertWatch
         return !m_Active && !m_CrossedAt.has_value();
     }
 
-    /// The highest reading since the value last crossed the threshold, the wait included.
+    /// The highest reading since the value last went over the threshold, the wait included, until the alert ended.
     [[nodiscard]] double peak() const noexcept
     {
         return m_Peak;
@@ -144,6 +144,8 @@ class ProcessAlertWatch
     {
         AlertChange change = AlertChange::None;
         std::int32_t pid = 0;
+        std::uint64_t startTimeTicks = 0; ///< With the PID, which process it was: one reading can end a process's alert
+                                          ///< and start that of another with its PID
         std::string name;
         double peak = 0.0;   ///< AlertWatch::peak()
         bool exited = false; ///< Ended because the process did
@@ -187,7 +189,14 @@ class ProcessAlertWatch
             const AlertChange change = entry.watch.observe(rule, now, process.value);
             if (change != AlertChange::None)
             {
-                events.push_back({.change = change, .pid = process.pid, .name = entry.name, .peak = entry.watch.peak(), .exited = false});
+                events.push_back({
+                    .change = change,
+                    .pid = process.pid,
+                    .startTimeTicks = process.startTimeTicks,
+                    .name = entry.name,
+                    .peak = entry.watch.peak(),
+                    .exited = false,
+                });
             }
             if (!entry.watch.idle())
             {
@@ -198,8 +207,14 @@ class ProcessAlertWatch
         {
             if (entry.watch.active() && !listed.contains(identity))
             {
-                events.push_back(
-                    {.change = AlertChange::Ended, .pid = identity.first, .name = entry.name, .peak = entry.watch.peak(), .exited = true});
+                events.push_back({
+                    .change = AlertChange::Ended,
+                    .pid = identity.first,
+                    .startTimeTicks = identity.second,
+                    .name = entry.name,
+                    .peak = entry.watch.peak(),
+                    .exited = true,
+                });
             }
         }
         m_Entries.swap(next);
