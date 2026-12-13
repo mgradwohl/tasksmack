@@ -21,6 +21,7 @@
 #include "Platform/Windows/WindowsProcessProbe.h"
 #include "Platform/Windows/WindowsProcessProbeMath.h"
 #include "Platform/Windows/WindowsProcessSnapshotSize.h"
+#include "Platform/Windows/WindowsSocketTables.h"
 
 #include <gtest/gtest.h>
 
@@ -189,6 +190,8 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     bool failTableSize = false;
     int tableFillsTooSmall = 0; // Fills that report the table grew meanwhile
     int table6Calls = 0;
+    DWORD table6Status = NO_ERROR;    // What the IPv6 table call answers, unless NO_ERROR
+    std::optional<DWORD> claimedRows; // The row count a table claims, when not its own
     bool failSnapshot = false;
     std::size_t snapshotPaddingBytes = 0; ///< Written after the last entry (whose link is 0): a bigger snapshot (#4277)
     int snapshotQueries = 0;
@@ -707,7 +710,7 @@ template<typename TableT, typename RowT> DWORD fillTable(PVOID table, PDWORD siz
         return ERROR_INSUFFICIENT_BUFFER;
     }
     auto* out = static_cast<TableT*>(table);
-    out->dwNumEntries = static_cast<DWORD>(rows.size());
+    out->dwNumEntries = fake().claimedRows.value_or(static_cast<DWORD>(rows.size()));
     for (std::size_t i = 0; i < rows.size(); ++i)
     {
         RowT row{};
@@ -729,6 +732,10 @@ fakeGetExtendedTcpTable(PVOID table, PDWORD size, BOOL /*order*/, ULONG family, 
     if (family == AF_INET6)
     {
         ++fake().table6Calls;
+        if (fake().table6Status != NO_ERROR)
+        {
+            return fake().table6Status;
+        }
         return fillTable<MIB_TCP6TABLE_OWNER_PID, MIB_TCP6ROW_OWNER_PID>(table, size, fake().rows6);
     }
     return fillTable<MIB_TCPTABLE_OWNER_PID, MIB_TCPROW_OWNER_PID>(table, size, fake().rows4);
@@ -1820,7 +1827,7 @@ TEST_F(WindowsProcessProbeSeamTest, ATableThatGrewDuringTheReadIsReadAgain)
     fake().tableFillsTooSmall = 1;
     EXPECT_EQ(probe.readSocketTraffic().sockets.size(), 3U);
 
-    fake().tableFillsTooSmall = 3; // Still growing after every retry: the family is unreadable
+    fake().tableFillsTooSmall = Windows::MAX_TABLE_ATTEMPTS; // Still growing after every retry: the family is unreadable
     EXPECT_EQ(probe.readSocketTraffic().sampleTimeNs, 0U);
 }
 
@@ -1833,6 +1840,27 @@ TEST_F(WindowsProcessProbeSeamTest, AnUnreadableTableGivesNoReadingButKeepsCount
     EXPECT_EQ(reading.sampleTimeNs, 0U);
     EXPECT_TRUE(reading.sockets.empty());
     EXPECT_TRUE(probe.capabilities().hasNetworkCounters);
+}
+
+// #4377: as the Connections tab and section read it (#4266). Any other error is a table that couldn't be read.
+TEST_F(WindowsProcessProbeSeamTest, AFamilyTheMachineDoesntRunHasNoConnections)
+{
+    useWorkingEStats();
+    const WindowsProcessProbe probe(fakeFunctions());
+    fake().table6Status = ERROR_NOT_SUPPORTED;
+    const SocketTrafficReading reading = probe.readSocketTraffic();
+    EXPECT_NE(reading.sampleTimeNs, 0U) << "a complete reading, of IPv4 alone";
+    EXPECT_EQ(reading.sockets.size(), 2U);
+    fake().table6Status = ERROR_GEN_FAILURE;
+    EXPECT_EQ(probe.readSocketTraffic().sampleTimeNs, 0U);
+}
+
+TEST_F(WindowsProcessProbeSeamTest, ARowCountPastTheTablesEndReadsOnlyWhatTheTableHolds)
+{
+    useWorkingEStats();
+    const WindowsProcessProbe probe(fakeFunctions());
+    fake().claimedRows = 0xFFFFFFFFU;
+    EXPECT_EQ(probe.readSocketTraffic().sockets.size(), 3U);
 }
 
 TEST_F(WindowsProcessProbeSeamTest, WithoutIpv6ExportsOnlyIpv4IsWalked)
