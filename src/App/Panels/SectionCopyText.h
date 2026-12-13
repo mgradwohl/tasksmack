@@ -15,6 +15,8 @@ namespace App::SectionCopyText
 
 /// Appends @p cells to @p text as one line, leaving out a cell that is none: a column the table doesn't show. A tab or line break inside a
 /// cell (an environment variable can hold either) becomes a space, or it would start a new cell or row where it is pasted.
+/// Nothing else is changed: a cell starting with '=' or '-' is not guarded against a spreadsheet reading it as a
+/// formula, since the guard would be wrong text everywhere else it is pasted. The user guide says to paste as text.
 inline void appendLine(std::string& text, std::initializer_list<std::optional<std::string_view>> cells)
 {
     bool first = true;

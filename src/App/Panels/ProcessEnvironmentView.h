@@ -99,7 +99,9 @@ class ProcessEnvironmentView
     {
         std::string name;
         std::string value;
-        bool secret = false; ///< Detail::isSecretEnvironmentVariable(): drawn masked until revealed
+        std::string rawName;  ///< As read, not escaped for display: what Copy gives (#4033)
+        std::string rawValue; ///< As rawName. Never drawn, and copied only while the value isn't masked
+        bool secret = false;  ///< Detail::isSecretEnvironmentVariable(): drawn masked until revealed
         /// How many earlier entries of the read had the same name. execve() allows duplicate names and
         /// /proc/[pid]/environ keeps every entry, so (name, occurrence) -- not the name alone -- is the
         /// row's identity for its reveal state, and stays the same across re-reads of the same environment.
@@ -196,13 +198,17 @@ class ProcessEnvironmentView
         m_Truncated = result.truncated;
         m_Rows.clear();
         m_Rows.reserve(result.variables.size());
-        for (const Platform::EnvironmentVariable& variable : result.variables)
+        for (Platform::EnvironmentVariable& variable : result.variables)
         {
             // Judged by the raw bytes, then shown as display text (#4328, Domain::DisplayText::escaped()).
             const bool secret = Detail::isSecretEnvironmentVariable(variable.name, variable.value);
+            std::string shownName = Domain::DisplayText::escaped(variable.name);
+            std::string shownValue = Domain::DisplayText::escaped(variable.value);
             m_Rows.push_back({
-                .name = Domain::DisplayText::escaped(variable.name),
-                .value = Domain::DisplayText::escaped(variable.value),
+                .name = std::move(shownName),
+                .value = std::move(shownValue),
+                .rawName = std::move(variable.name),
+                .rawValue = std::move(variable.value),
                 .secret = secret,
                 .occurrence = 0,
             });

@@ -205,7 +205,8 @@ std::string ProcessEnvironmentView::copyText() const
     for (const Row& row : m_Rows)
     {
         // A value the section masks is masked here too: only one the user revealed reaches the clipboard.
-        SectionCopyText::appendLine(text, {row.name, isMasked(row) ? Detail::MASKED_ENVIRONMENT_VALUE : std::string_view{row.value}});
+        // The raw text, not the escaped one drawn, which doubles some of a Windows path's backslashes.
+        SectionCopyText::appendLine(text, {row.rawName, isMasked(row) ? Detail::MASKED_ENVIRONMENT_VALUE : std::string_view{row.rawValue}});
     }
     return text;
 }
