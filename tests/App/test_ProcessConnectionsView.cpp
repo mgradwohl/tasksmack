@@ -43,11 +43,13 @@ constexpr float CONNECTIONS_REFRESH_SECONDS = static_cast<float>(Domain::Samplin
                                      std::uint16_t remotePort,
                                      ConnectionState state)
 {
-    return {.protocol = ConnectionProtocol::Tcp,
-            .family = ConnectionFamily::IPv4,
-            .local = {.address = local, .port = localPort},
-            .remote = {.address = remote, .port = remotePort},
-            .state = state};
+    return {
+        .protocol = ConnectionProtocol::Tcp,
+        .family = ConnectionFamily::IPv4,
+        .local = {.address = local, .port = localPort},
+        .remote = {.address = remote, .port = remotePort},
+        .state = state,
+    };
 }
 
 [[nodiscard]] Platform::ConnectionsReadResult connectionsOkResult(std::vector<ProcessConnection> connections)
@@ -58,16 +60,20 @@ constexpr float CONNECTIONS_REFRESH_SECONDS = static_cast<float>(Domain::Samplin
 /// A small mixed set: a listener, two established connections, a TIME_WAIT one and a UDP socket.
 [[nodiscard]] Platform::ConnectionsReadResult sampleResult()
 {
-    ProcessConnection udp{.protocol = ConnectionProtocol::Udp,
-                          .family = ConnectionFamily::IPv6,
-                          .local = {.address = {}, .port = 5353},
-                          .remote = {},
-                          .state = ConnectionState::Closed};
-    return connectionsOkResult({tcp4({10, 0, 0, 5}, 50000, {10, 0, 0, 10}, 443, ConnectionState::TimeWait),
-                                tcp4({127, 0, 0, 1}, 631, {}, 0, ConnectionState::Listen),
-                                udp,
-                                tcp4({10, 0, 0, 5}, 50001, {10, 0, 0, 10}, 443, ConnectionState::Established),
-                                tcp4({10, 0, 0, 5}, 50002, {10, 0, 0, 9}, 443, ConnectionState::Established)});
+    ProcessConnection udp{
+        .protocol = ConnectionProtocol::Udp,
+        .family = ConnectionFamily::IPv6,
+        .local = {.address = {}, .port = 5353},
+        .remote = {},
+        .state = ConnectionState::Closed,
+    };
+    return connectionsOkResult({
+        tcp4({10, 0, 0, 5}, 50000, {10, 0, 0, 10}, 443, ConnectionState::TimeWait),
+        tcp4({127, 0, 0, 1}, 631, {}, 0, ConnectionState::Listen),
+        udp,
+        tcp4({10, 0, 0, 5}, 50001, {10, 0, 0, 10}, 443, ConnectionState::Established),
+        tcp4({10, 0, 0, 5}, 50002, {10, 0, 0, 9}, 443, ConnectionState::Established),
+    });
 }
 
 /// One frame as the panel runs it: update (reads if due), then render drew the section open or not.
@@ -260,11 +266,13 @@ TEST(ProcessConnectionsViewTest, SortsByTheChosenColumnEitherWayAndKeepsItAcross
 
 TEST(ProcessConnectionsViewTest, KeepsEachReadStatusForItsStatusLine)
 {
-    for (const auto status : {Platform::ConnectionsReadStatus::PermissionDenied,
-                              Platform::ConnectionsReadStatus::ProcessExited,
-                              Platform::ConnectionsReadStatus::Unsupported,
-                              Platform::ConnectionsReadStatus::IdentityUnknown,
-                              Platform::ConnectionsReadStatus::Failed})
+    for (const auto status : {
+             Platform::ConnectionsReadStatus::PermissionDenied,
+             Platform::ConnectionsReadStatus::ProcessExited,
+             Platform::ConnectionsReadStatus::Unsupported,
+             Platform::ConnectionsReadStatus::IdentityUnknown,
+             Platform::ConnectionsReadStatus::Failed,
+         })
     {
         ProcessConnectionsView view;
         view.applyResult({.status = status, .connections = {}, .detail = {}});
@@ -335,14 +343,13 @@ TEST(ProcessConnectionsViewTest, UpdateNeverWaitsForABlockedReadAndNeverStartsAS
         EXPECT_TRUE(view.update(&reader, CONNECTIONS_TARGET, 0.016F)); // started on its worker
         EXPECT_TRUE(view.readInFlight());
 
-        // Frames go on while the read is stuck: each update() returns at once, starts nothing more, and
-        // the section still says "Reading...".
+        // Frames go on while the read is stuck: update() starts nothing more, and the section still says
+        // "Reading...". The gate stays shut until the loop is done, so an update() that waited for the read
+        // would never return: reaching the end of the loop is the check, with nothing timed (#4359).
         for (int i = 0; i < 20; ++i)
         {
             view.markDrawnOpen();
-            const auto before = std::chrono::steady_clock::now();
             EXPECT_FALSE(view.update(&reader, CONNECTIONS_TARGET, CONNECTIONS_REFRESH_SECONDS));
-            EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::milliseconds(100));
         }
         EXPECT_TRUE(view.readInFlight());
         EXPECT_FALSE(view.hasRead());
@@ -394,7 +401,7 @@ TEST(ProcessConnectionsViewTest, DestroyingTheViewWaitsForTheReadInFlight)
         view.markDrawnOpen();
         ASSERT_TRUE(view.update(&reader, CONNECTIONS_TARGET, 0.016F));
         opener = std::thread(
-            [&reader]()
+            [&reader]
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 reader.open();

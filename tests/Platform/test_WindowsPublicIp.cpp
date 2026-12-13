@@ -61,7 +61,8 @@ class FakeResolver
         {
             return;
         }
-        m_Socket = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        m_Socket =
+            ::WSASocketW(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
         if (std::cmp_equal(m_Socket, INVALID_SOCKET))
         {
             return;
@@ -388,9 +389,12 @@ TEST(WindowsPublicIpTest, AnInvalidResolverOrNameSendsNothing)
     EXPECT_EQ(info.v4Unavailable, "The name to look up is invalid") << "the name is checked first";
     EXPECT_EQ(info.v6Unavailable, "The name to look up is invalid");
     bad.name = "myip.opendns.com";
+    // Only a time can say that nothing was waited for, so the wait it would have been is far longer than a busy
+    // machine's delay (#4359).
+    bad.timeout = std::chrono::minutes(1);
     const auto started = std::chrono::steady_clock::now();
     info = WindowsPublicIp::lookUp(bad);
-    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(400)) << "nothing to wait for";
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(30)) << "nothing to wait for";
     EXPECT_EQ(info.v4Unavailable, "The resolver's address is invalid");
     EXPECT_EQ(info.v6Unavailable, "The resolver's address is invalid");
 }
