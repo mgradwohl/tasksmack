@@ -4,9 +4,9 @@
 // SystemMetricsPanel so the state-to-text mapping is unit-testable without a live ImGui context.
 
 #include "Domain/SystemSnapshot.h"
-#include "UI/ChartWidgets.h"
 #include "UI/Format.h"
 #include "UI/IconsFontAwesome6.h"
+#include "UI/NowBar.h"
 
 #include <imgui.h>
 
