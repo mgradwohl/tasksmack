@@ -52,7 +52,7 @@ namespace
     return {path.get()};
 }
 
-[[nodiscard]] std::string failure(std::string_view step, HRESULT hr)
+[[nodiscard]] std::string dialogFailure(std::string_view step, HRESULT hr)
 {
     return std::format("Couldn't show the folder dialog: {} failed (0x{:08X})", step, static_cast<unsigned long>(hr));
 }
@@ -76,7 +76,7 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
                                   reinterpret_cast<void**>(dialog.releaseAndGetAddressOf()));
     if (FAILED(hr))
     {
-        return std::unexpected(failure("CoCreateInstance", hr));
+        return std::unexpected(dialogFailure("CoCreateInstance", hr));
     }
     FILEOPENDIALOGOPTIONS options = 0;
     static_cast<void>(dialog->GetOptions(&options));
@@ -88,7 +88,7 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
     hr = dialog->SetOptions(options | FOLDER_OPTIONS);
     if (FAILED(hr))
     {
-        return std::unexpected(failure("SetOptions", hr));
+        return std::unexpected(dialogFailure("SetOptions", hr));
     }
     const std::wstring titleText(title);
     static_cast<void>(dialog->SetTitle(titleText.c_str()));
@@ -114,13 +114,13 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
     }
     if (FAILED(hr))
     {
-        return std::unexpected(failure("Show", hr));
+        return std::unexpected(dialogFailure("Show", hr));
     }
     ComPtr<IShellItem> chosen;
     hr = dialog->GetResult(chosen.releaseAndGetAddressOf());
     if (FAILED(hr) || !chosen)
     {
-        return std::unexpected(failure("GetResult", hr));
+        return std::unexpected(dialogFailure("GetResult", hr));
     }
     std::filesystem::path folder = itemPath(*chosen.get());
     if (folder.empty())

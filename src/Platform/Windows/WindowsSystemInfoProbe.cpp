@@ -13,7 +13,10 @@
 #define SECURITY_WIN32
 #endif
 #include <windows.h>
-#include <lm.h>
+#include <lmcons.h> // what is used of <lm.h>, whose HLOG clashes with pdh.h's
+#include <lmerr.h>
+#include <lmapibuf.h>
+#include <lmjoin.h>
 #include <security.h>
 #include <powerbase.h> // PowerDeterminePlatformRoleEx (powrprof)
 #include <setupapi.h>

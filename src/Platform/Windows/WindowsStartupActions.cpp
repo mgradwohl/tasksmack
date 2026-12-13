@@ -18,6 +18,7 @@
 
 #include "ComScope.h"
 #include "WindowsConversions.h"
+#include "WindowsHandles.h"
 #include "WindowsNativeIds.h"
 #include "WindowsScheduledTasks.h"
 #include "WindowsStartupProbeMath.h"
@@ -43,19 +44,6 @@ namespace
 {
 
 namespace Math = Windows::StartupMath;
-
-/// Closes a key through the injected RegCloseKey: advapi32's, or a test's fake for its fake keys.
-struct InjectedKeyCloser
-{
-    Windows::StartupRegistryFunctions::RegCloseKeyFn close = &::RegCloseKey;
-
-    void operator()(HKEY key) const noexcept
-    {
-        close(key);
-    }
-};
-
-using InjectableKey = std::unique_ptr<std::remove_pointer_t<HKEY>, InjectedKeyCloser>;
 
 [[nodiscard]] StartupActionResult failure(LSTATUS status)
 {
@@ -130,7 +118,7 @@ setPackagedTaskEnabled(const Windows::StartupRegistryFunctions& api, const std::
     {
         return failure(opened);
     }
-    const InjectableKey key(rawKey, InjectedKeyCloser{.close = api.closeKey});
+    const Windows::InjectableRegistryKey key(rawKey, Windows::InjectedRegistryKeyCloser{.close = api.closeKey});
 
     // Read again here: a policy may have taken the task over since the list was read.
     std::array<std::uint8_t, sizeof(std::uint32_t)> stateBytes{};
@@ -238,7 +226,7 @@ StartupActionResult WindowsStartupActions::setEnabled(const StartupEntry& entry,
     {
         return failure(opened);
     }
-    const InjectableKey key(rawKey, InjectedKeyCloser{.close = m_Api.closeKey});
+    const Windows::InjectableRegistryKey key(rawKey, Windows::InjectedRegistryKeyCloser{.close = m_Api.closeKey});
 
     // The current value, kept but for the bytes the new state owns. A missing or non-binary value is
     // replaced by a standard one.

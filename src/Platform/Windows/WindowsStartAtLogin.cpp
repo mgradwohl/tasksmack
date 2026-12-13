@@ -15,6 +15,7 @@
 
 #include "WinString.h"
 #include "WindowsFinalPath.h"
+#include "WindowsHandles.h"
 
 #include <algorithm>
 #include <array>
@@ -39,19 +40,6 @@ namespace Platform
 
 namespace
 {
-
-/// Closes a key through the injected RegCloseKey: advapi32's, or a test's fake for its fake keys.
-struct InjectedKeyCloser
-{
-    Windows::StartAtLoginFunctions::RegCloseKeyFn close = &::RegCloseKey;
-
-    void operator()(HKEY key) const noexcept
-    {
-        close(key);
-    }
-};
-
-using InjectableKey = std::unique_ptr<std::remove_pointer_t<HKEY>, InjectedKeyCloser>;
 
 [[nodiscard]] std::string errorText(LSTATUS status)
 {
@@ -126,7 +114,7 @@ std::expected<bool, std::string> WindowsStartAtLogin::takeUninstallMark()
     {
         return std::unexpected(std::format("couldn't open the uninstall mark's key: {}", errorText(opened)));
     }
-    const InjectableKey key(rawKey, InjectedKeyCloser{.close = m_Api.closeKey});
+    const Windows::InjectableRegistryKey key(rawKey, Windows::InjectedRegistryKeyCloser{.close = m_Api.closeKey});
     DWORD type = 0;
     DWORD size = 0;
     const LSTATUS queried = m_Api.queryValue(key.get(), Windows::UNINSTALL_MARK_VALUE, nullptr, &type, nullptr, &size);
@@ -170,7 +158,7 @@ std::expected<StartAtLoginFacts, std::string> WindowsStartAtLogin::read()
     {
         return std::unexpected(std::format("couldn't open the Run key: {}", errorText(opened)));
     }
-    const InjectableKey key(rawKey, InjectedKeyCloser{.close = m_Api.closeKey});
+    const Windows::InjectableRegistryKey key(rawKey, Windows::InjectedRegistryKeyCloser{.close = m_Api.closeKey});
 
     // The size first, then the bytes; a value that grows in between is read again.
     for (int attempt = 0; attempt < 3; ++attempt)
@@ -243,7 +231,7 @@ std::expected<void, std::string> WindowsStartAtLogin::write(std::string_view com
     {
         return std::unexpected(std::format("couldn't open the Run key: {}", errorText(created)));
     }
-    const InjectableKey key(rawKey, InjectedKeyCloser{.close = m_Api.closeKey});
+    const Windows::InjectableRegistryKey key(rawKey, Windows::InjectedRegistryKeyCloser{.close = m_Api.closeKey});
     // REG_SZ, with its terminating null counted, as RegSetValueExW asks.
     const auto bytes = static_cast<DWORD>((text.size() + 1) * sizeof(wchar_t));
     const LSTATUS set = m_Api.setValue(key.get(),
@@ -271,7 +259,7 @@ std::expected<void, std::string> WindowsStartAtLogin::remove()
     {
         return std::unexpected(std::format("couldn't open the Run key: {}", errorText(opened)));
     }
-    const InjectableKey key(rawKey, InjectedKeyCloser{.close = m_Api.closeKey});
+    const Windows::InjectableRegistryKey key(rawKey, Windows::InjectedRegistryKeyCloser{.close = m_Api.closeKey});
     const LSTATUS deleted = m_Api.deleteValue(key.get(), m_ValueName.c_str());
     if (deleted != ERROR_SUCCESS && deleted != ERROR_FILE_NOT_FOUND)
     {

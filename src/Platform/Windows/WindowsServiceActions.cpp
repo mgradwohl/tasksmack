@@ -40,7 +40,7 @@ namespace Platform
 namespace
 {
 
-namespace Math = Windows::ServiceActionMath;
+namespace ServiceMath = Windows::ServiceActionMath;
 
 /// The manager and one service opened with the rights an action needs, or the error that stopped it.
 /// The service is declared second, so it is closed before the manager.
@@ -74,21 +74,21 @@ struct OpenedService
 
 [[nodiscard]] ServiceActionResult lastError()
 {
-    return Math::errorResult(GetLastError());
+    return ServiceMath::errorResult(GetLastError());
 }
 
 /// Polls until the service reaches @p target, following the SCM's documented wait (#2127): while the
 /// service raises dwCheckPoint it is making progress and the wait goes on, for up to its dwWaitHint
-/// (at least Math::WAIT_STALL_MIN_MS) without progress and Math::WAIT_TOTAL_MAX_MS in all; see
-/// Math::PendingWait. A service that falls back to stopped while starting has failed to start, and
+/// (at least ServiceMath::WAIT_STALL_MIN_MS) without progress and ServiceMath::WAIT_TOTAL_MAX_MS in all; see
+/// ServiceMath::PendingWait. A service that falls back to stopped while starting has failed to start, and
 /// says so at once rather than timing out. A stop request on @p stopToken ends the wait at the next
 /// poll (#1591): the state is read once more, so a service that got there still reports success;
 /// otherwise the wait is abandoned.
 [[nodiscard]] ServiceActionResult waitForState(
     const Windows::ServiceControlFunctions& api, SC_HANDLE service, DWORD target, std::string_view verb, const std::stop_token& stopToken)
 {
-    Math::PendingWait wait;
-    for (std::uint32_t waited = 0;; waited += Math::WAIT_POLL_MS)
+    ServiceMath::PendingWait wait;
+    for (std::uint32_t waited = 0;; waited += ServiceMath::WAIT_POLL_MS)
     {
         SERVICE_STATUS status{};
         if (api.queryServiceStatus(service, &status) == FALSE)
@@ -101,9 +101,10 @@ struct OpenedService
         }
         if (target == SERVICE_RUNNING && status.dwCurrentState == SERVICE_STOPPED)
         {
-            return ServiceActionResult::failed(status.dwWin32ExitCode != NO_ERROR
-                                                   ? std::format("It stopped while starting: {}", Math::errorText(status.dwWin32ExitCode))
-                                                   : std::string("It stopped while starting"));
+            return ServiceActionResult::failed(
+                status.dwWin32ExitCode != NO_ERROR
+                    ? std::format("It stopped while starting: {}", ServiceMath::errorText(status.dwWin32ExitCode))
+                    : std::string("It stopped while starting"));
         }
         if (stopToken.stop_requested())
         {
@@ -111,15 +112,15 @@ struct OpenedService
         }
         switch (wait.observe(waited, status.dwCurrentState, status.dwCheckPoint, status.dwWaitHint))
         {
-        case Math::WaitVerdict::Stalled:
+        case ServiceMath::WaitVerdict::Stalled:
             return ServiceActionResult::failed(
-                std::format("It didn't {}: no progress in {} s", verb, Math::stallWindowMs(status.dwWaitHint) / 1000));
-        case Math::WaitVerdict::TooLong:
-            return ServiceActionResult::failed(std::format("It didn't {} within {} s", verb, Math::WAIT_TOTAL_MAX_MS / 1000));
-        case Math::WaitVerdict::KeepWaiting:
+                std::format("It didn't {}: no progress in {} s", verb, ServiceMath::stallWindowMs(status.dwWaitHint) / 1000));
+        case ServiceMath::WaitVerdict::TooLong:
+            return ServiceActionResult::failed(std::format("It didn't {} within {} s", verb, ServiceMath::WAIT_TOTAL_MAX_MS / 1000));
+        case ServiceMath::WaitVerdict::KeepWaiting:
             break;
         }
-        api.sleep(Math::WAIT_POLL_MS);
+        api.sleep(ServiceMath::WAIT_POLL_MS);
     }
 }
 
@@ -193,7 +194,7 @@ startService(const Windows::ServiceControlFunctions& api, const std::wstring& wi
     const OpenedService opened = openService(api, wideName, SERVICE_START | SERVICE_QUERY_STATUS);
     if (opened.error != ERROR_SUCCESS)
     {
-        return Math::errorResult(opened.error);
+        return ServiceMath::errorResult(opened.error);
     }
     if (api.startService(opened.service.get(), 0, nullptr) == FALSE)
     {
@@ -213,7 +214,7 @@ stopService(const Windows::ServiceControlFunctions& api, const std::wstring& wid
     const OpenedService opened = openService(api, wideName, SERVICE_STOP | SERVICE_QUERY_STATUS);
     if (opened.error != ERROR_SUCCESS)
     {
-        return Math::errorResult(opened.error);
+        return ServiceMath::errorResult(opened.error);
     }
     SERVICE_STATUS status{};
     if (api.controlService(opened.service.get(), SERVICE_CONTROL_STOP, &status) == FALSE)
@@ -222,9 +223,9 @@ stopService(const Windows::ServiceControlFunctions& api, const std::wstring& wid
         if (error == ERROR_DEPENDENT_SERVICES_RUNNING)
         {
             // Never stopped along with it: the user decides, knowing which they are.
-            return ServiceActionResult::failed(Math::dependentsText(runningDependents(api, wideName)));
+            return ServiceActionResult::failed(ServiceMath::dependentsText(runningDependents(api, wideName)));
         }
-        return Math::errorResult(error);
+        return ServiceMath::errorResult(error);
     }
     return waitForState(api, opened.service.get(), SERVICE_STOPPED, "stop", stopToken);
 }
@@ -275,7 +276,7 @@ ServiceActionResult WindowsServiceActions::restart(const ServiceTarget& service,
 
 ServiceActionResult WindowsServiceActions::setStartType(const ServiceTarget& service, ServiceStartType startType)
 {
-    const auto code = Math::startTypeCode(startType);
+    const auto code = ServiceMath::startTypeCode(startType);
     if (!code)
     {
         return ServiceActionResult::failed("That startup type can't be set here");
@@ -288,7 +289,7 @@ ServiceActionResult WindowsServiceActions::setStartType(const ServiceTarget& ser
     const OpenedService opened = openService(m_Api, *name, SERVICE_CHANGE_CONFIG);
     if (opened.error != ERROR_SUCCESS)
     {
-        return Math::errorResult(opened.error);
+        return ServiceMath::errorResult(opened.error);
     }
     if (m_Api.changeServiceConfig(opened.service.get(),
                                   SERVICE_NO_CHANGE,

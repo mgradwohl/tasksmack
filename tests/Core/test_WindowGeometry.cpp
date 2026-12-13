@@ -84,10 +84,10 @@ TEST(WindowGeometryTest, WinDownMinimizesAWindowThatIsNotMaximizedClientSide)
 
 TEST(WindowGeometryTest, SetWindowLongPtrFailsOnlyWithZeroAndALastError)
 {
-    constexpr std::uint32_t ERROR_INVALID_WINDOW_HANDLE = 1400;
-    constexpr std::uint32_t ERROR_ACCESS_DENIED = 5;
-    EXPECT_TRUE(windowLongPtrSetFailed(0, ERROR_INVALID_WINDOW_HANDLE));
-    EXPECT_TRUE(windowLongPtrSetFailed(0, ERROR_ACCESS_DENIED));
+    constexpr std::uint32_t INVALID_WINDOW_HANDLE_ERROR = 1400;
+    constexpr std::uint32_t ACCESS_DENIED_ERROR = 5;
+    EXPECT_TRUE(windowLongPtrSetFailed(0, INVALID_WINDOW_HANDLE_ERROR));
+    EXPECT_TRUE(windowLongPtrSetFailed(0, ACCESS_DENIED_ERROR));
 }
 
 TEST(WindowGeometryTest, SetWindowLongPtrReturningZeroWithoutAnErrorSucceeded)
