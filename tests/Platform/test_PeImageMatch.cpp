@@ -2767,6 +2767,172 @@ TEST(PeImageMatchTest, AConvertedImagesSectionsAreStillComparedWhole)
     }
 }
 
+// #5051: what a specially made file can make the comparison read or hold is limited.
+namespace
+{
+
+constexpr std::uint32_t BIG_RVA = IMAGE_SIZE;               // a fifth section, read-only data, after the others
+constexpr std::uint32_t BIG_NAMES_RVA = BIG_RVA + 0x1000;   // one name table, after the import descriptors
+constexpr std::uint32_t BIG_FIRST_NAME = RDATA_RVA + 0x120; // what every entry of it, and every unfilled slot, holds
+
+/// Where the slots of a name table of @p slots are.
+std::uint32_t bigIat(std::uint32_t slots)
+{
+    return BIG_NAMES_RVA + ((slots + 1) * 8);
+}
+
+/// makeFile() with a fifth section that holds its imports: @p descriptors import descriptors, all naming one name table
+/// of @p slots entries and the same slots.
+Bytes withBigImports(std::uint32_t descriptors, std::uint32_t slots)
+{
+    Bytes file = makeFile();
+    const auto raw = static_cast<std::uint32_t>(file.size());
+    const std::uint32_t size = (bigIat(slots) + ((slots + 1) * 8) - BIG_RVA + 0x1FF) & ~0x1FFU;
+    file.resize(static_cast<std::size_t>(raw) + size);
+    put16(file, NT + 6, 5); // NumberOfSections
+    put32(file, OPTIONAL + 56, BIG_RVA + ((size + 0xFFF) & ~0xFFFU));
+    section(file, 4, BIG_RVA, raw, RDATA_FLAGS);
+    put32(file, SECTION_TABLE + (4 * 40) + 8, size);
+    put32(file, SECTION_TABLE + (4 * 40) + 16, size);
+    directory(file, 1, BIG_RVA, (descriptors + 1) * 20);
+    for (std::uint32_t i = 0; i < descriptors; ++i)
+    {
+        const std::size_t at = raw + (static_cast<std::size_t>(i) * 20);
+        put32(file, at, BIG_NAMES_RVA);
+        put32(file, at + 12, RDATA_RVA + 0x100);
+        put32(file, at + 16, bigIat(slots));
+    }
+    for (std::uint32_t i = 0; i < slots; ++i)
+    {
+        put64(file, raw + (BIG_NAMES_RVA - BIG_RVA) + (static_cast<std::size_t>(i) * 8), BIG_FIRST_NAME);
+        put64(file, raw + (bigIat(slots) - BIG_RVA) + (static_cast<std::size_t>(i) * 8), BIG_FIRST_NAME);
+    }
+    return file;
+}
+
+/// withBigImports()'s file mapped at its preferred base, every one of its @p slots filled with a pointer out of it.
+Bytes mapBigImports(const Bytes& file, std::uint32_t slots)
+{
+    Bytes image = mapImage(file, PREFERRED_BASE);
+    std::copy_n(file.begin() + IAT_RVA - RDATA_RVA + RDATA_RAW, IAT_SLOTS * 8, image.begin() + IAT_RVA); // no import's now
+    image.insert(image.end(), file.begin() + RELOC_RAW + SECTION_SIZE, file.end());
+    image.resize((image.size() + 0xFFF) & ~static_cast<std::size_t>(0xFFF));
+    for (std::uint32_t i = 0; i < slots; ++i)
+    {
+        put64(image, bigIat(slots) + (static_cast<std::size_t>(i) * 8), 0x7FFA00000000ULL + (i * 16ULL));
+    }
+    return image;
+}
+
+} // namespace
+
+TEST(PeImageMatchTest, AnImplausiblyLargeRelocationTableIsRefused)
+{
+    constexpr std::uint32_t LIMIT = 16U * 1024U * 1024U;
+    for (const auto& [size, refusedForSize] : {std::pair{LIMIT, false}, std::pair{LIMIT + 1U, true}})
+    {
+        SCOPED_TRACE(size);
+        auto file = makeFile();
+        directory(file, 5, RELOC_RVA, size); // past .reloc's end either way
+        const auto result = compare(file, mapImage(file, RELOCATED_BASE), RELOCATED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+        EXPECT_EQ(result.why.contains("its relocation table is too large to check"), refusedForSize) << result.why;
+    }
+}
+
+TEST(PeImageMatchTest, ManyImportsOfOneLongNameTableAreRefused)
+{
+    // Over a million slots in all, from a table of 1 MB that each import names.
+    constexpr std::uint32_t SLOTS = 131072;
+    for (const auto& [descriptors, tooMany] : {std::pair{7U, false}, std::pair{9U, true}})
+    {
+        SCOPED_TRACE(descriptors);
+        const Bytes file = withBigImports(descriptors, SLOTS);
+        const auto result = compare(file, mapBigImports(file, SLOTS), PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, tooMany ? Verdict::Unreadable : Verdict::Matches) << result.why;
+        EXPECT_EQ(result.why.contains("too many imports"), tooMany) << result.why;
+    }
+}
+
+TEST(PeImageMatchTest, ImportSlotsAreReadInBlocksAndEachIsChecked)
+{
+    constexpr std::uint32_t SLOTS = 20000; // 160 KB: more than two blocks
+    const Bytes file = withBigImports(1, SLOTS);
+    Bytes image = mapBigImports(file, SLOTS);
+    std::size_t slotReads = 0;
+    const ReadAt memory = [&](std::uint64_t offset, std::span<std::byte> out)
+    {
+        slotReads += offset >= bigIat(SLOTS) ? 1U : 0U;
+        return reader(image)(offset, out);
+    };
+    const auto matching = compareMappedImage(reader(file), file.size(), memory, PREFERRED_BASE);
+    EXPECT_EQ(matching.verdict, Verdict::Matches) << matching.why;
+    EXPECT_LT(slotReads, 10U);
+    // One slot pointed back into the image is found wherever it is: at each side of a block's end, and last.
+    for (const std::uint32_t slot : {0U, 8191U, 8192U, 12345U, SLOTS - 1U})
+    {
+        SCOPED_TRACE(slot);
+        Bytes redirected = image;
+        const std::uint32_t rva = bigIat(SLOTS) + (slot * 8);
+        put64(redirected, rva, PREFERRED_BASE + TEXT_RVA);
+        const auto result = compare(file, redirected, PREFERRED_BASE);
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+        EXPECT_TRUE(result.why.contains(std::format("RVA 0x{:X}", rva))) << result.why;
+    }
+}
+
+TEST(PeImageMatchTest, APseudoRelocationReadsAnyImportsSlot)
+{
+    // A second import, whose slots come before the first's.
+    constexpr std::uint32_t SECOND_IAT_RVA = RDATA_RVA + 0x60;
+    const auto build = [](std::uint32_t firstSym, std::uint32_t secondSym)
+    {
+        Bytes file = withPseudoRelocations(makeFile(), pseudoList({firstSym, PSEUDO_DATA_TARGET, 64, secondSym, PSEUDO_CODE_TARGET, 32}));
+        directory(file, 1, IMPORTS_RVA, 60);
+        const std::size_t second = rawOf(IMPORTS_RVA) + 20;
+        put32(file, second, NAMES_RVA);
+        put32(file, second + 12, RUNTIME_NAME_RVA);
+        put32(file, second + 16, SECOND_IAT_RVA);
+        return file;
+    };
+    for (const auto& [first, second] : {std::pair{SECOND_IAT_RVA, IAT_RVA + 8}, std::pair{IAT_RVA, SECOND_IAT_RVA + 8}})
+    {
+        const auto result = rewrittenAt(build(first, second), {PSEUDO_DATA_TARGET, PSEUDO_CODE_TARGET});
+        EXPECT_EQ(result.verdict, Verdict::Matches) << std::hex << first << ": " << result.why;
+    }
+    // Before every slot, inside one, just past the last of each import's: no list starts there.
+    for (const std::uint32_t sym : {SECOND_IAT_RVA - 8, SECOND_IAT_RVA + 4, SECOND_IAT_RVA + 16, IAT_RVA + 16})
+    {
+        const auto result = rewrittenAt(build(sym, IAT_RVA), {PSEUDO_DATA_TARGET});
+        EXPECT_EQ(result.verdict, Verdict::Unreadable) << std::hex << sym << ": " << result.why;
+    }
+}
+
+TEST(PeImageMatchTest, A64BitRelocationInA32BitImageIsRefused)
+{
+    // On a 4-byte import slot, applying it would write 8 bytes.
+    Bytes file = makeIlOnlyFile();
+    put32(file, OPTIONAL + 96 + 8, IMPORTS_RVA); // the import table, its names and its slot, in read-only data
+    put32(file, OPTIONAL + 96 + (12 * 8), IAT_RVA);
+    std::fill_n(file.begin() + RDATA_RAW, 0x100, std::byte{0});
+    put32(file, rawOf(IMPORTS_RVA), NAMES_RVA);
+    put32(file, rawOf(IMPORTS_RVA) + 12, RDATA_RVA + 0x100);
+    put32(file, rawOf(IMPORTS_RVA) + 16, IAT_RVA);
+    put32(file, rawOf(NAMES_RVA), RDATA_RVA + 0x120);
+    put32(file, rawOf(IAT_RVA), RDATA_RVA + 0x120);
+    put32(file, RELOC_RAW, RDATA_RVA);
+    put16(file, RELOC_RAW + 8, relocEntry(10, IAT_RVA - RDATA_RVA));
+    Bytes image(IMAGE_SIZE, std::byte{0});
+    std::copy_n(file.begin(), HEADERS, image.begin());
+    for (const std::uint32_t rva : {TEXT_RVA, RDATA_RVA, RELOC_RVA})
+    {
+        std::copy_n(file.begin() + static_cast<std::ptrdiff_t>(rawOf(rva)), SECTION_SIZE, image.begin() + rva);
+    }
+    const auto result = compare(file, image, IL_BASE + 0x10000);
+    EXPECT_EQ(result.verdict, Verdict::Unreadable) << result.why;
+    EXPECT_TRUE(result.why.contains("a relocation of a kind this can't apply")) << result.why;
+}
+
 // #4022 review: Windows hides a service's, the system's and another user's token from a standard session, so a hidden
 // token in another session is Windows' refusal (checked as its file, with a note), and one in TaskSmack's own session is
 // the process's own (unconfirmed).
