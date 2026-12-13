@@ -1,6 +1,7 @@
 #include "Platform/PeImageMatch.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -134,7 +135,15 @@ struct Table
     Range range;
     std::size_t firstWrite = 0;
     std::size_t endWrite = 0;
-    bool patchable = false; ///< The load configuration: an ARM64X image's dynamic relocations may patch its fields
+};
+
+/// One change Windows makes to an ARM64X image for its EC view, the one an emulated x64 process gets (#5042).
+struct Arm64xFixup
+{
+    std::uint64_t rva = 0;
+    std::uint64_t value = 0; ///< What is written, or, for a delta, added to the 32 bits there
+    std::uint64_t width = 0; ///< In bytes: 1 to 8
+    bool delta = false;
 };
 
 [[nodiscard]] bool overlaps(const Range& a, const Range& b) noexcept
@@ -194,6 +203,7 @@ struct Layout
     std::vector<Directory> directories = std::vector<Directory>(DIRECTORY_COUNT);
     std::vector<Section> sections;
     std::uint16_t machine = 0;
+    std::uint64_t machineAt = 0; ///< The file header's Machine field, in the headers
     std::vector<Range> steering; ///< Header fields this reads to decide what is compared: never patched
     std::string patchedBy;       ///< Set when Windows may patch its code in memory: then a mismatch isn't evidence
     /// What its dynamic relocations say Windows may patch, never compared. One range per fixup while any may still be
@@ -202,6 +212,8 @@ struct Layout
     std::vector<std::pair<std::uint64_t, std::size_t>> patchKinds; ///< Each dynamic relocation's Symbol, and its fixups
     bool dynamicRelocations = false;                               ///< Its load configuration locates a table of them
     std::optional<Range> dynamicTable;                             ///< Where that table is, once it is placed
+    std::vector<Range> dynamicPlacing;                             ///< The load configuration's fields that place it
+    std::vector<Arm64xFixup> arm64x;                               ///< Its ARM64X fixups: applied or not, never skipped
 };
 
 /// The file's layout, from its first bytes @p headers, checked so everything after can index it safely.
@@ -271,6 +283,7 @@ struct Layout
     }
     layout.nxCompat = (dllCharacteristics & DLL_NX_COMPAT) != 0;
     layout.machine = u16(headers, nt + 4);
+    layout.machineAt = nt + 4;
     // What the fields read here and below sit in: e_lfanew, the signature, NumberOfSections, SizeOfOptionalHeader, the
     // magic, SectionAlignment and FileAlignment, SizeOfImage and SizeOfHeaders, DllCharacteristics, NumberOfRvaAndSizes, the directories
     // that say what is skipped, and the section table.
@@ -424,10 +437,10 @@ struct Place
     return Unreadable{.why = "its dynamic relocations are damaged"};
 }
 
-/// One IMAGE_BASE_RELOCATION block of ARM64X fixups at @p page, each one's bytes handed to @p add until @p outside is
-/// set. LLVM's Arm64XRelocRef (IMAGE_DVRT_ARM64X_FIXUP_RECORD): a WORD of Offset:12, Type:2, Size:2. Type 0 zero-fills
-/// 1 << Size bytes; 1 writes the 1 << Size bytes that follow the record; 2 adds a WORD that follows it (scaled by 4 or
-/// 8, signed by Size's bits) to a 32-bit value. A zero record ending the block is padding.
+/// One IMAGE_BASE_RELOCATION block of ARM64X fixups at @p page, each one handed to @p add until @p outside is set. LLVM's Arm64XRelocRef
+/// (IMAGE_DVRT_ARM64X_FIXUP_RECORD): a WORD of Offset:12, Type:2, Size:2. Type 0 zero-fills 1 << Size bytes; 1 writes the 1 << Size bytes
+/// that follow the record; 2 adds a WORD that follows it (scaled by 4 or 8, signed by Size's bits) to a 32-bit value. A zero record ending
+/// the block is padding.
 template<typename Add>
 [[nodiscard]] std::optional<Unreadable>
 arm64xBlock(std::uint64_t page, std::span<const std::byte> block, const Add& add, const std::optional<Unreadable>& outside)
@@ -446,21 +459,22 @@ arm64xBlock(std::uint64_t page, std::span<const std::byte> block, const Add& add
         const std::uint64_t offset = record & 0xFFFU;
         const unsigned type = (record >> 12U) & 3U;
         const std::uint64_t size = 1ULL << (record >> 14U);
-        std::uint64_t width = 0;
+        Arm64xFixup fixup{.rva = page + offset, .width = size};
+        at += 2;
+        const std::uint64_t operand = at;
         if (type == 0)
         {
-            width = size;
-            at += 2;
+            // A zero fill: nothing follows the record.
         }
         else if (type == 1 && size >= 2)
         {
-            width = size;
-            at += 2 + size;
+            at += size;
         }
         else if (type == 2)
         {
-            width = 4;
-            at += 4;
+            fixup.width = 4;
+            fixup.delta = true;
+            at += 2;
         }
         else
         {
@@ -470,7 +484,16 @@ arm64xBlock(std::uint64_t page, std::span<const std::byte> block, const Add& add
         {
             return damagedDynamicRelocations();
         }
-        add(page + offset, width);
+        if (fixup.delta)
+        {
+            const std::uint64_t distance = std::uint64_t{u16(block, operand)} * ((record & 0x8000U) != 0 ? 8U : 4U);
+            fixup.value = (record & 0x4000U) != 0 ? 0 - distance : distance;
+        }
+        else if (type == 1)
+        {
+            fixup.value = readLe(block, operand, static_cast<unsigned>(size));
+        }
+        add(fixup);
     }
     return outside;
 }
@@ -533,22 +556,40 @@ functionOverrides(std::span<const std::byte> payload, const Add& add, const std:
     return failed;
 }
 
-/// The bytes one dynamic relocation (@p symbol, its fixups in @p payload) says Windows may patch, added to @p patches;
-/// how many fixups it has. A kind this can't size, or a damaged one, is Unreadable.
-[[nodiscard]] std::expected<std::size_t, Unreadable>
-dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::byte> payload, std::vector<Range>& patches)
+/// The bytes one dynamic relocation (@p symbol, its fixups in @p payload) says Windows may patch, added to @p patches,
+/// or, for ARM64X fixups, what Windows writes there, added to @p arm64x; how many fixups it has. A kind this can't size, or a damaged one,
+/// is Unreadable.
+[[nodiscard]] std::expected<std::size_t, Unreadable> dynamicFixups(const Layout& layout,
+                                                                   std::uint64_t symbol,
+                                                                   std::span<const std::byte> payload,
+                                                                   std::vector<Range>& patches,
+                                                                   std::vector<Arm64xFixup>& arm64x)
 {
     std::size_t count = 0;
     std::optional<Unreadable> outside;
-    const auto add = [&](std::uint64_t rva, std::uint64_t width)
+    const auto inImage = [&](std::uint64_t rva, std::uint64_t width)
     {
         if (rva + width > layout.sizeOfImage)
         {
             outside = Unreadable{.why = "a dynamic relocation is outside its image"};
-            return;
+            return false;
         }
-        patches.push_back({.begin = rva, .end = rva + width, .kind = SlotKind::Opaque});
         ++count;
+        return true;
+    };
+    const auto add = [&](std::uint64_t rva, std::uint64_t width)
+    {
+        if (inImage(rva, width))
+        {
+            patches.push_back({.begin = rva, .end = rva + width, .kind = SlotKind::Opaque});
+        }
+    };
+    const auto addArm64x = [&](const Arm64xFixup& fixup)
+    {
+        if (inImage(fixup.rva, fixup.width))
+        {
+            arm64x.push_back(fixup);
+        }
     };
     const auto damaged = []
     {
@@ -625,8 +666,8 @@ dynamicFixups(const Layout& layout, std::uint64_t symbol, std::span<const std::b
         break;
     case DVRT_ARM64X:
         // LLVM's Arm64XRelocRef (IMAGE_DVRT_ARM64X_FIXUP_RECORD), read by arm64xBlock().
-        failed = forEachBlock(payload,
-                              [&](std::uint64_t page, std::span<const std::byte> block) { return arm64xBlock(page, block, add, outside); });
+        failed = forEachBlock(
+            payload, [&](std::uint64_t page, std::span<const std::byte> block) { return arm64xBlock(page, block, addArm64x, outside); });
         break;
     case DVRT_FUNCTION_OVERRIDE:
         failed = functionOverrides(payload, add, outside);
@@ -777,6 +818,7 @@ void mergePatches(Layout& layout)
     }
 
     std::vector<Range> patches;
+    std::vector<Arm64xFixup> arm64x;
     for (std::uint64_t entry = 8; entry < data->size();)
     {
         // Each entry is at least 8 bytes long, so this ends within the table's (bounded) size.
@@ -794,7 +836,7 @@ void mergePatches(Layout& layout)
         }
         const std::span<const std::byte> payload =
             std::span<const std::byte>(*data).subspan(static_cast<std::size_t>(entry + headerSize), static_cast<std::size_t>(fixupSize));
-        std::expected<std::size_t, Unreadable> fixups = dynamicFixups(layout, symbol, payload, patches);
+        std::expected<std::size_t, Unreadable> fixups = dynamicFixups(layout, symbol, payload, patches, arm64x);
         if (!fixups.has_value())
         {
             return std::unexpected(std::move(fixups.error()));
@@ -804,15 +846,16 @@ void mergePatches(Layout& layout)
     }
 
     // What says where the table is, or what is compared, is never skipped: a patch over it is dropped, so its bytes are
-    // compared with the rest, and the others still hold. An ARM64X image's EC view has another load configuration, so
-    // its table patches that directory, and the native view, where Windows applies none of it, reads as its file there
-    // (dllhost.exe, WWAHost.exe: #4927). A mismatch in a section is then unreadable, not a change; one in the headers,
-    // under a dropped patch too, is still a change.
+    // compared with the rest, and the others still hold. A mismatch in a section is then unreadable, not a change; one
+    // in the headers, under a dropped patch too, is still a change. (ARM64X fixups aren't patches: emulatedView().)
+    layout.dynamicPlacing = {
+        {.begin = config.rva, .end = config.rva + 4},
+        {.begin = config.rva + vaAt, .end = config.rva + vaAt + p},
+        {.begin = config.rva + offsetAt, .end = config.rva + offsetAt + 6},
+    };
     std::vector<Range> fixed = layout.steering;
     fixed.push_back(table);
-    fixed.push_back({.begin = config.rva, .end = config.rva + 4});
-    fixed.push_back({.begin = config.rva + vaAt, .end = config.rva + vaAt + p});
-    fixed.push_back({.begin = config.rva + offsetAt, .end = config.rva + offsetAt + 6});
+    fixed.insert(fixed.end(), layout.dynamicPlacing.begin(), layout.dynamicPlacing.end());
     std::erase_if(patches,
                   [&fixed, &layout](const Range& patch)
                   {
@@ -834,7 +877,135 @@ void mergePatches(Layout& layout)
                       return true;
                   });
     layout.patches = std::move(patches);
+    layout.arm64x = std::move(arm64x);
     return {};
+}
+
+/// The file as Windows maps an ARM64X image for an emulated x64 process: @p file with every ARM64X fixup applied, read
+/// at the same file offsets (#5042). Measured on Windows 11 ARM64: such a process has all of them, a native one none,
+/// and no byte holds anything else. Unreadable when what Windows would map can't be said for certain: fixups that
+/// overlap, one across what a section's data holds, one over a header field other than the machine, the entry point and
+/// the directories (@p layout was read from the rest) or over what says where the fixups are, and sections that share
+/// the file's bytes, which a fixup to one would change in both.
+[[nodiscard]] std::expected<ReadAt, Unreadable> emulatedView(const Layout& layout, const ReadAt& file)
+{
+    const auto uncertain = [](std::string_view why)
+    {
+        return std::unexpected(Unreadable{.why = std::format("it runs as emulated x64, and {}", why)});
+    };
+    std::vector<Range> inFile{{.begin = 0, .end = layout.headersSize}};
+    for (const Section& section : layout.sections)
+    {
+        if (section.fileLength != 0)
+        {
+            inFile.push_back({.begin = section.rawPointer, .end = section.rawPointer + section.fileLength});
+        }
+    }
+    std::ranges::sort(inFile, {}, &Range::begin);
+    if (std::ranges::adjacent_find(inFile, [](const Range& a, const Range& b) { return a.end > b.begin; }) != inFile.end())
+    {
+        return uncertain("its file's sections share data");
+    }
+
+    const std::uint64_t directories = layout.optionalAt + (layout.pe32Plus ? 112 : 96);
+    const std::array changeable = {
+        Range{.begin = layout.machineAt, .end = layout.machineAt + 2},
+        Range{.begin = layout.optionalAt + 16, .end = layout.optionalAt + 20}, // AddressOfEntryPoint
+        Range{.begin = directories, .end = std::min(directories + (DIRECTORY_COUNT * 8ULL), layout.optionalAt + layout.optionalSize)},
+    };
+    struct Change
+    {
+        std::uint64_t offset = 0; ///< In the file
+        std::uint64_t width = 0;
+        std::array<std::byte, 8> bytes{};
+    };
+    std::vector<Change> changes;
+    changes.reserve(layout.arm64x.size());
+    for (const Arm64xFixup& fixup : layout.arm64x)
+    {
+        const Range range{.begin = fixup.rva, .end = fixup.rva + fixup.width};
+        std::uint64_t offset = fixup.rva;
+        if (range.begin < layout.headersSize)
+        {
+            if (std::ranges::none_of(changeable,
+                                     [&range](const Range& field) { return range.begin >= field.begin && range.end <= field.end; }))
+            {
+                return uncertain("an ARM64X fixup changes a header field that places its sections");
+            }
+        }
+        else if (const Section* section = sectionHolding(layout, range); section != nullptr)
+        {
+            if ((layout.dynamicTable.has_value() && overlaps(range, *layout.dynamicTable)) ||
+                std::ranges::any_of(layout.dynamicPlacing, [&range](const Range& field) { return overlaps(range, field); }))
+            {
+                return uncertain("an ARM64X fixup changes what says where they are");
+            }
+            offset = section->rawPointer + (fixup.rva - section->virtualAddress);
+        }
+        else if (std::ranges::any_of(layout.sections,
+                                     [&range](const Section& other) { return other.compared() && overlaps(range, other.comparedRange()); }))
+        {
+            return uncertain("an ARM64X fixup lies past a section's data");
+        }
+        else
+        {
+            continue; // in memory nothing here reads
+        }
+        std::uint64_t value = fixup.value;
+        if (fixup.delta)
+        {
+            std::array<std::byte, 4> before{};
+            if (!file(offset, before))
+            {
+                return uncertain("the value an ARM64X fixup adds to can't be read");
+            }
+            value += u32(before, 0);
+        }
+        Change change{.offset = offset, .width = fixup.width};
+        for (std::uint64_t i = 0; i < fixup.width; ++i)
+        {
+            change.bytes[static_cast<std::size_t>(i)] = static_cast<std::byte>((value >> (8U * i)) & 0xFFU);
+        }
+        changes.push_back(change);
+    }
+    std::ranges::sort(changes, {}, &Change::offset);
+    if (std::ranges::adjacent_find(changes, [](const Change& a, const Change& b) { return a.offset + a.width > b.offset; }) !=
+        changes.end())
+    {
+        return uncertain("its ARM64X fixups overlap");
+    }
+    return [file, changes = std::move(changes)](std::uint64_t offset, std::span<std::byte> out)
+    {
+        if (!file(offset, out))
+        {
+            return false;
+        }
+        const std::uint64_t end = offset + out.size();
+        // The first that ends past @p offset, then every one that begins before the end.
+        for (auto change = std::ranges::upper_bound(changes, offset, {}, [](const Change& each) { return each.offset + each.width; });
+             change != changes.end() && change->offset < end;
+             ++change)
+        {
+            for (std::uint64_t i = 0; i < change->width; ++i)
+            {
+                if (const std::uint64_t at = change->offset + i; at >= offset && at < end)
+                {
+                    out[static_cast<std::size_t>(at - offset)] = change->bytes[static_cast<std::size_t>(i)];
+                }
+            }
+        }
+        return true;
+    };
+}
+
+/// Whether @p mappedMachine, the image's in memory, is the one an ARM64X fixup gives it rather than its file's.
+[[nodiscard]] bool runsEmulated(const Layout& layout, std::uint16_t mappedMachine)
+{
+    return mappedMachine != layout.machine &&
+           std::ranges::any_of(
+               layout.arm64x,
+               [&](const Arm64xFixup& fixup)
+               { return fixup.rva == layout.machineAt && fixup.width == 2 && !fixup.delta && fixup.value == mappedMachine; });
 }
 
 /// The thunk slots of one import table: @p count pointer-size slots from @p firstThunk, counted from the name table at
@@ -1056,9 +1227,9 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
 {
     std::vector<Range> writes;
     std::vector<Table> tables;
-    const auto table = [&](Range range, std::size_t firstWrite, bool patchable = false)
+    const auto table = [&](Range range, std::size_t firstWrite)
     {
-        tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size(), .patchable = patchable});
+        tables.push_back({.range = range, .firstWrite = firstWrite, .endWrite = writes.size()});
     };
     // Subtracted, not added up: with an ImageBase of 0, a VA near 2^64 would wrap round to a small end (#5044).
     const auto inImage = [&layout](std::uint64_t va, std::uint64_t width)
@@ -1209,7 +1380,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
                 return std::unexpected(std::move(*outside));
             }
         }
-        table({.begin = config.rva, .end = config.rva + size}, first, true);
+        table({.begin = config.rva, .end = config.rva + size}, first);
     }
     if (const Directory& tls = layout.directories[DIRECTORY_TLS]; tls.rva != 0 && tls.size != 0)
     {
@@ -1254,13 +1425,8 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
                 return std::unexpected(std::move(*notCompared));
             }
             // Nor may Windows patch it, or the file could change it there unseen: a patch over it is dropped, so its bytes
-            // are compared, the others still hold, and a mismatch is unreadable. An ARM64X image's EC view has patches
-            // there that its native view never gets (#4927). The load configuration's fields that place them are held
-            // to the same in dynamicRelocations(); the EC view patches others.
-            if (!source.patchable)
-            {
-                neverPatched.push_back({.begin = source.range.begin, .end = source.range.end});
-            }
+            // are compared, the others still hold, and a mismatch is unreadable.
+            neverPatched.push_back({.begin = source.range.begin, .end = source.range.end});
         }
     }
     // In one pass, not one per table: a file may have thousands of tables and millions of patches (#5044).
@@ -1552,18 +1718,43 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         layout->patches.clear();
         layout->patchedBy = std::format("dynamic relocations: {}", dynamic.error().why);
     }
-    // The headers, section table included: the loader rewrites only ImageBase, when it relocates the image, and what
-    // an ARM64X image's dynamic relocations patch (its machine, entry point and directories, in its EC view).
+    // The headers, section table included: the loader rewrites only ImageBase, when it relocates the image.
     fileHeaders.resize(static_cast<std::size_t>(layout->headersSize));
     std::vector<std::byte> mappedHeaders(fileHeaders.size());
     if (!memory(0, mappedHeaders))
     {
         return unreadable("its image's headers can't be read in memory");
     }
+    // An ARM64X image is mapped as its file is, or, in an emulated x64 process, with every one of its ARM64X fixups
+    // applied, its entry point and load configuration among them: then it is compared with its file changed the same way.
+    ReadAt view = file;
+    if (runsEmulated(*layout, u16(mappedHeaders, layout->machineAt)))
+    {
+        std::expected<ReadAt, Unreadable> emulated = emulatedView(*layout, file);
+        if (!emulated.has_value())
+        {
+            return unreadable(std::move(emulated.error().why));
+        }
+        view = std::move(*emulated);
+        if (!view(0, fileHeaders))
+        {
+            return unreadable("its file's headers can't be read");
+        }
+        std::expected<Layout, Unreadable> changed = parse(fileHeaders, fileSize);
+        if (!changed.has_value())
+        {
+            return unreadable(std::move(changed.error().why));
+        }
+        // What else Windows may patch is as its file says: no fixup changes where that is.
+        changed->patches = std::move(layout->patches);
+        changed->patchedBy = std::move(layout->patchedBy);
+        changed->dynamicTable = layout->dynamicTable;
+        layout = std::move(changed);
+    }
     // An Any CPU .NET image a 64-bit process runs: its PE32 headers are converted to PE32+ in memory (#5020), so they
     // are compared with the file's converted the same way. Anything else of it differs as before.
     bool asPe32Plus = false;
-    if (!layout->pe32Plus && u16(mappedHeaders, layout->optionalAt) == PE32_PLUS_MAGIC && runsAsPe32Plus(*layout, file))
+    if (!layout->pe32Plus && u16(mappedHeaders, layout->optionalAt) == PE32_PLUS_MAGIC && runsAsPe32Plus(*layout, view))
     {
         if (std::optional<std::vector<std::byte>> converted = convertedToPe32Plus(*layout, fileHeaders); converted.has_value())
         {
@@ -1599,13 +1790,13 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     // A converted image's loader writes nothing into it and doesn't relocate it (convertedToPe32Plus()): it is compared
     // whole, as its file. Its import slots lie in its code, which loaderWrites() would refuse.
     std::expected<std::vector<Range>, Unreadable> writes =
-        asPe32Plus ? std::expected<std::vector<Range>, Unreadable>{} : loaderWrites(*layout, file);
+        asPe32Plus ? std::expected<std::vector<Range>, Unreadable>{} : loaderWrites(*layout, view);
     if (!writes.has_value())
     {
         // The file's import tables couldn't be followed. They hold only RVAs, which the loader never relocates or
         // rewrites, so where they differ from memory the file was changed: say so, rather than only that it couldn't be
         // confirmed.
-        if (importTablesDiffer(*layout, file, memory))
+        if (importTablesDiffer(*layout, view, memory))
         {
             return differs("its import tables in memory aren't its file's");
         }
@@ -1616,7 +1807,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     std::vector<Fixup> fixups;
     if (delta != 0 && !asPe32Plus)
     {
-        std::expected<std::vector<Fixup>, Unreadable> read = relocations(*layout, file);
+        std::expected<std::vector<Fixup>, Unreadable> read = relocations(*layout, view);
         if (!read.has_value())
         {
             return unreadable(std::move(read.error().why));
@@ -1636,7 +1827,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         {
             relocated.push_back({.begin = fixup.rva, .end = fixup.rva + fixup.width});
         }
-        if (std::expected<void, Unreadable> pseudo = pseudoRelocations(*layout, file, skipped, relocated); !pseudo.has_value())
+        if (std::expected<void, Unreadable> pseudo = pseudoRelocations(*layout, view, skipped, relocated); !pseudo.has_value())
         {
             layout->patchedBy = std::format("its Cygwin or MSYS2 runtime's pseudo-relocations: {}", pseudo.error().why);
         }
@@ -1657,7 +1848,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
         {
             std::vector<std::byte> fileValue(width);
             std::vector<std::byte> memoryValue(width);
-            if (!file(section->rawPointer + (slot - section->virtualAddress), fileValue) || !memory(slot, memoryValue))
+            if (!view(section->rawPointer + (slot - section->virtualAddress), fileValue) || !memory(slot, memoryValue))
             {
                 return unreadable("a slot its loader fills can't be read");
             }
@@ -1714,7 +1905,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
             // Past the file's bytes, Windows fills the last page with zeros.
             const std::uint64_t offset = rva - section.virtualAddress;
             const std::uint64_t inFile = offset < section.fileLength ? std::min<std::uint64_t>(size, section.fileLength - offset) : 0;
-            if (inFile != 0 && !file(section.rawPointer + offset, std::span(fromFile).first(static_cast<std::size_t>(inFile))))
+            if (inFile != 0 && !view(section.rawPointer + offset, std::span(fromFile).first(static_cast<std::size_t>(inFile))))
             {
                 return unreadable("its file can't be read");
             }

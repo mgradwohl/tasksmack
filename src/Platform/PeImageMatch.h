@@ -24,8 +24,14 @@
 // its own imports). Not caught: an import slot pointed at another module's code, which only the loader's own
 // bookkeeping could tell apart.
 //
-// Also skipped: what an image's dynamic value relocation table (ARM64X fixups, x64 and ARM64 import control, x64
-// indirect-branch and switch-table fixups, function overrides) says Windows may patch, byte range by byte range, in the
+// An ARM64X image's fixups, which its dynamic value relocation table lists, aren't skipped (#5042). Windows maps the
+// image as its file is, or, for an emulated x64 process, with every fixup applied, which gives it another machine, entry
+// point and load configuration. The machine in memory says which, and the image is compared with the file as it is or
+// with the file changed by all of them. Unreadable when they can't be applied for certain: they overlap, they change where the
+// sections or the fixups themselves are, or the file's sections share data.
+//
+// Also skipped: what that table says of other kinds (x64 and ARM64 import control, x64 indirect-branch and
+// switch-table fixups, function overrides) Windows may patch, byte range by byte range, in the
 // headers and the code alike. The table and the load-configuration fields that place it must be compared. A patch over
 // them, the header fields read here or the import tables is dropped: its bytes are compared, the other patches still hold, and a mismatch
 // in a section is unreadable (#4927). One over the relocation table makes a relocated image unreadable. Not caught: a file changed only
