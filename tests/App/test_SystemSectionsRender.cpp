@@ -16,6 +16,7 @@
 #include "Domain/StorageSnapshot.h"
 #include "Domain/SystemModel.h"
 #include "Domain/SystemSnapshot.h"
+#include "HatchVertices.h"
 #include "Platform/Synthetic/SyntheticProbes.h"
 #include "Platform/Synthetic/SyntheticWorkload.h"
 #include "Platform/SystemTypes.h"
@@ -1681,22 +1682,6 @@ TEST_F(SystemSectionsRenderTest, NetworkChartSettlesWhenDiskDataIsUnavailable)
     ASSERT_NE(tab, nullptr);
     EXPECT_LE(tab->ScrollMax.y, 0.0F);
 }
-/// The vertices drawn in the theme's N/A NowBar hatch (UI::ColorScheme::unavailableHatch, #1935) in
-/// the last frame. The stub scheme gives the hatch a colour nothing else uses, so any are an
-/// unavailable bar's; a measured 0 draws its zero bar in the series' colour instead.
-[[nodiscard]] int hatchVertices()
-{
-    const ImU32 hatch = ImGui::ColorConvertFloat4ToU32(UI::Theme::get().scheme().unavailableHatch);
-    int count = 0;
-    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
-    {
-        for (const ImDrawVert& vertex : list->VtxBuffer)
-        {
-            count += (vertex.col == hatch) ? 1 : 0;
-        }
-    }
-    return count;
-}
 
 // #1935: a core with no current reading has the hatched N/A bar beside its N/A, as #1918 drew the
 // Process Details ones; an idle core's measured 0 % is a zero bar.
@@ -1710,11 +1695,11 @@ TEST_F(SystemSectionsRenderTest, ACoreWithNoReadingHasAnUnavailableBar)
         runFrame([&] { CpuCoresSection::renderCpuCoresSection(ctx); });
         if (read)
         {
-            EXPECT_EQ(hatchVertices(), 0);
+            EXPECT_EQ(TestSupport::hatchVertices(), 0);
         }
         else
         {
-            EXPECT_GT(hatchVertices(), 0);
+            EXPECT_GT(TestSupport::hatchVertices(), 0);
         }
     }
 }
@@ -1741,11 +1726,11 @@ TEST_F(SystemSectionsRenderTest, ADiskMissingFromTheSampleHasUnavailableBars)
         ASSERT_TRUE(StorageSection::usesDiskGrid(&publication));
         if (sampled)
         {
-            EXPECT_EQ(hatchVertices(), 0);
+            EXPECT_EQ(TestSupport::hatchVertices(), 0);
         }
         else
         {
-            EXPECT_GT(hatchVertices(), 0);
+            EXPECT_GT(TestSupport::hatchVertices(), 0);
         }
     }
 }
@@ -1774,11 +1759,11 @@ TEST_F(SystemSectionsRenderTest, AnUnmeasuredDiskTotalHasUnavailableBars)
         ASSERT_FALSE(StorageSection::usesDiskGrid(&publication));
         if (measured)
         {
-            EXPECT_EQ(hatchVertices(), 0);
+            EXPECT_EQ(TestSupport::hatchVertices(), 0);
         }
         else
         {
-            EXPECT_GT(hatchVertices(), 0);
+            EXPECT_GT(TestSupport::hatchVertices(), 0);
         }
     }
 }

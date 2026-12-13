@@ -16,6 +16,7 @@
 #include "Domain/ProcessModel.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/SensorModel.h"
+#include "HatchVertices.h"
 #include "Mocks/MockDiskProbe.h"
 #include "Mocks/MockGPUProbe.h"
 #include "Mocks/MockProbes.h"
@@ -1118,23 +1119,6 @@ TEST_F(SystemMetricsPanelRenderTest, TheResourcesChartGivesHandlesTheirOwnAxis)
     panel->onDetach();
 }
 
-/// The vertices drawn in the theme's N/A NowBar hatch (UI::ColorScheme::unavailableHatch, #1935) in
-/// the last frame. The stub scheme gives the hatch a colour nothing else uses, so any are an
-/// unavailable bar's.
-[[nodiscard]] int hatchVertices()
-{
-    const ImU32 hatch = ImGui::ColorConvertFloat4ToU32(UI::Theme::get().scheme().unavailableHatch);
-    int count = 0;
-    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
-    {
-        for (const ImDrawVert& vertex : list->VtxBuffer)
-        {
-            count += (vertex.col == hatch) ? 1 : 0;
-        }
-    }
-    return count;
-}
-
 // #1935: a Resources total the process probe can't count at all -- threads, page faults or
 // handles/descriptors -- has the hatched N/A bar on the Overview, as #1918 drew the Process Details
 // ones; with every count read there is none.
@@ -1175,7 +1159,7 @@ TEST_F(SystemMetricsPanelRenderTest, AResourceTotalTheProbeCannotCountHasAnUnava
             processes->refresh();
             panel->onUpdate(1.0F / 60.0F);
             const std::string text = renderAndCapture(*panel);
-            hatch = hatchVertices();
+            hatch = TestSupport::hatchVertices();
             ++frames;
             if (frames > 30 && text.contains("Threads, Page Faults") && (hatch > 0) == expectHatch)
             {
@@ -1728,7 +1712,7 @@ TEST_F(SystemMetricsPanelRenderTest, AReattachedPanelAdoptsTheNewProcessModelAtT
         {
             panel->onUpdate(1.0F / 60.0F);
             const std::string text = renderAndCapture(*panel);
-            hatch = hatchVertices();
+            hatch = TestSupport::hatchVertices();
             if (frames > 30 && text.contains("Threads, Page Faults") && (hatch > 0) == wantHatch)
             {
                 break;
@@ -1766,7 +1750,7 @@ TEST_F(SystemMetricsPanelRenderTest, AReattachedPanelForgetsTheOldProcessModelBe
             text = renderAndCapture(*panel);
         }
         EXPECT_TRUE(text.contains("Threads, Page Faults")) << text;
-        return hatchVertices();
+        return TestSupport::hatchVertices();
     };
 
     attachAndSeed(*panel);
