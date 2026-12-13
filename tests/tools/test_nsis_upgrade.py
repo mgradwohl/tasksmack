@@ -620,6 +620,28 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertIn("cmake/nsis/TaskSmackUninstallerTrust.ps1", text)
         self.assertTrue(TRUST_SCRIPT.is_file())
 
+    def test_nothing_is_started_with_the_users_environment(self) -> None:
+        # #5060: elevated, PowerShell would load the .NET profiler DLL the user's own variables name. The trust check is
+        # the first thing that starts a program, so it drops them first, in the installer and in the uninstaller.
+        text = CONFIG.read_text(encoding="utf-8")
+        check = text[text.index("Function ${UN}TaskSmackTrustCheck") : text.index("!macroend", text.index("Function ${UN}TaskSmackTrustCheck"))]
+        self.assertLess(check.index("Call ${UN}TaskSmackCleanEnvironment"), check.index("nsExec::"))
+        for prefix in ("", "un."):
+            self.assertIn(f'!insertmacro TASKSMACK_CLEAN_ENVIRONMENT "{prefix}"', text)
+        step = "\n".join(step_lines())
+        self.assertLess(step.index("Call TaskSmackTrustCheck"), step.index("ExecWait"), "before the old uninstaller")
+        begin = text.index("Function ${UN}TaskSmackCleanEnvironment")
+        clean = text[begin : text.index("FunctionEnd", begin)]
+        kept = set(re.findall(r'StrCmp \$2 "([^"]+)" tasksmack_env_keep', clean))
+        self.assertIn("SystemRoot", kept)
+        # Only names Windows itself sets for every process: nothing a runtime, loader or shell reads code from.
+        for name in kept:
+            self.assertNotRegex(name, r"(?i)^(COR|CORECLR|COMPLUS|DOTNET|PS|__|DEVPATH|PATH|SDL|TASKSMACK)")
+        self.assertIn('SetEnvironmentVariableW(w "PATH", w "$SYSDIR;$WINDIR")', clean)
+        script = [line for line in TRUST_SCRIPT.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+        modules = script.index('$env:PSModulePath = "$PSHOME\\Modules"')
+        self.assertEqual(script[modules - 1], "$ErrorActionPreference = 'Stop'", "before the first command")
+
     def test_the_unregister_step_deletes_no_file(self) -> None:
         # #4659: TaskSmackUnregisterOldInstall runs for a folder standard users can write, elevated: a Delete, RMDir
         # or script run there would follow the junctions they planted. It touches the registry only.

@@ -40,6 +40,9 @@ param(
     [Parameter(Mandatory)][string]$Path
 )
 $ErrorActionPreference = 'Stop'
+# Windows' own modules only, before any command is looked up (#5060): the default list starts with the user's own
+# Documents\WindowsPowerShell\Modules, where any program running as the user can put one.
+$env:PSModulePath = "$PSHOME\Modules"
 
 # SYSTEM, BUILTIN\Administrators, NT SERVICE\TrustedInstaller.
 $TrustedSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
