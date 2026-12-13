@@ -139,9 +139,24 @@ TEST_F(LinuxDesktopNotifierBusTest, TheTextIsEscapedForAServiceThatReadsMarkup)
     EXPECT_EQ(m_Shown[0].text, "Highest: 97% &lt;now&gt;");
 }
 
+// The question only decides how the text is written: without an answer the notification is still sent, escaped.
+TEST_F(LinuxDesktopNotifierBusTest, AServiceThatRefusesTheCapabilitiesQuestionStillShowsIt)
+{
+    serve("body");
+    m_Bus.addRawMethod(OBJECT,
+                       SERVICE,
+                       "GetCapabilities",
+                       [](sd_bus_message* call) -> int
+                       { return sd_bus_reply_method_errorf(call, "org.freedesktop.DBus.Error.Failed", "no"); });
+    ASSERT_EQ(sendOver(SERVICE), "");
+    const std::scoped_lock lock(m_Mutex);
+    ASSERT_EQ(m_Shown.size(), 1U);
+    EXPECT_EQ(m_Shown[0].text, "Highest: 97% &lt;now&gt;");
+}
+
 TEST_F(LinuxDesktopNotifierBusTest, WithNoServiceItSaysSo)
 {
-    EXPECT_TRUE(sendOver("").starts_with("The desktop's notification service didn't answer: "));
+    EXPECT_TRUE(sendOver("").starts_with("The desktop didn't show it: "));
 }
 
 #endif

@@ -16,7 +16,7 @@ class LinuxDesktopNotifier final : public IDesktopNotifier
 {
   public:
     /// Fails when this build has no sd-bus, there is no session bus (TaskSmack running as root has none, #4764), or no
-    /// service answers within SystemdBus::CALL_TIMEOUT_USEC.
+    /// service answers within a few seconds.
     [[nodiscard]] std::expected<void, std::string> notify(const DesktopNotification& notification) override;
 
     /// @p text with &, < and > as entities, for a service that reads its body text as markup.

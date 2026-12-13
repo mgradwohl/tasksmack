@@ -1,8 +1,8 @@
 #pragma once
 
 // A desktop notification when an alert starts (#3078), none when it ends. The UI thread hands it the alerts' published
-// list on every update, minimized or not; the sending, which waits on the desktop, runs on a worker of its own.
-// Free of ImGui; tested in tests/App/test_AlertNotifications.cpp.
+// list on every update, and on the loop's wakes while a hidden window draws no frames; the sending, which waits on the desktop, runs on a
+// worker of its own. Free of ImGui; tested in tests/App/test_AlertNotifications.cpp.
 
 #include "App/Panels/BackgroundTask.h"
 #include "Domain/AlertMonitor.h"

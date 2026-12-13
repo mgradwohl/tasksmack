@@ -22,9 +22,11 @@
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
 #include "Core/WindowGeometry.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/ProcessSnapshot.h"
 #include "Mocks/FakeClipboard.h"
 #include "Mocks/MockProbes.h"
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/IHttpsClient.h"
 
 #include <SDL3/SDL_video.h>
@@ -45,6 +47,7 @@
 #include <stop_token>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -736,6 +739,45 @@ TEST_F(ShellLayerDetachTest, AReattachedShellWatchesTheSelectionAndTakesTheNewMo
         EXPECT_EQ(panels.processDetails().lastSampleVersion(), 1U);
         panels.processes().onDetach();
     }
+}
+
+/// Counts what it is asked to show.
+class CountingNotifier final : public Platform::IDesktopNotifier
+{
+  public:
+    std::expected<void, std::string> notify(const Platform::DesktopNotification& /*notification*/) override
+    {
+        ++m_Shown;
+        return {};
+    }
+    [[nodiscard]] int shown() const noexcept
+    {
+        return m_Shown;
+    }
+
+  private:
+    std::atomic<int> m_Shown = 0;
+};
+
+// Review of #3078: a minimized window draws no frames, so only updateWhileHidden() runs, and that is when a
+// notification is worth the most.
+TEST_F(ShellLayerDetachTest, AnAlertThatStartsWhileTheWindowIsHiddenIsToldOf)
+{
+    const auto notifier = std::make_shared<CountingNotifier>();
+    ShellPanels panels([] { return ProcessesPanelPlatform{}; }, [](Core::Event&) {});
+    panels.setDesktopNotifierForTesting(notifier);
+    Domain::AlertSettings on;
+    on[Domain::AlertKind::Memory] = {.enabled = true, .threshold = 50, .holdSeconds = 0};
+    panels.alertMonitorForTesting().setSettings(on);
+    ASSERT_TRUE(panels.alertMonitorForTesting().observe(Domain::AlertKind::Memory, std::chrono::steady_clock::now(), 60.0));
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (notifier->shown() == 0 && std::chrono::steady_clock::now() < deadline)
+    {
+        panels.updateWhileHidden();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(notifier->shown(), 1);
 }
 
 } // namespace

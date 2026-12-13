@@ -10,7 +10,6 @@
 #ifdef TASKSMACK_HAS_SDBUS
 #include "Platform/Linux/ErrnoText.h"
 #include "Platform/Linux/SdBusCall.h"
-#include "Platform/Linux/SystemdBus.h"
 
 #include <format>
 
@@ -30,20 +29,22 @@ constexpr const char* OBJECT = "/org/freedesktop/Notifications";
 constexpr const char* LAUNCHER = "app.tasksmack.TaskSmack"; // the installed launcher's name, and its icon's
 constexpr std::int32_t DEFAULT_TIMEOUT = -1;                // the desktop's own
 
-/// Whether the service reads a notification's body as markup. The title is always plain text.
-[[nodiscard]] std::expected<bool, std::string> readsMarkup(sd_bus* bus)
+/// Longest one call may take: more than SystemdBus::CALL_TIMEOUT_USEC, since the first may have to start the service, on
+/// a machine under the load the alert is about. Only a worker waits for it.
+constexpr std::uint64_t NOTIFY_TIMEOUT_USEC = 5'000'000;
+
+/// Whether the service reads a notification's text as markup (the title is always plain). When it doesn't say, yes:
+/// escaped text shown as it is beats a name read as markup.
+[[nodiscard]] bool readsMarkup(sd_bus* bus)
 {
     namespace Bus = SystemdBus::Detail;
     Bus::BusError error;
     Bus::Message reply;
-    if (const int result = sd_bus_call_method(bus, SERVICE, OBJECT, SERVICE, "GetCapabilities", error.get(), reply.out(), ""); result < 0)
-    {
-        return std::unexpected(std::format("The desktop's notification service didn't answer: {}", error.text(result)));
-    }
     Bus::MallocStrv capabilities;
-    if (const int result = sd_bus_message_read_strv(reply.get(), capabilities.out()); result < 0)
+    if (sd_bus_call_method(bus, SERVICE, OBJECT, SERVICE, "GetCapabilities", error.get(), reply.out(), "") < 0 ||
+        sd_bus_message_read_strv(reply.get(), capabilities.out()) < 0)
     {
-        return std::unexpected(std::format("The desktop's notification service gave a bad answer: {}", Posix::errnoText(-result)));
+        return true;
     }
     for (char* const* entry = capabilities.get(); entry != nullptr && *entry != nullptr; ++entry)
     {
@@ -67,13 +68,8 @@ std::expected<void, std::string> LinuxDesktopNotifier::notify(const DesktopNotif
     {
         return std::unexpected(std::format("No session bus: {}", Posix::errnoText(-result)));
     }
-    (void) sd_bus_set_method_call_timeout(bus.get(), SystemdBus::CALL_TIMEOUT_USEC);
-    const std::expected<bool, std::string> markup = readsMarkup(bus.get());
-    if (!markup.has_value())
-    {
-        return std::unexpected(markup.error());
-    }
-    const std::string text = *markup ? escapeMarkup(notification.text) : notification.text;
+    (void) sd_bus_set_method_call_timeout(bus.get(), NOTIFY_TIMEOUT_USEC);
+    const std::string text = readsMarkup(bus.get()) ? escapeMarkup(notification.text) : notification.text;
     Bus::BusError error;
     // Notify(app name, replaces id, icon, title, body, actions, hints, timeout): none replaced, no actions.
     if (const int result = sd_bus_call_method(bus.get(),
@@ -97,7 +93,7 @@ std::expected<void, std::string> LinuxDesktopNotifier::notify(const DesktopNotif
                                               DEFAULT_TIMEOUT);
         result < 0)
     {
-        return std::unexpected(std::format("The desktop refused the notification: {}", error.text(result)));
+        return std::unexpected(std::format("The desktop didn't show it: {}", error.text(result)));
     }
     return {};
 #else
