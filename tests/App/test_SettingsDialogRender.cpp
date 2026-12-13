@@ -492,6 +492,7 @@ TEST_F(SettingsDialogRenderTest, TheAlertsAreLoadedEditedAndReset)
     using Domain::AlertKind;
     UserSettings stored;
     stored.alerts[AlertKind::Memory] = {.enabled = true, .threshold = 70, .holdSeconds = 15};
+    stored.alertNotifications = false;
     SettingsDialog::load(m_State, stored, themes());
     EXPECT_EQ(m_State.alerts, stored.alerts);
     ASSERT_TRUE(openAndSettle().open);
@@ -503,6 +504,9 @@ TEST_F(SettingsDialogRenderTest, TheAlertsAreLoadedEditedAndReset)
     static_cast<void>(runFrame());
     EXPECT_TRUE(m_State.alerts[AlertKind::ProcessCpu].enabled);
     EXPECT_FALSE(m_State.alerts[AlertKind::Cpu].enabled);
+    EXPECT_FALSE(m_State.alertNotifications);
+    pressInBody(SettingsDialog::ALERT_NOTIFY_LABEL); // on both platforms (#5109)
+    EXPECT_TRUE(m_State.alertNotifications);
 
     const std::string text = runFrameText();
     EXPECT_TRUE(text.contains("at or over")) << text;
@@ -510,6 +514,7 @@ TEST_F(SettingsDialogRenderTest, TheAlertsAreLoadedEditedAndReset)
 
     SettingsDialog::resetToDefaults(m_State);
     EXPECT_EQ(m_State.alerts, Domain::AlertSettings{});
+    EXPECT_TRUE(m_State.alertNotifications);
 }
 
 // Review of #5108: with text doubled in a 480x320 window the whole rule didn't fit on a line, and the body doesn't

@@ -323,9 +323,14 @@ std::expected<void, std::string> WindowsDesktopNotifier::notify(const DesktopNot
     }
     // Windows shows nothing for an empty text, so a title on its own is the text.
     const bool titleOnly = notification.text.empty();
+    // A title is 63 characters at most, and a long process name fills it: then the text starts with all of it.
+    constexpr std::size_t TITLE_SIZE = std::extent_v<decltype(NOTIFYICONDATAW::szInfoTitle)>;
+    const bool titleCut = WinString::utf8ToWide(notification.title).size() >= TITLE_SIZE;
+    const std::string body =
+        titleOnly ? notification.title : (titleCut ? notification.title + "\n" + notification.text : notification.text);
     const IconText text{
-        .title = titleOnly ? std::wstring{} : notificationText(notification.title, std::extent_v<decltype(NOTIFYICONDATAW::szInfoTitle)>),
-        .text = notificationText(titleOnly ? notification.title : notification.text, std::extent_v<decltype(NOTIFYICONDATAW::szInfo)>),
+        .title = titleOnly ? std::wstring{} : notificationText(notification.title, TITLE_SIZE),
+        .text = notificationText(body, std::extent_v<decltype(NOTIFYICONDATAW::szInfo)>),
     };
     if (SendMessageW(m_Window, WM_SHOW_NOTIFICATION, 0, reinterpret_cast<LPARAM>(&text)) == FALSE)
     {

@@ -38,7 +38,7 @@ inline constexpr const char* HIGHLIGHT_NEW_LABEL = "Highlight new and exited pro
 // The alerts (#3078): the two number fields of each, by its kind's ID.
 inline constexpr const char* ALERT_THRESHOLD_ID = "##threshold";
 inline constexpr const char* ALERT_SECONDS_ID = "##seconds";
-inline constexpr const char* ALERT_NOTIFY_LABEL = "Show a desktop notification when one starts"; // Linux only so far
+inline constexpr const char* ALERT_NOTIFY_LABEL = "Show a desktop notification when one starts";
 inline constexpr const char* ALERTS_NOTE = "An alert shows in the status bar while it lasts.";
 // Windows only (#1492): the opt-in UDP event trace.
 inline constexpr const char* UDP_EVENT_TRACE_LABEL = "Count UDP traffic per process";

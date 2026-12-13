@@ -177,9 +177,7 @@ void renderAlerts(State& state, float maxRowWidth)
             alerts = clampedAlerts(alerts);
         }
     }
-#ifndef _WIN32
     UI::Widgets::outlinedCheckbox(ALERT_NOTIFY_LABEL, &state.alertNotifications);
-#endif
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + maxRowWidth);
     ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", ALERTS_NOTE);
     ImGui::PopTextWrapPos();
@@ -427,6 +425,7 @@ Action render(State& state)
             checkboxWidth(PROCESS_ICONS_LABEL),
             checkboxWidth(HIGHLIGHT_NEW_LABEL),
             checkboxWidth(UDP_EVENT_TRACE_LABEL),
+            checkboxWidth(ALERT_NOTIFY_LABEL),
             state.updateCheckOffered ? checkboxWidth(CHECK_UPDATES_LABEL) : 0.0F,
             state.startAtLoginOffered ? checkboxWidth(START_AT_LOGIN_LABEL) : 0.0F,
         });

@@ -176,6 +176,15 @@ TEST_F(WindowsDesktopNotifierTest, ATitleAloneIsTheText)
     EXPECT_STREQ(lastData().szInfoTitle, L"");
 }
 
+TEST_F(WindowsDesktopNotifierTest, ATitleTooLongIsWholeInTheText)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    const std::string title = std::string(60, 'p') + ".exe (4242): CPU at or over 50% for 1m";
+    ASSERT_TRUE(notifier.notify({.title = title, .text = "Highest so far: 61.0%"}).has_value());
+    EXPECT_EQ(std::wstring(lastData().szInfoTitle), std::wstring(60, L'p') + L"...");
+    EXPECT_EQ(std::wstring(lastData().szInfo), std::wstring(60, L'p') + L".exe (4242): CPU at or over 50% for 1m\nHighest so far: 61.0%");
+}
+
 TEST(WindowsNotificationTextTest, CutsWhatDoesNotFit)
 {
     EXPECT_EQ(notificationText("seven", 6), L"seven");
