@@ -25,6 +25,7 @@
 #include "Core/Event.h"
 #include "Core/Layer.h"
 #include "Core/Utf8Path.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/StartAtLogin.h"
 #include "Domain/VirusTotal.h"
 #include "Platform/HostEnvironment.h"
@@ -561,6 +562,18 @@ void SettingsLayer::applySettings()
     {
         settings.highlightNewProcesses = m_State.highlightNewProcesses;
         spdlog::info("Settings: Highlight new and exited processes changed to {}", m_State.highlightNewProcesses);
+    }
+
+    // The alerts (#3078): the shell hands them to the monitor on its next update
+    if (const Domain::AlertSettings alerts = SettingsDialog::clampedAlerts(m_State.alerts); alerts != settings.alerts)
+    {
+        settings.alerts = alerts;
+        spdlog::info("Settings: alerts changed");
+    }
+    if (m_State.alertNotifications != settings.alertNotifications)
+    {
+        settings.alertNotifications = m_State.alertNotifications;
+        spdlog::info("Settings: alerts' desktop notifications {}", m_State.alertNotifications ? "on" : "off");
     }
 
     // The opt-in update check (#3093): the shell's checker reads the setting each frame, so a check that is

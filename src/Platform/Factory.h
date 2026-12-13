@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IElevatedRestart.h"
 #include "Platform/IGPUProbe.h"
@@ -119,6 +120,10 @@ void beginPrivilegedBrokerCheck();
 
 /// Creates the platform-appropriate ISystemProbe implementation.
 [[nodiscard]] std::unique_ptr<ISystemProbe> makeSystemProbe();
+
+/// Creates the sender of desktop notifications (#3078): org.freedesktop.Notifications on Linux. Null on Windows, which
+/// has none yet.
+[[nodiscard]] std::unique_ptr<IDesktopNotifier> makeDesktopNotifier();
 
 /// Creates the platform-appropriate IDiskProbe implementation.
 [[nodiscard]] std::unique_ptr<IDiskProbe> makeDiskProbe();

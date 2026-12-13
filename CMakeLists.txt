@@ -194,6 +194,9 @@ set(TASKSMACK_SOURCES
     src/UI/IconLoader.cpp
     src/UI/IconTextureCache.cpp
     src/App/AboutDialog.cpp
+    src/App/AlertNotifications.cpp
+    src/App/AlertText.cpp
+    src/App/AlertsDialog.cpp
     src/App/AboutLayer.cpp
     src/App/DebugLogFile.cpp # tasksmack-debug.log: TEMP's, or %ProgramData%\TaskSmack\Logs when elevated (#4105)
     src/App/DemoLayer.cpp
@@ -351,6 +354,7 @@ set(PLATFORM_SOURCES_LINUX
     src/Platform/Linux/LinuxProcessSecurityReader.cpp
     src/Platform/Linux/LinuxSystemProbe.cpp
     src/Platform/Linux/SystemdUnits.cpp
+    src/Platform/Linux/LinuxDesktopNotifier.cpp # desktop notifications (#3078)
     src/Platform/Linux/SystemdUnitActions.cpp # start, stop and start types (#2006)
     src/Platform/Linux/LogindSessions.cpp # the signed-in sessions (#3076)
     src/Platform/Linux/UDisks2Smart.cpp

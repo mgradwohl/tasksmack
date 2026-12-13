@@ -1,6 +1,8 @@
 #include "ShellLayer.h"
 
 #include "ActiveTabChangedEvent.h"
+#include "AlertText.h"
+#include "AlertsDialog.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/EnvRead.h"
 #include "Core/Event.h"
@@ -8,6 +10,7 @@
 #include "Core/Utf8Path.h"
 #include "Core/WindowConstants.h"
 #include "Core/WindowGeometry.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/ProcessSnapshot.h"
 #include "Domain/UpdateCheck.h"
 #include "FontSizeChange.h"
@@ -507,6 +510,13 @@ void ShellLayer::onEvent(Core::Event& event)
             m_RefreshIntervalMs = e.getIntervalMs();
             return false;
         });
+    // TASKSMACK_DEMO's close=dialog (#2827) closes the alerts' list as Close does.
+    dispatcher.dispatch<Core::CloseDialogEvent>(
+        [this](Core::CloseDialogEvent& /*e*/)
+        {
+            m_AlertsDialog.closeRequested = true;
+            return false;
+        });
     // Settings' Check now (#3093): the next update starts the check.
     dispatcher.dispatch<Core::CheckForUpdatesEvent>(
         [this](Core::CheckForUpdatesEvent& /*e*/)
@@ -553,7 +563,8 @@ void ShellLayer::onSDLEvent(SDL_Event* event)
 
 void ShellLayer::onHiddenUpdate()
 {
-    // Nothing else of onUpdate() has to happen without frames (#3156): the startup settings and notice
+    // The alerts' notifications and the watched process's samples. Nothing else of onUpdate() has to happen without
+    // frames (#3156): the startup settings and notice
     // wait for the first frame, which the loop always draws; the panels adopt the newest publication
     // when they next draw; and the rest follows input, which a hidden window doesn't get.
     m_Panels.updateWhileHidden();
@@ -1096,10 +1107,18 @@ void ShellLayer::renderStatusBar()
         m_ConfigProblemVersion = version;
         m_ConfigProblem = UserConfig::get().fileProblem();
     }
+    const std::shared_ptr<const Domain::AlertPublication> alerts = m_Panels.alerts();
+    if (alerts->version != m_AlertsLabelVersion)
+    {
+        m_AlertsLabelVersion = alerts->version;
+        m_AlertsLabel = AlertText::statusLabel(*alerts);
+    }
     const StatusBarView::Action action = StatusBarView::render({
         .access = access,
         .networkCountersBlocked = capabilities.networkCountersBlocked,
         .configProblem = m_ConfigProblem,
+        .alerts = m_AlertsLabel.empty() ? nullptr : m_AlertsLabel.c_str(),
+        .alertActive = alerts->activeCount > 0,
         .processText = m_StatusProcessText,
         .intervalText = m_StatusIntervalText,
         .showControls = !m_Host->isBorderless(),
@@ -1146,12 +1165,17 @@ void ShellLayer::renderStatusBar()
         Core::OpenHelpEvent event;
         m_Host->raiseEvent(event);
     }
+    else if (action == StatusBarView::Action::Alerts)
+    {
+        m_AlertsDialog.openRequested = true;
+    }
     else if (action == StatusBarView::Action::Access)
     {
         // The startup notice again, whatever its "Don't show this again": the user asked for it.
         Core::OpenElevationNoticeEvent event(capabilities.missingPrivileges);
         m_Host->raiseEvent(event);
     }
+    AlertsDialog::render(m_AlertsDialog, *alerts);
 }
 
 void ShellLayer::renderUpdateWithheld(float titleBarHeight)

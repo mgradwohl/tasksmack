@@ -105,6 +105,8 @@ inline constexpr std::string_view DUMP_CHECK_THREAD_NAME = "ts-dump-check";
 /// ShellExecuteW on Windows, xdg-open on Linux, either of which can wait on a shell extension, COM or
 /// the network.
 inline constexpr std::string_view SYSTEM_OPEN_THREAD_NAME = "ts-sys-open";
+/// The worker that sends an alert's desktop notification (#3078), which waits on the desktop's service.
+inline constexpr std::string_view ALERT_NOTIFY_THREAD_NAME = "ts-alert-note";
 /// The worker that runs the opt-in update check's one HTTPS request at a time (#3093).
 inline constexpr std::string_view UPDATE_CHECK_THREAD_NAME = "ts-update-check";
 /// The worker that reads and writes the sign-in entry for Settings' "Start TaskSmack when I sign in"

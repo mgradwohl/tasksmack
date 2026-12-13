@@ -41,6 +41,8 @@ class StatusBarViewRenderTest : public ::testing::Test
             .access = std::nullopt,
             .networkCountersBlocked = false,
             .configProblem = {},
+            .alerts = nullptr,
+            .alertActive = false,
             .processText = PROCESSES,
             .intervalText = INTERVAL,
             .showControls = false,
@@ -156,6 +158,22 @@ TEST_F(StatusBarViewRenderTest, AConfigProblemShowsAWarningThatOpensSettings)
     press(StatusBarView::CONFIG_PROBLEM_LABEL);
     static_cast<void>(frame());
     EXPECT_EQ(m_LastAction, StatusBarAction::Settings);
+}
+
+// #3078: the button is there only when there has been an alert, and a click asks for their list.
+TEST_F(StatusBarViewRenderTest, TheAlertsButtonListsThem)
+{
+    EXPECT_FALSE(frame().contains("alert"));
+    m_Input.alerts = "CPU alert###Alerts";
+    m_Input.alertActive = true;
+    EXPECT_TRUE(frame().contains("CPU alert"));
+    EXPECT_EQ(m_LastAction, StatusBarAction::None);
+    const ImGuiWindow* bar = ImGui::FindWindowByName("##StatusBar");
+    ASSERT_NE(bar, nullptr);
+    EXPECT_EQ(bar->Flags & ImGuiWindowFlags_NoNav, 0) << "the keyboard must reach it under the custom title bar too";
+    ImGui::ActivateItemByID(ImHashStr("###Alerts", 0, bar->ID));
+    static_cast<void>(frame());
+    EXPECT_EQ(m_LastAction, StatusBarAction::Alerts);
 }
 
 TEST_F(StatusBarViewRenderTest, TheFrameRateReadoutShowsWhileRenderMetricsIsOn)

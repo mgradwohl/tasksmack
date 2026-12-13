@@ -1,6 +1,7 @@
 #include "Platform/Factory.h"
 
 #include "OrdinalCase.h"
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IElevatedRestart.h"
 #include "Platform/IGPUProbe.h"
@@ -229,6 +230,11 @@ std::unique_ptr<ISystemInfoProbe> makeSystemInfoProbe()
 std::unique_ptr<ISystemProbe> makeSystemProbe()
 {
     return std::make_unique<WindowsSystemProbe>();
+}
+
+std::unique_ptr<IDesktopNotifier> makeDesktopNotifier()
+{
+    return nullptr;
 }
 
 std::unique_ptr<IDiskProbe> makeDiskProbe()

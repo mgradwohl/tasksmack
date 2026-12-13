@@ -1,5 +1,6 @@
 #include "ShellPanels.h"
 
+#include "App/AlertNotifications.h"
 #include "App/PanelPlatforms.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
@@ -19,6 +20,7 @@
 #include "Panels/SystemInfoPanel.h"
 #include "Panels/SystemMetricsPanel.h"
 #include "Panels/UserSessionsFeed.h"
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/ProcessTypes.h"
 #include "ProcessColumnConfig.h"
@@ -53,6 +55,8 @@ struct ShellPanels::Impl
 
     // The alerts (#3078), shared with the panels whose samplers hand them their readings.
     std::shared_ptr<Domain::AlertMonitor> m_Alerts = std::make_shared<Domain::AlertMonitor>();
+    Domain::AlertSettings m_AlertSettings; ///< What it was last given
+    AlertNotifications m_AlertNotifications{makeDesktopNotifier(Synthetic::activeScenario())};
     // The signed-in sessions, before the Processes panel that shows them, so it outlives it (#3377): the
     // table's Group: User. The Processes panel starts and stops it, at its attach and detach.
     UserSessionsFeed m_UserSessions;
@@ -255,12 +259,28 @@ std::array<Panel*, 7> ShellPanels::inTabOrder() noexcept
     };
 }
 
+void ShellPanels::setDesktopNotifierForTesting(std::shared_ptr<Platform::IDesktopNotifier> notifier)
+{
+    m_Impl->m_AlertNotifications = AlertNotifications(std::move(notifier));
+}
+
+Domain::AlertMonitor& ShellPanels::alertMonitorForTesting() noexcept
+{
+    return *m_Impl->m_Alerts;
+}
+
+std::shared_ptr<const Domain::AlertPublication> ShellPanels::alerts() const noexcept
+{
+    return m_Impl->m_Alerts->publication();
+}
+
 void ShellPanels::prepareAttach()
 {
     // What the panel platforms share and must be made on this thread, before the samplers' threads build
     // the rest of them (#2731).
     preparePanelPlatforms(Synthetic::activeScenario());
-    m_Impl->m_Alerts->setSettings(UserConfig::get().settings().alerts); // before the samplers judge by them (#3078)
+    m_Impl->m_AlertSettings = UserConfig::get().settings().alerts;
+    m_Impl->m_Alerts->setSettings(m_Impl->m_AlertSettings); // before the samplers judge by them (#3078)
     std::shared_ptr<Platform::ISystemInfoProbe> probe = makeCrashHistoryProbe(Synthetic::activeScenario());
     if (probe == nullptr)
     {
@@ -316,6 +336,15 @@ void ShellPanels::connectModels()
 
 void ShellPanels::update(float deltaTime)
 {
+
+    // Settings' alerts (#3078) reach the monitor when they change, and only then: giving them takes the lock the
+    // samplers judge under.
+    if (const Domain::AlertSettings& alerts = UserConfig::get().settings().alerts; alerts != m_Impl->m_AlertSettings)
+    {
+        m_Impl->m_AlertSettings = alerts;
+        m_Impl->m_Alerts->setSettings(alerts);
+    }
+    m_Impl->m_AlertNotifications.update(*m_Impl->m_Alerts->publication(), UserConfig::get().settings().alertNotifications);
 
     // The details pane follows the capabilities published with the latest generation (#1254): a
     // plain copy of what ProcessesPanel fetched with its snapshots, so no lock is taken here.
@@ -393,6 +422,9 @@ static_assert(Core::WINDOW_HIDDEN_WAIT_TIMEOUT < std::chrono::milliseconds(Domai
 
 void ShellPanels::updateWhileHidden()
 {
+    // An alert is told of most usefully while the window can't be seen (#3078).
+    m_Impl->m_AlertNotifications.update(*m_Impl->m_Alerts->publication(), UserConfig::get().settings().alertNotifications);
+
     // The PID watched since the last frame's update(): a selection only changes in a frame.
     const std::int32_t selectedPid = m_Impl->m_ProcessDetails.selectedPid();
     m_Impl->m_PendingSamples.clear();

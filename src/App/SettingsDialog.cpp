@@ -1,5 +1,6 @@
 #include "SettingsDialog.h"
 
+#include "App/AlertText.h"
 #include "App/DialogGeometry.h"
 #include "App/SettingsLayerDetail.h"
 #include "App/TaskManagerReplacementController.h"
@@ -7,6 +8,7 @@
 #include "App/UdpCountingStatus.h"
 #include "App/UserConfig.h"
 #include "App/WithheldOpenNotice.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/StartAtLogin.h"
 #include "Domain/VirusTotal.h"
 #include "UI/ChromeLayout.h"
@@ -53,6 +55,8 @@ constexpr const char* FONT_SIZE_LABEL = "Font size";
 constexpr const char* INTERFACE_SCALE_LABEL = "Interface scale";
 constexpr const char* REFRESH_LABEL = "Update interval";
 constexpr const char* HISTORY_LABEL = "History length";
+constexpr const char* ALERT_LIMIT_TEXT = "at or over";
+constexpr const char* ALERT_HOLD_TEXT = "for";
 #ifndef _WIN32
 constexpr const char* NATIVE_DECORATIONS_LABEL = "Use native window decorations instead of the custom title bar";
 #endif
@@ -101,7 +105,100 @@ constexpr const char* NATIVE_DECORATIONS_LABEL = "Use native window decorations 
     return repair;
 }
 
+/// The Alerts section (#3078): for each, a switch, and "at or over [90] % for [60] s". The two numbers are disabled
+/// while it is off; one out of range is brought in when the field is left. Where a row would be wider than
+/// @p maxRowWidth (large text in a small window) the condition goes under the switch, on one line or two, so every field
+/// stays in reach.
+void renderAlerts(State& state, float maxRowWidth)
+{
+    Domain::AlertSettings& alerts = state.alerts;
+    (void) UI::Widgets::sectionHeader(ICON_FA_TRIANGLE_EXCLAMATION, "Alerts");
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float spacing = style.ItemSpacing.x;
+    float widestName = 0.0F;
+    float widestUnit = 0.0F;
+    for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
+    {
+        const auto kind = static_cast<Domain::AlertKind>(index);
+        widestName = std::max(widestName, ImGui::CalcTextSize(AlertText::kindName(kind)).x);
+        widestUnit = std::max(widestUnit, ImGui::CalcTextSize(AlertText::kindUnit(kind)).x);
+    }
+    const float numberWidth = ImGui::CalcTextSize("0000").x + (style.FramePadding.x * 2.0F);
+    const float limitWidth = ImGui::CalcTextSize(ALERT_LIMIT_TEXT).x + spacing + numberWidth + spacing + widestUnit;
+    const float holdWidth = ImGui::CalcTextSize(ALERT_HOLD_TEXT).x + spacing + numberWidth + spacing + ImGui::CalcTextSize("s").x;
+    const float indent = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x; // where the switch's name starts
+    const bool besideName = indent + widestName + spacing + limitWidth + spacing + holdWidth <= maxRowWidth;
+    const bool holdBesideLimit = besideName || indent + limitWidth + spacing + holdWidth <= maxRowWidth;
+    const float limitX = ImGui::GetCursorPosX() + indent + (besideName ? widestName + spacing : 0.0F);
+    const float holdX = holdBesideLimit ? limitX + limitWidth + spacing : limitX;
+    /// The next item goes at @p x: on this line when @p sameLine, else on a new one.
+    const auto placeAt = [](float x, bool sameLine)
+    {
+        if (sameLine)
+        {
+            ImGui::SameLine(x);
+        }
+        else
+        {
+            ImGui::SetCursorPosX(x);
+            ImGui::AlignTextToFramePadding();
+        }
+    };
+    for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
+    {
+        const auto kind = static_cast<Domain::AlertKind>(index);
+        Domain::AlertSetting& alert = alerts[kind];
+        ImGui::PushID(static_cast<int>(index));
+        UI::Widgets::outlinedCheckbox(AlertText::kindName(kind), &alert.enabled);
+        ImGui::BeginDisabled(!alert.enabled);
+        placeAt(limitX, besideName);
+        ImGui::TextUnformatted(ALERT_LIMIT_TEXT);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(numberWidth);
+        ImGui::InputInt(ALERT_THRESHOLD_ID, &alert.threshold, 0, 0);
+        bool left = ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(AlertText::kindUnit(kind));
+        placeAt(holdX, holdBesideLimit);
+        ImGui::TextUnformatted(ALERT_HOLD_TEXT);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(numberWidth);
+        ImGui::InputInt(ALERT_SECONDS_ID, &alert.holdSeconds, 0, 0);
+        left = ImGui::IsItemDeactivatedAfterEdit() || left;
+        ImGui::SameLine();
+        ImGui::TextUnformatted("s");
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        if (left)
+        {
+            alerts = clampedAlerts(alerts);
+        }
+    }
+#ifndef _WIN32
+    UI::Widgets::outlinedCheckbox(ALERT_NOTIFY_LABEL, &state.alertNotifications);
+#endif
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + maxRowWidth);
+    ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", ALERTS_NOTE);
+    ImGui::PopTextWrapPos();
+}
+
 } // namespace
+
+Domain::AlertSettings clampedAlerts(Domain::AlertSettings alerts)
+{
+    for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
+    {
+        const auto kind = static_cast<Domain::AlertKind>(index);
+        const Domain::AlertThresholdRange range = Domain::alertThresholdRange(kind);
+        Domain::AlertSetting& alert = alerts[kind];
+        alert.threshold = std::clamp(alert.threshold, range.min, range.max);
+        alert.holdSeconds = std::clamp(alert.holdSeconds, Domain::ALERT_HOLD_SECONDS_MIN, Domain::ALERT_HOLD_SECONDS_MAX);
+    }
+    return alerts;
+}
 
 void load(State& state, const UserSettings& settings, std::vector<UI::DiscoveredTheme> themes)
 {
@@ -129,6 +226,8 @@ void load(State& state, const UserSettings& settings, std::vector<UI::Discovered
     state.udpEventTrace = settings.udpEventTrace;
     state.showProcessIcons = settings.showProcessIcons;
     state.highlightNewProcesses = settings.highlightNewProcesses;
+    state.alerts = settings.alerts;
+    state.alertNotifications = settings.alertNotifications;
     state.checkForUpdates = settings.updates.enabled;
     state.virusTotalApiKey.fill('\0');
     settings.virusTotalApiKey.copy(state.virusTotalApiKey.data(),
@@ -154,6 +253,8 @@ void resetToDefaults(State& state)
     state.udpEventTrace = defaults.udpEventTrace;
     state.showProcessIcons = defaults.showProcessIcons;
     state.highlightNewProcesses = defaults.highlightNewProcesses;
+    state.alerts = defaults.alerts;
+    state.alertNotifications = defaults.alertNotifications;
     state.checkForUpdates = defaults.updates.enabled;
     state.virusTotalApiKey.fill('\0'); // the default is no key: Look up on VirusTotal off
 }
@@ -317,6 +418,7 @@ Action render(State& state)
             checkboxWidth(UDP_EVENT_TRACE_LABEL), // #3366
             state.updateCheckOffered ? checkboxWidth(CHECK_UPDATES_LABEL) : 0.0F,
             state.startAtLoginOffered ? checkboxWidth(START_AT_LOGIN_LABEL) : 0.0F,
+            checkboxWidth(ALERT_NOTIFY_LABEL),
             Core::VideoBackend::isWayland() ? checkboxWidth(NATIVE_DECORATIONS_LABEL) : 0.0F,
         });
 #else
@@ -593,6 +695,9 @@ Action render(State& state)
             udpLine.warning ? theme.scheme().textWarning : theme.scheme().textMuted, udpLine.lead, udpLine.detail, udpLine.end);
         ImGui::PopTextWrapPos();
 
+        UI::Widgets::sectionGap();
+
+        renderAlerts(state, UI::DialogMetrics::computeDialogMaxExtent(viewport->WorkSize.x) - rowSurrounding);
         UI::Widgets::sectionGap();
 
         // ========================================

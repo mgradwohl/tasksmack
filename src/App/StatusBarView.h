@@ -54,6 +54,9 @@ struct Input
     /// Why config.toml couldn't be used (#4318, UserConfig::fileProblem()): a warning glyph whose tooltip says it, and
     /// whose click is Action::Settings, where Edit Config File opens it. Empty for none.
     std::string_view configProblem;
+    /// The alerts' button (#3078, AlertText::statusLabel()): null for none. In the warning colour while @p alertActive.
+    const char* alerts = nullptr;
+    bool alertActive = false;
     std::string_view processText;  ///< "N processes", with its glyph; empty to leave it out
     std::string_view intervalText; ///< "Updates every 1 s", with its glyph; empty to leave it out
     bool showControls = false;     ///< Settings and Help, when the custom title bar isn't there
@@ -73,6 +76,7 @@ enum class Action : std::uint8_t
     None,
     Settings,
     Help,
+    Alerts,        ///< The alerts' button (#3078): list this session's
     Access,        ///< The Standard chip: offer Administrator (the startup notice again)
     OpenUpdate,    ///< The update notice (#3093): open its release page
     DismissUpdate, ///< The notice's X: don't offer that version again

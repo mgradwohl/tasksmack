@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -46,6 +47,26 @@ void makeRoom(std::vector<AlertRecord>& records)
     records.erase(ended != records.end() ? ended : records.begin());
 }
 
+/// What the watch of a record's alert has as its highest reading; none when it watches it no more.
+using PeakOf = std::function<std::optional<double>(const AlertRecord&)>;
+
+/// Whether @p record is a @p kind alert still on whose highest reading has risen past the one it shows.
+[[nodiscard]] bool hasRisen(const AlertRecord& record, AlertKind kind, const PeakOf& peakOf)
+{
+    return record.kind == kind && !record.endedAt.has_value() && peakOf(record).value_or(record.peak) > record.peak;
+}
+
+void raisePeaks(std::vector<AlertRecord>& records, AlertKind kind, const PeakOf& peakOf)
+{
+    for (AlertRecord& record : records)
+    {
+        if (hasRisen(record, kind, peakOf))
+        {
+            record.peak = peakOf(record).value_or(record.peak);
+        }
+    }
+}
+
 } // namespace
 
 AlertMonitor::AlertMonitor(WallClock unixSeconds) : m_UnixSeconds(std::move(unixSeconds))
@@ -68,6 +89,19 @@ void AlertMonitor::commitLocked(std::shared_ptr<AlertPublication> next)
     next->activeCount = static_cast<std::size_t>(
         std::ranges::count_if(next->records, [](const AlertRecord& record) { return !record.endedAt.has_value(); }));
     m_Publication.commit(std::move(next));
+}
+
+bool AlertMonitor::publishRaisedPeaksLocked(AlertKind kind, const PeakOf& peakOf)
+{
+    const std::shared_ptr<const AlertPublication> current = m_Publication.load();
+    if (std::ranges::none_of(current->records, [&](const AlertRecord& record) { return hasRisen(record, kind, peakOf); }))
+    {
+        return false; // most readings: nothing is copied
+    }
+    std::shared_ptr<AlertPublication> next = nextLocked();
+    raisePeaks(next->records, kind, peakOf);
+    commitLocked(std::move(next));
+    return true;
 }
 
 void AlertMonitor::setSettings(const AlertSettings& settings)
@@ -93,10 +127,7 @@ void AlertMonitor::setSettings(const AlertSettings& settings)
         {
             if (!record.endedAt.has_value() && !settings[record.kind].enabled)
             {
-                record.endedAt = when;
-                record.peak = record.kind == AlertKind::ProcessCpu
-                                ? m_ProcessWatch.peak(record.pid, record.startTimeTicks).value_or(record.peak)
-                                : m_Watches.at(static_cast<std::size_t>(record.kind)).peak();
+                record.endedAt = when; // its highest reading is there already: observe() publishes each new one
             }
         }
         commitLocked(std::move(next));
@@ -130,8 +161,9 @@ bool AlertMonitor::observe(AlertKind kind, std::chrono::steady_clock::time_point
     const AlertChange change = watch.observe(ruleOf(setting), now, value);
     if (change == AlertChange::None)
     {
+        const bool raised = publishRaisedPeaksLocked(kind, [&watch](const AlertRecord&) { return std::optional(watch.peak()); });
         kept = watch;
-        return false;
+        return raised;
     }
     std::shared_ptr<AlertPublication> next = nextLocked();
     if (change == AlertChange::Started)
@@ -188,10 +220,15 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
     // As in observe(): judged on a copy. It holds only the processes over the threshold or with an alert.
     ProcessAlertWatch watch = m_ProcessWatch;
     std::vector<ProcessAlertWatch::Event> events = watch.observe(ruleOf(setting), now, readings);
+    const auto peakOf = [&watch](const AlertRecord& record)
+    {
+        return watch.peak(record.pid, record.startTimeTicks);
+    };
     if (events.empty())
     {
+        const bool raised = publishRaisedPeaksLocked(AlertKind::ProcessCpu, peakOf);
         m_ProcessWatch = std::move(watch);
-        return false;
+        return raised;
     }
     // The ends first, so that in a full list makeRoom() lets an alert that ends now go, not one still on.
     std::ranges::stable_partition(events, [](const ProcessAlertWatch::Event& event) { return event.change == AlertChange::Ended; });
@@ -224,6 +261,7 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
             record->processExited = event.exited;
         }
     }
+    raisePeaks(next->records, AlertKind::ProcessCpu, peakOf); // the other processes' alerts
     commitLocked(std::move(next));
     m_LastId = lastId;
     m_ProcessWatch = std::move(watch);
