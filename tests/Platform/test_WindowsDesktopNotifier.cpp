@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -214,6 +215,33 @@ TEST(WindowsNotificationTextTest, CutsWhatDoesNotFit)
     EXPECT_EQ(notificationText(std::string(400, 'x'), 256).size(), 255U);
 }
 
+/// Why the real taskbar may refuse an icon: whether it has a notification area, and whether it takes one whose window is
+/// an ordinary hidden one instead of a message-only one.
+[[nodiscard]] std::string taskbarFacts()
+{
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    HWND area = FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr);
+    std::string facts = std::format("notification area: {}", area != nullptr);
+    for (HWND parent : {static_cast<HWND>(nullptr), HWND_MESSAGE})
+    {
+        HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+        NOTIFYICONDATAW data{};
+        data.cbSize = sizeof(data);
+        data.hWnd = window;
+        data.uID = 1;
+        data.uFlags = NIF_ICON;
+        data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        SetLastError(0);
+        const BOOL added = Shell_NotifyIconW(NIM_ADD, &data);
+        facts += std::format("; {} window: {} (error {})", parent == nullptr ? "hidden" : "message-only", added != FALSE, GetLastError());
+        if (added != FALSE)
+        {
+            Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+        DestroyWindow(window);
+    }
+    return facts;
+}
 /// The real taskbar, on a CI runner only: it takes a notification, then another on the same icon.
 class CiRealSystemDesktopNotifierTest : public TestSupport::CiRealSystemTest
 {};
@@ -228,7 +256,7 @@ TEST_F(CiRealSystemDesktopNotifierTest, TheTaskbarTakesANotification)
     for (const char* title : {"TaskSmack test", "TaskSmack test again"})
     {
         const auto shown = notifier.notify({.title = title, .text = "From TaskSmack's tests"});
-        EXPECT_TRUE(shown.has_value()) << shown.error();
+        EXPECT_TRUE(shown.has_value()) << shown.error() << "; " << taskbarFacts();
     }
 }
 } // namespace
