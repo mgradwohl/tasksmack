@@ -77,6 +77,30 @@ class ScanTests(unittest.TestCase):
             with self.subTest(branch=name):
                 self.assertEqual(len(self.scan([*load_x0(8), branch, RET, BL, RET]).bad), 1)
 
+    def test_an_address_set_again_after_the_call_is_right(self) -> None:
+        mov_x19_x0, mov_x0_x19 = 0xAA0003F3, 0xAA1303E0
+        for name, catch in (
+            ("loaded again", [*load_x0(8), BL, *load_x0(8), RET]),
+            ("kept in x19", [*load_x0(8), mov_x19_x0, BL, mov_x0_x19, RET]),
+            ("kept on the stack", [*load_x0(8), 0xF90007E0, BL, 0xF94007E0, RET]),  # str, ldr x0, [sp, #8]
+            ("popped alone", [*load_x0(8), BL, 0xF84107E0, RET]),  # ldr x0, [sp], #16
+            ("popped in a pair", [*load_x0(8), BL, 0xA8C10013, RET]),  # ldp x19, x0, [sp], #16
+        ):
+            with self.subTest(how=name):
+                report = self.scan(catch)
+                self.assertEqual(report.bad, [])
+                self.assertGreaterEqual(report.returns, 1)
+
+    def test_an_address_lost_again_after_it_is_set_is_reported(self) -> None:
+        mov_x0_x19, ldp_x29_x30 = 0xAA1303E0, 0xA8C17BFD
+        for name, catch in (
+            ("a later call", [*load_x0(8), BL, mov_x0_x19, BL, RET]),
+            ("only other registers restored", [*load_x0(8), BL, ldp_x29_x30, RET]),
+            ("set again on one path only", [*load_x0(8), BL, 0xB4000000 | 2 << 5, mov_x0_x19, RET]),
+        ):
+            with self.subTest(how=name):
+                self.assertEqual(len(self.scan(catch).bad), 1)
+
     def test_a_backward_branch_ends(self) -> None:
         self.assertEqual(self.scan([*load_x0(8), 0x14000000 | 0x3FFFFFF, RET]).returns, 0)
 

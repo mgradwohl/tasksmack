@@ -14,8 +14,8 @@ call then gets the address as its first argument, and the function goes on at wh
 source is correct, so only the generated code shows it.
 
 This finds every such pair in the program's code whose target lies inside a function (a pointer to a function
-points at its start), follows each path from it to a `ret`, and reports the ones with a call on the way. Give the
-fix for each as in src/App/PanelTabs.h: work out beforehand what the catch needs, so it holds no branch.
+points at its start), follows x0 along each path from it to a `ret`, and reports the ones where a call comes after
+and nothing sets x0 again before the `ret`. Give the fix for each as in src/App/PanelTabs.h: work out beforehand what the catch needs, so it holds no branch.
 
 Exits 0 when there are none, 1 when there are, and 2 when a file isn't an ARM64 PE program or holds no catch
 return at all, since then the check proves nothing. Standard library only.
@@ -114,33 +114,50 @@ class Program:
         return function is not None and rva != function[0]
 
 
-def call_before_return(code: tuple[int, ...], start: int) -> tuple[int | None, bool]:
-    """From instruction @start: the first call found before a `ret`, and whether any path reaches a `ret` without one."""
-    call: int | None = None
+def sets_x0(word: int) -> bool:
+    """Whether @word puts an address back in x0: one computed (adrp), copied (mov) or loaded (ldr, ldp)."""
+    if word & 0x9F00001F == 0x90000000 or word & 0xFFE0FFFF == 0xAA0003E0:
+        return True
+    if word & 0xFFC0001F == 0xF9400000 or word & 0xFFE00C1F == 0xF8400400:  # ldr x0, [xn, #imm] ; ldr x0, [xn], #imm
+        return True
+    # ldp, at an offset or after either kind of write-back, with x0 as either register
+    return word & 0xFE400000 == 0xA8400000 and (word & 0x1F == 0 or (word >> 10) & 0x1F == 0)
+
+
+def follow(code: tuple[int, ...], start: int) -> tuple[int | None, bool]:
+    """Follow x0, set just before instruction @start, along each path to a `ret`.
+
+    Gives the call that loses it on a path where nothing sets x0 again before the `ret`, or None, and whether any path
+    reaches a `ret` at all.
+    """
+    lost: int | None = None
     returns = False
-    seen: set[int] = set()
-    pending = [start]
+    seen: set[tuple[int, int | None]] = set()
+    pending: list[tuple[int, int | None]] = [(start, None)]
     while pending and len(seen) < MAX_STEPS:
-        at = pending.pop()
-        if at in seen or not 0 <= at < len(code):
+        at, call = state = pending.pop()
+        if state in seen or not 0 <= at < len(code):
             continue
-        seen.add(at)
+        seen.add(state)
         word = code[at]
-        if word & 0xFC000000 == 0x94000000 or word & 0xFFFFFC1F == 0xD63F0000:  # bl, blr
-            call = at if call is None else min(call, at)
-            continue
         if word == RET:
             returns = True
+            if call is not None:
+                lost = call if lost is None else min(lost, call)
             continue
-        if word & 0xFC000000 == 0x14000000:  # b
-            pending.append(at + signed(word & 0x3FFFFFF, 26))
+        if word & 0xFC000000 == 0x94000000 or word & 0xFFFFFC1F == 0xD63F0000:  # bl, blr
+            call = at if call is None else call
+        elif sets_x0(word):
+            call = None
+        elif word & 0xFC000000 == 0x14000000:  # b
+            pending.append((at + signed(word & 0x3FFFFFF, 26), call))
             continue
-        if word & 0xFF000000 == 0x54000000 or word & 0x7E000000 == 0x34000000:  # b.cond, cbz/cbnz
-            pending.append(at + signed((word >> 5) & 0x7FFFF, 19))
+        elif word & 0xFF000000 == 0x54000000 or word & 0x7E000000 == 0x34000000:  # b.cond, cbz/cbnz
+            pending.append((at + signed((word >> 5) & 0x7FFFF, 19), call))
         elif word & 0x7E000000 == 0x36000000:  # tbz/tbnz
-            pending.append(at + signed((word >> 5) & 0x3FFF, 14))
-        pending.append(at + 1)
-    return call, returns
+            pending.append((at + signed((word >> 5) & 0x3FFF, 14), call))
+        pending.append((at + 1, call))
+    return lost, returns
 
 
 def scan(program: Program) -> Report:
@@ -159,12 +176,12 @@ def scan(program: Program) -> Report:
             target = (((rva >> 12) + pages) << 12) + ((add >> 10) & 0xFFF)
             if not program.inside_a_function(target):
                 continue
-            call, returns = call_before_return(code, index + 2)
+            call, returns = follow(code, index + 2)
             if call is not None:
                 function = program.function_at(rva)
                 start = function[0] if function is not None else rva
                 report.bad.append((program.base + start, program.base + rva, program.base + section.rva + call * 4))
-            if call is not None or returns:
+            if returns:
                 report.returns += 1
     return report
 
