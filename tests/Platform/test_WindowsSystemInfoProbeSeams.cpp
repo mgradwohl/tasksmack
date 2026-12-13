@@ -24,6 +24,7 @@
 #include <lm.h>
 // clang-format on
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
