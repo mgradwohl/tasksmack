@@ -203,7 +203,7 @@ if(CPACK_GENERATOR STREQUAL "NSIS")
   tasksmack_env_done:
     System::Call 'kernel32::FreeEnvironmentStringsW(p r0)'
     ; Windows' own places, as Windows gives them and never as the user's variables had them: Windows loads its own DLLs
-    ; through some of these. PATHEXT too: without .EXE in it, PowerShell doesn't wait for icacls (TaskSmackTrustCheck).
+    ; through some of these. PATHEXT too: without .EXE in it, PowerShell doesn't wait for a program it starts.
     StrCpy $1 $WINDIR 2
     System::Call 'kernel32::SetEnvironmentVariableW(w "SystemRoot", w "$WINDIR")'
     System::Call 'kernel32::SetEnvironmentVariableW(w "windir", w "$WINDIR")'
@@ -573,7 +573,8 @@ endif()
 # planted. First, before anything changes, CanLock: a folder that holds anything an install doesn't put there, or
 # whose folders above aren't admin-only, is refused with TASKSMACK_UNSAFE_FOLDER_EXIT_CODE. Then, once the old copy
 # is dealt with, Lock: after the old Uninstall.exe is judged, so locking can't make a file a user changed look safe
-# to run. A Lock that fails (someone racing it) stops the install with the same code. The uninstaller deletes nothing
+# to run. Lock puts a new folder in its place and moves the old one aside (#5096). A Lock that fails (someone racing it,
+# or a program using the folder) stops the install with the same code. The uninstaller deletes nothing
 # in a folder that isn't admin-only (the last block in this file). A move (#4445) removes the old Uninstall.exe and, if empty, the old folder after the old
 # uninstaller exited 0.
 # TaskSmack in use (#4436): first the install folder, then the installed copy's, is checked for a running TaskSmack
@@ -663,15 +664,18 @@ tasksmack_upgrade_uninstalled:
   SetOutPath $INSTDIR
 tasksmack_upgrade_done:
   ; #4669: the install folder made admin-only before anything is written to it, now that the old copy is dealt with.
+  ; From another folder: Lock moves this one aside (#5096), which Windows refuses while it is a program's current folder.
+  SetOutPath $PLUGINSDIR
   Push $INSTDIR
   Push "Lock"
   Call TaskSmackTrustCheck
   Pop $2
   StrCmp $2 "1" tasksmack_upgrade_locked
-  MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR: that folder couldn't be made safe from users who aren't administrators. The installer's log says why." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "TaskSmack can't be installed in $INSTDIR: that folder couldn't be made safe from users who aren't administrators. Close any window or program that is using it, then run Setup again. The installer's log says why." /SD IDOK
   SetErrorLevel ${TASKSMACK_UNSAFE_FOLDER_EXIT_CODE}
   Quit
 tasksmack_upgrade_locked:
+  SetOutPath $INSTDIR
   Pop $2
   Pop $1
   Pop $0

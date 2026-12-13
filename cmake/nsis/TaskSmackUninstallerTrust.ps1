@@ -20,16 +20,17 @@
     -Mode CanLock: exit 0 when the install folder -Path is admin-only, or Lock can make it so; 1 when it can't:
       it holds something an install doesn't put there, it or a folder above it is a link or junction, or a
       folder above it isn't admin-only, so the folder itself could be replaced. Changes nothing (#4669).
-    -Mode Lock: makes the install folder -Path admin-only, as Program Files is, or exits 1 and says why. The
-      folder is owned by Administrators, with only SYSTEM and Administrators able to change it and Users able to
-      read and run what is in it, and everything in it inherits that. It goes top-down, and each folder is locked
-      before what is in it is read, so no one who isn't an administrator can add, remove or swap anything in it by
-      then. icacls runs with /L, so a link or junction is changed itself, never its target, and any link or
-      junction in the folder refuses the lock. The whole tree is checked afterwards (#4669).
+    -Mode Lock: leaves an admin-only install folder at -Path, as Program Files is, or exits 1 and says why. The
+      folder that is there is never taken over (#5096): its permissions can be changed, but whoever opened it, or
+      something in it, before that keeps the access they were given. A new folder is made beside it, owned by
+      Administrators from the moment it exists, with only SYSTEM and Administrators able to change it and Users able
+      to read and run what is in it. Then the old one is moved aside and the new one into its place. The old one is
+      removed when it is empty; else it stays, as it was, with TaskSmack's old files in it, and the output says
+      where. A folder that is in use can't be moved, and refuses the lock (#4669).
 
-    Any error counts as not trusted. The first line written says why. Only Lock changes anything (#4659: an
-    elevated delete in a folder a standard user can write follows their junctions; #4669: so does an elevated
-    write). tests/tools/test_nsis_upgrade.py runs the script on temporary folders, unelevated.
+    Any error counts as not trusted. The first line written says why. Only Lock changes anything, and nothing inside
+    the old folder (#4659: an elevated delete in a folder a standard user can write follows their junctions; #4669:
+    so does an elevated write). tests/tools/test_nsis_upgrade.py runs the script on temporary folders, unelevated.
 .PARAMETER Mode
     Uninstaller, Folder, CanLock or Lock.
 .PARAMETER Path
@@ -107,8 +108,9 @@ function Get-AdminOnlyProblem([string]$Target) {
 
 # What an install puts in its folder (CPack's file list): the only names a folder may hold for Lock to take it.
 $InstallNames = @('TaskSmack.exe', 'TaskSmackHelper.exe', 'LICENSE.txt', 'Uninstall.exe', 'third_party_licenses', 'share')
-$AdministratorsSid = '*S-1-5-32-544'
-$Icacls = Join-Path ([System.Environment]::SystemDirectory) 'icacls.exe'
+# A locked folder's security: Administrators own it; SYSTEM and Administrators have full control, Users read and run
+# (0x1200a9); everything in it inherits that, and nothing is inherited from the folder above.
+$LockedSddl = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)'
 
 # Whether $Item is a reparse point (a link, a junction, a mount point): its own attributes, never its target's.
 function Test-ReparsePoint([string]$Item) {
@@ -149,49 +151,52 @@ function Get-ForeignEntry([string]$Folder) {
 function Get-LockProblem([string]$Folder) {
     if (-not [System.IO.Directory]::Exists($Folder)) { return "$Folder doesn't exist" }
     if (Test-ReparsePoint $Folder) { return "$Folder is a link or junction" }
+    if (-not [System.IO.Path]::GetDirectoryName($Folder)) { return "$Folder is a whole drive" }
     $foreign = Get-ForeignEntry $Folder
     if ($foreign) { return "$Folder holds $foreign, which isn't TaskSmack's" }
     return Get-AboveProblem $Folder
 }
 
-# icacls on $Arguments, on a link or junction itself and never its target (/L), quietly; throws when it fails.
-function Invoke-Icacls([string[]]$Arguments) {
-    $output = & $Icacls @Arguments /L /C /Q 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "icacls $($Arguments -join ' ') failed ($LASTEXITCODE): $output" }
+# $Folder's name with -$What- and a random part nobody can guess.
+function Get-NameBeside([string]$Folder, [string]$What) {
+    return "$Folder.$What-" + [System.Guid]::NewGuid().ToString('N')
 }
 
-# Makes what is in $Folder, itself admin-only already, owned by Administrators and inherit $Folder's permissions,
-# then each folder in it the same way. Nothing in $Folder can be added, removed or swapped by anyone else by now.
-function Lock-Contents([string]$Folder) {
-    $children = @([System.IO.Directory]::EnumerateFileSystemEntries($Folder))
-    foreach ($child in $children) {
-        if (Test-ReparsePoint $child) { throw "$child is a link or junction" }
-    }
-    if ($children.Count -eq 0) { return }
-    $all = Join-Path $Folder '*'
-    Invoke-Icacls @($all, '/setowner', $AdministratorsSid)
-    Invoke-Icacls @($all, '/reset')
-    foreach ($child in $children) {
-        # Again, now that no one else can change it: a folder made a junction since the first look isn't entered.
-        if (Test-ReparsePoint $child) { throw "$child is a link or junction" }
-        if ([System.IO.Directory]::Exists($child)) { Lock-Contents $child }
-    }
-}
-
-# Why something in $Folder (not $Folder itself) can be changed by someone who isn't an administrator, or $null.
-function Get-TreeProblem([string]$Folder) {
-    foreach ($child in [System.IO.Directory]::EnumerateFileSystemEntries($Folder)) {
-        if (Test-ReparsePoint $child) { return "$child is a link or junction" }
-        $isFolder = [System.IO.Directory]::Exists($child)
-        $mask = if ($isFolder) { $ChangesItem -bor $ChangesChildren } else { $ChangesItem }
-        $problem = Get-ChangeProblem $child $mask
-        if ($problem) { return $problem }
-        if ($isFolder) {
-            $problem = Get-TreeProblem $child
-            if ($problem) { return $problem }
+# Moves a folder, trying for 5 seconds: a scanner may have something in it open for a moment. Fails when $To exists.
+function Move-Folder([string]$From, [string]$To) {
+    for ($try = 1; ; ++$try) {
+        try { [System.IO.Directory]::Move($From, $To); return }
+        catch {
+            if ($try -ge 10) { throw "$From can't be moved, so something may be using it: $($_.Exception.InnerException.Message)" }
+            Start-Sleep -Milliseconds 500
         }
     }
-    return $null
+}
+
+# Removes $Folder if it is empty and returns whether it did. Never recursively: an elevated delete of what is in it
+# would follow a junction planted there (#4659).
+function Remove-EmptyFolder([string]$Folder) {
+    try { [System.IO.Directory]::Delete($Folder, $false); return $true } catch { return $false }
+}
+
+# Puts a new, empty folder with $Sddl as its security in $Folder's place, and returns where the old one is now, or $null
+# when it was empty and is gone. The new one is made under a name nobody can guess and only then moved into place, which
+# fails if someone has put a folder there meanwhile: .NET's CreateDirectory doesn't say whether it made the folder.
+function Switch-ToNewFolder([string]$Folder, [string]$Sddl) {
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetSecurityDescriptorSddlForm($Sddl)
+    $new = Get-NameBeside $Folder 'new'
+    $old = Get-NameBeside $Folder 'old'
+    $null = [System.IO.Directory]::CreateDirectory($new, $security)
+    try {
+        Move-Folder $Folder $old
+        Move-Folder $new $Folder
+    } catch {
+        $null = Remove-EmptyFolder $new
+        throw
+    }
+    if (Remove-EmptyFolder $old) { return $null }
+    return $old
 }
 
 try {
@@ -224,26 +229,18 @@ try {
         }
         'Lock' {
             $folder = [System.IO.Path]::GetFullPath($Path)
+            if ($folder -ne [System.IO.Path]::GetPathRoot($folder)) { $folder = $folder.TrimEnd('\') }
             if ([System.IO.Directory]::Exists($folder) -and -not (Get-AdminOnlyProblem $folder)) {
                 Write-Output "$folder can be changed only by administrators."
                 exit 0
             }
             $problem = Get-LockProblem $folder
             if ($problem) { Write-Output "$folder can't be made admin-only: $problem."; exit 1 }
-            # The folder first: Administrators own it, so no one else keeps an owner's right to change its permissions;
-            # then its own entries go and its parent's stop applying, and only these three remain.
-            Invoke-Icacls @($folder, '/setowner', $AdministratorsSid)
-            Invoke-Icacls @($folder, '/reset')
-            Invoke-Icacls @($folder, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', "${AdministratorsSid}:(OI)(CI)F", '*S-1-5-32-545:(OI)(CI)RX')
-            # Now no one else can change what it holds: what was checked above is checked again, for good.
-            if (Test-ReparsePoint $folder) { throw "$folder is a link or junction" }
-            $foreign = Get-ForeignEntry $folder
-            if ($foreign) { throw "$folder holds $foreign, which isn't TaskSmack's" }
-            Lock-Contents $folder
+            $old = Switch-ToNewFolder $folder $LockedSddl
             $problem = Get-AdminOnlyProblem $folder
-            if (-not $problem) { $problem = Get-TreeProblem $folder }
             if ($problem) { Write-Output "$folder couldn't be made admin-only: $problem."; exit 1 }
             Write-Output "Made $folder admin-only: only SYSTEM and Administrators can change it."
+            if ($old) { Write-Output "TaskSmack's old files are in $old. TaskSmack doesn't use them, and they can be deleted." }
             exit 0
         }
     }

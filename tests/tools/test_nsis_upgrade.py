@@ -99,6 +99,7 @@ class Installer:
         self.error_level: int | None = None
         self.quit = False
         self.trust_checks: list[tuple[str, str]] = []  # (mode, path) TaskSmackTrustCheck was asked
+        self.locked_from: list[str] = []  # the current folder (the last SetOutPath) at each Lock
         self.unregistered: list[str] = []  # the folders TaskSmackUnregisterOldInstall unregistered (no file deleted)
         self.details: list[str] = []
         self.deleted: list[str] = []
@@ -185,6 +186,8 @@ class Installer:
             elif op == "Call" and args[0] in ("TaskSmackTrustCheck", "un.TaskSmackTrustCheck"):
                 mode, path = self.stack.pop(), self.stack.pop()  # the path is pushed first, then the mode
                 self.trust_checks.append((mode, path))
+                if mode == "Lock":
+                    self.locked_from.append(self.out_paths[-1] if self.out_paths else "")
                 refused = {"CanLock": self.unlockable, "Lock": self.lock_fails}.get(mode, self.untrusted)
                 self.stack.append("0" if path.lower() in refused else "1")
             elif op == "Call" and args[0] == "TaskSmackUnregisterOldInstall":
@@ -365,7 +368,7 @@ class UpgradeStepTest(unittest.TestCase):
     def test_an_upgrade_in_place_keeps_both_values(self) -> None:
         installer = install(f'"{UNINSTALLER}"')
         self.assertEqual(installer.executed, [f'"{UNINSTALLER}" /S /TASKSMACK_UPGRADE _?={INSTDIR}'])
-        self.assertEqual(installer.out_paths, [INSTDIR], "the install's folder is made again for its files")
+        self.assertEqual(installer.out_paths, [INSTDIR, "$PLUGINSDIR", INSTDIR], "the install's folder is made again for its files")
         self.assertFalse(installer.aborted)
         self.assert_registers_back(installer)
 
@@ -385,7 +388,7 @@ class UpgradeStepTest(unittest.TestCase):
         elsewhere = r"D:\Apps\TaskSmack"
         installer = install(f'"{UNINSTALLER}"', instdir=elsewhere)
         self.assertEqual(installer.executed, [f'"{UNINSTALLER}" /S /TASKSMACK_MOVE _?={INSTDIR}'])
-        self.assertEqual(installer.out_paths, [elsewhere])
+        self.assertEqual(installer.out_paths, [elsewhere, "$PLUGINSDIR", elsewhere])
         self.assert_registers_back(installer)
 
         # The old folder's TaskSmack.exe is gone: neither value may start it. But it is no uninstall: no mark,
@@ -423,7 +426,7 @@ class UpgradeStepTest(unittest.TestCase):
         uninstaller = custom + r"\Uninstall.exe"
         installer = install(f'"{uninstaller}"', instdir=custom, files={uninstaller})
         self.assertEqual(installer.executed, [f'"{uninstaller}" /S /TASKSMACK_UPGRADE _?={custom}'])
-        self.assertEqual(installer.out_paths, [custom])
+        self.assertEqual(installer.out_paths, [custom, "$PLUGINSDIR", custom])
         self.assertEqual((installer.deleted, installer.removed_dirs), ([], []))
         machine = Machine(custom)
         machine.uninstall(installer.executed[0])
@@ -454,7 +457,7 @@ class UpgradeStepTest(unittest.TestCase):
                 self.assertEqual(installer.removed_dirs, [])
                 self.assertFalse(installer.aborted)
                 self.assertFalse(installer.quit)
-                self.assertEqual(installer.out_paths, [instdir], "the install goes on")
+                self.assertEqual(installer.out_paths, [instdir, "$PLUGINSDIR", instdir], "the install goes on")
                 self.assertTrue(any("isn't run" in line for line in installer.details), "the log says why")
                 self.assert_registers_back(installer)
 
@@ -477,6 +480,9 @@ class UpgradeStepTest(unittest.TestCase):
                 self.assertEqual(installer.trust_checks[0], ("CanLock", instdir))
                 self.assertEqual(installer.trust_checks[1], ("Uninstaller", UNINSTALLER))
                 self.assertEqual(installer.trust_checks[-1], ("Lock", instdir))
+                # #5096: Lock moves the folder aside, which Windows refuses while a program's current folder is in it.
+                self.assertEqual(installer.locked_from, ["$PLUGINSDIR"])
+                self.assertEqual(installer.out_paths[-1], instdir, "and the files go to the install folder")
                 self.assertEqual(len(installer.executed), 1, "the trusted old uninstaller still runs")
                 self.assertFalse(installer.quit)
                 self.assert_registers_back(installer)
@@ -554,7 +560,7 @@ class UpgradeStepTest(unittest.TestCase):
     def test_a_first_install_runs_nothing(self) -> None:
         installer = install(None)
         self.assertEqual(installer.executed, [])
-        self.assertEqual(installer.out_paths, [])
+        self.assertEqual(installer.out_paths, ["$PLUGINSDIR", INSTDIR], "only the lock's")
         self.assertFalse(installer.aborted)
         self.assert_registers_back(installer)
 
@@ -808,25 +814,110 @@ class TrustScriptTest(unittest.TestCase):
         # Any signer's: the script no longer asks who signed it, so no -Signer can make the copy trusted.
         self.assertNotIn("Get-AuthenticodeSignature", TRUST_SCRIPT.read_text(encoding="utf-8"))
 
-    def test_icacls_runs_in_the_installers_environment(self) -> None:
-        # #5060's review: without .EXE in PATHEXT, PowerShell doesn't wait for icacls, so Lock failed after the old
-        # copy was gone. Mode Lock itself needs elevation (TrustScriptLockTest); this runs the function it calls.
-        source = TRUST_SCRIPT.read_text(encoding="utf-8")
-        function = re.search(r"^function Invoke-Icacls.*?^}", source, re.DOTALL | re.MULTILINE)
-        icacls = re.search(r"^\$Icacls = .*$", source, re.MULTILINE)
-        assert function is not None and icacls is not None
-        target = self.root / "file.txt"
-        target.write_text("x", encoding="utf-8")
-        code = f"$ErrorActionPreference = 'Stop'; {icacls.group(0)}\n{function.group(0)}\nInvoke-Icacls @('{target}', '/reset'); 'ran'"
-        command = [windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", code]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False, env=installer_environment())
-        self.assertEqual((result.returncode, result.stdout.strip()), (0, "ran"), result.stderr)
+    def functions(self, code: str) -> subprocess.CompletedProcess[str]:
+        """Runs @p code with the script's own functions and constants: its top-level statements but the try block that
+        runs a mode."""
+        loader = (
+            f"$ast = [System.Management.Automation.Language.Parser]::ParseFile('{TRUST_SCRIPT}', [ref]$null, [ref]$null)\n"
+            "foreach ($statement in $ast.EndBlock.Statements) {\n"
+            "    if ($statement -isnot [System.Management.Automation.Language.TryStatementAst]) {\n"
+            "        . ([scriptblock]::Create($statement.Extent.Text))\n"
+            "    }\n"
+            "}\n"
+        )
+        command = [windows_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", loader + code]
+        return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False, env=installer_environment())
 
-    def test_the_script_deletes_nothing(self) -> None:
-        # #4659: the elevated installer runs it on folders standard users can write; no mode removes anything.
+    def switch(self, folder: Path) -> subprocess.CompletedProcess[str]:
+        """Lock's switch to a new folder (#5096), with this account as the owner: only an administrator can make
+        Administrators one. Its entries are Lock's: SYSTEM and Administrators may change it, Users read it."""
+        return self.functions(
+            "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value\n"
+            "$sddl = $LockedSddl.Replace('O:BAG:BA', \"O:${me}G:$me\")\n"
+            f"try {{ 'old=' + (Switch-ToNewFolder '{folder}' $sddl) }} catch {{ 'refused: ' + $_.Exception.Message; exit 1 }}\n"
+        )
+
+    def test_a_locked_folder_is_a_new_one_and_the_old_one_is_left_as_it_was(self) -> None:
+        # #5096: taking the old folder over would leave whoever had it open the access they were given then.
+        folder = self.users_writable("TaskSmack")
+        self.install_like(folder)
+        before, identity = self.sddl(folder), folder.stat().st_ino
+        result = self.switch(folder)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        old = Path(result.stdout.strip().removeprefix("old="))
+        self.assertTrue(old.name.startswith("TaskSmack.old-"), result.stdout)
+        self.assertEqual(old.stat().st_ino, identity, "the old folder itself was moved")
+        self.assertEqual(self.sddl(old), before, "its permissions are as they were")
+        self.assertTrue((old / "share" / "tasksmack" / "themes" / "arctic-fire.toml").is_file(), "and what it holds")
+        self.assertNotEqual(folder.stat().st_ino, identity)
+        self.assertEqual(list(folder.iterdir()), [], "the new one is empty")
+        self.assertIn("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)", self.sddl(folder))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["TaskSmack", old.name], "nothing else is left")
+
+    def test_access_opened_before_doesnt_reach_the_new_folder(self) -> None:
+        # #5096: a handle keeps the rights it was opened with, whatever the folder's permissions become.
+        import ctypes  # noqa: PLC0415 - Windows only
+        from ctypes import wintypes  # noqa: PLC0415 - Windows only
+
+        kernel32, advapi32 = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, *([wintypes.DWORD] * 2), wintypes.LPVOID, *([wintypes.DWORD] * 2), wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        advapi32.SetKernelObjectSecurity.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID]
+        # A security descriptor with a DACL that is there and empty of entries altogether (NULL): everyone may do anything.
+        everyone = ctypes.create_string_buffer(64)
+        self.assertTrue(advapi32.InitializeSecurityDescriptor(everyone, 1))
+        self.assertTrue(advapi32.SetSecurityDescriptorDacl(everyone, True, None, False))
+
+        folder = self.users_writable("Held")
+        # WRITE_DAC, sharing everything, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder).
+        handle = kernel32.CreateFileW(str(folder), 0x00040000, 7, None, 3, 0x02000000, None)
+        self.assertNotEqual(handle, wintypes.HANDLE(-1).value, ctypes.get_last_error())
+        try:
+            result = self.switch(folder)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            locked = self.sddl(folder)
+            # DACL_SECURITY_INFORMATION: the handle still has its rights, but they are the old folder's.
+            self.assertTrue(advapi32.SetKernelObjectSecurity(handle, 4, everyone), ctypes.get_last_error())
+        finally:
+            kernel32.CloseHandle(handle)
+        self.assertEqual(self.sddl(folder), locked)
+
+    def test_an_empty_old_folder_is_removed(self) -> None:
+        # A first install's: the installer itself made it a moment before.
+        folder = self.root / "Empty"
+        folder.mkdir()
+        identity = folder.stat().st_ino
+        result = self.switch(folder)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "old="), result.stderr)
+        self.assertNotEqual(folder.stat().st_ino, identity)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["Empty"])
+
+    def test_a_folder_in_use_isnt_switched_and_nothing_is_left_behind(self) -> None:
+        folder = self.users_writable("Busy")
+        identity = folder.stat().st_ino
+        with open(folder / "Uninstall.exe", "rb"):
+            result = self.switch(folder)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("something may be using it", result.stdout)
+        self.assertEqual(folder.stat().st_ino, identity)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["Busy"], "the new folder is gone again")
+
+    def test_a_folder_put_there_meanwhile_refuses_the_switch(self) -> None:
+        # The move into place never goes over, or into, a folder someone else made.
+        (self.root / "new").mkdir()
+        (self.root / "planted").mkdir()
+        result = self.functions(f"try {{ Move-Folder '{self.root / 'new'}' '{self.root / 'planted'}' }} catch {{ 'refused'; exit 1 }}")
+        self.assertEqual((result.returncode, result.stdout.strip()), (1, "refused"), result.stderr)
+        self.assertEqual(list((self.root / "planted").iterdir()), [])
+
+    def test_the_script_deletes_nothing_but_an_empty_folder(self) -> None:
+        # #4659: the elevated installer runs it on folders standard users can write; no mode removes a file, or a folder
+        # with anything in it.
         self.assertEqual(self.script("Remove", self.root).returncode, 1, "there is no Remove mode")
         code = "\n".join(line for line in TRUST_SCRIPT.read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#"))
-        for word in ("Delete(", "Remove-Item", "Move-Item", "Rename-Item", "Set-Content", "Out-File", "SetAttributes"):
+        self.assertEqual(re.findall(r"\S+Delete\([^)]*\)", code), ["[System.IO.Directory]::Delete($Folder, $false)"])
+        for word in ("Remove-Item", "Move-Item", "Rename-Item", "Set-Content", "Out-File", "SetAttributes", "icacls", "SetAccessControl"):
             self.assertNotIn(word, code)
 
     def sddl(self, path: Path) -> str:
@@ -894,24 +985,16 @@ class TrustScriptTest(unittest.TestCase):
         self.assertEqual(self.script("CanLock", self.root / "missing").returncode, 1)
 
     def masks(self, *items: str) -> dict[str, int]:
-        """Get-ItemMask's $ChangesChildren and $ChangesItem for each of @p items, from the script's own definitions: its
-        top-level statements but the try block that runs a mode, so nothing is read or changed."""
-        loader = (
-            f"$ast = [System.Management.Automation.Language.Parser]::ParseFile('{TRUST_SCRIPT}', [ref]$null, [ref]$null)\n"
-            "foreach ($statement in $ast.EndBlock.Statements) {\n"
-            "    if ($statement -isnot [System.Management.Automation.Language.TryStatementAst]) {\n"
-            "        . ([scriptblock]::Create($statement.Extent.Text))\n"
-            "    }\n"
-            "}\n"
+        """Get-ItemMask's $ChangesChildren and $ChangesItem for each of @p items, from the script's own definitions."""
+        code = (
             "'children=' + [int]$ChangesChildren\n"
             "'item=' + [int]$ChangesItem\n"
             "'delete=' + [int]$Rights::Delete\n"
         )
         for index, item in enumerate(items):
-            loader += f"'children{index}=' + [int](Get-ItemMask '{item}' $ChangesChildren)\n"
-            loader += f"'item{index}=' + [int](Get-ItemMask '{item}' $ChangesItem)\n"
-        command = [windows_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", loader]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+            code += f"'children{index}=' + [int](Get-ItemMask '{item}' $ChangesChildren)\n"
+            code += f"'item{index}=' + [int](Get-ItemMask '{item}' $ChangesItem)\n"
+        result = self.functions(code)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return {key: int(value) for key, value in (line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)}
 
@@ -953,7 +1036,7 @@ class TrustScriptLockTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="tasksmack-lock-", dir=Path(os.environ.get("SystemDrive", "C:") + "\\")))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.addCleanup(lambda: [shutil.rmtree(p, ignore_errors=True) for p in self.root.parent.glob(self.root.name + "*")])
         grant = subprocess.run(["icacls", str(self.root), "/grant", "*S-1-5-32-545:(OI)(CI)M"], capture_output=True, text=True, check=False)
         self.assertEqual(grant.returncode, 0, grant.stdout + grant.stderr)
 
@@ -971,10 +1054,12 @@ class TrustScriptLockTest(unittest.TestCase):
         result = self.script("Lock", self.root)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Made", result.stdout)
+        self.assertIn(self.root.name + ".old-", result.stdout, "it says where the old files are")
         self.assertEqual(self.script("Folder", self.root).returncode, 0, "only administrators can change it now")
-        self.assertEqual(self.script("Uninstaller", self.root / "Uninstall.exe").returncode, 0)
+        (self.root / "Uninstall.exe").write_text("x", encoding="utf-8")  # as the installer does next
+        self.assertEqual(self.script("Uninstaller", self.root / "Uninstall.exe").returncode, 0, "and what is put in it")
 
-    def test_a_junction_inside_refuses_the_lock_and_its_target_is_untouched(self) -> None:
+    def test_a_junction_inside_is_left_in_the_old_folder_and_its_target_untouched(self) -> None:
         outside = Path(tempfile.mkdtemp(prefix="tasksmack-outside-"))
         self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
         (self.root / "share" / "tasksmack").mkdir(parents=True)
@@ -983,9 +1068,10 @@ class TrustScriptLockTest(unittest.TestCase):
         acl = ["icacls", str(outside)]
         before = subprocess.run(acl, capture_output=True, text=True, check=False).stdout
         result = self.script("Lock", self.root)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("a link or junction", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(self.root.iterdir()), [], "the install folder is a new one")
         self.assertEqual(subprocess.run(acl, capture_output=True, text=True, check=False).stdout, before, "never followed")
+
 
 if __name__ == "__main__":
     unittest.main()
