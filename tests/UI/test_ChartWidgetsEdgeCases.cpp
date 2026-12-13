@@ -77,7 +77,7 @@ TEST(ChartArithmeticEdgeTest, AnInfiniteMarkerIntervalPlacesNoneAndAnUnknownRole
     EXPECT_EQ(plain.marker, ImPlotMarker_None);
 }
 
-constexpr double NOT_A_NUMBER = std::numeric_limits<double>::quiet_NaN();
+constexpr double NAN_SAMPLE = std::numeric_limits<double>::quiet_NaN();
 
 TEST(ChartReductionEdgeTest, NothingToReduceIsNoPoints)
 {
@@ -128,7 +128,7 @@ TEST(ChartReductionEdgeTest, AlignedSamplesAllAtOneTimeAreStridedAndAStepOverAGa
     std::vector<double> system(COUNT, 5.0);
     for (std::size_t i = 1; i < COUNT; i += 3)
     {
-        system[i] = NOT_A_NUMBER; // a missed sample in every stride
+        system[i] = NAN_SAMPLE; // a missed sample in every stride
     }
     std::vector<ReducedPoint> points;
     reduceAlignedPoints<double>(
