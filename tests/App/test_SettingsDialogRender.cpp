@@ -540,9 +540,11 @@ TEST_F(SettingsDialogRenderTest, EveryAlertFieldIsInsideASmallWindowWithLargeTex
                 static_cast<void>(runFrame());
                 static_cast<void>(runFrame());
                 ASSERT_EQ(GImGui->NavId, id) << field << " of kind " << kind << " wasn't drawn";
-                const ImRect bounds = ImGui::WindowRectRelToAbs(body(), body()->NavRectRel[ImGuiNavLayer_Main]);
-                EXPECT_GE(bounds.Min.x, body()->InnerRect.Min.x) << field << " of kind " << kind;
-                EXPECT_LE(bounds.Max.x, body()->InnerRect.Max.x) << field << " of kind " << kind;
+                ImGuiWindow* drawn = ImGui::FindWindowByID(window->ID);
+                ASSERT_NE(drawn, nullptr);
+                const ImRect bounds = ImGui::WindowRectRelToAbs(drawn, drawn->NavRectRel[ImGuiNavLayer_Main]);
+                EXPECT_GE(bounds.Min.x, drawn->InnerRect.Min.x) << field << " of kind " << kind;
+                EXPECT_LE(bounds.Max.x, drawn->InnerRect.Max.x) << field << " of kind " << kind;
             }
         }
     }
