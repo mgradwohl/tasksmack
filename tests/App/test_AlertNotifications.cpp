@@ -7,7 +7,13 @@
 #include "Platform/IDesktopNotifier.h"
 
 #include <gtest/gtest.h>
+#include <spdlog/common.h>
+#include <spdlog/details/log_msg_buffer.h>
+#include <spdlog/logger.h>
+#include <spdlog/sinks/ringbuffer_sink.h>
+#include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -42,7 +48,7 @@ class FakeNotifier final : public Platform::IDesktopNotifier
         }
         const std::scoped_lock lock(m_Mutex);
         m_Sent.push_back(notification);
-        return m_Fails ? std::expected<void, std::string>(std::unexpected("no service")) : std::expected<void, std::string>{};
+        return m_Failure.has_value() ? std::expected<void, std::string>(std::unexpected(*m_Failure)) : std::expected<void, std::string>{};
     }
 
     [[nodiscard]] std::vector<DesktopNotification> sent() const
@@ -56,16 +62,16 @@ class FakeNotifier final : public Platform::IDesktopNotifier
     {
         m_Release = std::move(release);
     }
-    void fail()
+    void fail(std::string why = "no service")
     {
-        m_Fails = true;
+        m_Failure = std::move(why);
     }
 
   private:
     mutable std::mutex m_Mutex;
     std::vector<DesktopNotification> m_Sent;
     std::shared_future<void> m_Release;
-    bool m_Fails = false;
+    std::optional<std::string> m_Failure;
 };
 
 class AlertNotificationsTest : public ::testing::Test
@@ -163,6 +169,32 @@ TEST_F(AlertNotificationsTest, OnesThatStartDuringASendWaitAndAreToldOfTogether)
     ASSERT_EQ(sent.size(), 2U);
     EXPECT_EQ(sent[1].title, "2 alerts started");
     EXPECT_EQ(sent[1].text, "CPU temperature at or over 90°C for 1m\nmake (42): CPU at or over 90% for 1m");
+}
+
+TEST_F(AlertNotificationsTest, OneThatIsOverBeforeItIsFirstSeenIsStillToldOf)
+{
+    update();
+    start(AlertKind::Cpu);
+    end(0);
+    const std::vector<DesktopNotification> sent = updateUntilSent(1);
+    ASSERT_EQ(sent.size(), 1U);
+    EXPECT_EQ(sent[0].title, "CPU at or over 90% for 1m");
+    EXPECT_EQ(sent[0].text, "Already over. Highest: 97%");
+}
+
+TEST_F(AlertNotificationsTest, OnlyTheFirstFailureIsAWarning)
+{
+    const auto logged = std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(16);
+    const std::shared_ptr<spdlog::logger> previous = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("alert-notifications", logged));
+    m_Notifier->fail(""); // a failure that doesn't say why is one all the same
+    for (std::size_t count = 1; count <= 3; ++count)
+    {
+        start(AlertKind::Cpu);
+        EXPECT_EQ(updateUntilSent(count).size(), count); // each send is taken in before the next one starts
+    }
+    spdlog::set_default_logger(previous);
+    EXPECT_EQ(std::ranges::count(logged->last_raw(), spdlog::level::warn, &spdlog::details::log_msg_buffer::level), 1);
 }
 
 TEST_F(AlertNotificationsTest, AFailedSendDoesNotStopTheNext)

@@ -8,7 +8,7 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <expected>
+#include <cstdint>
 #include <format>
 #include <memory>
 #include <optional>
@@ -33,15 +33,15 @@ AlertNotifications::AlertNotifications(std::shared_ptr<Platform::IDesktopNotifie
 
 void AlertNotifications::update(const Domain::AlertPublication& alerts, bool enabled)
 {
-    if (const std::optional<Failure> sent = m_Sending.poll(); sent.has_value() && !sent->empty())
+    if (const std::optional<Outcome> sent = m_Sending.poll(); sent.has_value() && !sent->has_value())
     {
-        spdlog::log(m_WarnedOfFailure ? spdlog::level::debug : spdlog::level::warn, "Alerts: no desktop notification: {}", *sent);
-        m_WarnedOfFailure = true;
+        logFailure(sent->error());
     }
     if (m_Notifier == nullptr)
     {
         return;
     }
+    const std::uint64_t lastSeenBefore = m_LastId;
     if (alerts.version != m_SeenVersion)
     {
         m_SeenVersion = alerts.version;
@@ -68,7 +68,10 @@ void AlertNotifications::update(const Domain::AlertPublication& alerts, bool ena
     std::vector<Domain::AlertRecord> started;
     for (const Domain::AlertRecord& record : alerts.records)
     {
-        if (!record.endedAt.has_value() && std::ranges::contains(m_Waiting, record.id))
+        // One first seen now is told of even if it's over: a hidden window's updates are far enough apart to miss a short
+        // alert. One that had to wait for the last send is old news by now if it ended meanwhile.
+        const bool firstSeenNow = record.id > lastSeenBefore;
+        if ((firstSeenNow || !record.endedAt.has_value()) && std::ranges::contains(m_Waiting, record.id))
         {
             started.push_back(record);
         }
@@ -78,16 +81,18 @@ void AlertNotifications::update(const Domain::AlertPublication& alerts, bool ena
     {
         return;
     }
-    const std::optional<Failure> notStarted = m_Sending.start(
-        [notifier = m_Notifier, notification = textFor(started)]
-        {
-            const std::expected<void, std::string> shown = notifier->notify(notification);
-            return shown.has_value() ? Failure{} : shown.error();
-        });
-    if (notStarted.has_value())
+    const std::optional<Outcome> notStarted =
+        m_Sending.start([notifier = m_Notifier, notification = textFor(started)] { return notifier->notify(notification); });
+    if (notStarted.has_value() && !notStarted->has_value())
     {
-        spdlog::warn("Alerts: no desktop notification: {}", *notStarted);
+        logFailure(notStarted->error());
     }
+}
+
+void AlertNotifications::logFailure(const std::string& why)
+{
+    spdlog::log(m_WarnedOfFailure ? spdlog::level::debug : spdlog::level::warn, "Alerts: no desktop notification: {}", why);
+    m_WarnedOfFailure = true;
 }
 
 Platform::DesktopNotification AlertNotifications::textFor(std::span<const Domain::AlertRecord> started)
@@ -96,7 +101,9 @@ Platform::DesktopNotification AlertNotifications::textFor(std::span<const Domain
     {
         return {
             .title = AlertText::whatText(started.front()),
-            .text = std::format("Highest so far: {}", AlertText::highestText(started.front())),
+            .text = std::format("{}: {}",
+                                started.front().endedAt.has_value() ? "Already over. Highest" : "Highest so far",
+                                AlertText::highestText(started.front())),
         };
     }
     std::string text;
