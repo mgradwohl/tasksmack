@@ -1213,6 +1213,11 @@ TEST(PeImageMatchTest, DamagedHeadersAreRefusedWithTheirReason)
         },
         {"no file alignment", [](Bytes& f) { put32(f, OPTIONAL + 36, 0); }, "its file alignment is implausible"},
         {"odd file alignment", [](Bytes& f) { put32(f, OPTIONAL + 36, 0x300); }, "its file alignment is implausible"},
+        {
+            "section data within a sector",
+            [](Bytes& f) { put32(f, SECTION_TABLE + 20, TEXT_RAW + 0x10); },
+            "a section's data doesn't start on a sector of its file",
+        },
         {"sections overlap", [](Bytes& f) { put32(f, SECTION_TABLE + 40 + 12, TEXT_RVA + 0x100); }, "its file's sections overlap"},
         {"section over the headers", [](Bytes& f) { put32(f, SECTION_TABLE + 12, 0x100); }, "a section overlaps its file's headers"},
     };

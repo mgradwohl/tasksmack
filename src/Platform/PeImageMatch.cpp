@@ -328,6 +328,11 @@ struct Layout
         {
             return damaged("a section doesn't start on a page");
         }
+        // Windows maps one that starts within a sector from the sector's start, so its bytes aren't where they'd be read.
+        if (section.length != 0 && section.rawPointer % SECTOR != 0)
+        {
+            return damaged("a section's data doesn't start on a sector of its file");
+        }
         layout.sections.push_back(section);
     }
     return layout;
