@@ -29,7 +29,7 @@ namespace App
 namespace
 {
 
-constexpr std::string_view THREAD_NAME = "ts-test-udp";
+constexpr std::string_view SWITCH_THREAD_NAME = "ts-test-udp";
 
 /// What the switch called, in order: "start" or "stop".
 using Calls = std::vector<std::string>;
@@ -157,7 +157,7 @@ TEST(UdpTraceSwitchTest, AStartRunsOnTheWorkerAndItsOutcomeIsTakenInOnce)
 {
     auto collector = std::make_shared<FakeCollector>();
     collector->hold();
-    UdpTraceSwitch traceSwitch(THREAD_NAME);
+    UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
     EXPECT_FALSE(traceSwitch.pending());
 
     // Pending: the request returns while the start still runs; nothing to take in yet.
@@ -183,7 +183,7 @@ TEST(UdpTraceSwitchTest, AStopRunsOnTheWorkerToo)
 {
     auto collector = std::make_shared<FakeCollector>();
     collector->hold(); // a stop's join of a consumer that won't end
-    UdpTraceSwitch traceSwitch(THREAD_NAME);
+    UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
     EXPECT_FALSE(traceSwitch.request(collector, false).has_value());
     EXPECT_TRUE(traceSwitch.pending()) << "the request returned while the stop still runs";
     collector->release();
@@ -201,7 +201,7 @@ TEST(UdpTraceSwitchTest, ARefusedStartSaysWhatTheCollectorSaid)
 {
     auto collector = std::make_shared<FakeCollector>();
     collector->setStartResult(Platform::UdpCollectorStartResult::NotElevated);
-    UdpTraceSwitch traceSwitch(THREAD_NAME);
+    UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
     EXPECT_FALSE(traceSwitch.request(collector, true).has_value());
     const std::optional<UdpTraceSwitch::Outcome> outcome = traceSwitch.update(true);
     ASSERT_TRUE(outcome.has_value());
@@ -214,7 +214,7 @@ TEST(UdpTraceSwitchTest, ACollectorThatThrowsIsAnOutcomeThatSaysWhy)
 {
     auto collector = std::make_shared<FakeCollector>();
     collector->throwOnStart();
-    UdpTraceSwitch traceSwitch(THREAD_NAME);
+    UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
     EXPECT_FALSE(traceSwitch.request(collector, true).has_value());
     std::optional<UdpTraceSwitch::Outcome> outcome;
     EXPECT_NO_THROW(outcome = traceSwitch.update(true));
@@ -231,7 +231,7 @@ TEST(UdpTraceSwitchTest, ARequestWhileOneRunsWaitsForItAndTheLastWishWins)
 {
     auto collector = std::make_shared<FakeCollector>();
     collector->hold();
-    UdpTraceSwitch traceSwitch(THREAD_NAME);
+    UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
     EXPECT_FALSE(traceSwitch.request(collector, true).has_value());  // Save with the toggle on...
     EXPECT_FALSE(traceSwitch.request(collector, false).has_value()); // ...off again while it starts...
     EXPECT_FALSE(traceSwitch.request(collector, true).has_value());  // ...and on: nothing more to do
@@ -257,7 +257,7 @@ TEST(UdpTraceSwitchTest, ARequestWhileOneRunsWaitsForItAndTheLastWishWins)
 TEST(UdpTraceSwitchTest, AWishThatIsAlreadyTheCollectorsStateStartsNothing)
 {
     auto collector = std::make_shared<FakeCollector>();
-    UdpTraceSwitch traceSwitch(THREAD_NAME);
+    UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
     EXPECT_FALSE(traceSwitch.request(collector, true).has_value());
     ASSERT_TRUE(traceSwitch.update(true).has_value());
     EXPECT_FALSE(traceSwitch.request(collector, true).has_value()); // the same again
@@ -268,7 +268,7 @@ TEST(UdpTraceSwitchTest, AWishThatIsAlreadyTheCollectorsStateStartsNothing)
 
 TEST(UdpTraceSwitchTest, NoCollectorNothingToSwitch)
 {
-    UdpTraceSwitch traceSwitch(THREAD_NAME);
+    UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
     EXPECT_FALSE(traceSwitch.request(nullptr, true).has_value());
     EXPECT_FALSE(traceSwitch.pending());
     EXPECT_FALSE(traceSwitch.update(true).has_value());
@@ -278,7 +278,7 @@ TEST(UdpTraceSwitchTest, ShutdownWaitsForTheSwitchRunningAndDropsTheRest)
 {
     auto collector = std::make_shared<FakeCollector>();
     collector->hold();
-    UdpTraceSwitch traceSwitch(THREAD_NAME);
+    UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
     EXPECT_FALSE(traceSwitch.request(collector, true).has_value());
     EXPECT_FALSE(traceSwitch.request(collector, false).has_value()); // waiting its turn
     std::thread releaser(
@@ -300,7 +300,7 @@ TEST(UdpTraceSwitchTest, TheDestructorWaitsForTheSwitchRunning)
 {
     auto collector = std::make_shared<FakeCollector>();
     {
-        UdpTraceSwitch traceSwitch(THREAD_NAME);
+        UdpTraceSwitch traceSwitch(SWITCH_THREAD_NAME);
         EXPECT_FALSE(traceSwitch.request(collector, false).has_value());
     }
     EXPECT_EQ(collector->calls(), Calls{"stop"}) << "done before the switch went";

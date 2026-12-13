@@ -55,7 +55,7 @@ FakeResult failedUnlessUnbuildable(std::string detail)
 }
 
 using Task = BackgroundTask<FakeResult>;
-constexpr std::string_view THREAD_NAME = "ts-test-task";
+constexpr std::string_view TASK_THREAD_NAME = "ts-test-task";
 
 /// Waits (at most a few seconds, so a broken stop never hangs the suite) until @p token asks to stop.
 bool waitForStop(const std::stop_token& token)
@@ -74,7 +74,7 @@ bool waitForStop(const std::stop_token& token)
 
 TEST(BackgroundTaskTest, StartsWorkAndPollsItsResult)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     EXPECT_FALSE(task.busy());
     EXPECT_FALSE(task.poll().has_value()); // nothing started
     EXPECT_FALSE(task.start([] { return FakeResult{.value = 7, .error = {}}; }).has_value());
@@ -88,7 +88,7 @@ TEST(BackgroundTaskTest, StartsWorkAndPollsItsResult)
 
 TEST(BackgroundTaskTest, PollDoesNotWaitForWorkStillRunning)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     std::promise<void> gate;
     const std::shared_future<void> opened = gate.get_future().share();
     ASSERT_FALSE(task.start(
@@ -106,7 +106,7 @@ TEST(BackgroundTaskTest, PollDoesNotWaitForWorkStillRunning)
 
 TEST(BackgroundTaskTest, DoesNotRestartWhileBusy)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     std::promise<void> gate;
     const std::shared_future<void> opened = gate.get_future().share();
     std::atomic<bool> secondRan{false};
@@ -132,7 +132,7 @@ TEST(BackgroundTaskTest, DoesNotRestartWhileBusy)
 
 TEST(BackgroundTaskTest, RequestStopReachesTheWorkThroughItsToken)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     ASSERT_FALSE(
         task.start([](const std::stop_token& token) { return FakeResult{.value = waitForStop(token) ? 1 : 0, .error = {}}; }).has_value());
     task.requestStop();
@@ -141,7 +141,7 @@ TEST(BackgroundTaskTest, RequestStopReachesTheWorkThroughItsToken)
 
 TEST(BackgroundTaskTest, EachStartHasANewStopToken)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     ASSERT_FALSE(
         task.start([](const std::stop_token& token) { return FakeResult{.value = waitForStop(token) ? 1 : 0, .error = {}}; }).has_value());
     task.requestStop();
@@ -156,7 +156,7 @@ TEST(BackgroundTaskTest, DestructorRequestsAStopAndWaits)
 {
     std::atomic<bool> finished{false};
     {
-        Task task(THREAD_NAME, &failed);
+        Task task(TASK_THREAD_NAME, &failed);
         ASSERT_FALSE(task.start(
                              [&finished](const std::stop_token& token)
                              {
@@ -173,7 +173,7 @@ TEST(BackgroundTaskTest, DestructorWaitsForWorkThatIgnoresTheStop)
 {
     std::atomic<bool> finished{false};
     {
-        Task task(THREAD_NAME, &failed);
+        Task task(TASK_THREAD_NAME, &failed);
         ASSERT_FALSE(task.start(
                              [&finished]
                              {
@@ -188,7 +188,7 @@ TEST(BackgroundTaskTest, DestructorWaitsForWorkThatIgnoresTheStop)
 
 TEST(BackgroundTaskTest, WaitLeavesTheResultForPoll)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     ASSERT_FALSE(task.start([] { return FakeResult{.value = 5, .error = {}}; }).has_value());
     task.wait();
     EXPECT_TRUE(task.busy());
@@ -197,7 +197,7 @@ TEST(BackgroundTaskTest, WaitLeavesTheResultForPoll)
 
 TEST(BackgroundTaskTest, WorkThrowingAStdExceptionIsTheFailedResult)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     ASSERT_FALSE(task.start([]() -> FakeResult { throw std::runtime_error("boom"); }).has_value());
     const std::optional<FakeResult> result = task.poll(true);
     ASSERT_TRUE(result.has_value());
@@ -208,14 +208,14 @@ TEST(BackgroundTaskTest, WorkThrowingAStdExceptionIsTheFailedResult)
 
 TEST(BackgroundTaskTest, WorkThrowingANonStdExceptionIsTheFailedResult)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     // NOLINTNEXTLINE(hicpp-exception-baseclass,bugprone-std-exception-baseclass) - intentionally non-std: the catch-all path
     ASSERT_FALSE(task.start([]() -> FakeResult { throw 42; }).has_value());
     const FakeResult failure = task.poll(true).value_or(FakeResult{});
     EXPECT_EQ(failure.value, -1);
     EXPECT_EQ(failure.error, "Unknown error");
 
-    Task named(THREAD_NAME, &failed, "unknown error");
+    Task named(TASK_THREAD_NAME, &failed, "unknown error");
     // NOLINTNEXTLINE(hicpp-exception-baseclass,bugprone-std-exception-baseclass) - intentionally non-std: the catch-all path
     ASSERT_FALSE(named.start([]() -> FakeResult { throw 42; }).has_value());
     EXPECT_EQ(named.poll(true).value_or(FakeResult{}).error, "unknown error");
@@ -225,7 +225,7 @@ TEST(BackgroundTaskTest, AFailedResultThatCantBeBuiltOnTheWorkerIsNotRethrown)
 {
     // The worker's Failed result throws (bad_alloc); that exception crosses through the future, and
     // poll() takes it in as the unknown-error Failed result without rethrowing or reading it (#1685).
-    Task task(THREAD_NAME, &failedUnlessUnbuildable);
+    Task task(TASK_THREAD_NAME, &failedUnlessUnbuildable);
     ASSERT_FALSE(task.start([]() -> FakeResult { throw std::runtime_error(UNBUILDABLE); }).has_value());
     std::optional<FakeResult> result;
     EXPECT_NO_THROW(result = task.poll(true));
@@ -236,7 +236,7 @@ TEST(BackgroundTaskTest, AFailedResultThatCantBeBuiltOnTheWorkerIsNotRethrown)
 
 TEST(BackgroundTaskTest, AnAdoptedAnswerIsPolledLikeWork)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     std::promise<FakeResult> answer;
     task.adopt(answer.get_future());
     EXPECT_TRUE(task.busy());
@@ -250,7 +250,7 @@ TEST(BackgroundTaskTest, AnAdoptedAnswerIsDroppedRatherThanWaitedFor)
 {
     const auto answer = std::make_shared<std::promise<FakeResult>>();
     {
-        Task task(THREAD_NAME, &failed);
+        Task task(TASK_THREAD_NAME, &failed);
         task.adopt(answer->get_future());
         task.wait(); // would never return if it waited: nothing answers
         EXPECT_FALSE(task.busy());
@@ -265,7 +265,7 @@ TEST(BackgroundTaskTest, WorkInFlightMovesWithTheTask)
 {
     std::promise<void> gate;
     const std::shared_future<void> opened = gate.get_future().share();
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     ASSERT_FALSE(task.start(
                          [opened](const std::stop_token& token)
                          {
@@ -284,7 +284,7 @@ TEST(BackgroundTaskTest, WorkInFlightMovesWithTheTask)
 // published, so what it captured is gone by the time poll() hands the result over.
 TEST(BackgroundTaskTest, TheWorkIsReleasedBeforeItsResultIsTakenIn)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     const auto captured = std::make_shared<int>(4);
     ASSERT_FALSE(task.start([captured] { return FakeResult{.value = *captured, .error = {}}; }).has_value());
     const std::optional<FakeResult> result = task.poll(true);
@@ -297,7 +297,7 @@ TEST(BackgroundTaskTest, TheWorkIsReleasedBeforeItsResultIsTakenIn)
 // task's own stop source: the work sees it as soon as it starts.
 TEST(BackgroundTaskTest, AStopRequestedBeforeTheWorkStartsStillReachesIt)
 {
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     for (int run = 0; run < 50; ++run)
     {
         ASSERT_FALSE(task.start([](const std::stop_token& token) { return FakeResult{.value = waitForStop(token) ? 1 : 0, .error = {}}; })
@@ -317,7 +317,7 @@ TEST(BackgroundTaskTest, DestroyedWithWorkQueuedItRunsTheWorkOnceStoppedAndWaits
     constexpr int RUNS = 50;
     for (int run = 0; run < RUNS; ++run)
     {
-        Task task(THREAD_NAME, &failed);
+        Task task(TASK_THREAD_NAME, &failed);
         ASSERT_FALSE(task.start(
                              [&ran, &stopped](const std::stop_token& token)
                              {
@@ -338,7 +338,7 @@ TEST(BackgroundTaskTest, DestroyedWithWorkQueuedItRunsTheWorkOnceStoppedAndWaits
 // past its work (its terminal Failed state) never holds up the next start.
 TEST(BackgroundTaskTest, AWorkerThatFailedPastTheWorkDoesNotHoldUpTheNextStart)
 {
-    Task task(THREAD_NAME, &failedUnlessUnbuildable);
+    Task task(TASK_THREAD_NAME, &failedUnlessUnbuildable);
     ASSERT_FALSE(task.start([]() -> FakeResult { throw std::runtime_error(UNBUILDABLE); }).has_value());
     EXPECT_EQ(task.poll(true).value_or(FakeResult{}).error, "Unknown error");
     ASSERT_FALSE(task.start([] { return FakeResult{.value = 8, .error = {}}; }).has_value());
@@ -356,7 +356,7 @@ TEST(BackgroundTaskTest, AStartThatRunsOutOfMemoryIsTheFailedResultAndStartsNoth
     GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
 #else
     std::atomic<int> ran{0};
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     bool started = false;
     for (std::int64_t failAt = 0; failAt < 64 && !started; ++failAt)
     {
@@ -403,7 +403,7 @@ TEST(BackgroundTaskTest, TheWorkerWakesTheFrameLoopOnceItsResultIsReady)
 {
     g_Wakes = 0;
     static_cast<void>(Domain::PublicationWake::setHandler(&countWake));
-    Task task(THREAD_NAME, &failed);
+    Task task(TASK_THREAD_NAME, &failed);
     for (int run = 1; run <= 50; ++run)
     {
         ASSERT_FALSE(task.start([run] { return FakeResult{.value = run, .error = {}}; }).has_value());

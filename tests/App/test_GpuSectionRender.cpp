@@ -8,6 +8,7 @@
 #include "Domain/GPUSnapshot.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/SharedHistory.h"
+#include "HatchVertices.h"
 #include "Platform/GPUTypes.h"
 #include "UI/Theme.h"
 
@@ -637,23 +638,6 @@ TEST_F(GpuSectionRenderTest, UnreadValuesShowAsNotAvailable)
     EXPECT_TRUE(text.contains("GPU")) << text;
 }
 
-/// The vertices drawn in the theme's N/A NowBar hatch (UI::ColorScheme::unavailableHatch, #1935) in
-/// the last frame. The stub scheme gives the hatch a colour nothing else uses, so any are an
-/// unavailable bar's; a measured 0 draws its zero bar in the series' colour instead.
-[[nodiscard]] int gpuHatchVertices()
-{
-    const ImU32 hatch = ImGui::ColorConvertFloat4ToU32(UI::Theme::get().scheme().unavailableHatch);
-    int count = 0;
-    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
-    {
-        for (const ImDrawVert& vertex : list->VtxBuffer)
-        {
-            count += (vertex.col == hatch) ? 1 : 0;
-        }
-    }
-    return count;
-}
-
 // #1935: each GPU bar whose reading this sample couldn't take -- utilization, memory, clock, encoder,
 // decoder, temperature, power, fan -- is the hatched N/A bar, as #1918 drew the Process Details ones,
 // while a measured 0 is a zero bar.
@@ -681,7 +665,7 @@ TEST_F(GpuSectionRenderTest, AnUnreadGpuReadingHasAnUnavailableBar)
         GpuSection::RenderContext ctx = context(&publication);
         static_cast<void>(renderAndCapture(ctx));
         static_cast<void>(renderAndCapture(ctx));
-        return gpuHatchVertices();
+        return TestSupport::hatchVertices();
     };
 
     EXPECT_EQ(hatchFor([](Domain::GPUSnapshot&) {}), 0) << "measured zeros are not N/A";

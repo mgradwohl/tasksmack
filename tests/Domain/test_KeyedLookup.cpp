@@ -22,7 +22,7 @@ namespace Domain
 namespace
 {
 
-constexpr std::string_view THREAD_NAME = "ts-test-lookup";
+constexpr std::string_view LOOKUP_THREAD_NAME = "ts-test-lookup";
 constexpr std::chrono::milliseconds LOOKUP_WAIT{5000};
 
 /// What the fake lookup was asked, and where.
@@ -143,7 +143,7 @@ class KeyedLookupTest : public ::testing::Test
 
 TEST_F(KeyedLookupTest, AKeyIsLookedUpOnTheWorkersThreadAndTakenByALaterFind)
 {
-    KeyedLookup<std::string> lookup({.threadName = THREAD_NAME, .beginDrain = &beginDrain, .endDrain = &endDrain}, &lookUp);
+    KeyedLookup<std::string> lookup({.threadName = LOOKUP_THREAD_NAME, .beginDrain = &beginDrain, .endDrain = &endDrain}, &lookUp);
     EXPECT_FALSE(lookup.find("App.1").has_value()) << "queued, not looked up here";
     ASSERT_TRUE(lookup.waitUntilIdle(LOOKUP_WAIT));
     EXPECT_EQ(lookup.find("App.1"), std::optional<std::string>("name of App.1"));
@@ -164,7 +164,7 @@ TEST_F(KeyedLookupTest, AKeyIsLookedUpOnTheWorkersThreadAndTakenByALaterFind)
 TEST_F(KeyedLookupTest, AKeyIsLookedUpOnceHoweverOftenItIsAskedFor)
 {
     setGate(false);
-    KeyedLookup<std::string> lookup({.threadName = THREAD_NAME}, &lookUp);
+    KeyedLookup<std::string> lookup({.threadName = LOOKUP_THREAD_NAME}, &lookUp);
     for (int i = 0; i < 5; ++i)
     {
         EXPECT_FALSE(lookup.find("App.1").has_value());
@@ -182,7 +182,7 @@ TEST_F(KeyedLookupTest, AKeyIsLookedUpOnceHoweverOftenItIsAskedFor)
 KeyedLookup<std::string>::Options retryOptions(std::size_t maxEntries = 512)
 {
     return {
-        .threadName = THREAD_NAME,
+        .threadName = LOOKUP_THREAD_NAME,
         .maxEntries = maxEntries,
         .maxRetries = 2,
         .firstRetry = FIRST_RETRY,
@@ -318,7 +318,7 @@ TEST_F(KeyedLookupTest, AFullTableForgetsAnEmptyOrFailedAnswer)
 TEST_F(KeyedLookupTest, AFullQueueTurnsAKeyAwayAndALaterFindAsksAgain)
 {
     setGate(false);
-    KeyedLookup<std::string> lookup({.threadName = THREAD_NAME, .maxQueued = 1}, &lookUp);
+    KeyedLookup<std::string> lookup({.threadName = LOOKUP_THREAD_NAME, .maxQueued = 1}, &lookUp);
     (void) lookup.find("A");
     {
         std::unique_lock lock(calls().mutex); // "A" is taken off the queue into its (held) lookup
@@ -337,7 +337,7 @@ TEST_F(KeyedLookupTest, AFullQueueTurnsAKeyAwayAndALaterFindAsksAgain)
 
 TEST_F(KeyedLookupTest, AFullTableForgetsWhatWasAnsweredAndAsksAgain)
 {
-    KeyedLookup<std::string> lookup({.threadName = THREAD_NAME, .maxEntries = 2}, &lookUp);
+    KeyedLookup<std::string> lookup({.threadName = LOOKUP_THREAD_NAME, .maxEntries = 2}, &lookUp);
     for (const std::string key : {"A", "B"})
     {
         (void) lookup.find(key);
@@ -357,7 +357,7 @@ TEST_F(KeyedLookupTest, TheDestructorStopsWithKeysStillQueued)
 {
     setGate(false);
     {
-        KeyedLookup<std::string> lookup({.threadName = THREAD_NAME}, &lookUp);
+        KeyedLookup<std::string> lookup({.threadName = LOOKUP_THREAD_NAME}, &lookUp);
         for (const std::string key : {"A", "B", "C"})
         {
             (void) lookup.find(key);
