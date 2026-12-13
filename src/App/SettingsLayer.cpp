@@ -40,9 +40,11 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #include <system_error> // the themes folder's create_directories() (#4089: elsewhere NewFileOwner makes it)
@@ -435,7 +437,7 @@ void SettingsLayer::onEvent(Core::Event& event)
 void SettingsLayer::requestOpen()
 {
     m_State.openRequested = true;
-    SettingsDialog::load(m_State, UserConfig::get().settings(), UI::Theme::get().discoveredThemes());
+    SettingsDialog::load(m_State, UserConfig::get().settings(), std::ranges::to<std::vector>(UI::Theme::get().discoveredThemes()));
     // Start at sign-in (#3093 part 2): the checkbox starts on the last status, and the entry is read again
     // on the worker, in case it changed outside TaskSmack.
     m_State.startAtLogin = m_State.startAtLoginStatus.enabled();

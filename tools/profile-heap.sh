@@ -159,6 +159,11 @@ print_step() {
     echo "──────────────────────────────────────────"
 }
 
+# An interrupt before the capture starts ends the script (#5008). Without a trap, bash drops a SIGINT that reaches
+# only the script while a foreground command (mkdir, ...) runs and exits normally, and the capture then ran in full.
+# Each capture below sets its own rule for Ctrl+C.
+trap 'echo "ERROR: interrupted (Ctrl+C) before the capture started" >&2; exit 130' INT
+
 # ── pre-flight ────────────────────────────────────────────────────────────────
 print_step "Checking prerequisites"
 
@@ -369,6 +374,7 @@ elif [[ "${MODE}" = "app" ]]; then
     echo ""
     echo "Launching TaskSmack under heaptrack. Exercise the application, then close it."
     echo ""
+    trap - INT # Ctrl+C reaches TaskSmack too, which closes; the capture is still reported
     set +e
     # stdout is also copied to the app log, where the "already running" line is looked for below;
     # heaptrack exits with TaskSmack's own exit code, which PIPESTATUS keeps.
@@ -380,6 +386,7 @@ elif [[ "${MODE}" = "app" ]]; then
         die "TaskSmack exited (code ${HEAP_EXIT_CODE}): another TaskSmack is already running with the same config directory, so this one only showed its 'already running' message and the allocation profile is of nothing worth having. Close the other TaskSmack, or drop --user-config so the capture gets its own config directory. See ${APP_LOG}."
     fi
 else
+    trap - INT
     set +e
     heaptrack -o "${HEAPTRACK_BASE}" "${BINARY}" \
         "--benchmark_filter=${BENCH_FILTER}" \

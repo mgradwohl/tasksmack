@@ -620,6 +620,32 @@ class UpgradeStepTest(unittest.TestCase):
         self.assertIn("cmake/nsis/TaskSmackUninstallerTrust.ps1", text)
         self.assertTrue(TRUST_SCRIPT.is_file())
 
+    def test_nothing_is_started_with_the_users_environment(self) -> None:
+        # #5060: elevated, PowerShell would load the .NET profiler DLL the user's own variables name. The trust check is
+        # the first thing that starts a program, so it drops them first, in the installer and in the uninstaller.
+        text = CONFIG.read_text(encoding="utf-8")
+        check = text[text.index("Function ${UN}TaskSmackTrustCheck") : text.index("!macroend", text.index("Function ${UN}TaskSmackTrustCheck"))]
+        self.assertLess(check.index("Call ${UN}TaskSmackCleanEnvironment"), check.index("nsExec::"))
+        for prefix in ("", "un."):
+            self.assertIn(f'!insertmacro TASKSMACK_CLEAN_ENVIRONMENT "{prefix}"', text)
+        # Before the first page as well, whose folder box loads shell DLLs through SystemRoot.
+        self.assertIn("!define MUI_CUSTOMFUNCTION_GUIINIT TaskSmackCleanEnvironment\n", text)
+        self.assertIn("!define MUI_CUSTOMFUNCTION_UNGUIINIT un.TaskSmackCleanEnvironment\n", text)
+        step = "\n".join(step_lines())
+        self.assertLess(step.index("Call TaskSmackTrustCheck"), step.index("ExecWait"), "before the old uninstaller")
+        kept, fixed = clean_environment()
+        # Names no program loads code through; a place (SystemRoot, ProgramFiles, PATH) is never the user's value.
+        self.assertEqual(
+            kept,
+            {"TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "USERNAME", "USERDOMAIN", "COMPUTERNAME"}
+            | {"PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "NUMBER_OF_PROCESSORS", "OS"},
+        )
+        self.assertEqual((fixed["SystemRoot"], fixed["PATH"]), ("$WINDIR", "$SYSDIR;$WINDIR"))
+        self.assertIn(".EXE", fixed["PATHEXT"])
+        script = [line for line in TRUST_SCRIPT.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+        modules = script.index('$env:PSModulePath = "$PSHOME\\Modules"')
+        self.assertEqual(script[modules - 1], "$ErrorActionPreference = 'Stop'", "before the first command")
+
     def test_the_unregister_step_deletes_no_file(self) -> None:
         # #4659: TaskSmackUnregisterOldInstall runs for a folder standard users can write, elevated: a Delete, RMDir
         # or script run there would follow the junctions they planted. It touches the registry only.
@@ -652,6 +678,38 @@ def windows_powershell() -> str | None:
         return None
     path = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     return str(path) if path.is_file() else None
+
+
+def clean_environment() -> tuple[set[str], dict[str, str]]:
+    """What TaskSmackCleanEnvironment (#5060) leaves: the names it keeps, and what it sets, in NSIS's own terms."""
+    text = CONFIG.read_text(encoding="utf-8")
+    begin = text.index("Function ${UN}TaskSmackCleanEnvironment")
+    clean = text[begin : text.index("FunctionEnd", begin)]
+    kept = set(re.findall(r'StrCmp \$2 "([^"]+)" tasksmack_env_keep', clean))
+    return kept, dict(re.findall(r'SetEnvironmentVariableW\(w "([^"]+)", w "([^"]+)"\)', clean))
+
+
+def installer_environment() -> dict[str, str]:
+    """The environment the installer runs the script in, with this machine's values."""
+    kept, fixed = clean_environment()
+    root, drive = os.environ["SystemRoot"], os.environ["SystemDrive"]
+    values = {
+        "$WINDIR": root,
+        "$SYSDIR": root + r"\System32",
+        "$1": drive,
+        "$2": os.environ["ProgramData"],
+        "$PROGRAMFILES32": os.environ.get("ProgramFiles(x86)", os.environ["ProgramFiles"]),
+        "$PROGRAMFILES64": os.environ["ProgramFiles"],
+        "$COMMONFILES32": os.environ.get("CommonProgramFiles(x86)", os.environ["CommonProgramFiles"]),
+        "$COMMONFILES64": os.environ["CommonProgramFiles"],
+    }
+    names = {name.upper() for name in kept}
+    env = {name: value for name, value in os.environ.items() if name.upper() in names}
+    for name, value in fixed.items():
+        for constant, real in values.items():
+            value = value.replace(constant, real)
+        env[name] = value
+    return env
 
 
 def in_windows_sandbox() -> bool:
@@ -695,7 +753,7 @@ class TrustScriptTest(unittest.TestCase):
     def script(self, mode: str, path: Path | str) -> subprocess.CompletedProcess[str]:
         command = [windows_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
         command += [str(TRUST_SCRIPT), "-Mode", mode, "-Path", str(path)]
-        return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+        return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False, env=installer_environment())
 
     def users_writable(self, name: str) -> Path:
         """A folder with a fake, unsigned Uninstall.exe that any user (BUILTIN\\Users) may change."""
@@ -749,6 +807,20 @@ class TrustScriptTest(unittest.TestCase):
         self.assertIn("is not trusted", result.stdout)
         # Any signer's: the script no longer asks who signed it, so no -Signer can make the copy trusted.
         self.assertNotIn("Get-AuthenticodeSignature", TRUST_SCRIPT.read_text(encoding="utf-8"))
+
+    def test_icacls_runs_in_the_installers_environment(self) -> None:
+        # #5060's review: without .EXE in PATHEXT, PowerShell doesn't wait for icacls, so Lock failed after the old
+        # copy was gone. Mode Lock itself needs elevation (TrustScriptLockTest); this runs the function it calls.
+        source = TRUST_SCRIPT.read_text(encoding="utf-8")
+        function = re.search(r"^function Invoke-Icacls.*?^}", source, re.DOTALL | re.MULTILINE)
+        icacls = re.search(r"^\$Icacls = .*$", source, re.MULTILINE)
+        assert function is not None and icacls is not None
+        target = self.root / "file.txt"
+        target.write_text("x", encoding="utf-8")
+        code = f"$ErrorActionPreference = 'Stop'; {icacls.group(0)}\n{function.group(0)}\nInvoke-Icacls @('{target}', '/reset'); 'ran'"
+        command = [windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", code]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False, env=installer_environment())
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "ran"), result.stderr)
 
     def test_the_script_deletes_nothing(self) -> None:
         # #4659: the elevated installer runs it on folders standard users can write; no mode removes anything.
@@ -888,7 +960,7 @@ class TrustScriptLockTest(unittest.TestCase):
     def script(self, mode: str, path: Path) -> subprocess.CompletedProcess[str]:
         command = [windows_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
         command += [str(TRUST_SCRIPT), "-Mode", mode, "-Path", str(path)]
-        return subprocess.run(command, capture_output=True, text=True, timeout=300, check=False)
+        return subprocess.run(command, capture_output=True, text=True, timeout=300, check=False, env=installer_environment())
 
     def test_a_taskSmack_folder_users_can_change_is_made_admin_only(self) -> None:
         (self.root / "share" / "tasksmack" / "themes").mkdir(parents=True)
