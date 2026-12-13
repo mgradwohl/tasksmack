@@ -154,6 +154,7 @@ BatteryScan scanBatteries(const BatteryDeviceFunctions& api)
         // Kept open, with its tag, for the samples' status queries until the next rescan (#4030)
         scan.devices.push_back(BatteryDevice{
             .handle = std::shared_ptr<void>(std::move(device)),
+            .path = path,
             .tag = tag,
             .capabilities = battery.Capabilities,
         });

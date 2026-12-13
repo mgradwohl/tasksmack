@@ -2,6 +2,7 @@
 
 #include "Domain/SamplingConfig.h"
 #include "Platform/ISystemInfoProbe.h"
+#include "WinString.h"
 #include "WindowsBatteryInfo.h"
 #include "WindowsHandles.h"
 #include "WindowsStorage.h"
@@ -23,6 +24,7 @@
 #include <cstddef>
 #include <cstring>
 #include <format>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -61,15 +63,22 @@ std::vector<SensorReading> parseDiskTemperatures(std::span<const std::byte> answ
     std::memcpy(&header, answer.data(), INFO_OFFSET);
     const std::size_t present = (answer.size() - INFO_OFFSET) / sizeof(STORAGE_TEMPERATURE_INFO);
     const std::size_t count = std::min<std::size_t>(header.InfoCount, present);
+    // By the index the drive gives each sensor, not its place in the answer, so one that comes and goes doesn't move
+    // the others. An index given twice names the first.
+    std::map<WORD, STORAGE_TEMPERATURE_INFO> sensors;
     for (std::size_t i = 0; i < count; ++i)
     {
         STORAGE_TEMPERATURE_INFO sensor{};
         std::memcpy(&sensor, answer.subspan(INFO_OFFSET + (i * sizeof(sensor))).data(), sizeof(sensor));
+        sensors.try_emplace(sensor.Index, sensor);
+    }
+    for (const auto& [index, sensor] : sensors)
+    {
         if (sensor.Temperature == NOT_REPORTED)
         {
             continue;
         }
-        const bool drive = i == 0; // the first is the drive's own, which the drive-wide limits apply to
+        const bool drive = index == 0; // the drive's own, which the drive-wide limits apply to
         std::optional<double> high = drive ? threshold(header.WarningTemperature) : std::nullopt;
         if (!high.has_value())
         {
@@ -77,8 +86,8 @@ std::vector<SensorReading> parseDiskTemperatures(std::span<const std::byte> answ
         }
         readings.push_back({
             .kind = SensorKind::Temperature,
-            .label = drive ? std::string("Temperature") : std::format("Sensor {}", i),
-            .id = std::format("temp{}", i),
+            .label = drive ? std::string("Temperature") : std::format("Sensor {}", index),
+            .id = std::format("temp{}", index),
             .value = static_cast<double>(sensor.Temperature),
             .high = high,
             .critical = drive ? threshold(header.CriticalTemperature) : std::nullopt,
@@ -131,10 +140,10 @@ void DeviceSensorReader::rescan(std::chrono::steady_clock::time_point now)
 
 bool DeviceSensorReader::readDisk(const Disk& disk, SensorsInfo& info) const
 {
-    BOOL on = TRUE;
-    if (m_Fns.getDevicePowerState(disk.handle.get(), &on) != FALSE && on == FALSE)
+    BOOL on = FALSE;
+    if (m_Fns.getDevicePowerState(disk.handle.get(), &on) == FALSE || on == FALSE)
     {
-        return true; // asleep: no reading, and nothing that could wake it
+        return true; // asleep, or not known to be awake: no reading, and nothing that could wake it
     }
     constexpr std::size_t BYTES = INFO_OFFSET + (MAX_TEMPERATURES * sizeof(STORAGE_TEMPERATURE_INFO));
     const auto answer = WindowsStorage::queryProperty(m_Fns.storage, disk.handle.get(), StorageDeviceTemperatureProperty, BYTES);
@@ -183,7 +192,8 @@ bool DeviceSensorReader::readBattery(const Battery& battery, SensorsInfo& info)
     }
     SensorDevice device{
         .name = battery.number == 1 ? std::string("Battery") : std::format("Battery {}", battery.number),
-        .id = std::format("battery{}", battery.number),
+        // By its slot: the numbers move up when another battery is taken out, and its history must not.
+        .id = std::format("battery {}", WinString::wideToUtf8(battery.device.path)),
         .readings = {},
         .links = {.driver = "battery", .pciAddress = {}, .pciClass = 0, .disks = {}, .battery = true},
     };

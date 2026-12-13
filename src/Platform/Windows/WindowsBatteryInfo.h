@@ -68,6 +68,7 @@ struct BatteryInfo
 struct BatteryDevice
 {
     std::shared_ptr<void> handle;
+    std::wstring path; ///< The device interface path it was opened by: its slot's, the same from rescan to rescan
     ULONG tag = 0;
     ULONG capabilities = 0; ///< BATTERY_INFORMATION::Capabilities: BATTERY_CAPACITY_RELATIVE applies to the status too
 };

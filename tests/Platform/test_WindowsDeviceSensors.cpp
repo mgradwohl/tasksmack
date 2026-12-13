@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -71,8 +72,9 @@ struct FakeMachine
 {
     std::map<int, std::vector<std::byte>> disks; ///< Each disk's answer; empty: it refuses the query
     bool asleep = false;
+    bool powerStateFails = false;
     int diskQueries = 0;
-    std::vector<ULONG> batteries; ///< Each battery's BatteryTemperature
+    std::vector<ULONG> batteries; ///< Each slot's battery's BatteryTemperature; 0: no battery in it
     DWORD batteryError = ERROR_SUCCESS;
     int batteryScans = 0;
     int batteryQueries = 0;
@@ -120,6 +122,11 @@ BOOL WINAPI fakeDiskIoControl(
 
 BOOL WINAPI fakePowerState(HANDLE /*device*/, BOOL* on)
 {
+    if (machine().powerStateFails)
+    {
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return FALSE; // and leaves *on alone
+    }
     *on = machine().asleep ? FALSE : TRUE;
     return TRUE;
 }
@@ -131,7 +138,10 @@ std::vector<std::wstring> fakeBatteries()
     paths.reserve(machine().batteries.size());
     for (std::size_t i = 0; i < machine().batteries.size(); ++i)
     {
-        paths.push_back(std::to_wstring(i));
+        if (machine().batteries[i] != 0)
+        {
+            paths.push_back(std::to_wstring(i));
+        }
     }
     return paths;
 }
@@ -234,6 +244,32 @@ TEST(WindowsDiskTemperatureTest, ReadsTheDrivesOwnThenItsFurtherSensors)
     EXPECT_FALSE(readings[1].critical.has_value());
 }
 
+TEST(WindowsDiskTemperatureTest, ASensorIsKnownByTheIndexTheDriveGivesIt)
+{
+    // In the drive's order: sensor 4, sensor 2, the drive itself, and sensor 2 again.
+    std::vector<std::byte> answer = diskAnswer({51, 49, 46, 99}, 80, 85);
+    constexpr std::size_t HEADER = offsetof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR, TemperatureInfo);
+    constexpr std::array<WORD, 4> INDEXES{4, 2, 0, 2};
+    for (std::size_t i = 0; i < INDEXES.size(); ++i)
+    {
+        const std::size_t at = HEADER + (i * sizeof(STORAGE_TEMPERATURE_INFO)) + offsetof(STORAGE_TEMPERATURE_INFO, Index);
+        std::memcpy(std::span(answer).subspan(at).data(), &INDEXES.at(i), sizeof(WORD));
+    }
+
+    const std::vector<SensorReading> readings = parseDiskTemperatures(answer);
+
+    ASSERT_EQ(readings.size(), 3U);
+    EXPECT_EQ(readings[0].id, "temp0") << "the drive's own comes first";
+    EXPECT_EQ(readings[0].label, "Temperature");
+    EXPECT_DOUBLE_EQ(readings[0].value, 46.0);
+    EXPECT_EQ(readings[0].critical, std::optional<double>(85.0));
+    EXPECT_EQ(readings[1].id, "temp2");
+    EXPECT_DOUBLE_EQ(readings[1].value, 49.0);
+    EXPECT_EQ(readings[2].id, "temp4");
+    EXPECT_EQ(readings[2].label, "Sensor 4");
+    EXPECT_FALSE(readings[2].high.has_value()) << "the drive's limits aren't its sensors'";
+}
+
 TEST(WindowsDiskTemperatureTest, LimitsADriveDoesNotSetAreLeftOut)
 {
     const std::vector<SensorReading> own = parseDiskTemperatures(diskAnswer({46}, NOT_REPORTED, NOT_REPORTED, 83));
@@ -313,6 +349,34 @@ TEST_F(WindowsDeviceSensorsTest, ASleepingDiskIsNotAsked)
 
     machine().asleep = false;
     EXPECT_EQ(readAt(reader, START + std::chrono::seconds(1)).devices.size(), 1U) << "kept, and read once it wakes";
+}
+
+TEST_F(WindowsDeviceSensorsTest, ADiskThatCantSayWhetherItSleepsIsNotAsked)
+{
+    machine().disks = {{0, diskAnswer({46})}};
+    machine().powerStateFails = true;
+    DeviceSensorReader reader(fakes());
+
+    EXPECT_TRUE(readAt(reader, START).devices.empty());
+    EXPECT_EQ(machine().diskQueries, 0);
+
+    machine().powerStateFails = false;
+    EXPECT_EQ(readAt(reader, START + std::chrono::seconds(1)).devices.size(), 1U) << "kept, and read once it can say";
+}
+
+TEST_F(WindowsDeviceSensorsTest, ABatteryKeepsItsIdWhenAnotherIsTakenOut)
+{
+    machine().batteries = {3032, 3052};
+    DeviceSensorReader reader(fakes());
+    const SensorsInfo both = readAt(reader, START);
+    ASSERT_EQ(both.devices.size(), 2U);
+    EXPECT_NE(both.devices[0].id, both.devices[1].id);
+
+    machine().batteries[0] = 0;
+    const SensorsInfo one = readAt(reader, START + BATTERY_RESCAN);
+    ASSERT_EQ(one.devices.size(), 1U);
+    EXPECT_EQ(one.devices[0].name, "Battery") << "the only one now";
+    EXPECT_EQ(one.devices[0].id, both.devices[1].id);
 }
 
 TEST_F(WindowsDeviceSensorsTest, ABatteryWithoutATemperatureIsLeftAlone)

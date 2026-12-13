@@ -35,14 +35,14 @@ namespace Platform::WindowsDeviceSensors
 struct Functions
 {
     WindowsStorage::Functions storage; ///< openPhysicalDrive and deviceIoControl
-    /// Whether the device is powered up: a sleeping disk isn't asked, as the question could wake it.
+    /// Whether the device is powered up: a disk that is asleep, or may be, isn't asked, as that could wake it.
     BOOL(WINAPI* getDevicePowerState)(HANDLE device, BOOL* on) = &::GetDevicePowerState;
     Windows::BatteryDeviceFunctions battery;
 };
 
 /// The temperatures in a StorageDeviceTemperatureProperty answer (STORAGE_TEMPERATURE_DATA_DESCRIPTOR): the drive's
-/// own first ("Temperature"), then its further sensors ("Sensor 1"). Empty when the answer is cut short or the drive
-/// reports none.
+/// own first ("Temperature"), then its further sensors ("Sensor 1"), each known by the index the drive gives it. Empty when the answer is
+/// cut short or the drive reports none.
 [[nodiscard]] std::vector<SensorReading> parseDiskTemperatures(std::span<const std::byte> answer);
 
 /// A BatteryTemperature answer, tenths of a kelvin, in degrees Celsius; nullopt for a value no working battery has
@@ -70,7 +70,7 @@ class DeviceSensorReader
     };
     struct Battery
     {
-        std::size_t number = 0; ///< From 1, in the system's order
+        std::size_t number = 0; ///< From 1, in the system's order: what it is called, not what it is known by
         Windows::BatteryDevice device;
     };
 
