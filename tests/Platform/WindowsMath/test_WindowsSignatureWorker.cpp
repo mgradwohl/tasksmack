@@ -97,10 +97,9 @@ SignatureFunctions workerFakeFunctions()
         {
             const std::scoped_lock lock(workerFakes().mutex);
             const auto found = workerFakes().stamps.find(path);
-            return found != workerFakes().stamps.end() ? std::optional<OpenedImage>(OpenedImage{.file = nullptr, .stamp = found->second})
+            return found != workerFakes().stamps.end() ? std::optional<OpenedImage>(OpenedImage{.file = {}, .stamp = found->second})
                                                        : std::nullopt;
         },
-        .closeImage = [](void* /*file*/) {},
         .verifyEmbeddedSignature =
             [](const std::string& path, void* /*file*/)
         {
@@ -1077,7 +1076,7 @@ SignatureFunctions bindingFunctions()
             return std::unexpected(BindFailure{.why = "Its executable can't be read", .protectedProcess = false});
         }
         return BoundImage{
-            .image = {.file = nullptr, .stamp = stamp->second},
+            .image = {.file = {}, .stamp = stamp->second},
             .path = bound->second,
             .notCompared = process.pid == UNREADABLE_PID ? std::string(NOT_COMPARED) : std::string{},
         };
