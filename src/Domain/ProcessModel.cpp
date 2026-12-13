@@ -1300,7 +1300,9 @@ bool ProcessModel::appendHeldOverLocked(const Platform::ProcessCounters& current
                            });
     // Copied in place: emplace_back(const ProcessSnapshot&), not the loop's push_back(ProcessSnapshot&&), so
     // that one stays inlined there.
-    newSnapshots.emplace_back(*last).childrenIndices.clear(); // the next generation links its own tree
+    ProcessSnapshot& row = newSnapshots.emplace_back(*last);
+    row.childrenIndices.clear();    // the next generation links its own tree
+    row.cpuPercentMeasured = false; // shown again, not read again
     return true;
 }
 
@@ -1431,6 +1433,7 @@ ProcessSnapshot ProcessModel::computeSnapshot(const Platform::ProcessCounters& c
 
             const double totalCpuDeltaD = Numeric::toDouble(totalCpuDelta);
             snapshot.cpuPercent = (Numeric::toDouble(processDelta) / totalCpuDeltaD) * 100.0;
+            snapshot.cpuPercentMeasured = true;
             snapshot.cpuUserPercent = (Numeric::toDouble(userDelta) / totalCpuDeltaD) * 100.0;
             snapshot.cpuSystemPercent = (Numeric::toDouble(systemDelta) / totalCpuDeltaD) * 100.0;
         }

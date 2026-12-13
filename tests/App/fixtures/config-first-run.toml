@@ -6,6 +6,7 @@
 #   [sampling] history_max_seconds: timeline history window (10-1800s)
 #   [sampling] socket_stats_cache_ttl_ms: Linux only; per-process network stat cache TTL (0-5000ms)
 #   [sampling] udp_event_trace: count UDP per process (true/false, default false: TCP only): on Windows through a kernel network event trace when TaskSmack runs as administrator, on Linux through an eBPF counter in an Administrator session
+#   [alerts] cpu, memory, cpu_temperature, process_cpu: each alert on or off (true/false, default false), with <name>_threshold (percent; degrees Celsius for the temperature) and <name>_seconds, how long it must last
 #   [metrics] max_sane_rate_bps: network rate ceiling for process and interface rates (1e9-1e11 bytes/sec); a higher rate is taken for a bad reading and shown as 0 (an interface's is also a gap in its chart); read at startup
 #   [ui] chart_smooth_factor: how slowly live values and the bars beside charts follow each sample (0.0-0.95), as a fraction of the refresh interval; read at startup
 #   [ui] chart_tau_ms_min/max: the shortest (5-100ms) and longest (100-2000ms) that easing may take; read at startup
@@ -26,6 +27,20 @@
 #   Themes: built-in themes in assets/themes. Add custom .toml themes beside this config under a 'themes' folder.
 
 config_version = 2
+
+[alerts]
+cpu = false
+cpu_seconds = 60
+cpu_temperature = false
+cpu_temperature_seconds = 30
+cpu_temperature_threshold = 90
+cpu_threshold = 90
+memory = false
+memory_seconds = 60
+memory_threshold = 90
+process_cpu = false
+process_cpu_seconds = 60
+process_cpu_threshold = 50
 
 [dumps]
 folder = ''

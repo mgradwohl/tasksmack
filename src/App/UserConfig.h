@@ -4,6 +4,7 @@
 #include "App/Panels/ProcessGrouping.h"
 #include "App/Panels/ProcessRowMeter.h"
 #include "App/ProcessColumnConfig.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/ThreadSafety.h"
 #include "Domain/UpdateCheck.h"
@@ -93,6 +94,9 @@ struct UserSettings
     // Sampling / refresh interval (milliseconds)
     // Applied to all background samplers (process + system) for consistent cadence.
     int refreshIntervalMs = Domain::Sampling::REFRESH_INTERVAL_DEFAULT_MS;
+
+    // The alerts (#3078), [alerts]: all off until the user turns them on.
+    Domain::AlertSettings alerts;
 
     // Maximum duration of in-memory history buffers (seconds)
     // Controls how much timeline data is retained and shown in plots.

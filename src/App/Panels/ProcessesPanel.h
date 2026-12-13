@@ -38,6 +38,7 @@
 #include "App/SelectOverride.h"
 #include "App/UdpCountingStatus.h"
 #include "Core/Event.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/PriorityConfig.h"
 #include "Domain/ProcessModel.h"
@@ -331,6 +332,13 @@ class ProcessesPanel : public Panel
         m_UserSessions = feed;
     }
 
+    /// The alerts (#3078) this panel's sampler hands its readings to, from the composition root (ShellPanels). Set
+    /// before onAttach(); none by default.
+    void setAlertMonitor(std::shared_ptr<Domain::AlertMonitor> alerts) noexcept
+    {
+        m_Alerts = std::move(alerts);
+    }
+
     /// The GPU model whose probe decides whether per-process GPU usage can be observed (#1210). Set
     /// by ShellLayer, which shares it with the process model; kept weakly.
     void setGpuModel(const std::shared_ptr<const Domain::GPUModel>& gpuModel);
@@ -511,6 +519,8 @@ class ProcessesPanel : public Panel
     // than a raw pointer, so the sampler thread can never outlive-dereference it regardless of
     // destructor ordering.
     std::shared_ptr<Domain::ProcessModel> m_ProcessModel;
+    std::shared_ptr<Domain::AlertMonitor> m_Alerts; ///< The alerts (#3078), or none
+    std::shared_ptr<Domain::AlertTap> m_AlertTap;   ///< Held here: the sampler keeps only a weak_ptr
     std::unique_ptr<Domain::BackgroundSampler> m_Sampler;
 
     /// What the sampler thread's start hook built besides the probe (#2731), on its way to this panel:

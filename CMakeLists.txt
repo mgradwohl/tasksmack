@@ -290,6 +290,8 @@ set(TASKSMACK_SOURCES
     src/Domain/SystemModel.cpp
     src/Domain/StorageModel.cpp
     src/Domain/GPUModel.cpp
+    src/Domain/AlertMonitor.cpp
+    src/Domain/AlertTaps.cpp
     src/Domain/StartupModel.cpp
     src/Domain/ConnectionsModel.cpp # the Connections tab (#3066)
     src/Domain/UsersModel.cpp # the signed-in sessions (#3076)
@@ -623,6 +625,8 @@ set(TASKSMACK_HEADERS
     src/Domain/GPUSnapshot.h
     src/Domain/GPUModel.h
     src/Domain/StartupModel.h
+    src/Domain/AlertMonitor.h
+    src/Domain/AlertTaps.h
     src/Domain/AlertWatch.h
     src/Domain/StartupImpact.h
     src/Domain/ServiceModel.h

@@ -13,6 +13,7 @@
 #include "Core/Utf8Path.h"
 #include "Core/WindowConstants.h"
 #include "Core/WindowGeometry.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/Numeric.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/UpdateCheck.h"
@@ -29,6 +30,7 @@
 #include <spdlog/spdlog.h>
 #include <toml++/toml.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -214,10 +216,70 @@ constexpr std::size_t MAX_BUILD_TEXT_BYTES = 256;
 }
 #endif
 
+/// An alert's name in [alerts] (#3078): "<name>" is its switch, "<name>_threshold" and "<name>_seconds" the rest.
+[[nodiscard]] constexpr std::string_view alertConfigName(Domain::AlertKind kind) noexcept
+{
+    switch (kind)
+    {
+    case Domain::AlertKind::Cpu:
+        return "cpu";
+    case Domain::AlertKind::Memory:
+        return "memory";
+    case Domain::AlertKind::CpuTemperature:
+        return "cpu_temperature";
+    case Domain::AlertKind::ProcessCpu:
+        return "process_cpu";
+    case Domain::AlertKind::Count:
+        break;
+    }
+    return {};
+}
+
+void readAlerts(const toml::table& config, Domain::AlertSettings& alerts)
+{
+    for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
+    {
+        const auto kind = static_cast<Domain::AlertKind>(index);
+        const std::string name(alertConfigName(kind));
+        Domain::AlertSetting& alert = alerts[kind];
+        if (const auto enabled = config["alerts"][name].value<bool>())
+        {
+            alert.enabled = *enabled;
+        }
+        const Domain::AlertThresholdRange range = Domain::alertThresholdRange(kind);
+        UserConfigHelpers::loadAndNarrowIntWithClamp(
+            config, "alerts", name + "_threshold", alert.threshold, alert.threshold, range.min, range.max);
+        UserConfigHelpers::loadAndNarrowIntWithClamp(config,
+                                                     "alerts",
+                                                     name + "_seconds",
+                                                     alert.holdSeconds,
+                                                     alert.holdSeconds,
+                                                     Domain::ALERT_HOLD_SECONDS_MIN,
+                                                     Domain::ALERT_HOLD_SECONDS_MAX);
+    }
+}
+
+[[nodiscard]] toml::table alertsTable(const Domain::AlertSettings& alerts)
+{
+    toml::table table;
+    for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
+    {
+        const auto kind = static_cast<Domain::AlertKind>(index);
+        const std::string name(alertConfigName(kind));
+        const Domain::AlertSetting& alert = alerts[kind];
+        const Domain::AlertThresholdRange range = Domain::alertThresholdRange(kind);
+        table.insert(name, alert.enabled);
+        table.insert(name + "_threshold", std::clamp(alert.threshold, range.min, range.max));
+        table.insert(name + "_seconds", std::clamp(alert.holdSeconds, Domain::ALERT_HOLD_SECONDS_MIN, Domain::ALERT_HOLD_SECONDS_MAX));
+    }
+    return table;
+}
+
 /// Reads every setting present in `config` into `settings`; keys that are absent leave the
 /// existing value alone.
 void readSettings(const toml::table& config, UserSettings& settings)
 {
+    readAlerts(config, settings.alerts);
 
     // Sampling / refresh interval
     UserConfigHelpers::loadAndNarrowInt64(config,
@@ -616,6 +678,7 @@ void readSettings(const toml::table& config, UserSettings& settings)
                 {"interface_scale", settings.interfaceScalePercent},
             },
         },
+        {"alerts", alertsTable(settings.alerts)},
         {"theme", toml::table{{"id", settings.themeId}}},
         {"font", toml::table{{"point_size", UI::clampFontPointSize(settings.fontPointSize)}}},
         {"window", windowTable},
@@ -717,6 +780,8 @@ renderConfig(toml::table& document, bool fileExists, const UserSettings& setting
     text << "#   [sampling] udp_event_trace: count UDP per process (true/false, default false: TCP only): on Windows "
             "through a kernel network event trace when TaskSmack runs as administrator, on Linux through an "
             "eBPF counter in an Administrator session\n";
+    text << "#   [alerts] cpu, memory, cpu_temperature, process_cpu: each alert on or off (true/false, default false), with "
+            "<name>_threshold (percent; degrees Celsius for the temperature) and <name>_seconds, how long it must last\n";
     text << "#   [metrics] max_sane_rate_bps: network rate ceiling for process and interface rates "
             "(1e9-1e11 bytes/sec); a higher rate is taken for a bad reading and shown as 0 (an interface's is also "
             "a gap in its chart); read at startup\n";

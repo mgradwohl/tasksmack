@@ -12,6 +12,7 @@
 #include "App/Panels/StorageSection.h"
 #include "App/SelectOverride.h"
 #include "Core/Event.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/GPUModel.h"
 #include "Domain/ISamplable.h"
@@ -143,6 +144,13 @@ class SystemMetricsPanel : public Panel
         m_ProcessModel = std::move(model);
     }
 
+    /// The alerts (#3078) this panel's sampler hands its readings to, from the composition root (ShellPanels). Set
+    /// before onAttach(); none by default.
+    void setAlertMonitor(std::shared_ptr<Domain::AlertMonitor> alerts) noexcept
+    {
+        m_Alerts = std::move(alerts);
+    }
+
     /// The System Information tab's sensor sampler (#2737), whose sensors with a home are drawn on this panel's
     /// tabs (#4876): core temperatures on CPU Cores, the CPU's on the Overview's CPU chart, disks' on their cards,
     /// a GPU's own on the GPU tab, the battery's under the Battery chart. Read only; held as a weak_ptr, like the
@@ -234,14 +242,17 @@ class SystemMetricsPanel : public Panel
     };
 
     /// A sampler for one model on its own named thread (#2731), started: @p hook builds the model's
-    /// probe(s) and seeds it there, before the first pass.
+    /// probe(s) and seeds it there, before the first pass. @p alerts, if any, reads each pass's sample after the model.
     [[nodiscard]] std::unique_ptr<Domain::BackgroundSampler> startSampler(std::string_view threadName,
                                                                           const std::shared_ptr<Domain::ISamplable>& model,
                                                                           std::string name,
-                                                                          std::function<void()> hook) const;
+                                                                          std::function<void()> hook,
+                                                                          const std::shared_ptr<Domain::AlertTap>& alerts = nullptr) const;
 
     // One sampler per data domain (#2731): CPU, memory, network and power; the disks; the GPUs and NPUs.
     // A slow source holds up only its own thread, and each model publishes with its own timestamp.
+    std::shared_ptr<Domain::AlertMonitor> m_Alerts; ///< The alerts (#3078), or none
+    std::shared_ptr<Domain::AlertTap> m_AlertTap;   ///< Held here: a sampler keeps only a weak_ptr
     std::unique_ptr<Domain::BackgroundSampler> m_SystemSampler;
     std::unique_ptr<Domain::BackgroundSampler> m_StorageSampler;
     std::unique_ptr<Domain::BackgroundSampler> m_GpuSampler;

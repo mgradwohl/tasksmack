@@ -730,6 +730,35 @@ TEST_F(UserConfigSaveLoadFixture, TheInterfaceScaleIsSavedAndLoadedAndAnOutOfRan
     }
 }
 
+// #3078: the alerts' switches, thresholds and durations.
+TEST_F(UserConfigSaveLoadFixture, TheAlertsAreSavedAndLoadedAndOffUntilTurnedOn)
+{
+    using Domain::AlertKind;
+    auto& config = UserConfig::get();
+    Domain::AlertSettings chosen;
+    chosen[AlertKind::Cpu] = {.enabled = true, .threshold = 75, .holdSeconds = 20};
+    chosen[AlertKind::CpuTemperature] = {.enabled = true, .threshold = 105, .holdSeconds = 5};
+    chosen[AlertKind::ProcessCpu] = {.enabled = false, .threshold = 33, .holdSeconds = 600};
+    config.settings().alerts = chosen;
+    config.save();
+    config.settings().alerts = {};
+    UserConfig::get().resetConfigPathForTesting(m_TempDir / "config.toml"); // load() reads a file once per run
+    config.load();
+    EXPECT_EQ(config.settings().alerts, chosen);
+    config.settings().alerts = {};
+
+    UserSettings settings;
+    ASSERT_TRUE(UserConfig::parseSettings("[sampling]\ninterval_ms = 1000\n", settings));
+    EXPECT_EQ(settings.alerts, Domain::AlertSettings{}) << "a file from before the alerts";
+
+    // Hand edits outside what Settings offers are brought back into it.
+    ASSERT_TRUE(UserConfig::parseSettings("[alerts]\nmemory = true\nmemory_threshold = 400\nmemory_seconds = 0\n"
+                                          "cpu_temperature_threshold = 5\ncpu_temperature_seconds = 999999\n",
+                                          settings));
+    EXPECT_EQ(settings.alerts[AlertKind::Memory], (Domain::AlertSetting{.enabled = true, .threshold = 100, .holdSeconds = 1}));
+    EXPECT_EQ(settings.alerts[AlertKind::CpuTemperature], (Domain::AlertSetting{.enabled = false, .threshold = 30, .holdSeconds = 3600}));
+}
+
 TEST_F(UserConfigSaveLoadFixture, CpuDetailsCollapsedIsSavedAndLoaded)
 {
     auto& config = UserConfig::get();
@@ -1278,6 +1307,7 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
                  processTableLayout,
                  pinnedProcesses,
                  refreshIntervalMs,
+                 alerts,
                  maxHistorySeconds,
                  socketStatsCacheTtlMs,
                  udpEventTrace,
@@ -1321,6 +1351,13 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
     EXPECT_EQ(processGroupBy, ProcessGrouping::GroupBy::None); // #3068
     EXPECT_EQ(refreshIntervalMs, Domain::Sampling::REFRESH_INTERVAL_DEFAULT_MS);
     EXPECT_EQ(refreshIntervalMs, 1000);
+    // #3078: every alert off until it is turned on.
+    using Domain::AlertKind;
+    using Domain::AlertSetting;
+    EXPECT_EQ(alerts[AlertKind::Cpu], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 60}));
+    EXPECT_EQ(alerts[AlertKind::Memory], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 60}));
+    EXPECT_EQ(alerts[AlertKind::CpuTemperature], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 30}));
+    EXPECT_EQ(alerts[AlertKind::ProcessCpu], (AlertSetting{.enabled = false, .threshold = 50, .holdSeconds = 60}));
     EXPECT_EQ(maxHistorySeconds, Domain::Sampling::HISTORY_SECONDS_DEFAULT);
     EXPECT_EQ(maxHistorySeconds, 300);
     EXPECT_EQ(socketStatsCacheTtlMs, Domain::Sampling::SOCKET_STATS_CACHE_TTL_MS_DEFAULT);

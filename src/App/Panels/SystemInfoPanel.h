@@ -6,6 +6,7 @@
 #include "Core/Event.h"
 #include "Core/GraphicsHostInfo.h"
 #include "Core/SaveFileDialog.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/CrashHistory.h"
 #include "Domain/SamplingConfig.h"
@@ -84,6 +85,13 @@ class SystemInfoPanel : public Panel
     void onEvent(Core::Event& event) override;
     void renderContent() override;
 
+    /// The alerts (#3078) this panel's sampler hands its readings to, from the composition root (ShellPanels). Set
+    /// before onAttach(); none by default.
+    void setAlertMonitor(std::shared_ptr<Domain::AlertMonitor> alerts) noexcept
+    {
+        m_Alerts = std::move(alerts);
+    }
+
     /// Whether the machine tab shows its CPU Cores tab (#5101), from SystemMetricsPanel::showsCpuCoresTab() each update.
     void setCpuCoresTabShown(bool shown) noexcept
     {
@@ -134,6 +142,8 @@ class SystemInfoPanel : public Panel
     // The sensors are a metric (#2737): read by a sampler of their own from attach to detach, at the
     // Settings refresh interval, whether or not the tab shows; the page draws their newest read.
     std::shared_ptr<Domain::SensorModel> m_Sensors;
+    std::shared_ptr<Domain::AlertMonitor> m_Alerts; ///< The alerts (#3078), or none
+    std::shared_ptr<Domain::AlertTap> m_AlertTap;   ///< Held here: the sampler keeps only a weak_ptr
     std::unique_ptr<Domain::BackgroundSampler> m_SensorSampler;
     std::shared_ptr<const Domain::SensorPublication> m_SensorPublication;
     std::chrono::milliseconds m_RefreshInterval{Domain::Sampling::REFRESH_INTERVAL_DEFAULT_MS};

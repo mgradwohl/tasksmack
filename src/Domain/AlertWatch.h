@@ -221,6 +221,13 @@ class ProcessAlertWatch
         return events;
     }
 
+    /// AlertWatch::peak() of a process with an alert or waiting for one; none for any other.
+    [[nodiscard]] std::optional<double> peak(std::int32_t pid, std::uint64_t startTimeTicks) const
+    {
+        const auto it = m_Entries.find(Identity{pid, startTimeTicks});
+        return it == m_Entries.end() ? std::nullopt : std::optional(it->second.watch.peak());
+    }
+
     /// How many processes have an alert now.
     [[nodiscard]] std::size_t activeCount() const noexcept
     {

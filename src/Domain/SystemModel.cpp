@@ -524,6 +524,7 @@ void SystemModel::updateFromCounterSeries(const CounterSeriesSource& next)
     }
     if (applied)
     {
+        ++m_SampleVersion;
         publish();
     }
 }
@@ -552,6 +553,7 @@ void SystemModel::updateFromCountersLocked(const Platform::SystemCounters& count
         std::swap(m_PrevInterfaceIndex, m_InterfaceIndex);
         m_HasPrevious = true;
     }
+    ++m_SampleVersion;
     // Outside the exclusive lock: the history copies take a shared lock only (#868).
     publish();
 }
@@ -586,6 +588,7 @@ void SystemModel::publish()
     {
         const SharedLock stateLock(m_Mutex);
         publication->version = m_PublicationVersion + 1;
+        publication->sampleVersion = m_SampleVersion;
         publication->snapshot = m_Snapshot;
         publication->timestamps = m_Timestamps.view();
         publication->cpuHistory = m_CpuHistory.view();

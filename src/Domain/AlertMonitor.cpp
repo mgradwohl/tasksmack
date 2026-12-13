@@ -1,0 +1,233 @@
+#include "AlertMonitor.h"
+
+#include "Domain/AlertWatch.h"
+#include "Domain/ProcessSnapshot.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+namespace Domain
+{
+
+namespace
+{
+
+[[nodiscard]] AlertRule ruleOf(const AlertSetting& setting) noexcept
+{
+    return {.threshold = static_cast<double>(setting.threshold), .hold = std::chrono::seconds(setting.holdSeconds)};
+}
+
+/// The alert of @p kind (and, for a process's, that process) that hasn't ended, or nullptr.
+[[nodiscard]] AlertRecord* findActive(AlertPublication& list, AlertKind kind, std::int32_t pid, std::uint64_t startTimeTicks)
+{
+    const auto it = std::ranges::find_if(
+        list.records,
+        [&](const AlertRecord& record)
+        { return record.kind == kind && !record.endedAt.has_value() && record.pid == pid && record.startTimeTicks == startTimeTicks; });
+    return it == list.records.end() ? nullptr : &*it;
+}
+
+/// Makes room for one more record: the oldest that has ended goes, or the oldest of all when none has.
+void makeRoom(std::vector<AlertRecord>& records)
+{
+    if (records.size() < AlertMonitor::MAX_RECORDS)
+    {
+        return;
+    }
+    const auto ended = std::ranges::find_if(records, [](const AlertRecord& record) { return record.endedAt.has_value(); });
+    records.erase(ended != records.end() ? ended : records.begin());
+}
+
+} // namespace
+
+AlertMonitor::AlertMonitor(WallClock unixSeconds) : m_UnixSeconds(std::move(unixSeconds))
+{}
+
+std::int64_t AlertMonitor::systemUnixSeconds()
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::shared_ptr<AlertPublication> AlertMonitor::nextLocked() const
+{
+    auto next = std::make_shared<AlertPublication>(*m_Publication.load());
+    ++next->version;
+    return next;
+}
+
+void AlertMonitor::commitLocked(std::shared_ptr<AlertPublication> next)
+{
+    next->activeCount = static_cast<std::size_t>(
+        std::ranges::count_if(next->records, [](const AlertRecord& record) { return !record.endedAt.has_value(); }));
+    m_Publication.commit(std::move(next));
+}
+
+void AlertMonitor::setSettings(const AlertSettings& settings)
+{
+    const std::scoped_lock lock(m_Mutex);
+    if (settings == m_Settings)
+    {
+        return;
+    }
+    std::shared_ptr<AlertPublication> next;
+    for (const AlertRecord& record : m_Publication.load()->records)
+    {
+        if (!record.endedAt.has_value() && !settings[record.kind].enabled)
+        {
+            next = nextLocked();
+            break;
+        }
+    }
+    if (next != nullptr)
+    {
+        const std::int64_t when = m_UnixSeconds();
+        for (AlertRecord& record : next->records)
+        {
+            if (!record.endedAt.has_value() && !settings[record.kind].enabled)
+            {
+                record.endedAt = when;
+                record.peak = record.kind == AlertKind::ProcessCpu
+                                ? m_ProcessWatch.peak(record.pid, record.startTimeTicks).value_or(record.peak)
+                                : m_Watches.at(static_cast<std::size_t>(record.kind)).peak();
+            }
+        }
+        commitLocked(std::move(next));
+    }
+    // Off forgets the wait too: turned on again, an alert starts from nothing.
+    for (std::size_t kind = 0; kind < ALERT_KIND_COUNT; ++kind)
+    {
+        if (!settings.byKind.at(kind).enabled)
+        {
+            m_Watches.at(kind) = AlertWatch{};
+        }
+    }
+    if (!settings[AlertKind::ProcessCpu].enabled)
+    {
+        m_ProcessWatch = ProcessAlertWatch{};
+    }
+    m_Settings = settings;
+}
+
+bool AlertMonitor::observe(AlertKind kind, std::chrono::steady_clock::time_point now, std::optional<double> value)
+{
+    const std::scoped_lock lock(m_Mutex);
+    const AlertSetting setting = m_Settings[kind];
+    if (!setting.enabled)
+    {
+        return false;
+    }
+    // Judged on a copy, kept once the list is published: if that throws (no memory), the next reading judges it again.
+    AlertWatch& kept = m_Watches.at(static_cast<std::size_t>(kind));
+    AlertWatch watch = kept;
+    const AlertChange change = watch.observe(ruleOf(setting), now, value);
+    if (change == AlertChange::None)
+    {
+        kept = watch;
+        return false;
+    }
+    std::shared_ptr<AlertPublication> next = nextLocked();
+    if (change == AlertChange::Started)
+    {
+        makeRoom(next->records);
+        next->records.push_back({
+            .id = m_LastId + 1,
+            .kind = kind,
+            .threshold = setting.threshold,
+            .holdSeconds = setting.holdSeconds,
+            .peak = watch.peak(),
+            .startedAt = m_UnixSeconds(),
+            .endedAt = std::nullopt,
+            .pid = 0,
+            .startTimeTicks = 0,
+            .processName = {},
+            .processExited = false,
+        });
+        ++m_LastId;
+    }
+    else if (AlertRecord* const record = findActive(*next, kind, 0, 0); record != nullptr)
+    {
+        record->endedAt = m_UnixSeconds();
+        record->peak = watch.peak();
+    }
+    commitLocked(std::move(next));
+    kept = watch;
+    return true;
+}
+
+bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, std::span<const ProcessSnapshot> processes)
+{
+    const std::scoped_lock lock(m_Mutex);
+    const AlertSetting setting = m_Settings[AlertKind::ProcessCpu];
+    if (!setting.enabled)
+    {
+        return false;
+    }
+    std::vector<ProcessAlertWatch::Reading> readings;
+    readings.reserve(processes.size());
+    for (const ProcessSnapshot& process : processes)
+    {
+        if (process.cpuTimeIsIdle)
+        {
+            continue; // Windows' System Idle Process: busy whenever the machine isn't
+        }
+        readings.push_back({
+            .pid = process.pid,
+            .startTimeTicks = process.startTimeTicks,
+            .name = process.name,
+            .value = process.cpuPercentMeasured ? std::optional(process.cpuPercent) : std::nullopt,
+        });
+    }
+    // As in observe(): judged on a copy. It holds only the processes over the threshold or with an alert.
+    ProcessAlertWatch watch = m_ProcessWatch;
+    std::vector<ProcessAlertWatch::Event> events = watch.observe(ruleOf(setting), now, readings);
+    if (events.empty())
+    {
+        m_ProcessWatch = std::move(watch);
+        return false;
+    }
+    // The ends first, so that in a full list makeRoom() lets an alert that ends now go, not one still on.
+    std::ranges::stable_partition(events, [](const ProcessAlertWatch::Event& event) { return event.change == AlertChange::Ended; });
+    std::shared_ptr<AlertPublication> next = nextLocked();
+    const std::int64_t when = m_UnixSeconds();
+    std::uint64_t lastId = m_LastId;
+    for (ProcessAlertWatch::Event& event : events)
+    {
+        if (event.change == AlertChange::Started)
+        {
+            makeRoom(next->records);
+            next->records.push_back({
+                .id = ++lastId,
+                .kind = AlertKind::ProcessCpu,
+                .threshold = setting.threshold,
+                .holdSeconds = setting.holdSeconds,
+                .peak = event.peak,
+                .startedAt = when,
+                .endedAt = std::nullopt,
+                .pid = event.pid,
+                .startTimeTicks = event.startTimeTicks,
+                .processName = std::move(event.name),
+                .processExited = false,
+            });
+        }
+        else if (AlertRecord* const record = findActive(*next, AlertKind::ProcessCpu, event.pid, event.startTimeTicks); record != nullptr)
+        {
+            record->endedAt = when;
+            record->peak = event.peak;
+            record->processExited = event.exited;
+        }
+    }
+    commitLocked(std::move(next));
+    m_LastId = lastId;
+    m_ProcessWatch = std::move(watch);
+    return true;
+}
+
+} // namespace Domain
