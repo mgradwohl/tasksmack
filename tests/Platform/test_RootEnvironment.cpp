@@ -4,16 +4,20 @@
 
 #include "Platform/Linux/RootEnvironment.h"
 #include "Platform/Linux/SessionUser.h"
+#include "Support/CiRealSystem.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <ios>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -455,6 +459,211 @@ TEST(RootEnvironmentRootTest, OpenAsUserOpensOnlyWhatThatUserCould)
     EXPECT_EQ(::setfsgid(static_cast<gid_t>(-1)), 0) << "and its group";
     std::error_code error;
     std::filesystem::remove_all(dir, error);
+}
+/// A root session sudo started, for one test: the environment and the user's recorded values are put back after it. The
+/// cookie file is the invoking user's, in a folder of theirs.
+class SudoSession
+{
+  public:
+    SudoSession() : m_UserSideValues(SessionUser::userSideValues())
+    {
+        for (const char* const* entry = environ; *entry != nullptr; ++entry)
+        {
+            m_Environment.emplace_back(*entry);
+        }
+        const std::string sudoUid = SessionUser::processVariable("SUDO_UID").value_or("");
+        std::from_chars(sudoUid.data(), sudoUid.data() + sudoUid.size(), m_User);
+        if (::mkdtemp(m_Dir.data()) == nullptr)
+        {
+            return;
+        }
+        std::ofstream(cookie()) << COOKIE;
+        m_Ready = m_User != 0 && ::chown(m_Dir.c_str(), m_User, 0) == 0 && ::chown(cookie().c_str(), m_User, 0) == 0;
+        // Open to every account, so whose the file is decides, not who can reach it.
+        m_Ready = m_Ready && ::chmod(m_Dir.c_str(), 0755) == 0 && ::chmod(cookie().c_str(), 0644) == 0;
+        // sudo alone says who started it, until a test says otherwise
+        ::unsetenv("PKEXEC_UID");
+        ::unsetenv("DOAS_USER");
+        set("DISPLAY", ":99");
+        set("XAUTHORITY", cookie().string());
+    }
+    ~SudoSession()
+    {
+        if (const std::optional<std::string> copy = xauthority(); copy.has_value() && copy->contains("/tasksmack-xauthority-"))
+        {
+            ::unlink(copy->c_str());
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(m_Dir, ec);
+        ::clearenv();
+        for (const std::string& entry : m_Environment)
+        {
+            const std::size_t equals = entry.find('=');
+            set(entry.substr(0, equals), entry.substr(equals + 1));
+        }
+        SessionUser::userSideValues() = m_UserSideValues;
+    }
+    SudoSession(const SudoSession&) = delete;
+    SudoSession& operator=(const SudoSession&) = delete;
+    SudoSession(SudoSession&&) = delete;
+    SudoSession& operator=(SudoSession&&) = delete;
+
+    static constexpr std::string_view COOKIE = "MIT-MAGIC-COOKIE-1 0123";
+
+    /// Whether sudo said who started it, and the cookie file could be made theirs.
+    [[nodiscard]] bool ready() const
+    {
+        return m_Ready;
+    }
+    [[nodiscard]] uid_t user() const
+    {
+        return m_User;
+    }
+    [[nodiscard]] std::filesystem::path cookie() const
+    {
+        return std::filesystem::path(m_Dir) / "cookie";
+    }
+    /// Makes the cookie file @p uid's; whether that account can then open it.
+    [[nodiscard]] bool giveCookieTo(uid_t uid) const
+    {
+        const int file = ::chown(cookie().c_str(), uid, 0) == 0 ? openAsUser(cookie().string(), uid) : -1;
+        return file >= 0 && ::close(file) == 0;
+    }
+    static void set(const std::string& name, const std::string& value)
+    {
+        ::setenv(name.c_str(), value.c_str(), 1);
+    }
+    /// The XAUTHORITY this process has now.
+    [[nodiscard]] static std::optional<std::string> xauthority()
+    {
+        return SessionUser::processVariable("XAUTHORITY");
+    }
+
+  private:
+    std::map<std::string, std::optional<std::string>, std::less<>> m_UserSideValues;
+    std::vector<std::string> m_Environment;
+    // In /tmp, not TMPDIR: CI's is under /home/runner, which another account can't pass through, and then that, not the
+    // check a test is about, would keep the cookie from being copied.
+    std::string m_Dir = "/tmp/tasksmack-root-xauthority-XXXXXX";
+    uid_t m_User = 0;
+    bool m_Ready = false;
+};
+
+/// Why a test of SudoSession can't run here, or nullopt in CI's root pass.
+std::optional<std::string> noSudoSessionReason()
+{
+    return ::geteuid() == 0 ? ::TestSupport::ciRealSystemSkipReason()
+                            : std::optional<std::string>("needs root: CI runs this suite under sudo");
+}
+
+/// As root only (CI's root pass, tools/common.sh root_test_filter), as all of these: they replace the environment and
+/// write in root's runtime folder.
+TEST(RootEnvironmentRootTest, TheInvokingUsersCookieIsCopiedForRootAlone)
+{
+    if (const std::optional<std::string> reason = noSudoSessionReason(); reason.has_value())
+    {
+        GTEST_SKIP() << *reason;
+    }
+    const SudoSession session;
+    ASSERT_TRUE(session.ready());
+    applyToThisProcess(true);
+
+    const std::optional<std::string> copy = SudoSession::xauthority();
+    ASSERT_TRUE(copy.has_value());
+    EXPECT_NE(*copy, session.cookie().string()) << "never the user's own file";
+    std::ifstream in(*copy);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), SudoSession::COOKIE);
+    struct stat info = {};
+    ASSERT_EQ(::lstat(copy->c_str(), &info), 0);
+    EXPECT_EQ(info.st_uid, 0U);
+    EXPECT_EQ(info.st_mode & 07777U, 0600U);
+    EXPECT_EQ(SessionUser::userSideVariable("XAUTHORITY"), session.cookie().string()) << "programs started as the user get theirs";
+    EXPECT_EQ(SessionUser::processVariable("DBUS_SESSION_BUS_ADDRESS"), std::string(NO_SESSION_BUS));
+}
+
+TEST(RootEnvironmentRootTest, ACookieFileThatIsNotTheInvokingUsersIsNotCopied)
+{
+    if (const std::optional<std::string> reason = noSudoSessionReason(); reason.has_value())
+    {
+        GTEST_SKIP() << *reason;
+    }
+    {
+        const SudoSession session;
+        ASSERT_TRUE(session.ready());
+        ASSERT_EQ(::chown(session.cookie().c_str(), 0, 0), 0);
+        ASSERT_EQ(::chmod(session.cookie().c_str(), 0644), 0); // the user may read it: whose it is decides
+        applyToThisProcess(true);
+        EXPECT_EQ(SudoSession::xauthority(), std::nullopt) << "root's";
+    }
+    {
+        const SudoSession session;
+        ASSERT_TRUE(session.ready());
+        const std::string link = session.cookie().string() + "-link";
+        ASSERT_EQ(::symlink(session.cookie().c_str(), link.c_str()), 0);
+        SudoSession::set("XAUTHORITY", link);
+        applyToThisProcess(true);
+        EXPECT_EQ(SudoSession::xauthority(), std::nullopt) << "a link, even to their own";
+    }
+    {
+        const SudoSession session;
+        ASSERT_TRUE(session.ready());
+        std::ofstream(session.cookie(), std::ios::trunc).close();
+        applyToThisProcess(true);
+        EXPECT_EQ(SudoSession::xauthority(), std::nullopt) << "an empty one";
+    }
+}
+
+/// #4186: who started the session is believed only when a process of theirs is above this one.
+TEST(RootEnvironmentRootTest, NoCookieIsCopiedForAUserWhoDidNotStartTheSession)
+{
+    if (const std::optional<std::string> reason = noSudoSessionReason(); reason.has_value())
+    {
+        GTEST_SKIP() << *reason;
+    }
+    // Each cookie is one that would be copied, were the claim believed: the check on the claim is all that refuses it.
+    {
+        const SudoSession session;
+        ASSERT_TRUE(session.ready());
+        ASSERT_TRUE(session.giveCookieTo(1));
+        SudoSession::set("SUDO_UID", "1");
+        applyToThisProcess(true);
+        EXPECT_EQ(SudoSession::xauthority(), std::nullopt) << "another account";
+    }
+    {
+        const SudoSession session;
+        ASSERT_TRUE(session.ready());
+        SudoSession::set("SUDO_UID", std::to_string(session.user()) + "x");
+        applyToThisProcess(true);
+        EXPECT_EQ(SudoSession::xauthority(), std::nullopt) << "not a number";
+    }
+    {
+        const SudoSession session;
+        ASSERT_TRUE(session.ready());
+        ::unsetenv("SUDO_UID");
+        applyToThisProcess(true);
+        EXPECT_EQ(SudoSession::xauthority(), std::nullopt) << "no one named, as under su";
+    }
+}
+
+TEST(RootEnvironmentRootTest, DoasNamesTheInvokingUserByName)
+{
+    if (const std::optional<std::string> reason = noSudoSessionReason(); reason.has_value())
+    {
+        GTEST_SKIP() << *reason;
+    }
+    for (const bool invoker : {true, false})
+    {
+        const SudoSession session;
+        ASSERT_TRUE(session.ready());
+        const passwd* account = ::getpwuid(invoker ? session.user() : 1);
+        ASSERT_NE(account, nullptr);
+        const std::string name = account->pw_name;
+        ASSERT_TRUE(session.giveCookieTo(account->pw_uid));
+        ::unsetenv("SUDO_UID");
+        SudoSession::set("DOAS_USER", name);
+        applyToThisProcess(true);
+        EXPECT_EQ(SudoSession::xauthority().has_value(), invoker) << name;
+    }
 }
 
 // #4811: the session's Xauthority copy is removed when TaskSmack exits, unless a root program it started may still open
