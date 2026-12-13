@@ -178,6 +178,7 @@ DWORD answer(FakeTable& table, PVOID data, PDWORD size)
         return ERROR_INSUFFICIENT_BUFFER;
     }
     std::memcpy(data, table.bytes.data(), table.bytes.size());
+    *size = needed; // as Windows does
     return NO_ERROR;
 }
 

@@ -8,6 +8,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace Platform::Windows
@@ -72,16 +73,22 @@ SocketTableCopy copySocketTable(const SocketTableFunctions& api, SocketTable tab
         const DWORD status = callTable(api, table, buffer.data(), &size);
         if (status == NO_ERROR)
         {
-            return {.ok = true, .error = NO_ERROR, .detail = {}};
+            // The size comes back as the table's own (Windows adds a few bytes, less than a row).
+            return {
+                .ok = true,
+                .error = NO_ERROR,
+                .detail = {},
+                .bytes = std::span<const std::byte>(buffer).first(std::min<std::size_t>(size, buffer.size())),
+            };
         }
         if (status != ERROR_INSUFFICIENT_BUFFER)
         {
-            return {.ok = false, .error = status, .detail = Platform::WinString::win32ErrorText(status)};
+            return {.ok = false, .error = status, .detail = Platform::WinString::win32ErrorText(status), .bytes = {}};
         }
         // Room for the sockets opened before the next call, too.
         buffer.resize(static_cast<std::size_t>(size) + (static_cast<std::size_t>(size) / 4) + 1024);
     }
-    return {.ok = false, .error = ERROR_INSUFFICIENT_BUFFER, .detail = "the socket table kept growing while it was read"};
+    return {.ok = false, .error = ERROR_INSUFFICIENT_BUFFER, .detail = "the socket table kept growing while it was read", .bytes = {}};
 }
 
 ConnectionState toConnectionState(DWORD mibState) noexcept
