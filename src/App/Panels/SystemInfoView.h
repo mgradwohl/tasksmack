@@ -108,19 +108,18 @@ struct SystemInfoViewState
 {
     std::string filter;
     bool showIdentifiers = false;
+    /// Whether the machine tab has its CPU Cores tab (#5101), set by the panel: without it, the Sensors section lists
+    /// the CPU's sensors that tab would draw.
+    bool cpuCoresTab = true;
+    bool sectionsCpuCoresTab = true; ///< `cpuCoresTab` as `sections` were built
 
     /// Core's graphics facts for the Graphics & displays section (#1519), set by the panel with each new
     /// read; the sections are built from it and the snapshot together.
     Core::GraphicsHostInfo host;
 
-    /// Whether the machine tab has its CPU Cores tab (#5101), set by the panel: without it, the Sensors section lists
-    /// the CPU's sensors that tab would draw.
-    bool cpuCoresTab = true;
-
     std::vector<SystemInfo::Section> sections;
     std::uint64_t sectionsVersion = 0;        ///< The page read the sections were built from
     std::uint64_t sectionsSensorsVersion = 0; ///< The sensor read they were built from (#2737)
-    bool sectionsCpuCoresTab = true;          ///< `cpuCoresTab` as they were built
     std::uint64_t sectionsGeneration = 0;     ///< Counts rebuilds, for the visible rows
     std::string readAtText;                   ///< "Read at HH:MM:SS", with the sections.
     /// How the toolbar showed the read time last frame (#1922): shortened or wrapped when the row is narrow.
