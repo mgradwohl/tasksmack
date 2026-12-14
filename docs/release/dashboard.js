@@ -1362,10 +1362,14 @@
     ['High-severity bug opened to closed, median', (f) => (f.bug_lead_hours.high ? span(f.bug_lead_hours.high.median) + ' (' + f.bug_lead_hours.high.n + ')' : '–'), (f) => median(f.bug_lead_hours.high), 'down'],
     ['Pull request size, median lines', (f) => (f.pull_request_lines ? number.format(Math.round(f.pull_request_lines.median)) : '–'), (f) => median(f.pull_request_lines), 'down'],
     ['Issues reopened', (f) => (f.reopened == null ? '–' : number.format(f.reopened)), (f) => f.reopened ?? null, 'down'],
+    ['Patch releases it needed', (f) => (f.patches == null ? '–' : number.format(f.patches)), (f) => f.patches ?? null, 'down'],
+    ['Pull requests that reverted a change', (f) => (f.reverts == null ? '–' : number.format(f.reverts)), (f) => f.reverts ?? null, 'down'],
     ['Share of the cycle red', (f) => f.red.percent + '% (' + span(f.red.hours) + ')', (f) => f.red.percent, 'down'],
     ['Longest red stretch', (f) => span(f.red.longest_hours), (f) => f.red.longest_hours, 'down'],
     ['Branch CI pass rate', (f) => (f.ci.pass_percent == null ? '–' : f.ci.pass_percent + '%'), (f) => f.ci.pass_percent, 'up'],
     ['Cycle length', (f) => f.days + ' d', (f) => f.days, null],
+    ...[['Building, up to the freeze', 'building'], ['Frozen, up to the approval', 'frozen'], ['Candidate, up to the release', 'candidate']].map(([name, stage]) =>
+      [name, (f) => (f.stages && f.stages[stage] != null ? f.stages[stage] + ' d' : '–'), (f) => (f.stages ? f.stages[stage] ?? null : null), null]),
     ['Issues closed', (f) => number.format(f.issues_closed), (f) => f.issues_closed, null],
     ['Carried in from before', (f) => number.format(f.carried_in), (f) => f.carried_in, null],
     ['Added during the cycle', (f) => number.format(f.added_during), (f) => f.added_during, null],
@@ -1395,6 +1399,22 @@
     if (change.gain === 0) return el('td', { text: 'no change' });
     const better = change.gain > 0;
     return el('td', { class: better ? 'better' : 'worse' }, el('span', { 'aria-hidden': 'true', text: better ? '▲ ' : '▼ ' }), share + (better ? ' better' : ' worse'));
+  }
+
+  /** How fast each lane closed issues, for the release being read and the one before it (#4545). */
+  function laneSpeed(current, before) {
+    const releases = [current, before].filter((entry) => entry && entry.figures.lanes && entry.figures.lanes.length);
+    const lanes = new Map(releases.flatMap((entry) => entry.figures.lanes.map((lane) => [lane.name, true])));
+    if (!lanes.size) return null;
+    const rows = ordered(LANES, lanes).flatMap((name) => releases.map((entry) => ({ name, entry, lane: entry.figures.lanes.find((lane) => lane.name === name) })))
+      .filter((row) => row.lane);
+    return el('div', { class: 'block' }, el('h3', { text: 'Speed by lane' }),
+      el('div', { class: 'scroll' }, el('table', { class: 'lane-speed' },
+        el('thead', null, el('tr', null, ['Lane', 'Issues closed', 'Per day', 'Opened to closed', 'Wait before work started', 'Pull request ready to merged'].map((text) => el('th', { scope: 'col', text })))),
+        el('tbody', null, rows.map(({ name, entry, lane }) => el('tr', null,
+          el('th', { scope: 'row', text: laneName(name) + ', ' + entry.title + (entry.stage === 'released' ? '' : ' so far') }),
+          [number.format(lane.closed), lane.closed_per_day ?? '–', span(median(lane.lead_hours)), span(median(lane.queue_hours)), span(median(lane.review_hours))].map((text) => el('td', { text }))))))),
+      el('p', { class: 'footnote', text: 'By the issue\'s lane label; the times are medians. The lanes take different work, so a slower one isn\'t a worse one.' }));
   }
 
   function compare(release) {
@@ -1436,8 +1456,9 @@
           before ? el('th', { scope: 'col', text: 'Change from ' + before.title }) : null,
           others.map((entry) => el('th', { scope: 'col', text: heading(entry) })))),
         el('tbody', null, body))),
-      el('p', { class: 'footnote', text: 'Each cycle runs from the release before it to its own. "Work started" is when the first linked pull request opened, for every release. Medians, so a few issues carried for months don\'t decide a figure.' }),
-      partial.length ? el('p', { class: 'footnote', text: '† ' + partial.map((entry) => entry.title + "'s milestone was opened " + entry.figures.tracked_days + ' days before it shipped, so earlier work in that cycle is not counted').join('; ') + '.' }) : null);
+      el('p', { class: 'footnote', text: 'Each cycle runs from the release before it to its own. "Work started" is when the first linked pull request opened, for every release. Medians, so a few issues carried for months don\'t decide a figure. Patch releases are counted to date, and reverts by their pull request\'s title.' }),
+      partial.length ? el('p', { class: 'footnote', text: '† ' + partial.map((entry) => entry.title + "'s milestone was opened " + entry.figures.tracked_days + ' days before it shipped, so earlier work in that cycle is not counted').join('; ') + '.' }) : null,
+      laneSpeed(current, before));
   }
 
   function footer(release) {

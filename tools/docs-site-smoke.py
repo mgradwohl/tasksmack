@@ -418,6 +418,14 @@ def _check_release_dashboard(page: Page, site: str) -> None:
     if page.locator(".compare td.better, .compare td.worse").count() == 0:
         raise AssertionError("the comparison table shows no change against the previous release")
 
+    # How fast each lane went, and how long each stage took (#4545).
+    lanes = page.locator(".lane-speed tbody th").all_text_contents()
+    if lanes != ["Windows, v1.1.0 so far"]:
+        raise AssertionError(f"the speed by lane lists {lanes}")
+    stage = page.locator(".compare tbody tr", has_text="Building, up to the freeze").locator("td.now").text_content()
+    if stage != "7.9 d":
+        raise AssertionError(f"the time spent building reads {stage!r}")
+
     # The picker switches release, and ?m= opens one directly. A planned release has only its scope.
     page.select_option("#release-select", "v1.2.0")
     expect_release(page, "v1.2.0")

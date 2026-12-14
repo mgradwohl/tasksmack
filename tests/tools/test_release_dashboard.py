@@ -928,6 +928,55 @@ class FigureTests(unittest.TestCase):
         closed = [issue for issue in self.issues() if not issue["open"]]
         self.assertEqual([rate["days_left"] for rate in dashboard.pace(closed, NOW)], [0.0, 0.0, 0.0])
 
+    def test_stage_lengths(self):
+        def stages(freeze=None, approval=None, released=None):
+            signals = {"freeze": {"at": freeze} if freeze else None, "approval": {"at": approval} if approval else None}
+            return list(dashboard.stage_days(signals, when(10), released, when(20)).values())
+
+        self.assertEqual(stages(), [10.0, None, None])  # still building
+        self.assertEqual(stages(released=when(19)), [None, None, None])  # shipped with no freeze line
+        self.assertEqual(stages(when(16)), [6.0, 4.0, None])  # in its freeze
+        self.assertEqual(stages(when(16), when(18)), [6.0, 2.0, 2.0])  # a candidate
+        self.assertEqual(stages(when(16), when(18), when(19)), [6.0, 2.0, 1.0])  # shipped
+
+    def test_speed_by_lane(self):
+        def closed(number, lane, days, pulls=(), completed=True):
+            return {
+                "n": number, "lane": lane, "open": False, "completed": completed, "joined": when(1), "created": when(1),
+                "closed": when(1 + days), "started_pr": when(2) if pulls else None, "pull_requests": [{"n": n} for n in pulls],
+            }
+
+        issues = [
+            closed(1, "WSL", 2, (50,)), closed(2, "WSL", 4, (50, 51)), closed(3, "WSL", 9, completed=False),
+            closed(4, "Shared", 1), closed(5, "None", 1), {**closed(6, "Windows", 1), "open": True},
+        ]
+        pulls = [
+            {"n": 50, "merged": when(3), "review": when(2)},
+            {"n": 51, "merged": None, "review": when(2)},
+            {"n": 52, "merged": when(9), "review": when(2)},  # closes none of them
+        ]
+        shared, wsl = dashboard.lane_speed(issues, pulls, 10.0)
+        self.assertEqual((shared["name"], shared["closed"], shared["queue_hours"], shared["review_hours"]), ("Shared", 1, None, None))
+        self.assertEqual((wsl["name"], wsl["closed"], wsl["closed_per_day"]), ("WSL", 3, 0.3))
+        self.assertEqual((wsl["lead_hours"]["n"], wsl["lead_hours"]["median"]), (2, 72.0))  # the dropped one has no time
+        self.assertEqual(wsl["review_hours"], {"n": 1, "median": 24.0, "p90": 24.0})
+
+    def test_patch_releases_a_shipped_minor_needed(self):
+        def entry(title, stage):
+            return {"milestone": {"title": title, "state": "x"}, "stage": stage, "cycle": {"start": None, "end": None},
+                    "counts": {"open": 0, "issues": 0}, "figures": {}}
+
+        built = [
+            entry("v0.11.0", "released"), entry("v0.11.1", "released"), entry("v0.11.2", "building"),
+            entry("v0.10.0", "released"), entry("v0.12.0", "building"),
+        ]
+        index = dashboard.build_index(built, REPOSITORY, NOW)
+        self.assertEqual(
+            {release["title"]: release["figures"]["patches"] for release in index["releases"]},
+            {"v0.10.0": 0, "v0.11.0": 1, "v0.11.1": None, "v0.11.2": None, "v0.12.0": None},
+        )
+        self.assertNotIn("patches", built[0]["figures"])  # the release's own file is final
+
     def test_release_figures(self):
         figures = build("v1.1.0")["figures"]
         self.assertEqual(figures["days"], 10.0)
@@ -1794,14 +1843,16 @@ class PullRequestCiTests(unittest.TestCase):
             def rest(self, path, **params):
                 asked.append((path, params))
                 if path == "/search/issues":
-                    return {"total_count": 12}
+                    titles = ['Revert "feat: x"', "revert(ui): y", "ci: the revert guard", "Revert test refactoring"]
+                    return {"total_count": 12, "items": [{"title": title} for title in titles]}
                 return {"total_count": 40 if params["status"] == "success" else 8}
 
         found = dashboard.collect_pr_ci(Fake(), when(10), when(20))
-        self.assertEqual(found, {"success": 40, "failure": 8, "merged": 12})
+        self.assertEqual(found, {"success": 40, "failure": 8, "merged": 12, "reverts": 2})
         search = asked[0][1]["q"]
         self.assertEqual(search, f"repo:{REPOSITORY} is:pr is:merged merged:2026-01-10T00:00:00Z..2026-01-20T00:00:00Z")
-        runs = asked[1]
+        self.assertIn(" revert in:title ", asked[1][1]["q"])
+        runs = asked[2]
         self.assertEqual(runs[0], "actions/workflows/ci.yml/runs")
         self.assertEqual((runs[1]["event"], runs[1]["branch"], runs[1]["status"]), ("pull_request", None, "success"))
 
