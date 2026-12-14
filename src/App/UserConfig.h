@@ -398,12 +398,17 @@ class UserConfig
     std::string m_FileProblem TS_GUARDED_BY(m_FileProblemMutex);
     std::atomic<std::uint64_t> m_FileProblemVersion = 0;
     bool m_FileProblemIsLoads TS_GUARDED_BY(m_FileProblemMutex) = false; // the notice says the file wasn't used (#4744)
+    bool m_FileProblemGiven TS_GUARDED_BY(m_FileProblemMutex) = false;   // this write gave its own reason (#5119)
+    bool m_WriteReadFile TS_GUARDED_BY(m_WriteMutex) = false;            // this write read the file, or found none
     /// Records @p problem (empty: none) for fileProblem(): load()'s notice for a file it couldn't use, or none once one
     /// is read or saved. The version moves only when the text changes.
     void setFileProblem(std::string problem) TS_EXCLUDES(m_FileProblemMutex);
     /// Records a save's refusal for fileProblem(), unless load()'s notice stands (#4744): that one already says the
     /// defaults are in use and nothing is saved over the file, which a save's reason would hide.
     void setSaveRefusal(std::string problem) TS_EXCLUDES(m_FileProblemMutex);
+    /// The notice for a save that failed without giving a reason through either of those (#5119). It replaces an earlier
+    /// save's reason, which isn't this one's, and load()'s once this save has read the file, which is then mended.
+    void setUnexplainedSaveFailure() TS_REQUIRES(m_WriteMutex) TS_EXCLUDES(m_FileProblemMutex);
 
     /// Whether @p step is the one a test made fail; sets errno to its error if so.
     [[nodiscard]] bool saveStepFails(SaveStep step) const noexcept;
@@ -428,6 +433,8 @@ class UserConfig
     /// The file write behind save() and saveInBackground(): @p settings merged into the file as it is.
     /// Logs why when it fails. Serialised by m_WriteMutex; on success @p settings becomes m_Synced.
     [[nodiscard]] bool writeSettings(const UserSettings& settings) TS_EXCLUDES(m_WriteMutex);
+    /// writeSettings()'s write itself, which logs why it fails; writeSettings() tells the user (#5119).
+    [[nodiscard]] bool writeConfigFile(const UserSettings& settings) TS_REQUIRES(m_WriteMutex);
     /// writeSettings() for a config folder an elevated restart was handed and still holds (#3774): config.toml read
     /// and replaced only through @p folder, relative to the folder held. Called with m_WriteMutex held.
     [[nodiscard]] bool writeIntoHandedOver(const Platform::IHandedOverFolder& folder, const UserSettings& settings)

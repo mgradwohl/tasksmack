@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <locale>
@@ -1169,6 +1170,7 @@ std::string UserConfig::fileProblem() const
 void UserConfig::setFileProblem(std::string problem)
 {
     const std::scoped_lock lock(m_FileProblemMutex);
+    m_FileProblemGiven = true;
     m_FileProblemIsLoads = !problem.empty();
     if (m_FileProblem != problem)
     {
@@ -1180,12 +1182,29 @@ void UserConfig::setFileProblem(std::string problem)
 void UserConfig::setSaveRefusal(std::string problem)
 {
     const std::scoped_lock lock(m_FileProblemMutex);
+    m_FileProblemGiven = true;
     if (m_FileProblemIsLoads || m_FileProblem == problem)
     {
         return;
     }
     m_FileProblem = std::move(problem);
     m_FileProblemVersion.fetch_add(1, std::memory_order_release);
+}
+
+void UserConfig::setUnexplainedSaveFailure()
+{
+    std::string problem = ConfigFileProblem::couldNotSave(Core::pathToUtf8(m_ConfigPath), "couldn't be written; the log says why");
+    const std::scoped_lock lock(m_FileProblemMutex);
+    if (m_FileProblemGiven || (m_FileProblemIsLoads && !m_WriteReadFile))
+    {
+        return;
+    }
+    m_FileProblemIsLoads = false;
+    if (m_FileProblem != problem)
+    {
+        m_FileProblem = std::move(problem);
+        m_FileProblemVersion.fetch_add(1, std::memory_order_release);
+    }
 }
 
 auto UserConfig::parseSettings(std::string_view tomlText, UserSettings& settings) -> bool
@@ -1217,6 +1236,30 @@ bool UserConfig::writeSettings(const UserSettings& settings)
 {
     // One write at a time, a background one or save()'s, and m_Synced with it.
     const std::scoped_lock writeLock(m_WriteMutex);
+    m_WriteReadFile = false;
+    {
+        const std::scoped_lock lock(m_FileProblemMutex);
+        m_FileProblemGiven = false;
+    }
+    try
+    {
+        if (writeConfigFile(settings))
+        {
+            return true;
+        }
+    }
+    catch (const std::exception& err)
+    {
+        spdlog::error("Not saving settings to {}: {}", Core::pathToUtf8(m_ConfigPath), err.what());
+    }
+    // Every failure is said (#5119), here so no step can miss it: a full disk or a read-only folder loses the session's
+    // changes as a refusal does. Under the write lock, so a later save that works clears it.
+    setUnexplainedSaveFailure();
+    return false;
+}
+
+bool UserConfig::writeConfigFile(const UserSettings& settings)
+{
 #ifdef __linux__
     // The user's own permissions for the whole write (#4802): a capabilities session's CAP_DAC_OVERRIDE, if it was given
     // one, can't write into a folder the user couldn't. A root session isn't touched (its held folder, #4670).
@@ -1394,6 +1437,7 @@ bool UserConfig::writeSettings(const UserSettings& settings)
         try
         {
             document = toml::parse(*existing, Core::pathToUtf8(m_ConfigPath));
+            m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
         }
         catch (const toml::parse_error& err)
         {
@@ -1414,6 +1458,7 @@ bool UserConfig::writeSettings(const UserSettings& settings)
         originalPermissions = status.permissions();
     }
 
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
@@ -1655,6 +1700,7 @@ bool UserConfig::writeIntoHandedOver(const Platform::IHandedOverFolder& folder, 
         try
         {
             document = toml::parse(**existing, Core::pathToUtf8(m_ConfigPath));
+            m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
         }
         catch (const toml::parse_error& err)
         {
@@ -1664,6 +1710,7 @@ bool UserConfig::writeIntoHandedOver(const Platform::IHandedOverFolder& folder, 
             return false;
         }
     }
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
@@ -1755,6 +1802,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
             try
             {
                 document = toml::parse(*existing, shown);
+                m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
             }
             catch (const toml::parse_error& err)
             {
@@ -1777,6 +1825,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
         }
     }
 
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
