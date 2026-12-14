@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace Domain
 {
@@ -96,6 +97,10 @@ std::string lookUp(const std::string& key)
     if (key == "throws")
     {
         throw std::runtime_error("lookup failed");
+    }
+    if (key == "fatal")
+    {
+        throw 1; // NOLINT(bugprone-std-exception-baseclass) - no std::exception: what the header says ends the worker
     }
     if (key == "empty" && !calls().emptyNamed)
     {
@@ -351,6 +356,37 @@ TEST_F(KeyedLookupTest, AFullTableForgetsWhatWasAnsweredAndAsksAgain)
     EXPECT_FALSE(lookup.find("A").has_value()) << "forgotten: asked again";
     ASSERT_TRUE(lookup.waitUntilIdle(LOOKUP_WAIT));
     EXPECT_EQ(lookupsOf("A"), 2);
+}
+
+// Anything but a std::exception out of a lookup ends the worker, not the process, and nobody goes on waiting for it:
+// what was answered stays, and every other key, asked before or after, answers none at once.
+TEST_F(KeyedLookupTest, ALookupThatEndsTheWorkerLeavesNoKeyWaiting)
+{
+    const std::optional<std::string> none(std::in_place);
+    KeyedLookup<std::string>::Options options = retryOptions();
+    options.beginDrain = &beginDrain;
+    options.endDrain = &endDrain;
+    KeyedLookup<std::string> lookup(options, &lookUp);
+    EXPECT_EQ(findSettled(lookup, "App.1"), std::optional<std::string>("name of App.1"));
+    EXPECT_EQ(findSettled(lookup, "throws"), std::nullopt) << "waiting for its retry";
+
+    setGate(false); // so "queued" is still waiting when the worker ends
+    EXPECT_EQ(lookup.find("fatal"), std::nullopt);
+    EXPECT_EQ(lookup.find("queued"), std::nullopt);
+    setGate(true);
+    ASSERT_TRUE(lookup.waitUntilIdle(LOOKUP_WAIT)) << "the wait ends with the worker";
+
+    EXPECT_EQ(lookup.find("fatal"), none);
+    EXPECT_EQ(lookup.find("queued"), none);
+    EXPECT_EQ(lookup.find("throws"), none);
+    EXPECT_EQ(lookup.find("asked after"), none) << "at once, not queued for a worker that's gone";
+    EXPECT_EQ(lookup.find("App.1"), std::optional<std::string>("name of App.1")) << "an answer already given stays";
+    EXPECT_EQ(drainsBegun().load(), drainsEnded().load()) << "the last pass ended what it began too";
+
+    advanceClock(LATER_RETRY * 100);
+    EXPECT_EQ(lookup.find("throws"), none);
+    EXPECT_EQ(lookupsOf("queued"), 0);
+    EXPECT_EQ(lookupsOf("throws"), 1) << "nothing is asked again";
 }
 
 TEST_F(KeyedLookupTest, TheDestructorStopsWithKeysStillQueued)
