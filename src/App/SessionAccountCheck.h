@@ -73,8 +73,8 @@ class SessionAccountCheck
     using ReadWorker = Domain::Worker<Read, std::optional<Platform::SessionAccount>>;
 
     std::chrono::milliseconds m_WaitLimit{WAIT_LIMIT}; ///< How long wait() waits for the read
-    std::optional<Platform::SessionAccount> m_Known;   ///< known(): the answer, with no worker
-    std::unique_ptr<ReadWorker> m_Worker;              ///< Null for known()
+    std::optional<Platform::SessionAccount> m_Known;   ///< The answer when there's no worker: known()'s, or a read that couldn't start
+    std::unique_ptr<ReadWorker> m_Worker;              ///< Null when m_Known has the answer
 };
 
 } // namespace App

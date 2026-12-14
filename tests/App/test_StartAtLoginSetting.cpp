@@ -413,7 +413,7 @@ TEST(StartAtLoginOtherAccountTest, AnotherAccountsEntryIsNeverReadOrWritten)
 }
 
 // #5136: with no answer in time, whose entry it is can't be told: nothing is read or written, the line says how to
-// try again, and once the answer is there opening Settings reads the entry and the change works.
+// try again, and the startup check isn't lost: it runs once the answer is there, and takes the uninstaller's mark then.
 TEST(StartAtLoginOtherAccountTest, WithNoAnswerInTimeNothingIsChangedUntilItIsTriedAgain)
 {
     std::promise<void> release;
@@ -432,7 +432,7 @@ TEST(StartAtLoginOtherAccountTest, WithNoAnswerInTimeNothingIsChangedUntilItIsTr
     setting.startupCheck(true, "0.0.1+older", buildIdentity());
     setting.waitForTesting();
     EXPECT_EQ(setting.status().state, StartAtLoginState::Failed);
-    EXPECT_FALSE(setting.status().uninstalled);
+    EXPECT_TRUE(setting.status().accountUnknown) << "not an answer on whether TaskSmack was uninstalled";
     setting.setEnabled(true);
     setting.waitForTesting();
     EXPECT_EQ(setting.status().state, StartAtLoginState::Failed);
@@ -448,9 +448,15 @@ TEST(StartAtLoginOtherAccountTest, WithNoAnswerInTimeNothingIsChangedUntilItIsTr
     {
         std::this_thread::yield();
     }
-    setting.refresh(); // Settings opened again
+    static_cast<void>(setting.poll()); // the next frame
     setting.waitForTesting();
     EXPECT_TRUE(setting.status().known());
+    EXPECT_TRUE(setting.status().uninstalled);
+    EXPECT_FALSE(setting.status().accountUnknown);
+    EXPECT_EQ(entry->with([](const FakeStartAtLogin::Data& d) { return d.markTakes; }), 1);
+    setting.refresh(); // a plain read now: the startup check ran
+    setting.waitForTesting();
+    EXPECT_EQ(entry->with([](const FakeStartAtLogin::Data& d) { return d.markTakes; }), 1);
     setting.setEnabled(true);
     setting.waitForTesting();
     EXPECT_EQ(setting.status().state, StartAtLoginState::On);

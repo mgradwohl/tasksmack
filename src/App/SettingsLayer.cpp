@@ -199,6 +199,10 @@ void SettingsLayer::rememberStartAtLoginStatus(const Domain::StartAtLogin::Statu
     {
         return;
     }
+    if (status.accountUnknown)
+    {
+        return; // nothing was looked at (#5136): a startup check is still to come, so nothing is decided from this
+    }
     const bool startupCheck = std::exchange(m_StartupCheckPending, false);
     if (startupCheck)
     {

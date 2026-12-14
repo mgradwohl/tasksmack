@@ -38,6 +38,9 @@ SessionAccountCheck::SessionAccountCheck(ReadFn read, std::chrono::milliseconds 
     if (m_Worker->submit(Read{}) != Domain::SubmitResult::Queued)
     {
         spdlog::warn("Session account: the read couldn't be started; treating this TaskSmack as the signed-in user");
+        // The answer for good: an idle worker would leave every wait() without one.
+        m_Known = Platform::SessionAccount{};
+        m_Worker.reset();
     }
 }
 

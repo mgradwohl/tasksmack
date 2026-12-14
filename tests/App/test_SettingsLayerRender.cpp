@@ -20,6 +20,7 @@
 #include "Mocks/FakeStartAtLogin.h"
 #include "Mocks/FakeTaskManagerReplacement.h"
 #include "Platform/BrokerProtocol.h"
+#include "Platform/SessionAccount.h"
 #include "Platform/TaskManagerReplacement.h"
 #include "UI/Theme.h"
 
@@ -978,6 +979,39 @@ TEST_F(SettingsLayerRememberedStartAtLoginTest, TheTaskManagerControllerWaitsFor
     layer().setTaskManagerReplacement(late);
     EXPECT_TRUE(late->view().intentChecked);
     EXPECT_FALSE(late->view().intended);
+}
+
+// #5136: a startup check that couldn't tell in time whose TaskSmack this is says nothing about an uninstall: the
+// controller still waits, and hears the real answer once there is one.
+TEST_F(SettingsLayerRememberedStartAtLoginTest, TheTaskManagerControllerWaitsWhileTheAccountIsUnknown)
+{
+    UserConfig::get().settings().replaceTaskManager = true;
+    m_Entry->with([](TestSupport::FakeStartAtLogin::Data& d) { d.uninstallMark = true; });
+    std::promise<void> release;
+    const auto account = std::make_shared<SessionAccountCheck>(
+        [released = release.get_future().share()]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    layer().setStartAtLoginEntry(m_Entry, account);
+    layer().onAttach();
+    const auto controller = std::make_shared<TaskManagerReplacementController>(std::make_shared<Mocks::FakeTaskManagerReplacement>());
+    controller->rememberIntent(true, [](bool intended) { UserConfig::get().settings().replaceTaskManager = intended; });
+    layer().setTaskManagerReplacement(controller);
+    layer().waitForStartAtLoginForTesting();
+    EXPECT_FALSE(controller->view().intentChecked) << "refused, so not an answer";
+    EXPECT_TRUE(UserConfig::get().settings().replaceTaskManager);
+
+    release.set_value();
+    while (!account->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    layer().waitForStartAtLoginForTesting();
+    EXPECT_TRUE(controller->view().intentChecked);
+    EXPECT_FALSE(UserConfig::get().settings().replaceTaskManager) << "the uninstall is taken in now";
 }
 
 // Where the platform doesn't write it back (Linux), there is no startup check and nothing is remembered.

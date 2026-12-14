@@ -16,7 +16,8 @@
 // Domain::StartAtLogin::otherAccount(), the startup check too, which then neither takes the uninstaller's mark
 // nor writes anything back. The worker asks the check before it touches the entry; when the check gives no answer
 // in time, the entry is left alone the same way and the status is Failed, saying to open Settings
-// again, which reads it again (#5136).
+// again (#5136). A startup check refused like that isn't done: it runs again once the check has an answer, or when
+// Settings is opened.
 //
 // Free of ImGui; tested in tests/App/test_StartAtLoginSetting.cpp with a fake entry.
 
@@ -76,7 +77,8 @@ class StartAtLoginSetting
         return m_Status;
     }
 
-    /// Reads the entry again, on the worker (Settings opening). Ignored while busy() or when not offered.
+    /// Reads the entry again, on the worker (Settings opening); runs the startup check again instead when that had no
+    /// answer on whose entry it is (#5136). Ignored while busy() or when not offered.
     void refresh();
 
     /// At startup (#3276), on the worker: takes the uninstaller's mark (IStartAtLogin::takeUninstallMark()),
@@ -90,7 +92,8 @@ class StartAtLoginSetting
     /// back after. Also Repair (on, over another copy's entry). One that comes while busy() runs after.
     void setEnabled(bool enabled);
 
-    /// On the UI thread, each frame: takes in a finished read or change, and starts one that waited.
+    /// On the UI thread, each frame: takes in a finished read or change, and starts one that waited, or a startup
+    /// check that had no answer on whose entry it is and now can have one (#5136).
     /// @return Whether status() changed.
     [[nodiscard]] bool poll();
 
@@ -98,13 +101,22 @@ class StartAtLoginSetting
     void waitForTesting();
 
   private:
+    /// What startupCheck() was asked with.
+    struct StartupCheck
+    {
+        std::string seenBy;
+        std::string thisBuild;
+        bool intended = false;
+    };
+
     void start(std::optional<bool> enabled);
 
     std::shared_ptr<Platform::IStartAtLogin> m_Entry;
     std::shared_ptr<SessionAccountCheck> m_Account; ///< Null: the signed-in user's TaskSmack
     Domain::StartAtLogin::Status m_Status;
-    std::optional<bool> m_Pending; ///< A change asked for while busy, started once the worker is free
-    bool m_Changing = false;       ///< The work running is a change, not a read
+    std::optional<bool> m_Pending;              ///< A change asked for while busy, started once the worker is free
+    std::optional<StartupCheck> m_StartupCheck; ///< The startup check, until it ends with the entry's owner known
+    bool m_Changing = false;                    ///< The work running is a change, not a read
     // Last: destroyed first, waiting for a read or write still running, whose job owns the entry it uses.
     BackgroundTask<Domain::StartAtLogin::Status> m_Worker;
 };

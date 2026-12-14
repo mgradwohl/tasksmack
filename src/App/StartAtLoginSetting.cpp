@@ -36,7 +36,10 @@ namespace
     std::optional<Platform::SessionAccount> session = account->wait();
     if (!session.has_value())
     {
-        return StartAtLogin::failed(std::format("{} Open Settings again to retry.", SessionAccountCheck::NO_ANSWER_REASON));
+        StartAtLogin::Status unknown =
+            StartAtLogin::failed(std::format("{} Open Settings again to retry.", SessionAccountCheck::NO_ANSWER_REASON));
+        unknown.accountUnknown = true;
+        return unknown;
     }
     if (!session->otherAccount)
     {
@@ -132,10 +135,17 @@ StartAtLoginSetting::StartAtLoginSetting(std::shared_ptr<Platform::IStartAtLogin
 
 void StartAtLoginSetting::refresh()
 {
-    if (offered() && !busy())
+    if (!offered() || busy())
     {
-        start(std::nullopt);
+        return;
     }
+    if (m_StartupCheck.has_value())
+    {
+        StartupCheck again = *m_StartupCheck;
+        startupCheck(again.intended, std::move(again.seenBy), std::move(again.thisBuild));
+        return;
+    }
+    start(std::nullopt);
 }
 
 void StartAtLoginSetting::startupCheck(bool intended, std::string seenBy, std::string thisBuild)
@@ -144,6 +154,7 @@ void StartAtLoginSetting::startupCheck(bool intended, std::string seenBy, std::s
     {
         return;
     }
+    m_StartupCheck = StartupCheck{.seenBy = seenBy, .thisBuild = thisBuild, .intended = intended};
     m_Changing = false; // a read, that may write: the line under the box is the status's
     // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks) - the job, which BackgroundTask owns, owns its captures
     if (std::optional<StartAtLogin::Status> notStarted = m_Worker.start(
@@ -158,6 +169,7 @@ void StartAtLoginSetting::startupCheck(bool intended, std::string seenBy, std::s
             });
         notStarted.has_value())
     {
+        m_StartupCheck.reset(); // no thread for it: not tried again each frame
         m_Status = std::move(*notStarted);
     }
     // NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
@@ -211,12 +223,20 @@ bool StartAtLoginSetting::poll()
         {
             spdlog::warn("Start at sign-in: {}", status->error);
         }
+        if (!status->accountUnknown)
+        {
+            m_StartupCheck.reset(); // ended, or nothing more to learn from it
+        }
         changed = (*status != m_Status);
         m_Status = std::move(*status);
     }
     if (!m_Worker.busy() && m_Pending.has_value())
     {
         start(std::exchange(m_Pending, std::nullopt));
+    }
+    if (!m_Worker.busy() && m_StartupCheck.has_value() && m_Account != nullptr && m_Account->result().has_value())
+    {
+        refresh(); // the answer came late: the startup check now knows whose entry it is
     }
     return changed;
 }
