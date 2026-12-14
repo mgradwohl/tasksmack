@@ -313,8 +313,9 @@ jobs:
   # An automation-only pull request (tools/ci-change-classifier.py's automation_only, #3104) skips
   # the C++ jobs, and with them ctest's tool tests (tests/tools). The ones that read the files the
   # classifier lets skip those jobs run here instead, in about a minute and with no build:
-  # test_workflow_run_steps.py runs renovate.yml's dry-run step, and test_check_cache_prune_triggers.py
-  # reads every workflow. test_ci_change_classifier.py fails when a tests/tools script names one of
+  # test_workflow_run_steps.py runs renovate.yml's dry-run step and release-dashboard.yml's steps,
+  # test_check_cache_prune_triggers.py reads every workflow, and the last two are the release dashboard
+  # generator's and the docs site smoke test's (#4545). test_ci_change_classifier.py fails when a tests/tools script names one of
   # those files without this step running it. pre-commit.yml (actionlint), CodeQL's Actions analysis,
   # Dependency Review and OSV-Scanner run for the pull request as for any other.
   automation-checks:
@@ -341,7 +342,9 @@ jobs:
           for test in \
               tests/tools/test_ci_change_classifier.py \
               tests/tools/test_workflow_run_steps.py \
-              tests/tools/test_check_cache_prune_triggers.py; do
+              tests/tools/test_check_cache_prune_triggers.py \
+              tests/tools/test_release_dashboard.py \
+              tests/tools/test_docs_site_smoke.py; do
             echo "::group::${test}"
             python -X utf8 "$test" || status=1
             echo "::endgroup::"

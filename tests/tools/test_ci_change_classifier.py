@@ -142,6 +142,15 @@ CASES = [
     ("Renovate workflow and config", [".github/workflows/renovate.yml", ".github/renovate.json5"], AUTOMATION_ONLY),
     ("labeler and its workflow", [".github/labeler.yml", ".github/workflows/pr-labeler.yml"], AUTOMATION_ONLY),
     ("automation and docs", [".github/workflows/renovate.yml", "README.md"], AUTOMATION_ONLY),
+    ("the release dashboard's generator, test and workflow (#4545)",
+     ["tools/release-dashboard.py", "tests/tools/test_release_dashboard.py", ".github/workflows/release-dashboard.yml"],
+     AUTOMATION_ONLY),
+    ("the dashboard's generator, fixture, page and browser test",
+     ["tools/release-dashboard.py", "tests/tools/fixtures/release-dashboard/v1.1.0.json", "docs/release/dashboard.js",
+      "tools/docs-site-smoke.py"], AUTOMATION_ONLY),
+    ("a new dashboard fixture, not listed", ["tests/tools/fixtures/release-dashboard/v9.0.0.json"], SAFE),
+    ("the dashboard's generator and main-health.yml, which it reads",
+     ["tools/release-dashboard.py", ".github/workflows/main-health.yml"], SAFE),
     ("automation and a template", [".github/dependabot.yml", ".github/ISSUE_TEMPLATE/feature_request.md"], AUTOMATION_ONLY),
     # developer-tools-only (#4248; each allowlisted file alone is generated below)
     ("a profiling script and its test", ["tools/profile-heap.sh", "tests/tools/test_profile_heap_sh.py"], DEV_TOOLS_ONLY),
@@ -220,7 +229,9 @@ class ClassificationTable(unittest.TestCase):
     def test_each_automation_file_alone(self) -> None:
         for path in classifier.AUTOMATION:
             with self.subTest(path):
-                self.assertEqual(classifier.classify([path]), AUTOMATION_ONLY)
+                # The smoke test and the dashboard's fixtures are docs_site inputs too (DOCS_SITE_CASES).
+                expected = {**AUTOMATION_ONLY, "docs_site": classifier.is_docs_site(path)}
+                self.assertEqual(classifier.classify([path]), expected)
 
     def test_each_dev_tools_file_alone(self) -> None:
         for path in classifier.DEV_TOOLS:
@@ -419,7 +430,8 @@ def build_inputs() -> list[Path]:
     for pattern in ("src/**/CMakeLists.txt", "tests/**/CMakeLists.txt", "benchmarks/**/CMakeLists.txt",
                     "cmake/**/*.cmake", ".github/actions/**/*", "tools/*.sh", "tools/*.ps1", "tools/*.py"):
         files.extend(path for path in REPO.glob(pattern) if path.is_file())
-    return sorted(set(files) - {SCRIPT})
+    # An allowlisted file may name another: neither is an input of the skipped jobs.
+    return sorted(set(files) - {SCRIPT} - {REPO / path for path in classifier.AUTOMATION})
 
 
 def reference(path: str) -> re.Pattern[str]:
@@ -454,13 +466,18 @@ class AllowlistReview(unittest.TestCase):
 
     def test_no_build_input_names_an_automation_file(self) -> None:
         patterns = {path: reference(path) for path in classifier.AUTOMATION}
+        # tests/CMakeLists.txt registers these for ctest: that is how the full matrix runs them.
+        registered = set(automation_check_scripts())
         for source in build_inputs():
+            registers = source == REPO / "tests" / "CMakeLists.txt"
             for number, line in enumerate(source.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 code = line.strip()
                 if code.startswith(("#", "//", "<#")):
                     continue
                 code = re.split(r"\s#\s", code, maxsplit=1)[0]
                 for path, pattern in patterns.items():
+                    if registers and path in registered:
+                        continue
                     with self.subTest(f"{source.relative_to(REPO).as_posix()}:{number}"):
                         self.assertIsNone(pattern.search(code), f"names {path}: {line.strip()}")
 
