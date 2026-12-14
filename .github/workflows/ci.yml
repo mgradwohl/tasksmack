@@ -313,8 +313,10 @@ jobs:
   # An automation-only pull request (tools/ci-change-classifier.py's automation_only, #3104) skips
   # the C++ jobs, and with them ctest's tool tests (tests/tools). The ones that read the files the
   # classifier lets skip those jobs run here instead, in about a minute and with no build:
-  # test_workflow_run_steps.py runs renovate.yml's dry-run step, and test_check_cache_prune_triggers.py
-  # reads every workflow. test_ci_change_classifier.py fails when a tests/tools script names one of
+  # test_workflow_run_steps.py runs renovate.yml's dry-run step and release-dashboard.yml's steps,
+  # test_check_cache_prune_triggers.py reads every workflow, and test_release_dashboard.py is the release
+  # dashboard generator's (#4545). A file that one opens with no encoding is an error: the Windows
+  # ctest it stands in for would read it as cp1252. test_ci_change_classifier.py fails when a tests/tools script names one of
   # those files without this step running it. pre-commit.yml (actionlint), CodeQL's Actions analysis,
   # Dependency Review and OSV-Scanner run for the pull request as for any other.
   automation-checks:
@@ -346,6 +348,7 @@ jobs:
             python -X utf8 "$test" || status=1
             echo "::endgroup::"
           done
+          python -X utf8 -X warn_default_encoding -W error::EncodingWarning tests/tools/test_release_dashboard.py || status=1
           exit "$status"
 
   # A developer-tools-only pull request (tools/ci-change-classifier.py's dev_tools_only, #4248): every changed
