@@ -619,6 +619,20 @@ Start-Sleep -Seconds 60
         Assert-Code $r 1
         Assert-True ((Get-LabelCalls) -eq $hold) "label calls: $(Get-LabelCalls)"
     }
+    Invoke-Test "held by gate: benchmarks already running when it starts, once they're all that's left" {
+        $answers = @(
+            (Get-Checks @(@('pending', 'build'), @('pending', 'benchmark-regression')))
+            (Get-Checks @(@('pass', 'build'), @('pending', 'benchmark-regression')))
+            (Get-Checks @(@('pass', 'build'), @('pass', 'benchmark-regression')))
+        )
+        $rules = Set-Rule (Get-PerfRules -Runs @(, @(Get-HeavyRun $HEAD 501))) @('pr checks') $answers
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-True ((Get-LabelCalls) -eq "$hold | $merging") "label calls: $(Get-LabelCalls)"
+        $calls = Get-Calls
+        $on = [array]::FindIndex($calls, [Predicate[string]] { param($c) $c.Contains('--add-label held by gate') })
+        Assert-True (@($calls[0..$on] | Where-Object { $_.Contains('pr checks') }).Count -eq 2) "held while CI's own checks ran"
+    }
     Invoke-Test 'held by gate: off when the head moves' {
         $rules = Get-PerfRules -Runs @(@(Get-HeavyRun $HEAD 501 -Status 'in_progress'), @(Get-HeavyRun $OTHER 502))
         # The gate's first look, then one per poll and one more when green: the head moves after the hold.

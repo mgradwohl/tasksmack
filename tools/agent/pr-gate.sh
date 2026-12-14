@@ -359,13 +359,16 @@ main() {
             check_failures=0
         fi
         rm -f "${checks_err}"
-        local pending=0 failed=() names=() bucket workflow name link
+        local pending=0 other_pending=0 failed=() names=() bucket workflow name link
         while IFS="${SEP}" read -r bucket workflow name link; do
             [[ -n "${bucket}" ]] || continue
             names+=("${name}")
             case "${bucket}" in
                 pass | skipping) ;;
-                pending) pending=$((pending + 1)) ;;
+                pending)
+                    pending=$((pending + 1))
+                    [[ "${name}" == benchmark-regression || "${name}" == benchmark-second-runner ]] || other_pending=$((other_pending + 1))
+                    ;;
                 *) failed+=("${workflow:+${workflow} / }${name}${SEP}${link}") ;;
             esac
         done <<<"${checks}"
@@ -376,6 +379,8 @@ main() {
 
         if [[ -z "${checks}" || "${pending}" -gt 0 ]]; then
             green_polls=0
+            # Heavy Checks' benchmarks, already running when the gate started, are all that's left.
+            [[ "${pending}" -eq 0 || "${other_pending}" -gt 0 ]] || hold
         elif [[ "${#failed[@]}" -gt 0 ]]; then
             green_polls=0
             # Every failure is classified before anything is rerun: one real failure stops the gate. An aggregate

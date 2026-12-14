@@ -489,13 +489,17 @@ function Invoke-PrGate {
             }
             $newest = @($newest)
             $pending = 0
+            $otherPending = 0
             $failed = [System.Collections.Generic.List[object]]::new()
             $names = [System.Collections.Generic.List[string]]::new()
             foreach ($row in $newest) {
                 $names.Add([string]$row.name)
                 switch ([string]$row.bucket) {
                     { $_ -in 'pass', 'skipping' } { }
-                    'pending' { $pending++ }
+                    'pending' {
+                        $pending++
+                        if ([string]$row.name -cnotin 'benchmark-regression', 'benchmark-second-runner') { $otherPending++ }
+                    }
                     default {
                         $workflow = [string]$row.workflow
                         $failed.Add([pscustomobject]@{ Label = "$(if ($workflow) { "$workflow / " })$($row.name)"; Url = [string]$row.link })
@@ -506,6 +510,8 @@ function Invoke-PrGate {
 
             if ($newest.Count -eq 0 -or $pending -gt 0) {
                 $greenPolls = 0
+                # Heavy Checks' benchmarks, already running when the gate started, are all that's left.
+                if ($pending -gt 0 -and $otherPending -eq 0) { Set-Hold }
             }
             elseif ($failed.Count -gt 0) {
                 $greenPolls = 0

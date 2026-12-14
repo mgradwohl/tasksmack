@@ -567,6 +567,18 @@ class PrGateTests(FakeGhCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate"])
 
+    def test_benchmarks_already_running_when_it_starts_are_a_hold_once_theyre_all_thats_left(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501)]])
+        benchmarks = ("pending", "benchmark-regression")
+        self.set_rule(rules, ["pr checks"], [checks(("pending", "build"), benchmarks), checks(("pass", "build"), benchmarks),
+                                             checks(("pass", "build"), ("pass", "benchmark-regression"))])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate", *self.MERGING])
+        calls = [" ".join(call) for call in self.calls()]
+        on = next(i for i, c in enumerate(calls) if "--add-label held by gate" in c)
+        self.assertEqual(sum("pr checks" in c for c in calls[:on]), 2, "not while CI's own checks run")
+
     def test_a_push_during_the_wait_ends_the_hold(self):
         rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(OTHER, 502)]])
         # The gate's first look, then one per poll and one more when green: the head moves after the hold.
