@@ -247,8 +247,8 @@ fixed at its source:
 | "What made main red" (#4545) | the failed runs those `ci-red-main` issues name, in their body and Main Health's comments, and each run's failed jobs. A job that passed in a later attempt of the same run counts as passed when run again. Runs that failed without turning `main` red aren't there |
 | How long each stage took (#4545) | the same freeze and approval comments, with the cycle's start and the release: building, frozen, candidate. A release that shipped with no freeze line on its tracker shows dashes |
 | "Speed by lane" (#4545) | each closed issue's `agent:*` labels, as for the open count, and the pull requests that close it |
-| "Patch releases it needed", "Pull requests that reverted a change" (#4545) | the published releases on the minor's line, counted to date; merged pull requests in the cycle titled `Revert "..."` or `revert: ...` |
-| "Pull requests merged" | the open pull requests on the milestone or closing one of its issues: how long each has been ready, and what it's waiting on (failing checks, a conflict, open review threads, a catch-up with its base, running checks) |
+| "Patch releases it needed", "Pull requests that reverted a change" (#4545) | the published releases on the minor's line, counted to date; pull requests merged to `main` in the cycle and titled `Revert "..."` or `revert: ...` |
+| "Pull requests merged" | the open pull requests on the milestone or closing one of its issues: how long each has been ready, and what it's waiting on (failing checks, a conflict, open review threads, a catch-up with its base, running checks, or the merge gate's wait for Heavy Checks, from the `held by gate` label) |
 | "Signed release dry run on main" | `release.yml`'s latest manual run on main, and how many commits main is past it |
 | "Candidate approved" | the first one-line tracker comment after the freeze that approves the candidate or release |
 | "Release published" | the GitHub release tagged with the milestone's title |

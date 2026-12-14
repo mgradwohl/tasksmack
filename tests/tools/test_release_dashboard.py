@@ -967,13 +967,15 @@ class FigureTests(unittest.TestCase):
                     "counts": {"open": 0, "issues": 0}, "figures": {}}
 
         built = [
-            entry("v0.11.0", "released"), entry("v0.11.1", "released"), entry("v0.11.2", "building"),
+            entry("v0.11.0", "released"), entry("v0.11.1", "released"), entry("v0.11.3", "building"),
             entry("v0.10.0", "released"), entry("v0.12.0", "building"),
         ]
-        index = dashboard.build_index(built, REPOSITORY, NOW)
+        # v0.11.2 shipped without a milestone, and counts.
+        shipped = [(0, 10, 0), (0, 11, 0), (0, 11, 1), (0, 11, 2)]
+        index = dashboard.build_index(built, REPOSITORY, NOW, shipped)
         self.assertEqual(
             {release["title"]: release["figures"]["patches"] for release in index["releases"]},
-            {"v0.10.0": 0, "v0.11.0": 1, "v0.11.1": None, "v0.11.2": None, "v0.12.0": None},
+            {"v0.10.0": 0, "v0.11.0": 2, "v0.11.1": None, "v0.11.3": None, "v0.12.0": None},
         )
         self.assertNotIn("patches", built[0]["figures"])  # the release's own file is final
 
@@ -1304,6 +1306,8 @@ class ShipListTests(unittest.TestCase):
         self.assertEqual(waiting(checks="ERROR"), "checks failing")
         self.assertEqual(waiting(merge_state="DIRTY", threads=1), "conflicts with its base")
         self.assertEqual(waiting(threads=1), "1 review thread open")
+        self.assertEqual(waiting(held=True, checks="PENDING"), "the merge gate: Heavy Checks' benchmarks")
+        self.assertEqual(waiting(held=True, checks="FAILURE"), "checks failing")
         self.assertEqual(waiting(threads=3, merge_state="BEHIND"), "3 review threads open")
         self.assertEqual(waiting(merge_state="BEHIND", checks="PENDING"), "behind its base: needs a catch-up")
         self.assertEqual(waiting(checks="PENDING", merge_state="BLOCKED"), "checks running")
@@ -1851,7 +1855,7 @@ class PullRequestCiTests(unittest.TestCase):
         self.assertEqual(found, {"success": 40, "failure": 8, "merged": 12, "reverts": 2})
         search = asked[0][1]["q"]
         self.assertEqual(search, f"repo:{REPOSITORY} is:pr is:merged merged:2026-01-10T00:00:00Z..2026-01-20T00:00:00Z")
-        self.assertIn(" revert in:title ", asked[1][1]["q"])
+        self.assertIn(" base:main revert in:title ", asked[1][1]["q"])
         runs = asked[2]
         self.assertEqual(runs[0], "actions/workflows/ci.yml/runs")
         self.assertEqual((runs[1]["event"], runs[1]["branch"], runs[1]["status"]), ("pull_request", None, "success"))

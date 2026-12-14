@@ -97,6 +97,7 @@ USER_AGENT = "release-dashboard"
 MILESTONE_TITLE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 TRACKER_TITLE = re.compile(r"^\[RELEASE\b[^\]]*\]", re.IGNORECASE)
 IN_PROGRESS = "in progress"
+HELD_LABEL = "held by gate"  # tools/agent/pr-gate.sh and .ps1 put it on while they wait for Heavy Checks
 # The label's first day (maintainer, 2026-11-19): no earlier event can name it, so none is fetched.
 IN_PROGRESS_SINCE = "2026-11-19T00:00:00Z"
 RED_LABEL = "ci-red-main"
@@ -484,10 +485,11 @@ def collect_pr_ci(gh: GitHub, start: datetime, end: datetime) -> dict[str, int]:
     merged = gh.rest("/search/issues", q=f"repo:{gh.repo} is:pr is:merged merged:{iso(start)}..{iso(end)}", per_page=1)[
         "total_count"
     ]
-    # The search matches the word anywhere in a title, so the titles are read: "the revert guard" took nothing back.
+    # Only main's: a backport's title has the revert in it again. The search matches the word anywhere in a title, so
+    # the titles are read: "the revert guard" took nothing back.
     reverts = gh.rest(
         "/search/issues",
-        q=f"repo:{gh.repo} is:pr is:merged revert in:title merged:{iso(start)}..{iso(end)}",
+        q=f"repo:{gh.repo} is:pr is:merged base:main revert in:title merged:{iso(start)}..{iso(end)}",
         per_page=100,
     )["items"]
     return {
@@ -1737,6 +1739,7 @@ def read_live(
                 "threads": sum(1 for thread in node["reviewThreads"]["nodes"] if not thread["isResolved"]),
                 "auto_merge": node.get("autoMergeRequest") is not None,
                 "merge_state": node.get("mergeStateStatus"),
+                "held": HELD_LABEL in labels,
                 "bot": author.get("__typename") == "Bot",
                 "in_scope": (node.get("milestone") or {}).get("title") == title
                 or any(number in issue_numbers for number in closes),
@@ -1813,6 +1816,8 @@ def waiting_on(pr: dict[str, Any]) -> str:
         return "conflicts with its base"
     if pr["threads"]:
         return _count(pr["threads"], "review thread") + " open"
+    if pr.get("held"):
+        return "the merge gate: Heavy Checks' benchmarks"
     if pr["merge_state"] == "BEHIND":
         return "behind its base: needs a catch-up"
     if pr["checks"] in ("PENDING", "EXPECTED"):
@@ -2010,8 +2015,12 @@ def build_release(
     )
 
 
-def build_index(releases: Sequence[dict[str, Any]], repo: str, now: datetime) -> dict[str, Any]:
-    """The list of releases, the one the page opens on, and each one's figures for the comparison table."""
+def build_index(
+    releases: Sequence[dict[str, Any]], repo: str, now: datetime, published: Iterable[tuple[int, int, int]] = ()
+) -> dict[str, Any]:
+    """The list of releases, the one the page opens on, and each one's figures for the comparison table.
+    @p published is every published version: a patch can ship without a milestone."""
+    shipped = set(published)
     ordered = sorted(releases, key=lambda release: version_of(release["milestone"]["title"]) or (0, 0, 0))
     under_way = [release for release in ordered if release["stage"] not in ("released", "planned")]
     # The minor main is building comes first: an open patch milestone sorts lower and would otherwise take the
@@ -2023,10 +2032,9 @@ def build_index(releases: Sequence[dict[str, Any]], repo: str, now: datetime) ->
         """How many patch releases a shipped minor has needed; None for a patch, and before the minor ships. Here
         and not in the release's own file: that one is final when the release ships, and the patches come after."""
         version = version_of(release["milestone"]["title"])
-        if version is None or version[2] or release["stage"] != "released":
+        if version is None or version[2] or version not in shipped:
             return None
-        shipped = [version_of(other["milestone"]["title"]) for other in ordered if other["stage"] == "released"]
-        return sum(1 for other in shipped if other is not None and other[:2] == version[:2] and other[2])
+        return sum(1 for other in shipped if other[:2] == version[:2] and other[2])
 
     return {
         "schema": SCHEMA,
@@ -2302,7 +2310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Everything was read, so write: a failure above leaves the last run's files as they were.
     for release in built:
         _save(args.out / f"{release['milestone']['title']}.json", release)
-    _save(args.out / "index.json", build_index(built, args.repo, now))
+    _save(args.out / "index.json", build_index(built, args.repo, now, releases))
     if gh is not None:
         used, low = gh.budget()
         print(used)

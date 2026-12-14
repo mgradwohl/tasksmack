@@ -1362,14 +1362,15 @@
     ['High-severity bug opened to closed, median', (f) => (f.bug_lead_hours.high ? span(f.bug_lead_hours.high.median) + ' (' + f.bug_lead_hours.high.n + ')' : '–'), (f) => median(f.bug_lead_hours.high), 'down'],
     ['Pull request size, median lines', (f) => (f.pull_request_lines ? number.format(Math.round(f.pull_request_lines.median)) : '–'), (f) => median(f.pull_request_lines), 'down'],
     ['Issues reopened', (f) => (f.reopened == null ? '–' : number.format(f.reopened)), (f) => f.reopened ?? null, 'down'],
-    ['Patch releases it needed', (f) => (f.patches == null ? '–' : number.format(f.patches)), (f) => f.patches ?? null, 'down'],
-    ['Pull requests that reverted a change', (f) => (f.reverts == null ? '–' : number.format(f.reverts)), (f) => f.reverts ?? null, 'down'],
     ['Share of the cycle red', (f) => f.red.percent + '% (' + span(f.red.hours) + ')', (f) => f.red.percent, 'down'],
     ['Longest red stretch', (f) => span(f.red.longest_hours), (f) => f.red.longest_hours, 'down'],
     ['Branch CI pass rate', (f) => (f.ci.pass_percent == null ? '–' : f.ci.pass_percent + '%'), (f) => f.ci.pass_percent, 'up'],
     ['Cycle length', (f) => f.days + ' d', (f) => f.days, null],
     ...[['Building, up to the freeze', 'building'], ['Frozen, up to the approval', 'frozen'], ['Candidate, up to the release', 'candidate']].map(([name, stage]) =>
       [name, (f) => (f.stages && f.stages[stage] != null ? f.stages[stage] + ' d' : '–'), (f) => (f.stages ? f.stages[stage] ?? null : null), null]),
+    // Not judged: a release that just shipped, or a cycle that just began, has had no time for either.
+    ['Patch releases it needed', (f) => (f.patches == null ? '–' : number.format(f.patches)), (f) => f.patches ?? null, null],
+    ['Pull requests that reverted a change', (f) => (f.reverts == null ? '–' : number.format(f.reverts)), (f) => f.reverts ?? null, null],
     ['Issues closed', (f) => number.format(f.issues_closed), (f) => f.issues_closed, null],
     ['Carried in from before', (f) => number.format(f.carried_in), (f) => f.carried_in, null],
     ['Added during the cycle', (f) => number.format(f.added_during), (f) => f.added_during, null],
