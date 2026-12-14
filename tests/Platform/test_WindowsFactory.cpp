@@ -40,6 +40,7 @@
 #include "Platform/Windows/BrokerHelper.h"
 #include "Platform/Windows/ElevatedRestart.h"
 #include "Platform/Windows/HelperLauncher.h"
+#include "Platform/Windows/WindowsDesktopNotifier.h"
 #include "Platform/Windows/WindowsDiskProbe.h"
 #include "Platform/Windows/WindowsElevation.h"
 #include "Platform/Windows/WindowsEtwNetCollector.h"
@@ -127,6 +128,8 @@ TEST(WindowsFactoryTest, TheProbesAreWindowsOnesThatSayWhatWindowsHas)
     const auto disk = makeDiskProbe();
     ASSERT_TRUE(is<WindowsDiskProbe>(disk));
     EXPECT_TRUE(disk->capabilities().hasDiskStats);
+
+    EXPECT_TRUE(is<Windows::WindowsDesktopNotifier>(makeDesktopNotifier())); // makes nothing until it is told to notify
     EXPECT_TRUE(disk->capabilities().canFilterPhysical);
 
     EXPECT_TRUE(is<WindowsPowerProbe>(makePowerProbe()));

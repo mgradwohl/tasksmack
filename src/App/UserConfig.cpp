@@ -784,8 +784,7 @@ renderConfig(toml::table& document, bool fileExists, const UserSettings& setting
             "eBPF counter in an Administrator session\n";
     text << "#   [alerts] cpu, memory, cpu_temperature, process_cpu: each alert on or off (true/false, default false), with "
             "<name>_threshold (percent; degrees Celsius for the temperature) and <name>_seconds, how long it must last; notify: a desktop "
-            "notification when one starts (true/false, default true; "
-            "Linux only)\n";
+            "notification when one starts (true/false, default true)\n";
     text << "#   [metrics] max_sane_rate_bps: network rate ceiling for process and interface rates "
             "(1e9-1e11 bytes/sec); a higher rate is taken for a bad reading and shown as 0 (an interface's is also "
             "a gap in its chart); read at startup\n";

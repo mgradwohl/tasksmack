@@ -23,7 +23,7 @@ namespace App
 class AlertNotifications
 {
   public:
-    /// @p notifier sends them: null where there is none (Windows for now, and a synthetic run).
+    /// @p notifier sends them: null where there is none (a synthetic run).
     explicit AlertNotifications(std::shared_ptr<Platform::IDesktopNotifier> notifier) noexcept;
 
     /// The alerts' newest list; each alert is told of once, also one that is over by the time it's first seen here. Ones

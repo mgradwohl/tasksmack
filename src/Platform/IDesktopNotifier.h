@@ -1,6 +1,7 @@
 #pragma once
 
-// A desktop notification (#3078): Linux over the session bus (LinuxDesktopNotifier). App sends one when an alert starts.
+// A desktop notification (#3078): Linux over the session bus (LinuxDesktopNotifier), Windows through the
+// notification area (WindowsDesktopNotifier, #5109). App sends one when an alert starts.
 
 #include <expected>
 #include <string>

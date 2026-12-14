@@ -42,6 +42,7 @@
 #include "Platform/Windows/WindowsProcessIdentity.h"
 #include "WinString.h"
 #include "WindowsDebugPrivilege.h"
+#include "WindowsDesktopNotifier.h"
 #include "WindowsDiskProbe.h"
 #include "WindowsElevation.h"
 #include "WindowsEtwNetCollector.h"
@@ -234,7 +235,7 @@ std::unique_ptr<ISystemProbe> makeSystemProbe()
 
 std::unique_ptr<IDesktopNotifier> makeDesktopNotifier()
 {
-    return nullptr;
+    return std::make_unique<Windows::WindowsDesktopNotifier>();
 }
 
 std::unique_ptr<IDiskProbe> makeDiskProbe()
