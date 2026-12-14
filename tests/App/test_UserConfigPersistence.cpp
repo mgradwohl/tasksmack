@@ -3028,27 +3028,47 @@ TEST_F(UserConfigSaveLoadFixture, AConfigOutsideTheHandedOverFolderIsNeitherRead
     EXPECT_EQ(held->calls(), 0U) << "the folder isn't asked for a file that isn't its own";
 }
 
-// #5119: each failed save's notice is about that failure: a problem the user has mended isn't blamed for the next one.
-TEST_F(UserConfigSaveLoadFixture, ANewSaveFailureReplacesTheReasonOfOneThatWasMended)
+/// A broken config.toml, mended by the user, whose next save then fails at @p step: the notice is about that failure,
+/// not the mended file (#5119). The caller has adopted the folder, if it is a held one.
+void expectTheNextFailureIsSaidOnceMended(const std::filesystem::path& path, UserConfig::SaveStep step)
 {
-    writeFile(m_ConfigPath, "[theme\n");
+    SCOPED_TRACE(static_cast<int>(step));
+    writeFile(path, "[theme\n");
     auto& config = UserConfig::get();
+    config.resetConfigPathForTesting(path);
     config.load();
     const std::string broken = config.fileProblem();
     EXPECT_FALSE(broken.empty());
-    config.failSaveStepForTesting(UserConfig::SaveStep::Rename, EIO);
+    config.failSaveStepForTesting(step, EIO);
     config.settings().themeId = "nord";
     config.save();
     EXPECT_EQ(config.fileProblem(), broken) << "still broken, and still why";
 
-    writeFile(m_ConfigPath, "[theme]\nid = \"mocha\"\n");
+    writeFile(path, "[theme]\nid = \"mocha\"\n");
     config.save(); // reads it now, then fails later on
     EXPECT_TRUE(config.fileProblem().contains("aren't being saved")) << config.fileProblem();
 
     config.failSaveStepForTesting(UserConfig::SaveStep::None, 0);
     config.save();
     EXPECT_EQ(config.fileProblem(), "");
-    EXPECT_EQ(parsed(m_ConfigPath)["theme"]["id"].value<std::string>(), "nord");
+    EXPECT_EQ(parsed(path)["theme"]["id"].value<std::string>(), "nord");
+}
+
+TEST_F(UserConfigSaveLoadFixture, ANewSaveFailureReplacesTheReasonOfOneThatWasMended)
+{
+    expectTheNextFailureIsSaidOnceMended(m_ConfigPath, UserConfig::SaveStep::Rename);
+#ifdef __linux__
+    expectTheNextFailureIsSaidOnceMended(m_ConfigPath, UserConfig::SaveStep::AclRead); // just after the file is read
+    expectTheNextFailureIsSaidOnceMended(m_ConfigPath, UserConfig::SaveStep::OwnerStat);
+
+    const RestoreConfigOverride restore(Core::ConfigDirOverride::active());
+    const auto held = App::LinuxHeldFolder::hold(m_TempDir, ::geteuid());
+    ASSERT_TRUE(held.has_value()) << held.error();
+    Core::ConfigDirOverride::markLessPrivilegedFolder();
+    Core::ConfigDirOverride::adoptHandedOver(m_TempDir, *held);
+    expectTheNextFailureIsSaidOnceMended(m_ConfigPath, UserConfig::SaveStep::Rename);
+    expectTheNextFailureIsSaidOnceMended(m_ConfigPath, UserConfig::SaveStep::AclRead);
+#endif
 }
 
 // #5119: a save that throws part-way (no memory, no random device) is a failed save, said like the others.

@@ -1437,6 +1437,7 @@ bool UserConfig::writeConfigFile(const UserSettings& settings)
         try
         {
             document = toml::parse(*existing, Core::pathToUtf8(m_ConfigPath));
+            m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
         }
         catch (const toml::parse_error& err)
         {
@@ -1457,7 +1458,7 @@ bool UserConfig::writeConfigFile(const UserSettings& settings)
         originalPermissions = status.permissions();
     }
 
-    m_WriteReadFile = true;
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
@@ -1699,6 +1700,7 @@ bool UserConfig::writeIntoHandedOver(const Platform::IHandedOverFolder& folder, 
         try
         {
             document = toml::parse(**existing, Core::pathToUtf8(m_ConfigPath));
+            m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
         }
         catch (const toml::parse_error& err)
         {
@@ -1708,7 +1710,7 @@ bool UserConfig::writeIntoHandedOver(const Platform::IHandedOverFolder& folder, 
             return false;
         }
     }
-    m_WriteReadFile = true;
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
@@ -1800,6 +1802,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
             try
             {
                 document = toml::parse(*existing, shown);
+                m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
             }
             catch (const toml::parse_error& err)
             {
@@ -1822,7 +1825,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
         }
     }
 
-    m_WriteReadFile = true;
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
