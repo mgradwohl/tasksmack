@@ -725,16 +725,32 @@
   }
 
   function checklist(release) {
-    const states = { done: 'done', review: 'active', progress: 'active', todo: 'todo' };
+    const states = { done: 'done', review: 'active', progress: 'active', todo: 'todo', moved: 'todo', dropped: 'todo' };
     return el('div', { class: 'checklist block' }, release.checklist.map((section) => [
       el('h3', { text: section.title || 'Checklist' }),
       el('ul', { class: 'items' }, section.items.map((item) => {
         const chips = [];
         if (item.state === 'review' || item.state === 'progress') chips.push(chip(PHASE_WORDS[item.state], true));
-        return el('li', null, icon(states[item.state] || 'todo'), el('span', { class: 'item-title' }, linkify(item.text)), el('span'),
+        // Not this release's work any more (#4848): struck through, and not in the row's count.
+        const away = item.state === 'moved' || item.state === 'dropped';
+        if (item.state === 'dropped') chips.push(chip('Dropped'));
+        if (item.state === 'moved') {
+          chips.push(item.moved_to
+            ? link('Moved to ' + item.moved_to, '/issues?q=' + encodeURIComponent('is:issue milestone:"' + item.moved_to + '"'), { class: 'chip' })
+            : chip('Moved off the release'));
+        }
+        // Nothing ticks such a line but a hand edit.
+        if (item.lead == null && item.state !== 'done') chips.push(chip('no issue'));
+        const text = away ? el('s', null, linkify(item.text.replaceAll('~~', ''))) : struck(item.text);
+        return el('li', null, icon(states[item.state] || 'todo'), el('span', { class: 'item-title' }, text), el('span'),
           chips.length ? el('span', { class: 'chips' }, chips) : null);
       })),
     ]));
+  }
+
+  /** linkify()'s text, with its ~~...~~ parts struck through, as GitHub draws them in the tracker. */
+  function struck(text) {
+    return String(text).split(/~~(.+?)~~/).map((piece, index) => (index % 2 ? el('s', null, linkify(piece)) : linkify(piece)));
   }
 
   /** Text with its #123 references made into links. */

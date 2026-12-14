@@ -133,6 +133,12 @@ Read this first. Not a task: - [ ] in the middle of a line.
 - [ ] Docs pass (#107)
 * [ ] **#999** Something on another milestone
 
+### Stage 3 · Changed scope
+- [ ] #998 Parity for the other thing
+- [ ] #997 An idea for some day
+- [ ] #107 Drop the old option
+- [x] ~~#996 Packaging, see #101~~ Moved to v1.2.0
+
 ```
 - [ ] #101 inside a code block, so not an item
 ```
@@ -358,7 +364,18 @@ RAW = {
             "body": TRACKER_BODY,
             "comments": TRACKER_COMMENTS,
         },
-        "states": {"999": {"state": "CLOSED", "title": "Elsewhere", "type": "Issue"}},
+        "states": {
+            "996": {"state": "OPEN", "title": "Packaging", "type": "Issue", "reason": None, "milestone": "v1.2.0"},
+            "997": {"state": "OPEN", "title": "An idea", "type": "Issue", "reason": None, "milestone": None},
+            "998": {"state": "OPEN", "title": "Parity", "type": "Issue", "reason": None, "milestone": "v1.2.0"},
+            "999": {
+                "state": "CLOSED",
+                "title": "Elsewhere",
+                "type": "Issue",
+                "reason": "COMPLETED",
+                "milestone": "v1.2.0",
+            },
+        },
         "ci_counts": CI_COUNTS,
     },
     "v1.2.0": {
@@ -618,8 +635,12 @@ class ReadIssueTests(unittest.TestCase):
 class ChecklistTests(unittest.TestCase):
     def test_sections_items_and_references(self):
         sections = dashboard.parse_checklist(TRACKER_BODY)
-        self.assertEqual([section["title"] for section in sections], ["Stage 1 · Systems", "Stage 2 · Features"])
-        first, second = sections
+        self.assertEqual(
+            [section["title"] for section in sections],
+            ["Stage 1 · Systems", "Stage 2 · Features", "Stage 3 · Changed scope"],
+        )
+        first, second, third = sections
+        self.assertEqual([item["lead"] for item in third["items"]], [998, 997, 107, 996])
         self.assertEqual([item["checked"] for item in first["items"]], [True, False, False])
         self.assertEqual([item["lead"] for item in first["items"]], [105, 101, None])
         self.assertEqual([item["lead"] for item in second["items"]], [104, None, 999])
@@ -659,6 +680,67 @@ class ChecklistTests(unittest.TestCase):
     def test_an_unknown_leading_issue_is_not_done(self):
         resolved = dashboard.resolve_checklist(dashboard.parse_checklist("- [ ] #5 x\n"), {})
         self.assertEqual(resolved[0]["items"][0]["state"], "todo")
+
+    def test_an_item_follows_its_issue_off_the_release(self):
+        built = build("v1.1.0")
+        items = built["checklist"][2]["items"]
+        # #107 was closed as not planned; #996's line was ticked by hand, so it's done wherever the issue is.
+        self.assertEqual(
+            [(item["lead"], item["state"], item["moved_to"]) for item in items],
+            [(998, "moved", "v1.2.0"), (997, "moved", None), (107, "dropped", None), (996, "done", None)],
+        )
+
+    def test_what_an_issue_or_pull_request_elsewhere_counts_as(self):
+        def state(kind, is_open, reason=None):
+            return dashboard.state_elsewhere({"type": kind, "state": is_open, "reason": reason, "milestone": None})
+
+        self.assertEqual(state("Issue", "OPEN"), "moved")
+        self.assertEqual(state("Issue", "OPEN", "REOPENED"), "moved")
+        self.assertEqual(state("Issue", "CLOSED"), "done")  # closed before GitHub recorded a reason
+        self.assertEqual(state("Issue", "CLOSED", "COMPLETED"), "done")
+        self.assertEqual(state("Issue", "CLOSED", "NOT_PLANNED"), "dropped")
+        self.assertEqual(state("Issue", "CLOSED", "DUPLICATE"), "dropped")
+        self.assertEqual(state("PullRequest", "OPEN"), "todo")  # a pull request needs no milestone
+        self.assertEqual(state("PullRequest", "MERGED"), "done")
+
+    def test_the_lookup_reads_an_issues_reason_and_milestone(self):
+        class Api:
+            def graphql(self, query, **_):
+                self.query = query
+                return {
+                    "repository": {
+                        "n5": {
+                            "__typename": "Issue",
+                            "state": "OPEN",
+                            "title": "x",
+                            "stateReason": None,
+                            "milestone": {"title": "v1.2.0"},
+                        },
+                        "n6": {"__typename": "Issue", "state": "OPEN", "title": "y", "milestone": None},
+                        "n7": {"__typename": "PullRequest", "state": "MERGED", "title": "z"},
+                        "n8": None,
+                    }
+                }
+
+        api = Api()
+        found = dashboard.collect_states(api, [8, 7, 6, 5])
+        self.assertIn("stateReason milestone{title}", api.query)
+        self.assertEqual(sorted(found), ["5", "6", "7"])
+        self.assertEqual((found["5"]["milestone"], found["6"]["milestone"]), ("v1.2.0", None))
+        self.assertNotIn("milestone", found["7"])
+
+    def test_a_long_struck_through_item_stays_struck_through_when_cut(self):
+        (section,) = dashboard.parse_checklist("- [x] ~~#5 " + "word " * 80 + "~~ Moved\n")
+        text = section["items"][0]["text"]
+        self.assertTrue(text.endswith("…~~"), text)
+        self.assertEqual(text.count("~~"), 2)
+
+    def test_a_checklist_whose_items_all_left_is_done(self):
+        sections = [{"title": "", "items": [{"state": "moved"}, {"state": "dropped"}]}]
+        window = {"start": when(1), "start_reason": "x", "end": None, "release_tag": None}
+        found = dashboard.ship_list([], sections, {"freeze": None, "approval": None}, None, window, True, NOW)
+        (row,) = [row for row in found if row["id"] == "checklist"]
+        self.assertEqual((row["state"], row["summary"]), ("done", "0 of 0 done"))
 
 
 class SignalTests(unittest.TestCase):
@@ -1076,7 +1158,8 @@ class ShipListTests(unittest.TestCase):
             (found["review"]["state"], found["review"]["summary"], found["review"]["issues"]),
             ("active", "1 open of 1", [106]),
         )
-        self.assertEqual((found["checklist"]["state"], found["checklist"]["summary"]), ("active", "3 of 6 done"))
+        self.assertEqual((found["checklist"]["state"], found["checklist"]["summary"]), ("active", "4 of 7 done"))
+        self.assertEqual(found["checklist"]["note"], "3 items moved off the release or dropped, not counted.")
         self.assertEqual((found["maintainer"]["state"], found["maintainer"]["issues"]), ("active", [108]))
         self.assertEqual(
             (found["pull_requests"]["state"], found["pull_requests"]["summary"]),

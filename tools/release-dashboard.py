@@ -83,7 +83,9 @@ from typing import Any
 
 # Bump it when a field changes meaning or goes away: every finished release is then generated again, not
 # copied. A new field needs no bump as long as docs/release/dashboard.js copes with a file that lacks it.
-SCHEMA = 2  # 2: time in review, pull request CI and the flow lists, for every release (#4524 phase 2)
+# 2: time in review, pull request CI and the flow lists, for every release (#4524 phase 2).
+# 3: checklist items that moved off the release or were dropped, which no longer count (#4848).
+SCHEMA = 3
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPO = "mgradwohl/tasksmack"
 API = "https://api.github.com"
@@ -389,14 +391,15 @@ def collect_tracker(gh: GitHub, number: int) -> dict[str, Any]:
 
 
 def collect_states(gh: GitHub, numbers: Iterable[int]) -> dict[str, dict[str, Any]]:
-    """Whether each issue or pull request in @p numbers is open, by number (as text: it's a JSON key)."""
+    """Whether each issue or pull request in @p numbers is open, by number (as text: it's a JSON key). For an
+    issue, also why it was closed and the milestone it's on."""
     wanted = sorted(set(numbers))
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(wanted), 40):
         chunk = wanted[start : start + 40]
         fields = " ".join(
             f"n{number}:issueOrPullRequest(number:{number}){{__typename "
-            "... on Issue{state title} ... on PullRequest{state title}}"
+            "... on Issue{state title stateReason milestone{title}} ... on PullRequest{state title}}"
             for number in chunk
         )
         query = (
@@ -408,6 +411,9 @@ def collect_states(gh: GitHub, numbers: Iterable[int]) -> dict[str, dict[str, An
             node = repository.get(f"n{number}")
             if node:
                 found[str(number)] = {"state": node["state"], "title": node["title"], "type": node["__typename"]}
+                if node["__typename"] == "Issue":
+                    found[str(number)]["reason"] = node.get("stateReason")
+                    found[str(number)]["milestone"] = (node.get("milestone") or {}).get("title")
     return found
 
 
@@ -865,7 +871,10 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 def _plain(text: str, limit: int = 200) -> str:
     text = re.sub(r"\*\*|__", "", text)
     text = re.sub(r"\s+", " ", text).strip()
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    if len(text) <= limit:
+        return text
+    text = text[: limit - 1].rstrip("~ ") + "…"
+    return text + "~~" if text.count("~~") % 2 else text  # cut inside struck-through text: still struck through
 
 
 def parse_checklist(body: str) -> list[dict[str, Any]]:
@@ -904,10 +913,26 @@ def parse_checklist(body: str) -> list[dict[str, Any]]:
     return sections
 
 
-def resolve_checklist(sections: list[dict[str, Any]], states: dict[int, str]) -> list[dict[str, Any]]:
+def closed_state(reason: str | None) -> str:
+    """A closed issue's state on the checklist: dropped when it was closed as not planned or a duplicate."""
+    return "done" if (reason or "COMPLETED") == "COMPLETED" else "dropped"
+
+
+def state_elsewhere(found: dict[str, Any]) -> str:
+    """The checklist state of an issue or pull request that isn't one of the milestone's issues, from
+    collect_states(): an open issue has moved, to another milestone or to none."""
+    if found["type"] != "Issue":
+        return "todo" if found["state"] == "OPEN" else "done"
+    return "moved" if found["state"] == "OPEN" else closed_state(found.get("reason"))
+
+
+def resolve_checklist(
+    sections: list[dict[str, Any]], states: dict[int, str], moved_to: dict[int, str | None] | None = None
+) -> list[dict[str, Any]]:
     """Each item's state. A ticked box is done. An item that starts with an issue number takes that issue's
     state (closed is done), so the tracker doesn't have to be ticked by hand; any other item is as its box
-    says. @p states maps a number to done, review, progress or todo."""
+    says. @p states maps a number to done, review, progress, todo, or one of the two that don't count
+    (#4848): dropped, and moved, for which @p moved_to has the milestone the issue is on now, if any."""
     resolved = []
     for section in sections:
         items = []
@@ -919,6 +944,7 @@ def resolve_checklist(sections: list[dict[str, Any]], states: dict[int, str]) ->
                 {
                     "text": item["text"],
                     "state": state,
+                    "moved_to": (moved_to or {}).get(item["lead"]) if state == "moved" else None,
                     "ticked": item["checked"],
                     "lead": item["lead"],
                     "refs": [{"n": ref, "state": states.get(ref)} for ref in item["refs"][:8]],
@@ -1331,8 +1357,10 @@ def ship_list(
         )
     )
 
-    items = [item for section in checklist for item in section["items"]]
-    if has_tracker and items:
+    everything = [item for section in checklist for item in section["items"]]
+    items = [item for item in everything if item["state"] not in ("moved", "dropped")]
+    if has_tracker and everything:
+        away = len(everything) - len(items)
         finished = sum(1 for item in items if item["state"] == "done")
         rows.append(
             _row(
@@ -1340,6 +1368,7 @@ def ship_list(
                 "Tracker checklist",
                 "done" if finished == len(items) else ("active" if finished else "todo"),
                 f"{finished} of {len(items)} done",
+                note=f"{_count(away, 'item')} moved off the release or dropped, not counted." if away else None,
             )
         )
 
@@ -1631,10 +1660,15 @@ def build_release(
     pull_requests = attributed_pull_requests(issues, raw["pull_requests"])
     periods = red_periods(red_issues, branch)
 
-    states: dict[int, str] = {issue["n"]: issue["phase"] for issue in everything}
+    states: dict[int, str] = {
+        issue["n"]: "dropped" if not issue["open"] and not issue["completed"] else issue["phase"]
+        for issue in everything
+    }
+    moved_to: dict[int, str | None] = {}
     for number, state in (raw.get("states") or {}).items():
-        states.setdefault(int(number), "todo" if state["state"] == "OPEN" else "done")
-    checklist = resolve_checklist(parse_checklist(tracker["body"] if tracker else ""), states)
+        states.setdefault(int(number), state_elsewhere(state))
+        moved_to[int(number)] = state.get("milestone")
+    checklist = resolve_checklist(parse_checklist(tracker["body"] if tracker else ""), states, moved_to)
 
     comments = tracker["comments"] if tracker else []
     freeze = find_freeze(comments)
