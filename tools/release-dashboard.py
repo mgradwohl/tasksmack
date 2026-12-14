@@ -474,6 +474,22 @@ def count_runs(
     )
 
 
+def count_reverts(gh: GitHub, start: datetime, end: datetime) -> int:
+    """How many pull requests merged to main in [start, end] took an earlier change back, from their titles."""
+    # Only main's: a backport's title has the revert in it again. The search matches the word anywhere in a title, so
+    # the titles are read: "the revert guard" took nothing back.
+    found = gh.rest(
+        "/search/issues",
+        q=f"repo:{gh.repo} is:pr is:merged base:main revert in:title merged:{iso(start)}..{iso(end)}",
+        per_page=100,
+    )
+    # More than a page: each half is asked for on its own, which also stays clear of the search's 1,000-result limit.
+    if found["total_count"] > 100 and end - start > timedelta(hours=1):
+        middle = start + (end - start) // 2
+        return count_reverts(gh, start, middle) + count_reverts(gh, middle + timedelta(seconds=1), end)
+    return sum(1 for item in found["items"] if REVERT_TITLE.match(item["title"]))
+
+
 def collect_pr_ci(gh: GitHub, start: datetime, end: datetime) -> dict[str, int]:
     """What CI cost the cycle's pull requests: how many of ci.yml's pull request runs passed and failed (a
     cancelled one was superseded by a push, and says nothing), how many pull requests merged and how many of
@@ -485,15 +501,8 @@ def collect_pr_ci(gh: GitHub, start: datetime, end: datetime) -> dict[str, int]:
     merged = gh.rest("/search/issues", q=f"repo:{gh.repo} is:pr is:merged merged:{iso(start)}..{iso(end)}", per_page=1)[
         "total_count"
     ]
-    # Only main's: a backport's title has the revert in it again. The search matches the word anywhere in a title, so
-    # the titles are read: "the revert guard" took nothing back.
-    reverts = gh.rest(
-        "/search/issues",
-        q=f"repo:{gh.repo} is:pr is:merged base:main revert in:title merged:{iso(start)}..{iso(end)}",
-        per_page=100,
-    )["items"]
     return {
-        "reverts": sum(1 for item in reverts if REVERT_TITLE.match(item["title"])),
+        "reverts": count_reverts(gh, start, end),
         "success": count_runs(gh, PR_CI_WORKFLOW, None, "success", start, end, "pull_request"),
         "failure": count_runs(gh, PR_CI_WORKFLOW, None, "failure", start, end, "pull_request"),
         "merged": merged,

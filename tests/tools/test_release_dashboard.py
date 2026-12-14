@@ -1860,6 +1860,20 @@ class PullRequestCiTests(unittest.TestCase):
         self.assertEqual(runs[0], "actions/workflows/ci.yml/runs")
         self.assertEqual((runs[1]["event"], runs[1]["branch"], runs[1]["status"]), ("pull_request", None, "success"))
 
+    def test_more_reverts_than_a_page_are_counted_by_halves(self):
+        # 150 reverts, one every 90 minutes: GitHub gives the first 100 of any search.
+        merged = [when(1) + timedelta(minutes=90 * index) for index in range(150)]
+
+        class Fake:
+            repo = REPOSITORY
+
+            def rest(self, path, **params):
+                start, end = params["q"].rpartition("merged:")[2].split("..")
+                hits = [time for time in merged if start <= dashboard.iso(time) <= end]
+                return {"total_count": len(hits), "items": [{"title": 'Revert "feat: x"'} for _ in hits[:100]]}
+
+        self.assertEqual(dashboard.count_reverts(Fake(), when(1), when(20)), 150)
+
     def test_a_path_from_the_api_root(self):
         gh = dashboard.GitHub(REPOSITORY, "token", api="https://api.invalid")
         seen = []
