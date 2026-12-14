@@ -15,7 +15,7 @@ description gives its meaning.
 | **Area** | teal | `windows`, `linux`, `ui`, `gpu`, `networking`, `architecture`, `accessibility`, `globalization` | the filer, or the PR labeler |
 | **Automation** | green | `ci`, `ci:arm64`, `ci:revert-ok`, `tooling`, `release`, `dependencies` | the PR labeler, Dependabot, Renovate, or by hand |
 | **Alert** | red | `ci-red-main` | `main-health.yml` only |
-| **Process** | magenta | `code-review`, `in progress`, `manual close`, `merging`, `question` | see below |
+| **Process** | magenta | `code-review`, `held by gate`, `in progress`, `manual close`, `merging`, `question` | see below |
 | **Outside contributors** | GitHub defaults | `good first issue`, `help wanted` | the maintainer |
 
 ## Severity: bugs only
@@ -109,6 +109,10 @@ The release tracker (`[RELEASE X.Y]`) lists the cycle's own order.
 - **`merging`:** the cross-lane merge lock. A PR in its final merge stage carries it, and the other lane waits up to
   10 minutes (maintainer, 2026-12-08). `tools/agent/pr-gate.sh` puts it on before it queues a merge and takes it
   off once the PR merges or 10 minutes pass (#4134). The backport action doesn't copy it.
+- **`held by gate`** (maintainer, 2026-12-14): the merge gate is waiting for a `performance` PR's Heavy Checks
+  benchmarks, so a PR that looks ready isn't merged yet, and the release dashboard says so (#4545). Both `pr-gate`
+  scripts put it on and take it off; don't add it by hand. One left on by a gate that was killed goes with the
+  next gate. The backport action doesn't copy it.
 - **`code-review`:** every issue a code-review sweep or audit files, so each batch can be triaged with one query:
   a general audit's findings have no milestone (`gh issue list --label code-review --search "no:milestone"`), and
   a release sweep's are on that release's milestone (`gh issue list --label code-review --milestone vX.Y.0`).

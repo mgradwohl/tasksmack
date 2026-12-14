@@ -544,6 +544,70 @@ class PrGateTests(FakeGhCase):
         self.assertIn("running on this head", result.stdout)
         self.assertTrue(self.called("pr merge"))
 
+    def label_calls(self) -> list[str]:
+        """The label changes and the merge, in order."""
+        return [" ".join(call[5:]) if call[:2] == ["pr", "edit"] else "merge" for call in self.calls()
+                if call[:2] in (["pr", "edit"], ["pr", "merge"])]
+
+    MERGING = ["--add-label merging", "merge", "--remove-label merging"]
+
+    def test_it_says_its_holding_the_pull_request_once_until_the_wait_ends(self):
+        running = [self.heavy(HEAD, 501, status="in_progress")]
+        rules = self.perf_rules([running, running, [self.heavy(HEAD, 501)]])
+        # The label starts checks of its own, which is no reason to take it off again.
+        self.set_rule(rules, ["pr checks"], [checks(("pass", "build"))] * 2
+                      + [checks(("pass", "build"), ("pending", "revert-guard")), checks(("pass", "build"))])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate", *self.MERGING])
+
+    def test_the_hold_ends_with_the_gate_whatever_the_outcome(self):
+        runs = [[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(HEAD, 501)]]
+        result = self.gate(self.perf_rules(runs, jobs={501: {"benchmark-regression": "failure"}}), "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate"])
+
+    def test_a_push_during_the_wait_ends_the_hold(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(OTHER, 502)]])
+        # The gate's first look, then one per poll and one more when green: the head moves after the hold.
+        self.set_rule(rules, ["pr view"], [pr()] * 4 + [pr(headRefOid=OTHER)])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("the head moved to", result.stdout)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate", *self.MERGING])
+
+    def test_a_hold_that_wont_come_off_is_tried_again_at_the_end(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(HEAD, 501)]])
+        rules.insert(0, {"match": ["--remove-label held by gate"], "answers": [{"code": 1, "err": "HTTP 502\n"}, ok()]})
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couldn't take 'held by gate' off", result.stdout)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate", *self.MERGING,
+                                              "--remove-label held by gate"])
+
+    def test_the_hold_ends_before_the_wait_for_anothers_merging_lock(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(HEAD, 501)]])
+        self.set_rule(rules, ["pr list", "merging"], [js([{"number": 4901}]), js([])])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [" ".join(call) for call in self.calls()]
+        off = next(i for i, c in enumerate(calls) if "--remove-label held by gate" in c)
+        self.assertLess(off, next(i for i, c in enumerate(calls) if "pr list" in c))
+
+    def test_a_hold_a_killed_gate_left_is_taken_off(self):
+        view = pr(labels=[{"name": "bug"}, {"name": "held by gate"}])
+        result = self.gate(self.rules([checks(("pass", "build"))], view=view), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.label_calls(), ["--remove-label held by gate", *self.MERGING])
+
+    def test_a_hold_label_github_refuses_doesnt_stop_the_gate(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(HEAD, 501)]])
+        rules.insert(0, {"match": ["pr edit", "held by gate"], "answers": [{"code": 1, "err": "'held by gate' not found\n"}]})
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couldn't add 'held by gate'", result.stdout)
+        self.assertTrue(self.called("pr merge"))
+
     def test_no_run_dispatches_one_benchmark_run_on_the_branch_and_waits(self):
         runs = [[], [], [self.heavy(HEAD, 501, status="queued")], [self.heavy(HEAD, 501)]]
         result = self.gate(self.perf_rules(runs), "4900")
