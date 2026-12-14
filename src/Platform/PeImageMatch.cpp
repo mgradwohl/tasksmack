@@ -97,9 +97,6 @@ constexpr std::uint64_t MAX_TABLE = 64ULL * 1024U * 1024U;
 /// A dynamic relocation table's: each 2 bytes of it may be a patch, held and sorted (#5044). Windows' own programs, DLLs
 /// and drivers have at most 129 KB (dxgkrnl.sys, build 26300).
 constexpr std::uint64_t MAX_DYNAMIC_TABLE = 4ULL * 1024U * 1024U;
-/// The base relocation table's: each 2 bytes of it may be a fixup, held in 16 (#5051). The largest of 27,000 installed
-/// programs and DLLs is 3.6 MB (Microsoft Office's msmdlocal.dll).
-constexpr std::uint64_t MAX_RELOCATION_TABLE = 16ULL * 1024U * 1024U;
 /// The import and delay-import slots counted in one image, over all its descriptors, since thousands of them may name
 /// one long name table (#5051). The same programs and DLLs have at most 8,333 import slots.
 constexpr std::uint64_t MAX_THUNKS = 1U << 20U;

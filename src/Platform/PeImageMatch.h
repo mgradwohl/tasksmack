@@ -59,7 +59,7 @@
 // process that rewrites its own pages to match the new file. A debugger's breakpoints, or a packer that decrypts its code, read as a
 // mismatch: the result says the image in memory isn't its file's, never that the file was changed.
 //
-// What a file can make this read or hold is limited (#5051): past those limits (a relocation table over 16 MB, over about a
+// What a file can make this read or hold is limited (#5051): past those limits (a relocation table over MAX_RELOCATION_TABLE, over about a
 // million import slots in all) it is unreadable. They are several times the largest seen in real programs.
 //
 // Portable and with no Windows types, so it is tested on both platforms; the Windows image check supplies the two
@@ -77,6 +77,25 @@
 namespace Platform::PeImage
 {
 
+// clang says it with __has_feature, GCC and MSVC with a macro of their own.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define TASKSMACK_PE_IMAGE_SANITIZED
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) && !defined(TASKSMACK_PE_IMAGE_SANITIZED)
+#define TASKSMACK_PE_IMAGE_SANITIZED
+#endif
+
+/// The largest base relocation table read: each 2 bytes of it may be a fixup, held in 16 (#5051). The largest of 27,000
+/// installed programs and DLLs is 3.6 MB (Microsoft Office's msmdlocal.dll). More under AddressSanitizer, whose build of
+/// the tests is over 16 MB and checks its own image (#5121); such a build is never shipped.
+#ifdef TASKSMACK_PE_IMAGE_SANITIZED
+inline constexpr std::uint64_t MAX_RELOCATION_TABLE = 64ULL * 1024U * 1024U;
+#else
+inline constexpr std::uint64_t MAX_RELOCATION_TABLE = 16ULL * 1024U * 1024U;
+#endif
+#undef TASKSMACK_PE_IMAGE_SANITIZED
 /// Reads @p out.size() bytes at @p offset into @p out: a file offset, or an offset from the image's base in memory
 /// (an RVA). False when they can't all be read.
 using ReadAt = std::function<bool(std::uint64_t offset, std::span<std::byte> out)>;
