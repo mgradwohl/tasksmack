@@ -1644,25 +1644,32 @@ class RedRunsTests(unittest.TestCase):
         self.assertEqual(read(self.issue(closed=None), True), (every, [70, 71, 72], True))
         self.assertEqual(read(self.issue(), False), (every, [70, 71, 72], True))
 
+    def test_a_run_deleted_since_keeps_what_was_read(self):
+        early = {"run": 70, "workflow": "CI", "jobs": [red_job("a", "Test", at(12))]}
+        known = [{"n": 300, "closed": False, "comments": 2, "runs": [early]}]
+        (found,) = dashboard.collect_red_runs(self.Fake({}, []), [self.issue()], "main", when(10), when(20), known)
+        self.assertEqual(found["runs"][0], early)
+
     def test_a_run_with_over_a_hundred_jobs_is_read_to_the_end(self):
         jobs = [self.job(f"job {index}", "success") for index in range(100)] + [self.job("late", "failure")]
         self.assertEqual(len(dashboard.collect_run_jobs(self.Fake({71: jobs}, []), 71)), 101)
 
     def test_a_job_that_ran_out_of_time_failed_and_one_its_matrix_stopped_did_not(self):
-        def cancelled(name, step):
+        def cancelled(name, step, ended=at(12)):
             steps = [{"name": step, "conclusion": "cancelled"}] if step else []
-            return {**self.job(name, "cancelled"), "steps": steps}
+            return {**self.job(name, "cancelled"), "steps": steps, "completed_at": ended}
 
         jobs = [
             self.job("sanitizers (tsan)", "failure", step="Test"),
-            cancelled("sanitizers (asan)", "Build"),  # its matrix's other job failed
+            cancelled("sanitizers (asan)", "Build"),  # stopped when its matrix's other job failed
+            cancelled("sanitizers (msan)", "Fuzz", at(12, 2)),  # fail-fast is off: it ran out of time by itself
             cancelled("release / Build & Test (windows)", "Build benchmarks"),
             cancelled("never started", None),
             self.job("CI Success", "failure"),
         ]
         self.assertEqual(
             [(job["name"], job["step"]) for job in dashboard.red_run_jobs(jobs)],
-            [("sanitizers (tsan)", "Test"), ("release / Build & Test (windows)", "Build benchmarks (cancelled)")],
+            [("sanitizers (tsan)", "Test"), ("sanitizers (msan)", "Fuzz (cancelled)"), ("release / Build & Test (windows)", "Build benchmarks (cancelled)")],
         )
 
     def test_another_failure_of_the_api_is_reported(self):

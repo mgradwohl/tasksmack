@@ -106,6 +106,8 @@ RED_RUN = re.compile(r"^(?:- )?\*\*([^*\n]{1,80})\*\*[^\n]*/actions/runs/(\d{1,2
 RED_AUTHOR = "github-actions[bot]"
 # A job that fails only because another one did says nothing about the cause.
 ROLLUP_JOBS = ("CI Success",)
+# A matrix with fail-fast stops its other jobs as soon as one fails; a runner takes up to five minutes to stop.
+FAIL_FAST_REACH = timedelta(minutes=6)
 RELEASE_WORKFLOW = "release.yml"
 # The workflow whose pull request runs are "CI" to a contributor: every pull request runs it.
 PR_CI_WORKFLOW = "ci.yml"
@@ -505,7 +507,7 @@ def red_run_jobs(jobs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     attempt of the same run passed it (the code didn't change, so that failure was a flake).
 
     GitHub gives a job that ran out of time as cancelled, in the middle of a step. So is one that a matrix
-    stopped because another of its jobs failed, and that one isn't a cause."""
+    stopped because another of its jobs failed, and that one isn't a cause: it ended just after the other did."""
 
     def stopped_at(job: dict[str, Any], conclusion: str) -> str | None:
         return next((step["name"] for step in job.get("steps") or [] if step.get("conclusion") == conclusion), None)
@@ -513,13 +515,21 @@ def red_run_jobs(jobs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     def matrix(job: dict[str, Any]) -> tuple[str, int]:
         return job["name"].split(" (")[0], job.get("run_attempt") or 1
 
-    broken = {matrix(job) for job in jobs if job["conclusion"] in ("failure", "timed_out")}
+    broken = [(matrix(job), parse_time(job.get("completed_at"))) for job in jobs if job["conclusion"] in ("failure", "timed_out")]
+
+    def stopped_by_its_matrix(job: dict[str, Any]) -> bool:
+        ended = parse_time(job.get("completed_at"))
+        return ended is not None and any(
+            other == matrix(job) and failed_at is not None and timedelta(0) <= ended - failed_at <= FAIL_FAST_REACH
+            for other, failed_at in broken
+        )
+
     failed: dict[str, dict[str, Any]] = {}
     for job in sorted(jobs, key=lambda job: job.get("run_attempt") or 1):
         name, step = job["name"], None
         if job["conclusion"] in ("failure", "timed_out"):
             step = stopped_at(job, "failure")
-        elif job["conclusion"] == "cancelled" and matrix(job) not in broken and stopped_at(job, "cancelled"):
+        elif job["conclusion"] == "cancelled" and stopped_at(job, "cancelled") and not stopped_by_its_matrix(job):
             step = f"{stopped_at(job, 'cancelled')} (cancelled)"
         else:
             if name in failed and job["conclusion"] == "success":
@@ -590,7 +600,10 @@ def collect_red_runs(
         named.update({int(run): workflow for text in texts for workflow, run in RED_RUN.findall(text)})
         for run, workflow in named.items():
             if run not in runs or refresh or closed:
-                runs[run] = {"run": run, "workflow": workflow, "jobs": red_run_jobs(collect_run_jobs(gh, run))}
+                jobs = red_run_jobs(collect_run_jobs(gh, run))
+                if not jobs and run in runs:
+                    continue  # deleted since: what was read stands
+                runs[run] = {"run": run, "workflow": workflow, "jobs": jobs}
         ordered = [runs[run] for run in sorted(runs)]
         found.append({"n": number, "closed": closed, "comments": comments, "runs": ordered})
     return found
