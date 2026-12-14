@@ -8,13 +8,16 @@
 #include "App/StartAtLoginSetting.h"
 #include "Domain/StartAtLogin.h"
 #include "Mocks/FakeStartAtLogin.h"
+#include "Platform/SessionAccount.h"
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <future>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -407,6 +410,50 @@ TEST(StartAtLoginOtherAccountTest, AnotherAccountsEntryIsNeverReadOrWritten)
     EXPECT_EQ(data.removes, 0);
     EXPECT_EQ(data.markTakes, 0);
     EXPECT_TRUE(data.uninstallMark);
+}
+
+// #5136: with no answer in time, whose entry it is can't be told: nothing is read or written, the line says how to
+// try again, and once the answer is there opening Settings reads the entry and the change works.
+TEST(StartAtLoginOtherAccountTest, WithNoAnswerInTimeNothingIsChangedUntilItIsTriedAgain)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    entry->with([](FakeStartAtLogin::Data& data) { data.uninstallMark = true; });
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+
+    setting.startupCheck(true, "0.0.1+older", buildIdentity());
+    setting.waitForTesting();
+    EXPECT_EQ(setting.status().state, StartAtLoginState::Failed);
+    EXPECT_FALSE(setting.status().uninstalled);
+    setting.setEnabled(true);
+    setting.waitForTesting();
+    EXPECT_EQ(setting.status().state, StartAtLoginState::Failed);
+    EXPECT_FALSE(setting.status().known()) << "the checkbox is disabled until Settings is opened again";
+    EXPECT_TRUE(setting.status().error.contains(SessionAccountCheck::NO_ANSWER_REASON)) << setting.status().error;
+    EXPECT_TRUE(setting.status().error.contains("Open Settings again")) << setting.status().error;
+    const FakeStartAtLogin::Data data = entry->with([](const FakeStartAtLogin::Data& d) { return d; });
+    EXPECT_EQ(data.reads + data.writes + data.removes + data.markTakes, 0);
+    EXPECT_TRUE(data.uninstallMark);
+
+    release.set_value();
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    setting.refresh(); // Settings opened again
+    setting.waitForTesting();
+    EXPECT_TRUE(setting.status().known());
+    setting.setEnabled(true);
+    setting.waitForTesting();
+    EXPECT_EQ(setting.status().state, StartAtLoginState::On);
 }
 
 // The same account (or one the check couldn't tell, which it answers as the same): the entry is the user's.

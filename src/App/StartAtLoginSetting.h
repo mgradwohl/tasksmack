@@ -14,7 +14,9 @@
 // In a TaskSmack elevated as another account than the session's signed-in user (#3671, SessionAccountCheck)
 // the entry is that account's, so nothing is read or written: every read and change ends as
 // Domain::StartAtLogin::otherAccount(), the startup check too, which then neither takes the uninstaller's mark
-// nor writes anything back. The worker asks the check before it touches the entry.
+// nor writes anything back. The worker asks the check before it touches the entry; when the check gives no answer
+// in time, the entry is left alone the same way and the status is Failed, saying to open Settings
+// again, which reads it again (#5136).
 //
 // Free of ImGui; tested in tests/App/test_StartAtLoginSetting.cpp with a fake entry.
 

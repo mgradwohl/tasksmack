@@ -82,13 +82,18 @@ std::optional<Platform::SessionAccount> SessionAccountCheck::result() const
     return std::nullopt;
 }
 
-Platform::SessionAccount SessionAccountCheck::wait()
+std::optional<Platform::SessionAccount> SessionAccountCheck::wait()
 {
-    if (m_Worker != nullptr && !m_Worker->waitUntilIdle(m_WaitLimit))
+    if (m_Worker != nullptr)
     {
-        spdlog::warn("Session account: no answer yet; treating this TaskSmack as the signed-in user");
+        static_cast<void>(m_Worker->waitUntilIdle(m_WaitLimit)); // result() says whether the answer came
     }
-    return result().value_or(Platform::SessionAccount{});
+    std::optional<Platform::SessionAccount> answer = result();
+    if (!answer.has_value())
+    {
+        spdlog::warn("Session account: no answer in time; the change that waited for it is refused");
+    }
+    return answer;
 }
 
 } // namespace App

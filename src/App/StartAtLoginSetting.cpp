@@ -10,6 +10,7 @@
 #include <spdlog/spdlog.h>
 
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,19 +25,24 @@ namespace
 {
 
 /// On the worker, before the entry is touched (#3671): the status to end with when this TaskSmack runs as another
-/// account than the session's signed-in user (@p account says), else nullopt. Waits for the check's answer.
-[[nodiscard]] std::optional<StartAtLogin::Status> otherAccountStatus(SessionAccountCheck* account)
+/// account than the session's signed-in user (@p account says), or the check gives no answer in time (#5136); else
+/// nullopt. Waits for the check's answer.
+[[nodiscard]] std::optional<StartAtLogin::Status> refusedStatus(SessionAccountCheck* account)
 {
     if (account == nullptr)
     {
         return std::nullopt;
     }
-    Platform::SessionAccount session = account->wait();
-    if (!session.otherAccount)
+    std::optional<Platform::SessionAccount> session = account->wait();
+    if (!session.has_value())
+    {
+        return StartAtLogin::failed(std::format("{} Open Settings again to retry.", SessionAccountCheck::NO_ANSWER_REASON));
+    }
+    if (!session->otherAccount)
     {
         return std::nullopt;
     }
-    return StartAtLogin::otherAccount(std::move(session.account));
+    return StartAtLogin::otherAccount(std::move(session->account));
 }
 
 /// The entry as it stands, for this copy.
@@ -143,10 +149,10 @@ void StartAtLoginSetting::startupCheck(bool intended, std::string seenBy, std::s
     if (std::optional<StartAtLogin::Status> notStarted = m_Worker.start(
             [entry = m_Entry, account = m_Account, intended, seenBy = std::move(seenBy), thisBuild = std::move(thisBuild)]
             {
-                // Another account's entry: no mark taken, nothing written back (#3671).
-                if (std::optional<StartAtLogin::Status> other = otherAccountStatus(account.get()); other.has_value())
+                // Another account's entry, or no telling whose: no mark taken, nothing written back (#3671, #5136).
+                if (std::optional<StartAtLogin::Status> refused = refusedStatus(account.get()); refused.has_value())
                 {
-                    return std::move(*other);
+                    return std::move(*refused);
                 }
                 return checkAtStartup(*entry, intended, seenBy, thisBuild);
             });
@@ -183,9 +189,9 @@ void StartAtLoginSetting::start(std::optional<bool> enabled)
     if (std::optional<StartAtLogin::Status> notStarted = m_Worker.start(
             [entry = m_Entry, account = m_Account, enabled]
             {
-                if (std::optional<StartAtLogin::Status> other = otherAccountStatus(account.get()); other.has_value())
+                if (std::optional<StartAtLogin::Status> refused = refusedStatus(account.get()); refused.has_value())
                 {
-                    return std::move(*other); // another account's entry: not read or changed (#3671)
+                    return std::move(*refused); // another account's entry, or no telling whose: not read or changed (#3671)
                 }
                 return enabled.has_value() ? change(*entry, *enabled) : readStatus(*entry);
             });

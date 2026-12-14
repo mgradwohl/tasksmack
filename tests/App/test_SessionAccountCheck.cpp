@@ -135,9 +135,9 @@ TEST(SessionAccountCheckTest, ConcurrentCallersAllGetTheAnswerWhileOneClosesTheW
     }
 }
 
-// #4418: a read that gives no answer within the limit is the documented fail-open "same account", and wait()
+// #4418, #5136: a read that gives no answer within the limit is no answer, never the same account, and wait()
 // returns rather than blocks. The limit is short here; the bound on the time is only that wait() returned.
-TEST(SessionAccountCheckTest, AReadThatGivesNoAnswerWithinTheLimitIsTheSameAccount)
+TEST(SessionAccountCheckTest, AReadThatGivesNoAnswerWithinTheLimitIsNoAnswer)
 {
     std::promise<void> release;
     std::shared_future<void> released = release.get_future().share();
@@ -149,10 +149,10 @@ TEST(SessionAccountCheckTest, AReadThatGivesNoAnswerWithinTheLimitIsTheSameAccou
                 return admin();
             },
             std::chrono::milliseconds{50});
-        EXPECT_EQ(check.wait(), Platform::SessionAccount{}) << "no answer in time: the same account";
+        EXPECT_EQ(check.wait(), std::nullopt) << "no answer in time";
         EXPECT_EQ(check.result(), std::nullopt) << "the read is still running, so result() has no answer yet";
 
-        // The read ends: its real answer is there afterwards, though wait() already gave the fallback.
+        // The read ends: its real answer is there afterwards, though wait() gave up.
         release.set_value();
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
         std::optional<Platform::SessionAccount> answer = check.result();
@@ -162,8 +162,10 @@ TEST(SessionAccountCheckTest, AReadThatGivesNoAnswerWithinTheLimitIsTheSameAccou
             answer = check.result();
         }
         EXPECT_EQ(answer, std::optional<Platform::SessionAccount>(admin()));
+        EXPECT_EQ(check.wait(), admin()) << "tried again, it has the answer";
     }
 }
+
 TEST(SessionAccountCheckTest, AReadThatThrowsCountsAsTheSameAccount)
 {
     SessionAccountCheck check([] -> Platform::SessionAccount { throw std::runtime_error("no token"); });
