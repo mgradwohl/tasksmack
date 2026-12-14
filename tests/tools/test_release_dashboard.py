@@ -264,6 +264,7 @@ RED_RUNS = [
     {
         "n": 300,
         "closed": True,
+        "comments": 1,
         "runs": [
             {
                 "run": 9001,
@@ -279,6 +280,7 @@ RED_RUNS = [
     {
         "n": 301,
         "closed": True,
+        "comments": 1,
         "runs": [
             {
                 "run": 9003,
@@ -1579,7 +1581,8 @@ class RedRunsTests(unittest.TestCase):
             jobs = self.jobs.get(int(path.split("/")[2]))
             if jobs is None:
                 raise dashboard.GitHubError("HTTP 404: Not Found")
-            return {"jobs": jobs}
+            first = (params["page"] - 1) * params["per_page"]
+            return {"jobs": jobs[first : first + params["per_page"]]}
 
         def rest_list(self, path, **params):
             self.asked.append(path)
@@ -1618,9 +1621,49 @@ class RedRunsTests(unittest.TestCase):
 
     def test_a_known_issue_is_not_read_again(self):
         gh = self.Fake({}, [])
-        known = [{"n": 300, "closed": True, "runs": []}, {"n": 250, "closed": True, "runs": []}]
+        known = [{"n": number, "closed": True, "comments": 2, "runs": []} for number in (300, 250)]
         self.assertEqual(dashboard.collect_red_runs(gh, [self.issue()], "main", when(10), when(20), known), known[:1])
         self.assertEqual(gh.asked, [])
+
+    def test_an_open_issues_earlier_runs_stay_when_its_body_is_rewritten(self):
+        early = {"run": 70, "workflow": "CI", "jobs": [red_job("a", "Test", at(12))]}
+        known = [{"n": 300, "closed": False, "comments": 2, "runs": [early]}]
+        jobs = {70: [self.job("a", "failure", step="Test"), self.job("a", "success", 2)], 71: [], 72: []}
+
+        def read(issue, refresh):
+            gh = self.Fake(jobs, [])
+            (found,) = dashboard.collect_red_runs(gh, [issue], "main", when(10), when(20), known, refresh=refresh)
+            return gh.asked, [entry["run"] for entry in found["runs"]], found["runs"][0]["jobs"][0]["rerun_passed"]
+
+        new = ["actions/runs/71/jobs", "actions/runs/72/jobs"]
+        every = ["actions/runs/70/jobs", *new]
+        # Only the new runs are read, and the comments only when there are more of them.
+        self.assertEqual(read(self.issue(closed=None), False), (new, [70, 71, 72], False))
+        self.assertEqual(read(self.issue(closed=None, comments=3), False)[0], ["issues/300/comments", *new])
+        # The early run was run again since: seen at the hourly refresh, and when the issue closes.
+        self.assertEqual(read(self.issue(closed=None), True), (every, [70, 71, 72], True))
+        self.assertEqual(read(self.issue(), False), (every, [70, 71, 72], True))
+
+    def test_a_run_with_over_a_hundred_jobs_is_read_to_the_end(self):
+        jobs = [self.job(f"job {index}", "success") for index in range(100)] + [self.job("late", "failure")]
+        self.assertEqual(len(dashboard.collect_run_jobs(self.Fake({71: jobs}, []), 71)), 101)
+
+    def test_a_job_that_ran_out_of_time_failed_and_one_its_matrix_stopped_did_not(self):
+        def cancelled(name, step):
+            steps = [{"name": step, "conclusion": "cancelled"}] if step else []
+            return {**self.job(name, "cancelled"), "steps": steps}
+
+        jobs = [
+            self.job("sanitizers (tsan)", "failure", step="Test"),
+            cancelled("sanitizers (asan)", "Build"),  # its matrix's other job failed
+            cancelled("release / Build & Test (windows)", "Build benchmarks"),
+            cancelled("never started", None),
+            self.job("CI Success", "failure"),
+        ]
+        self.assertEqual(
+            [(job["name"], job["step"]) for job in dashboard.red_run_jobs(jobs)],
+            [("sanitizers (tsan)", "Test"), ("release / Build & Test (windows)", "Build benchmarks (cancelled)")],
+        )
 
     def test_another_failure_of_the_api_is_reported(self):
         gh = self.Fake({}, [])
