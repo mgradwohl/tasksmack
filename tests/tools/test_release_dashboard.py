@@ -255,6 +255,41 @@ RED_ISSUES = [
 ]
 
 
+def red_job(name: str, step: str | None, finished: str, *, rerun_passed: bool = False) -> dict:
+    return {"name": name, "step": step, "at": finished, "rerun_passed": rerun_passed}
+
+
+# What collect_red_runs() returns for those issues.
+RED_RUNS = [
+    {
+        "n": 300,
+        "closed": True,
+        "runs": [
+            {
+                "run": 9001,
+                "workflow": "CI",
+                "jobs": [
+                    red_job("build-windows-debug / Build & Test (windows)", "Test (Windows)", at(12), rerun_passed=True),
+                    red_job("build-linux-debug / Build & Test (ubuntu)", "Build <b>(Linux)</b>", at(12)),
+                ],
+            },
+            {"run": 9002, "workflow": "Heavy Checks", "jobs": [red_job("coverage", None, at(12, 3))]},
+        ],
+    },
+    {
+        "n": 301,
+        "closed": True,
+        "runs": [
+            {
+                "run": 9003,
+                "workflow": "CI",
+                "jobs": [red_job("build-windows-debug / Build & Test (windows)", "Test (Windows)", at(20))],
+            },
+        ],
+    },
+]
+
+
 def run(
     run_id: int,
     conclusion: str | None,
@@ -346,6 +381,7 @@ RAW = {
         "tracker": None,
         "states": {},
         "ci_counts": [{"file": "ci.yml", "name": "CI", "success": 40, "failure": 0}],
+        "red_runs": [],
     },
     "v1.1.0": {
         "milestone": CURRENT,
@@ -377,6 +413,7 @@ RAW = {
             },
         },
         "ci_counts": CI_COUNTS,
+        "red_runs": RED_RUNS,
     },
     "v1.2.0": {
         "milestone": PLANNED,
@@ -1522,6 +1559,91 @@ class BranchHeadTests(unittest.TestCase):
 
     def test_a_retired_branch_has_no_head(self):
         self.assertIsNone(dashboard.branch_head(HeadLookup(missing=True), "release/0.10"))
+
+
+class RedRunsTests(unittest.TestCase):
+    BODY = (
+        "One or more workflows are failing on `main`.\n\n**Currently red** (latest finished run on `main`):\n\n"
+        "- **CI** (push): `failure` on `aaaaaaaa` (2026-01-12T00:00:00Z): https://github.com/o/r/actions/runs/71\n"
+        "- **CI** (build-linux-unity): `failure` on `aaaaaaaa` (2026-01-12T00:00:00Z): https://github.com/o/r/actions/runs/72\n\n"
+        "Last updated by [Main Health](https://github.com/o/r/actions/runs/99)."
+    )
+    TURNED_RED = "**ARM64** turned red: failure on `bbbbbbbb`: https://github.com/o/r/actions/runs/73"
+
+    class Fake:
+        def __init__(self, jobs, comments):
+            self.jobs, self.comments, self.asked = jobs, comments, []
+
+        def rest(self, path, **params):
+            self.asked.append(path)
+            jobs = self.jobs.get(int(path.split("/")[2]))
+            if jobs is None:
+                raise dashboard.GitHubError("HTTP 404: Not Found")
+            return {"jobs": jobs}
+
+        def rest_list(self, path, **params):
+            self.asked.append(path)
+            return self.comments
+
+    @staticmethod
+    def job(name, conclusion, attempt=1, step=None):
+        steps = [{"name": "Checkout", "conclusion": "success"}, {"name": step, "conclusion": "failure"}] if step else []
+        return {"name": name, "conclusion": conclusion, "run_attempt": attempt, "steps": steps, "completed_at": at(12)}
+
+    def issue(self, number=300, closed=at(12, 6), **more):
+        return {"number": number, "title": "CI: main is red", "created_at": at(12), "closed_at": closed,
+                "body": self.BODY, "comments": 2, **more}
+
+    def test_reads_the_runs_an_issue_names_and_their_failed_jobs(self):
+        comments = [
+            {"user": {"login": "github-actions[bot]"}, "body": self.TURNED_RED},
+            {"user": {"login": "someone"}, "body": self.TURNED_RED.replace("73", "74")},
+            {"user": None, "body": "gone"},
+        ]
+        gh = self.Fake(
+            {
+                71: [self.job("a / x", "failure", step="Test"), self.job("CI Success", "failure"), self.job("b", "cancelled")],
+                73: [self.job("c", "success", 2), self.job("c", "timed_out", 1)],
+            },
+            comments,
+        )
+        other = self.issue(301, title="CI: release/1.0 is red")
+        before = self.issue(299, created_at=at(1), closed=at(2))
+        (found,) = dashboard.collect_red_runs(gh, [self.issue(), other, before], "main", when(10), when(20))
+        self.assertEqual((found["n"], found["closed"]), (300, True))
+        self.assertEqual([(entry["run"], entry["workflow"]) for entry in found["runs"]], [(71, "CI"), (72, "CI"), (73, "ARM64")])
+        self.assertEqual(found["runs"][0]["jobs"], [red_job("a / x", "Test", at(12))])
+        self.assertEqual(found["runs"][1]["jobs"], [])  # deleted since
+        self.assertEqual(found["runs"][2]["jobs"], [red_job("c", None, at(12), rerun_passed=True)])
+
+    def test_a_known_issue_is_not_read_again(self):
+        gh = self.Fake({}, [])
+        known = [{"n": 300, "closed": True, "runs": []}, {"n": 250, "closed": True, "runs": []}]
+        self.assertEqual(dashboard.collect_red_runs(gh, [self.issue()], "main", when(10), when(20), known), known[:1])
+        self.assertEqual(gh.asked, [])
+
+    def test_another_failure_of_the_api_is_reported(self):
+        gh = self.Fake({}, [])
+        gh.rest = mock.Mock(side_effect=dashboard.GitHubError("HTTP 500"))
+        with self.assertRaises(dashboard.GitHubError):
+            dashboard.collect_red_runs(gh, [self.issue()], "main", when(10), when(20))
+
+    def test_a_rollup_alone_is_kept(self):
+        self.assertEqual([job["name"] for job in dashboard.red_run_jobs([self.job("CI Success", "failure")])], ["CI Success"])
+
+    def test_counts_by_job_most_often_first(self):
+        found = build("v1.1.0")["red_jobs"]
+        self.assertEqual(
+            [(row["workflow"], row["job"], row["failed"], row["rerun_passed"], row["last_run"]) for row in found],
+            [
+                ("CI", "build-windows-debug", 2, 1, 9003),
+                ("CI", "build-linux-debug", 1, 0, 9001),
+                ("Heavy Checks", "coverage", 1, 0, 9002),
+            ],
+        )
+        self.assertEqual((found[0]["step"], found[2]["step"]), ("Test (Windows)", None))
+        # Two issues that name one run: it failed once.
+        self.assertEqual([row["failed"] for row in dashboard.red_jobs(RED_RUNS + [{**RED_RUNS[1], "n": 305}])], [2, 1, 1])
 
 
 class FakeGitHub:

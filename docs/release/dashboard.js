@@ -42,6 +42,7 @@
 
   const STATE_WORDS = { done: 'Done', active: 'In progress', todo: 'Not started', blocked: 'Blocked' };
   const PHASE_WORDS = { todo: 'Not started', progress: 'In progress', review: 'In review', done: 'Done' };
+  const RED_JOBS_SHOWN = 10;
   const PHASE_ICONS = { todo: 'todo', progress: 'active', review: 'active', done: 'done' };
   // docs/dev/labels.md's queue order.
   const CATEGORIES = ['CI', 'Tooling', 'Security', 'Bug', 'Perf', 'Testing', 'Docs', 'Refactor', 'Parity', 'Feature', 'Other'];
@@ -1303,12 +1304,25 @@
           el('td', { text: percent(workflow) })))),
       el('tfoot', null, el('tr', null, el('th', { scope: 'row', text: 'All of them' }), el('td', { text: number.format(ci.success) }), el('td', { text: number.format(ci.failure) }),
         el('td', { text: percent(ci) }))));
+    // What made it red (#4545). Data from before that has no list.
+    const jobs = release.red_jobs || [];
+    const shown = jobs.slice(0, RED_JOBS_SHOWN);
+    const causes = jobs.length ? el('div', { class: 'block' }, el('h3', { text: 'What made ' + release.branch + ' red' }),
+      el('div', { class: 'scroll' }, el('table', { class: 'red-jobs' },
+        el('thead', null, el('tr', null, ['Job', 'Failed runs', 'Passed when run again', 'Latest'].map((text) => el('th', { scope: 'col', text })))),
+        el('tbody', null, shown.map((job) => el('tr', null,
+          el('th', { scope: 'row' }, job.workflow + ': ' + job.job, job.step ? el('span', { class: 'red-step', text: job.step }) : null),
+          el('td', { text: number.format(job.failed) }), el('td', { text: number.format(job.rerun_passed) }),
+          el('td', null, link(job.last_at ? day(seconds(job.last_at)) : 'run', '/actions/runs/' + Number(job.last_run)))))))),
+      el('p', { class: 'footnote', text: 'The jobs that failed in the runs the ' + release.branch + '-is-red issues name, with the step that failed most. One that passed when run again failed by chance.'
+        + (jobs.length > shown.length ? ' ' + count(jobs.length - shown.length, 'more job') + ' failed less often.' : '') })) : null;
     return el('section', null,
       el('div', { class: 'section-head' }, el('h2', { text: release.branch + "'s health" }),
         el('p', { class: 'sub' }, release.branch + ' was red ' + count(red.count, 'time') + ' this cycle, for ' + span(red.hours) + ' in all (' + red.percent + '% of the cycle). The longest stretch was ' + span(red.longest_hours) + '.')),
       el('div', { class: 'block' },
         el('ul', { class: 'legend' }, el('li', null, el('span', { class: 'key box k-red' }), 'Red: a watched workflow failed on ' + release.branch)),
         strip, el('div', { class: 'strip-ends' }, el('span', { text: day(start) }), el('span', { text: release.cycle.end ? day(end) : 'now' }))),
+      causes,
       release.live ? el('div', { class: 'block' }, el('h3', { text: 'Latest runs of each watched workflow' }), workflows(release, now)) : null,
       el('div', { class: 'scroll' }, table),
       release.figures.pr_ci && release.figures.pr_ci.pass_percent != null ? el('p', { class: 'sub' }, 'Pull request CI this cycle: ' + number.format(release.figures.pr_ci.success) + ' runs passed and ' +

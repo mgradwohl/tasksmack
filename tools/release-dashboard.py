@@ -76,6 +76,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -85,7 +86,8 @@ from typing import Any
 # copied. A new field needs no bump as long as docs/release/dashboard.js copes with a file that lacks it.
 # 2: time in review, pull request CI and the flow lists, for every release (#4524 phase 2).
 # 3: checklist items that moved off the release or were dropped, which no longer count (#4848).
-SCHEMA = 3
+# 4: the jobs that made the branch red (#4545).
+SCHEMA = 4
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPO = "mgradwohl/tasksmack"
 API = "https://api.github.com"
@@ -98,6 +100,12 @@ IN_PROGRESS = "in progress"
 IN_PROGRESS_SINCE = "2026-11-19T00:00:00Z"
 RED_LABEL = "ci-red-main"
 RED_TITLE = re.compile(r"^CI: (\S+) is red$")
+# A red-main issue's lines about a failed run, in its body and in its workflow's own comments: the watched
+# workflow in bold first, the run's address last (main-health.yml, update_issue()).
+RED_RUN = re.compile(r"^(?:- )?\*\*([^*\n]{1,80})\*\*[^\n]*/actions/runs/(\d{1,20})\s*$", re.MULTILINE)
+RED_AUTHOR = "github-actions[bot]"
+# A job that fails only because another one did says nothing about the cause.
+ROLLUP_JOBS = ("CI Success",)
 RELEASE_WORKFLOW = "release.yml"
 # The workflow whose pull request runs are "CI" to a contributor: every pull request runs it.
 PR_CI_WORKFLOW = "ci.yml"
@@ -490,6 +498,62 @@ def collect_ci_counts(
         }
         for file, name in watched
     ]
+
+
+def red_run_jobs(jobs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The jobs that failed in one run, from all its attempts: the step each stopped at, and whether a later
+    attempt of the same run passed it (the code didn't change, so that failure was a flake)."""
+    failed: dict[str, dict[str, Any]] = {}
+    for job in sorted(jobs, key=lambda job: job.get("run_attempt") or 1):
+        name = job["name"]
+        if job["conclusion"] in ("failure", "timed_out"):
+            step = next((step["name"] for step in job.get("steps") or [] if step.get("conclusion") == "failure"), None)
+            failed[name] = {"name": name, "step": step, "at": job.get("completed_at"), "rerun_passed": False}
+        elif name in failed and job["conclusion"] == "success":
+            failed[name]["rerun_passed"] = True
+    causes = [job for name, job in failed.items() if name not in ROLLUP_JOBS]
+    return causes or list(failed.values())
+
+
+def collect_red_runs(
+    gh: GitHub,
+    red_issues: Iterable[dict[str, Any]],
+    branch: str,
+    start: datetime,
+    end: datetime,
+    known: Iterable[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """What failed in each of @p branch's red periods in [start, end]: the runs its issue names, with their
+    failed jobs. A call for the issue's comments and one for each run, so @p known, what an earlier run read, is
+    used for every issue in it."""
+    kept = {entry["n"]: entry for entry in known}
+    wanted = {
+        period["n"] for period in red_periods(red_issues, branch) if (period["end"] or end) > start and period["start"] < end
+    }
+    found = []
+    for issue in sorted(red_issues, key=lambda issue: issue["number"]):
+        number = issue["number"]
+        if number not in wanted:
+            continue
+        if number in kept:
+            found.append(kept[number])
+            continue
+        texts = [issue.get("body") or ""]
+        if issue.get("comments"):
+            comments = gh.rest_list(f"issues/{number}/comments")
+            texts += [comment["body"] or "" for comment in comments if (comment.get("user") or {}).get("login") == RED_AUTHOR]
+        named = {int(run): workflow for text in texts for workflow, run in RED_RUN.findall(text)}
+        runs = []
+        for run, workflow in sorted(named.items()):
+            try:
+                jobs = gh.rest(f"actions/runs/{run}/jobs", filter="all", per_page=100)["jobs"]
+            except GitHubError as error:
+                if "HTTP 404" not in str(error) and "HTTP 410" not in str(error):
+                    raise
+                jobs = []  # the run was deleted
+            runs.append({"run": run, "workflow": workflow, "jobs": red_run_jobs(jobs)})
+        found.append({"n": number, "closed": issue.get("closed_at") is not None, "runs": runs})
+    return found
 
 
 def latest_runs(gh: GitHub, watched: Sequence[tuple[str, str]], branch: str, now: datetime) -> list[dict[str, Any]]:
@@ -1035,6 +1099,32 @@ def red_stats(periods: Iterable[dict[str, Any]], start: datetime, end: datetime)
         "longest_hours": round(max(clipped, default=0.0), 1),
         "percent": round(100.0 * total / span, 1) if span > 0 else 0.0,
     }
+
+
+def red_jobs(red_runs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What made the branch red, by job, most often first: how many runs it failed, how many of those passed
+    when run again, the step that failed most and the latest failed run."""
+    runs = {run["run"]: run for entry in red_runs for run in entry["runs"]}  # two issues can name one run
+    groups: dict[tuple[str, str], list[tuple[int, dict[str, Any]]]] = {}
+    for number, run in sorted(runs.items()):
+        for job in run["jobs"]:
+            # A reusable workflow's job is "<job id> / <inner name>", and the first part says which it is.
+            groups.setdefault((run["workflow"], job["name"].split(" / ")[0]), []).append((number, job))
+    rows = []
+    for (workflow, name), failures in groups.items():
+        steps = Counter(job["step"] for _, job in failures if job["step"])
+        rows.append(
+            {
+                "workflow": workflow,
+                "job": name,
+                "failed": len({number for number, _ in failures}),
+                "rerun_passed": len({number for number, job in failures if job["rerun_passed"]}),
+                "step": steps.most_common(1)[0][0] if steps else None,
+                "last_run": failures[-1][0],
+                "last_at": failures[-1][1]["at"],
+            }
+        )
+    return sorted(rows, key=lambda row: (-row["failed"], row["workflow"], row["job"]))
 
 
 # --- figures -------------------------------------------------------------------------------------
@@ -1779,6 +1869,9 @@ def build_release(
                 for period in periods
                 if not planned and (period["end"] or now) > window["start"] and period["start"] < end
             ],
+            "red_jobs": red_jobs(raw.get("red_runs") or []),
+            # As read, for the next run: a closed issue's runs aren't read again.
+            "red_runs": raw.get("red_runs") or [],
             "live": live,
             # The pass counts as counted, and when: the next run reuses them for SLOW_REFRESH.
             "ci_counts": list(ci_counts),
@@ -2031,7 +2124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             window = windows[title]
             if gh is not None:
                 raw = collect_milestone(gh, milestone)
-                raw["ci_counts"], raw["pr_ci"], raw["ci_counted_at"] = [], None, iso(now)
+                raw["ci_counts"], raw["pr_ci"], raw["ci_counted_at"], raw["red_runs"] = [], None, iso(now), []
                 if window["start"] is not None:
                     counted = earlier_ci_counts(before[title], window, now)
                     if counted is not None:
@@ -2041,6 +2134,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                         until = window["end"] or now
                         raw["ci_counts"] = collect_ci_counts(gh, watched, branch, window["start"], until)
                         raw["pr_ci"] = collect_pr_ci(gh, window["start"], until) if version[2] == 0 else {}
+                    # An open issue can name more runs later, so those are read again with the pass counts.
+                    known = [
+                        entry
+                        for entry in (before[title] or {}).get("red_runs") or []
+                        if entry["closed"] or counted is not None
+                    ]
+                    raw["red_runs"] = collect_red_runs(
+                        gh, repo_raw["red_issues"], branch, window["start"], window["end"] or now, known
+                    )
                     if not window["end"] and branch not in repo_raw["live"]:
                         repo_raw["live"][branch] = collect_live(gh, watched, branch, now)
                 if args.dump_raw:
