@@ -43,6 +43,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -2957,6 +2958,137 @@ TEST_F(UserConfigSaveLoadFixture, AHandedOverFolderNoLongerHeldIsNeitherReadNorS
     Core::ConfigDirOverride::setActiveForTesting(previous);
 }
 
+/// A config.toml broken while its folder is held: the user is told, no save replaces what they wrote, and once they've
+/// mended it a save goes through and keeps their own keys. The caller has adopted the folder.
+void expectABrokenConfigIsKeptUntilMended(const std::filesystem::path& path)
+{
+    const auto bytesOf = [&path]
+    {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    writeFile(path, "[theme]\nid = \"mocha\"\n[mine\nkept = true\n");
+    const std::string broken = bytesOf(); // read back: the line ends are the platform's
+    auto& config = UserConfig::get();
+    config.load();
+    EXPECT_NE(config.settings().themeId, "mocha") << "defaults, not half a file";
+    EXPECT_FALSE(config.fileProblem().empty()) << "said, not silent";
+
+    config.settings().themeId = "nord";
+    config.save();
+    EXPECT_EQ(bytesOf(), broken) << "left as they wrote it";
+    EXPECT_FALSE(config.fileProblem().empty());
+
+    writeFile(path, "[mine]\nkept = true\n");
+    config.save();
+    const toml::table saved = parsed(path);
+    EXPECT_EQ(saved["theme"]["id"].value<std::string>(), "nord") << "the change refused before is still saved";
+    EXPECT_EQ(saved["mine"]["kept"].value<bool>(), true);
+    EXPECT_EQ(config.fileProblem(), "");
+}
+
+// #4318 through a held folder: the two saves there (by replaceFile(), and on Linux by the folder's descriptor) each
+// parse the file themselves.
+TEST_F(UserConfigSaveLoadFixture, ABrokenConfigInAHandedOverFolderIsKeptUntilMended)
+{
+    const RestoreConfigOverride restore(Core::ConfigDirOverride::active());
+    const auto held = std::make_shared<HeldTestFolder>(m_TempDir);
+    Core::ConfigDirOverride::adoptHandedOver(m_TempDir, held);
+    expectABrokenConfigIsKeptUntilMended(m_ConfigPath);
+}
+
+#ifdef __linux__
+TEST_F(UserConfigSaveLoadFixture, ABrokenConfigInALinuxHeldFolderIsKeptUntilMended)
+{
+    const RestoreConfigOverride restore(Core::ConfigDirOverride::active());
+    const auto held = App::LinuxHeldFolder::hold(m_TempDir, ::geteuid());
+    ASSERT_TRUE(held.has_value()) << held.error();
+    Core::ConfigDirOverride::markLessPrivilegedFolder();
+    Core::ConfigDirOverride::adoptHandedOver(m_TempDir, *held);
+    expectABrokenConfigIsKeptUntilMended(m_ConfigPath);
+}
+#endif
+
+// The folder held is another one than config.toml's: neither read nor saved, in either folder.
+TEST_F(UserConfigSaveLoadFixture, AConfigOutsideTheHandedOverFolderIsNeitherReadNorSaved)
+{
+    const RestoreConfigOverride restore(Core::ConfigDirOverride::active());
+    const std::filesystem::path other = m_TempDir / "other";
+    std::filesystem::create_directory(other);
+    writeFile(m_ConfigPath, "[theme]\nid = \"mocha\"\n");
+    const auto held = std::make_shared<HeldTestFolder>(other);
+    Core::ConfigDirOverride::adoptHandedOver(other, held);
+    auto& config = UserConfig::get();
+    config.load();
+    EXPECT_NE(config.settings().themeId, "mocha") << "defaults";
+    config.settings().themeId = "nord";
+    config.save();
+    EXPECT_EQ(parsed(m_ConfigPath)["theme"]["id"].value<std::string>(), "mocha");
+    EXPECT_TRUE(std::filesystem::is_empty(other));
+    EXPECT_EQ(held->calls(), 0U) << "the folder isn't asked for a file that isn't its own";
+}
+
+// #5119: each failed save's notice is about that failure: a problem the user has mended isn't blamed for the next one.
+TEST_F(UserConfigSaveLoadFixture, ANewSaveFailureReplacesTheReasonOfOneThatWasMended)
+{
+    writeFile(m_ConfigPath, "[theme\n");
+    auto& config = UserConfig::get();
+    config.load();
+    const std::string broken = config.fileProblem();
+    EXPECT_FALSE(broken.empty());
+    config.failSaveStepForTesting(UserConfig::SaveStep::Rename, EIO);
+    config.settings().themeId = "nord";
+    config.save();
+    EXPECT_EQ(config.fileProblem(), broken) << "still broken, and still why";
+
+    writeFile(m_ConfigPath, "[theme]\nid = \"mocha\"\n");
+    config.save(); // reads it now, then fails later on
+    EXPECT_TRUE(config.fileProblem().contains("aren't being saved")) << config.fileProblem();
+
+    config.failSaveStepForTesting(UserConfig::SaveStep::None, 0);
+    config.save();
+    EXPECT_EQ(config.fileProblem(), "");
+    EXPECT_EQ(parsed(m_ConfigPath)["theme"]["id"].value<std::string>(), "nord");
+}
+
+// #5119: a save that throws part-way (no memory, no random device) is a failed save, said like the others.
+TEST_F(UserConfigSaveLoadFixture, ASaveThatThrowsIsSaidAndLeavesTheConfigIntact)
+{
+    writeFile(m_ConfigPath, "[theme]\nid = \"mocha\"\n");
+    auto& config = UserConfig::get();
+    config.load();
+    config.setTempNameSourceForTesting([]() -> std::uint32_t { throw std::runtime_error("no random device"); });
+    config.settings().themeId = "nord";
+    EXPECT_NO_THROW(config.save());
+    EXPECT_TRUE(config.fileProblem().contains("aren't being saved")) << config.fileProblem();
+    EXPECT_EQ(parsed(m_ConfigPath)["theme"]["id"].value<std::string>(), "mocha");
+
+    config.setTempNameSourceForTesting(nullptr);
+    config.save();
+    EXPECT_EQ(config.fileProblem(), "");
+    EXPECT_EQ(parsed(m_ConfigPath)["theme"]["id"].value<std::string>(), "nord");
+}
+
+// #5119: an elevated restart's save that fails as it replaces the file is said too, until one works.
+TEST_F(UserConfigSaveLoadFixture, AFailedSaveIntoTheHandedOverFolderIsSaid)
+{
+    const RestoreConfigOverride restore(Core::ConfigDirOverride::active());
+    const auto held = std::make_shared<HeldTestFolder>(m_TempDir);
+    Core::ConfigDirOverride::adoptHandedOver(m_TempDir, held);
+    auto& config = UserConfig::get();
+    config.load();
+    held->setDuringReplace([this] { std::filesystem::create_directories(m_ConfigPath / "in-the-way"); }); // the rename fails
+    config.settings().themeId = "nord";
+    config.save();
+    EXPECT_TRUE(config.fileProblem().contains("aren't being saved")) << config.fileProblem();
+
+    held->setDuringReplace({});
+    std::filesystem::remove_all(m_ConfigPath);
+    config.save();
+    EXPECT_EQ(config.fileProblem(), "");
+    EXPECT_EQ(parsed(m_ConfigPath)["theme"]["id"].value<std::string>(), "nord");
+}
+
 #ifndef _WIN32
 // #3759: run as root for a user (sudo, pkexec), the config folder is theirs, the less-privileged side's. A link of theirs
 // anywhere on the way to it (here the folder's parent) could send root's save, and the folder's creation, wherever they
@@ -3618,9 +3750,12 @@ TEST_F(UserConfigSaveLoadFixture, AnyStepOfSaveThatFailsLeavesTheConfigIntact)
             EXPECT_NE(entry.path().extension(), ".tmp") << entry.path();
         }
 
+        EXPECT_TRUE(config.fileProblem().contains("aren't being saved")) << "#5119: said, not only logged: " << config.fileProblem();
+
         config.failSaveStepForTesting(SaveStep::None, 0);
         config.save();
         EXPECT_EQ(parsed(m_ConfigPath)["theme"]["id"].value<std::string>(), "mocha");
+        EXPECT_EQ(config.fileProblem(), "") << "gone once a save works";
     }
 }
 
