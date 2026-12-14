@@ -145,9 +145,10 @@ CASES = [
     ("the release dashboard's generator, test and workflow (#4545)",
      ["tools/release-dashboard.py", "tests/tools/test_release_dashboard.py", ".github/workflows/release-dashboard.yml"],
      AUTOMATION_ONLY),
-    ("the dashboard's generator, fixture, page and browser test",
-     ["tools/release-dashboard.py", "tests/tools/fixtures/release-dashboard/v1.1.0.json", "docs/release/dashboard.js",
-      "tools/docs-site-smoke.py"], AUTOMATION_ONLY),
+    ("the dashboard's generator, fixture and page",
+     ["tools/release-dashboard.py", "tests/tools/fixtures/release-dashboard/v1.1.0.json", "docs/release/dashboard.js"],
+     AUTOMATION_ONLY),
+    ("the docs site's smoke test, whose tool test is for Windows (#4528)", ["tools/docs-site-smoke.py"], SAFE),
     ("a new dashboard fixture, not listed", ["tests/tools/fixtures/release-dashboard/v9.0.0.json"], SAFE),
     ("the dashboard's generator and main-health.yml, which it reads",
      ["tools/release-dashboard.py", ".github/workflows/main-health.yml"], SAFE),
@@ -229,7 +230,7 @@ class ClassificationTable(unittest.TestCase):
     def test_each_automation_file_alone(self) -> None:
         for path in classifier.AUTOMATION:
             with self.subTest(path):
-                # The smoke test and the dashboard's fixtures are docs_site inputs too (DOCS_SITE_CASES).
+                # The dashboard's fixtures are docs_site inputs too (DOCS_SITE_CASES).
                 expected = {**AUTOMATION_ONLY, "docs_site": classifier.is_docs_site(path)}
                 self.assertEqual(classifier.classify([path]), expected)
 
@@ -430,8 +431,10 @@ def build_inputs() -> list[Path]:
     for pattern in ("src/**/CMakeLists.txt", "tests/**/CMakeLists.txt", "benchmarks/**/CMakeLists.txt",
                     "cmake/**/*.cmake", ".github/actions/**/*", "tools/*.sh", "tools/*.ps1", "tools/*.py"):
         files.extend(path for path in REPO.glob(pattern) if path.is_file())
-    # An allowlisted file may name another: neither is an input of the skipped jobs.
-    return sorted(set(files) - {SCRIPT} - {REPO / path for path in classifier.AUTOMATION})
+    # An allowlisted file may name another: neither is an input of the skipped jobs. docs-hygiene, which isn't
+    # skipped, runs the smoke test; its tool test reads none of the dashboard's fixtures.
+    outside = {SCRIPT, REPO / "tools/docs-site-smoke.py", *(REPO / path for path in classifier.AUTOMATION)}
+    return sorted(set(files) - outside)
 
 
 def reference(path: str) -> re.Pattern[str]:

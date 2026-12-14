@@ -150,7 +150,8 @@ AUTOMATION = {
     ".github/CODEOWNERS": "review routing, read only by GitHub.",
     ".github/actionlint.yaml": "actionlint's configuration, read only by the pre-commit actionlint hook.",
     # The release dashboard (#4524, #4545). Its page is under docs/, and release-dashboard.yml runs on a change
-    # to any of these but the last two; docs-hygiene runs the smoke test in a browser (DOCS_SITE).
+    # to any of these. The generator only ever runs on Ubuntu. The docs site's smoke test isn't here: its own
+    # tool test guards a Windows fault (#4528), so it needs the Windows build's ctest.
     ".github/workflows/release-dashboard.yml": (
         "generates and publishes the dashboard's data. No workflow calls it and no build reads it; "
         "tests/tools/test_workflow_run_steps.py runs its steps, in automation-checks."
@@ -163,10 +164,6 @@ AUTOMATION = {
     "tests/tools/fixtures/release-dashboard/v1.0.0.json": "the generator's output for its made-up repository, read by its tool test and the smoke test.",
     "tests/tools/fixtures/release-dashboard/v1.1.0.json": "the generator's output for its made-up repository, read by its tool test and the smoke test.",
     "tests/tools/fixtures/release-dashboard/v1.2.0.json": "the generator's output for its made-up repository, read by its tool test and the smoke test.",
-    "tools/docs-site-smoke.py": (
-        "the docs site's browser test, run only by docs-hygiene; its own tool test runs in automation-checks."
-    ),
-    "tests/tools/test_docs_site_smoke.py": "the smoke test's tool test, run by ctest and by automation-checks.",
 }
 
 # Local developer tools (#4248): the performance, profiling and idle-measurement scripts a developer runs by
@@ -248,7 +245,6 @@ DEV_TOOL_TESTS = {
         "tests/tools/test_workflow_run_steps.py",
         "tests/tools/test_check_cache_prune_triggers.py",
         "tests/tools/test_release_dashboard.py",
-        "tests/tools/test_docs_site_smoke.py",
         "tests/tools/test_heavy_checks_push_scope.py",
         "tests/tools/test_profile_perf_sh.py",
         "tests/tools/test_pgo_sh.py",
