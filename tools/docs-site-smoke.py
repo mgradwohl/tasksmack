@@ -406,6 +406,14 @@ def _check_release_dashboard(page: Page, site: str) -> None:
         if expected not in items:
             raise AssertionError(f"the tracker checklist has no item {expected}: {items}")
 
+    # What made main red, by job (#4545).
+    red = page.evaluate("() => [...document.querySelectorAll('.red-jobs tbody tr')].map(row => [...row.children].slice(0, 3).map(cell => cell.textContent))")
+    if red[:2] != [["CI: build-windows-debugTest (Windows)", "2", "1"], ["CI: build-linux-debugBuild <b>(Linux)</b>", "1", "0"]]:
+        raise AssertionError(f"the jobs that made main red read {red}")
+    href = page.locator(".red-jobs a").first.get_attribute("href")
+    if href != "https://github.com/mgradwohl/tasksmack/actions/runs/9003":
+        raise AssertionError(f"the latest failed run links to {href!r}")
+
     # The comparison table judges this release against the one before it.
     if page.locator(".compare td.better, .compare td.worse").count() == 0:
         raise AssertionError("the comparison table shows no change against the previous release")
