@@ -2828,7 +2828,7 @@ Bytes mapBigImports(const Bytes& file, std::uint32_t slots)
 
 TEST(PeImageMatchTest, AnImplausiblyLargeRelocationTableIsRefused)
 {
-    constexpr std::uint32_t LIMIT = 16U * 1024U * 1024U;
+    constexpr auto LIMIT = static_cast<std::uint32_t>(Platform::PeImage::MAX_RELOCATION_TABLE); // 16 MB, more under ASan (#5121)
     for (const auto& [size, refusedForSize] : {std::pair{LIMIT, false}, std::pair{LIMIT + 1U, true}})
     {
         SCOPED_TRACE(size);
