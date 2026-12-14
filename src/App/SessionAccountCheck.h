@@ -7,8 +7,8 @@
 //
 // The UI thread asks result(), which never waits. A worker about to write asks wait(), which does, so a
 // change asked for before the answer came still follows it. The read is Platform::readSessionAccount()
-// (a test's function instead); one that fails, or doesn't answer within the wait limit (WAIT_LIMIT unless a test gives\n// another), is the
-// same account, as the read itself answers when it can't tell.
+// (a test's function instead); one that fails, or doesn't answer within the wait limit (WAIT_LIMIT unless a test
+// gives another), is the same account, as the read itself answers when it can't tell.
 //
 // Free of ImGui; tested in tests/App/test_SessionAccountCheck.cpp.
 
@@ -32,8 +32,8 @@ class SessionAccountCheck
   public:
     using ReadFn = std::function<Platform::SessionAccount()>;
 
-    /// How long wait() waits for the read before it counts the copy as the same account, unless the constructor is\n    /// given another
-    /// limit (tests).
+    /// How long wait() waits for the read before it counts the copy as the same account, unless the constructor is
+    /// given another limit (tests).
     static constexpr std::chrono::seconds WAIT_LIMIT{30};
 
     /// Starts @p read on the check's worker (Platform::SESSION_ACCOUNT_THREAD_NAME); wait() waits @p waitLimit for it.
