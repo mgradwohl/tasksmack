@@ -390,6 +390,22 @@ def _check_release_dashboard(page: Page, site: str) -> None:
     if href != "https://github.com/mgradwohl/tasksmack/issues/102":
         raise AssertionError(f"the first severity issue links to {href!r}")
 
+    # A checklist item whose issue left the release says where it went, struck through (#4848).
+    page.locator("details[data-key='ship-checklist'] > summary").click()
+    items = page.evaluate(
+        "() => [...document.querySelectorAll('.checklist li')].map(item => [item.querySelector('.item-title').textContent, "
+        "item.querySelector('s')?.textContent ?? null, [...item.querySelectorAll('.chip')].map(chip => chip.textContent)])"
+    )
+    for expected in (
+        ["#998 Parity for the other thing", "#998 Parity for the other thing", ["Moved to v1.2.0"]],
+        ["#997 An idea for some day", "#997 An idea for some day", ["Moved off the release"]],
+        ["#107 Drop the old option", "#107 Drop the old option", ["Dropped"]],
+        ["#996 Packaging, see #101 Moved to v1.2.0", "#996 Packaging, see #101", []],
+        ["Docs pass (#107)", None, ["no issue"]],
+    ):
+        if expected not in items:
+            raise AssertionError(f"the tracker checklist has no item {expected}: {items}")
+
     # The comparison table judges this release against the one before it.
     if page.locator(".compare td.better, .compare td.worse").count() == 0:
         raise AssertionError("the comparison table shows no change against the previous release")

@@ -241,7 +241,7 @@ fixed at its source:
 | "Feature freeze declared" | the first one-line tracker comment that declares the feature freeze |
 | "Code-review findings closed" | the milestone's `code-review` issues |
 | "Performance issues closed" | the milestone's `performance` issues: stage 4's measure against the baselines files its regressions there |
-| "Tracker checklist" | the task list in the tracker's body |
+| "Tracker checklist" | the task list in the tracker's body, and the state, close reason and milestone of the issue each item starts with |
 | "Nothing waiting on the maintainer" | open issues labelled `question` or `manual close`. Listed by lane, they come after the lane's own work in a "Waiting on the maintainer" group, and the lane's count says how many (#4718). Under that heading and under this row the issues don't repeat it; anywhere else one is listed, it carries a "Waiting on the maintainer" chip. |
 | "main green for 24 hours" | `main-health.yml`'s `ci-red-main` issues: each one's open time is a red period. Green time counts from the later of the last red period's end and when the branch's head commit landed (its first push run, else its commit time), so a new commit starts the 24 hours again and a branch never red counts from its head. The workflow list under it shows each watched workflow's latest push run and latest nightly run, as `main-health.yml` judges them |
 | "Pull requests merged" | the open pull requests on the milestone or closing one of its issues: how long each has been ready, and what it's waiting on (failing checks, a conflict, open review threads, a catch-up with its base, running checks) |
@@ -252,7 +252,12 @@ fixed at its source:
 What that asks of the tracker:
 
 - **Start a checklist item with its issue number** (`- [ ] #3378 Update dependencies`) and the page ticks it when
-  that issue closes, so the box doesn't need ticking by hand. An item with no leading number is as its box says.
+  that issue closes, so the box doesn't need ticking by hand. An item with no leading number is as its box says,
+  and has a "no issue" chip until it's ticked.
+- **Leave an item alone when its issue leaves the release** (#4848). The page follows the issue: one that is open
+  on another milestone reads "Moved to vX.Y.Z", one on no milestone "Moved off the release", and one closed as not
+  planned or as a duplicate "Dropped". All three are struck through and left out of the count. A ticked box
+  counts as done whatever its issue says, and `~~...~~` in an item is struck through.
 - **Declare the freeze and approve the candidate in one line each,** as on #3223: "I declare the feature freeze",
   "Approved for v0.10.0 release". The page links the comment it read. What it takes for each:
   - the freeze: a line that says "feature freeze" and "declare" or "declared", or that opens with "Feature freeze";
