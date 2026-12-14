@@ -454,6 +454,14 @@ if(TASKSMACK_BASH)
     set_tests_properties(ResizePerfSummaryAwkScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
 endif()
 
+# tools/pidstat-threads.awk, measure-idle.sh's reader of pidstat's averages, whether or not this sysstat repeats the
+# column names above them. Canned output through bash's awk, as above.
+if(TASKSMACK_BASH)
+    add_test(NAME PidstatThreadsAwkScript
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_pidstat_threads_awk.py)
+    set_tests_properties(PidstatThreadsAwkScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_BASH=${TASKSMACK_BASH}" TIMEOUT 60)
+endif()
+
 # tools/idle-sample.py, measure-idle.sh's per-phase /proc sampler: wake-ups, memory, the compositor and the
 # machine load under measure-idle.ps1's field names (#3729). Canned /proc text and a fake /proc tree; it reads
 # Linux's /proc layout and SC_CLK_TCK, so the test is Linux-only.
