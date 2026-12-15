@@ -558,7 +558,7 @@ TEST_F(GpuSectionRenderTest, AGpusHwmonSensorsAreListedAndNotCalledMissing)
     EXPECT_TRUE(text.contains("amdgpu: edge")) << text;
     EXPECT_TRUE(text.contains("PPT 30")) << text;
     EXPECT_TRUE(text.contains("fan speed")) << text;
-    EXPECT_FALSE(text.contains("temperature,")) << text; // not named as missing
+    EXPECT_FALSE(text.contains("GPU temperature")) << text; // not named as missing
     EXPECT_FALSE(text.contains("power draw")) << text;
     EXPECT_EQ(cardsNamed("GpuThermalCard").size(), 0U);
 }
