@@ -398,6 +398,8 @@ void WindowsDesktopNotifier::forgetWindowLocked() noexcept
     // A window closed from outside posted its thread's quit message, so the thread ends and the join comes back.
     if (m_Thread.joinable())
     {
+        // Its own quit too: a window closed before its thread set it up goes to DefWindowProcW, which posts none.
+        PostThreadMessageW(GetThreadId(m_Thread.native_handle()), WM_QUIT, 0, 0);
         m_Thread.join();
     }
     m_Window = nullptr;
