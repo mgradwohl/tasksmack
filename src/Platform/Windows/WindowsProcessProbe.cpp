@@ -1458,9 +1458,14 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         // already open. Where the PROCESS_QUERY_LIMITED_INFORMATION handle can't answer (see
         // getProcessGdiObjectCount), it is swapped for a PROCESS_QUERY_INFORMATION one, confirmed by its start time
         // as the first open was (#4183), and that one is kept in its place for every later read (#5179). A refused
-        // swap is remembered: the limited handle isn't asked again, and the open is tried again only after
-        // OPEN_REFUSED_RETRY_SECONDS, as a refused first open is. The handle that answered is shared with
-        // classifyProcessType.
+        // swap is remembered: neither the limited handle's read nor the open is tried again until
+        // OPEN_REFUSED_RETRY_SECONDS have passed, as a refused first open is; then both are, in that order, so a
+        // process whose limited read failed once (before it set up its GUI, say) is read again. The handle that
+        // answered is shared with classifyProcessType.
+        if (cache.limitedRefusesGdi && !cache.handleIsFuller && now >= cache.nextFullerOpen)
+        {
+            cache.limitedRefusesGdi = false; // The window has passed: the limited handle is asked again first
+        }
         if (cache.handleIsFuller || !cache.limitedRefusesGdi)
         {
             counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hProcess);

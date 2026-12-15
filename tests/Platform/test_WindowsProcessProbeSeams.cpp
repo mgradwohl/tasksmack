@@ -1694,7 +1694,34 @@ TEST_F(WindowsProcessProbeSeamTest, ARefusedGdiFallbackOpenIsRememberedAndTriedA
     fake().now += std::chrono::seconds(1);
     EXPECT_EQ(find(probe.enumerate()).gdiObjectCount, 7);
     EXPECT_EQ(fake().openProcessCalls, 3);
+    EXPECT_EQ(fake().gdiReads, 3) << "the limited handle asked again, then the fuller one";
     EXPECT_EQ(fake().processHandlesHeld.size(), 1U);
+}
+
+// An elevated process listed by a TaskSmack that isn't: its limited handle opens but the fuller open is always
+// refused. A limited GDI read that failed once (before the process set up its GUI) is asked again once the retry
+// window has passed, and from then on it answers on the limited handle with no fuller open tried.
+TEST_F(WindowsProcessProbeSeamTest, ALimitedGdiReadThatStartsWorkingIsPickedUpAfterTheRetryWindow)
+{
+    fake().failGdiOnLimitedHandle = true;
+    fake().failQueryInfoOpen = true;
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_FALSE(find(probe.enumerate()).gdiObjectCount.has_value());
+    EXPECT_EQ(fake().openProcessCalls, 2);
+
+    fake().failGdiOnLimitedHandle = false; // Its GUI is set up now
+    fake().now += std::chrono::seconds(Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS);
+    const ProcessCounters process = find(probe.enumerate());
+    EXPECT_EQ(process.gdiObjectCount, 7);
+    EXPECT_EQ(process.processType, "App");
+    EXPECT_EQ(fake().openProcessCalls, 2) << "the limited handle answered: no fuller open";
+
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        fake().now += std::chrono::hours(1);
+        EXPECT_EQ(find(probe.enumerate()).gdiObjectCount, 7);
+    }
+    EXPECT_EQ(fake().openProcessCalls, 2);
 }
 
 // The fuller open is confirmed by the process's start time as the first is (#4183): a process that isn't the row's
