@@ -499,6 +499,43 @@ TEST(StartAtLoginOtherAccountTest, AChangeMadeWhileTheStartupCheckWaitsRunsAfter
     EXPECT_FALSE(setting.status().fromStartupCheck) << "the last status is the user's change";
 }
 
+// #5136 security re-review: a startup check that throws, once the late answer lets it run, ends there. It isn't run
+// again each frame, and its failed status is still the startup check's answer, so Settings stops waiting for it.
+TEST(StartAtLoginOtherAccountTest, AStartupCheckThatThrowsAfterTheLateAnswerEndsThere)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    entry->with([](FakeStartAtLogin::Data& d) { d.readThrows = true; });
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+    setting.startupCheck(true, buildIdentity(), buildIdentity());
+    setting.waitForTesting();
+    ASSERT_TRUE(setting.status().accountUnknown);
+    release.set_value();
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    static_cast<void>(setting.poll()); // the answer is in: the startup check runs again, and throws
+    setting.waitForTesting();
+    EXPECT_EQ(setting.status().state, StartAtLoginState::Failed);
+    EXPECT_TRUE(setting.status().fromStartupCheck) << "its failure is the startup check's answer";
+    EXPECT_FALSE(setting.busy());
+    for (int frame = 0; frame < 5; ++frame)
+    {
+        static_cast<void>(setting.poll());
+    }
+    setting.waitForTesting();
+    EXPECT_EQ(entry->with([](const FakeStartAtLogin::Data& d) { return d.reads; }), 1) << "not run again each frame";
+}
+
 // The same account (or one the check couldn't tell, which it answers as the same): the entry is the user's.
 TEST(StartAtLoginOtherAccountTest, TheSignedInUsersTaskSmackChangesItAsBefore)
 {

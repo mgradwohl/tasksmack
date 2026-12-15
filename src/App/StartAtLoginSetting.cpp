@@ -157,6 +157,7 @@ void StartAtLoginSetting::startupCheck(bool intended, std::string seenBy, std::s
     }
     m_StartupCheck = StartupCheck{.seenBy = seenBy, .thisBuild = thisBuild, .intended = intended};
     m_Changing = false; // a read, that may write: the line under the box is the status's
+    m_StartupCheckRunning = true;
     // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks) - the job, which BackgroundTask owns, owns its captures
     if (std::optional<StartAtLogin::Status> notStarted = m_Worker.start(
             [entry = m_Entry, account = m_Account, intended, seenBy = std::move(seenBy), thisBuild = std::move(thisBuild)]
@@ -171,14 +172,15 @@ void StartAtLoginSetting::startupCheck(bool intended, std::string seenBy, std::s
                 {
                     status = checkAtStartup(*entry, intended, seenBy, thisBuild);
                 }
-                // Refused for no answer, it isn't over: it runs again (poll()).
-                status.fromStartupCheck = !status.accountUnknown;
                 return status;
             });
         notStarted.has_value())
     {
-        m_StartupCheck.reset(); // no thread for it: not tried again each frame
+        // No thread for it: not tried again each frame, and its failed status is still the startup check's answer.
+        m_StartupCheckRunning = false;
+        m_StartupCheck.reset();
         m_Status = std::move(*notStarted);
+        m_Status.fromStartupCheck = true;
     }
     // NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
 }
@@ -207,6 +209,7 @@ void StartAtLoginSetting::setEnabled(bool enabled)
 void StartAtLoginSetting::start(std::optional<bool> enabled)
 {
     m_Changing = enabled.has_value();
+    m_StartupCheckRunning = false;
     if (enabled.has_value())
     {
         spdlog::info("Settings: Start TaskSmack when I sign in changed to {}", *enabled);
@@ -243,9 +246,13 @@ bool StartAtLoginSetting::poll()
         {
             spdlog::warn("Start at sign-in: {}", status->error);
         }
-        if (status->fromStartupCheck)
+        // The startup check's status ends it, even one that failed or threw, unless it was refused for want of an
+        // answer on whose entry it is: then it runs again once there is one. A read or a change that ran meanwhile
+        // doesn't end it.
+        if (std::exchange(m_StartupCheckRunning, false) && !status->accountUnknown)
         {
-            m_StartupCheck.reset(); // it ended: a change or a read that ran meanwhile doesn't end it
+            status->fromStartupCheck = true;
+            m_StartupCheck.reset();
         }
         changed = (*status != m_Status);
         m_Status = std::move(*status);

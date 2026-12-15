@@ -120,6 +120,7 @@ class StartAtLoginSetting
     std::optional<bool> m_Pending;              ///< A change asked for while busy, started once the worker is free
     std::optional<StartupCheck> m_StartupCheck; ///< The startup check, until it ends with the entry's owner known
     bool m_Changing = false;                    ///< The work running is a change, not a read
+    bool m_StartupCheckRunning = false;         ///< The work running is the startup check: its status, whatever it is, ends it
     // Last: destroyed first, waiting for a read or write still running, whose job owns the entry it uses.
     BackgroundTask<Domain::StartAtLogin::Status> m_Worker;
 };
