@@ -254,7 +254,9 @@ TEST(LinuxNumaTest, MissingNodeRootOrNodeFilesAreLeftOut)
     // No node root at all: a kernel without CONFIG_NUMA.
     ScopedTempDir root("ts_test_numa_missing");
     EXPECT_TRUE(probeNodes(root.path / "no-such-dir").empty());
-    EXPECT_TRUE(LinuxNuma::listNodeIds(root.path / "no-such-dir").empty());
+    const std::optional<std::vector<int>> none = LinuxNuma::listNodeIds(root.path / "no-such-dir");
+    ASSERT_TRUE(none.has_value()); // no NUMA, not a failed listing
+    EXPECT_TRUE(none->empty());
     EXPECT_FALSE(LinuxNuma::readNodeMemory(root.path, 5).has_value());
     EXPECT_FALSE(LinuxNuma::readNodeCpus(root.path, 5).has_value());
 

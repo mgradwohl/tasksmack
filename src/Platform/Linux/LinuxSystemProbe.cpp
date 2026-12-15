@@ -636,14 +636,20 @@ void LinuxSystemProbe::readNuma(SystemCounters& counters)
         // Everything that can throw (the listing, and the copy to publish, which allocates) happens in
         // the try, so a failure always clears the rescan flag; publishing below is only a swap.
         std::vector<NumaNode> published;
+        bool complete = false; // the listing reached its end, or there is no node root at all
         try
         {
-            for (const int id : LinuxNuma::listNodeIds(m_NumaNodeRoot))
+            const std::optional<std::vector<int>> ids = LinuxNuma::listNodeIds(m_NumaNodeRoot);
+            complete = ids.has_value();
+            if (complete)
             {
-                // A cpulist that can't be read or parsed leaves the node's CPUs empty until the next listing.
-                layout.push_back(NumaNode{.id = id, .cpus = LinuxNuma::readNodeCpus(m_NumaNodeRoot, id).value_or(CpuAffinity{})});
+                for (const int id : *ids)
+                {
+                    // A cpulist that can't be read or parsed leaves the node's CPUs empty until the next listing.
+                    layout.push_back(NumaNode{.id = id, .cpus = LinuxNuma::readNodeCpus(m_NumaNodeRoot, id).value_or(CpuAffinity{})});
+                }
+                published = layout;
             }
-            published = layout;
         }
         catch (...)
         {
@@ -654,18 +660,36 @@ void LinuxSystemProbe::readNuma(SystemCounters& counters)
             }
             throw;
         }
-        // The layout, its time and the ready flag are published together, without allocating. A listing
-        // that started before the published one (overlapping first calls) doesn't replace it.
-        const std::scoped_lock lock(m_NumaMutex);
-        if (!m_NumaScanned || now >= m_NumaScannedAt)
+        if (!complete)
         {
-            m_NumaLayout.swap(published);
-            m_NumaScannedAt = now;
-            m_NumaScanned = true;
+            // The node root couldn't be opened or failed part-way: publish nothing, so the next read lists again rather
+            // than keep a short (or empty) layout for a whole rescan interval, as readZram() does (#4996). This read
+            // uses the last complete layout, or before there is one, none.
+            const std::scoped_lock lock(m_NumaMutex);
+            if (ownsRescan)
+            {
+                m_NumaRescanning = false;
+            }
+            if (m_NumaScanned)
+            {
+                layout = m_NumaLayout;
+            }
         }
-        if (ownsRescan)
+        else
         {
-            m_NumaRescanning = false;
+            // The layout, its time and the ready flag are published together, without allocating. A listing
+            // that started before the published one (overlapping first calls) doesn't replace it.
+            const std::scoped_lock lock(m_NumaMutex);
+            if (!m_NumaScanned || now >= m_NumaScannedAt)
+            {
+                m_NumaLayout.swap(published);
+                m_NumaScannedAt = now;
+                m_NumaScanned = true;
+            }
+            if (ownsRescan)
+            {
+                m_NumaRescanning = false;
+            }
         }
     }
     counters.numaNodes.reserve(layout.size());
