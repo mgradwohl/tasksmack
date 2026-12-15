@@ -86,7 +86,7 @@ jobs:
       # One clang-tidy step per OS; the other OS's step always reports 'skipped'.
       tidy-outcome: ${{ runner.os == 'Windows' && steps.tidy.outcome || steps.tidy-linux.outcome }}
     env:
-      # See the Configure steps: PCH stays on only for the weekly unity build.
+      # See the Configure steps: PCH stays on only for the unity build.
       PCH: ${{ inputs.build_type == 'unity' && 'ON' || 'OFF' }}
       # Windows debug only, build speed only (#1875); the presets, and so local builds, are
       # unchanged. static-analysis.yml's Windows configure passes the same options, so both
@@ -194,7 +194,7 @@ jobs:
 
       # CI configures with precompiled headers OFF (#1406): ccache can't cache a TU that uses a PCH
       # without extra sloppiness settings, so with PCH on ~89% of compiles here were uncacheable and
-      # every build was effectively cold. The presets keep PCH on for local builds, and the weekly
+      # every build was effectively cold. The presets keep PCH on for local builds, and the
       # unity build and release.yml still build with PCH on. PCH off is also the stricter build:
       # a missing #include that the PCH would have supplied fails here.
       # Without a build (the nightly clang-tidy-only run) there is no ccache to use. The launcher
@@ -737,7 +737,7 @@ jobs:
           always() && inputs.build &&
           (github.event_name != 'pull_request' ||
            github.event.pull_request.head.repo.full_name == github.repository)
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
         with:
           name: Test Results (${{ inputs.os }} ${{ inputs.build_type }})
           path: |

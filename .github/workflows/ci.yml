@@ -17,9 +17,9 @@ on:
     # builds (no longer run on every push to main, #1406). A red nightly opens or updates
     # main-health.yml's single `ci-red-main` issue, and the tidy jobs' summaries count findings by check.
     - cron: '0 6 * * 1-6'
-    # Sundays at 09:00 UTC: the same full run plus the unity build, with clang-tidy's per-file result
-    # cache ignored, so every file is analyzed from scratch once a week (#1785). Sunday is left out
-    # of the nightly cron above, which would otherwise run the full checks twice that day.
+    # Sundays at 09:00 UTC: the same full run, with clang-tidy's per-file result cache ignored, so
+    # every file is analyzed from scratch once a week (#1785). Sunday is left out of the nightly cron
+    # above, which would otherwise run the full checks twice that day.
     - cron: '0 9 * * 0'
   workflow_dispatch:
 
@@ -251,13 +251,19 @@ jobs:
       # Build-only check that TaskSmackBenchmarks (bench_Windows*.cpp) still links on Windows (#4349)
       build_benchmarks: true
 
-  # Weekly (and manual) unity/jumbo build: no PR or push workflow builds this preset otherwise,
-  # and unity builds break on file-local name clashes that normal builds never see (#1134).
+  # The unity/jumbo build: unity builds break on file-local name clashes that normal builds never
+  # see (#1134). It runs on a pull request that could bring one (the C++ builds' skips, #5114), in
+  # the merge queue, every night (two pull requests can each be fine and clash once both merge) and
+  # on a manual run. Not on a push to main or a release/* branch: the pull request built that tree.
   build-linux-unity:
     needs: [detect-docs-only]
     if: >-
-      (github.event_name == 'schedule' && github.event.schedule == '0 9 * * 0') ||
-      github.event_name == 'workflow_dispatch'
+      github.event_name != 'push' &&
+      (github.event_name != 'pull_request' ||
+       (needs.detect-docs-only.outputs.docs_only != 'true' &&
+        needs.detect-docs-only.outputs.automation_only != 'true' &&
+        needs.detect-docs-only.outputs.dev_tools_only != 'true')) &&
+      needs.detect-docs-only.outputs.windows_only != 'true'
     permissions:
       contents: read
       checks: write
@@ -768,7 +774,6 @@ jobs:
           DEV_TOOLS_RESULT: ${{ needs.dev-tools-checks.result }}
           DEV_TOOLS_WINDOWS_RESULT: ${{ needs.dev-tools-checks-windows.result }}
           EVENT_NAME:     ${{ github.event_name }}
-          SCHEDULE:       ${{ github.event.schedule }}
           REF:            ${{ github.ref }}
           LINUX_RESULT:   ${{ needs.build-linux-debug.result }}
           WINDOWS_RESULT: ${{ needs.build-windows-debug.result }}
@@ -890,11 +895,13 @@ jobs:
             fi
           fi
 
-          if [[ ("$EVENT_NAME" == 'schedule' && "$SCHEDULE" == '0 9 * * 0') || "$EVENT_NAME" == 'workflow_dispatch' ]]; then
-            if [[ "$LINUX_UNITY_RESULT" != 'success' ]]; then
-              echo "❌ Linux unity build did not succeed: $LINUX_UNITY_RESULT"
-              failed=true
-            fi
+          # The unity build runs on every event but a push (#5114), and may skip only where Linux release may.
+          if [[ "$EVENT_NAME" != 'push' &&
+                "$LINUX_UNITY_RESULT" != 'success' &&
+                ! ("$LINUX_UNITY_RESULT" == 'skipped' &&
+                   ("$no_cpp_change" == 'true' || "$WINDOWS_ONLY" == 'true')) ]]; then
+            echo "❌ Linux unity build did not succeed or have an intentional skip: $LINUX_UNITY_RESULT"
+            failed=true
           fi
 
           # clang-tidy (Linux) runs inside build-linux-debug (#2047) on every event but push to
