@@ -283,9 +283,13 @@ TEST(SessionUserTest, TheUserSideOfAVariableIsTheProcesssUnlessARootSessionRepla
     userSideValues().erase(userSideValues().find(NAME));
     EXPECT_EQ(userSideVariable(NAME), std::optional<std::string>("the process's"));
 
+    // A user-side value planted for either is ignored: only the trusted reading names the invoker.
     for (const std::string_view invoker : {"SUDO_UID", "PKEXEC_UID"})
     {
+        userSideValues()[std::string(invoker)] = "4242";
         EXPECT_EQ(trustedUserSideVariable(invoker), trustedProcessVariable(invoker)) << invoker;
+        EXPECT_NE(trustedUserSideVariable(invoker), std::optional<std::string>("4242")) << invoker;
+        userSideValues().erase(userSideValues().find(invoker));
     }
 }
 
