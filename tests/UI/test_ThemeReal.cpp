@@ -391,10 +391,15 @@ TEST_F(ThemeRealTest, ThemesFromSourcesAreOfferedAndABadOneIsSkippedWithItsReaso
     EXPECT_TRUE(logged.contains("Failed to parse theme")) << logged;
     EXPECT_TRUE(logged.contains("handoff-4094-broken.toml")) << "the skipped file is named: " << logged;
     // #5124: and kept for Settings, by the file's name.
-    const std::vector<std::string>& problems = Theme::get().loadProblems();
-    EXPECT_TRUE(std::ranges::any_of(
-        problems, [](const std::string& problem) { return problem.starts_with("handoff-4094-broken.toml couldn't be loaded: line "); }))
-        << "the skipped file is kept for Settings";
+    const auto brokenProblems = []
+    {
+        return std::ranges::count_if(Theme::get().loadProblems(),
+                                     [](const std::string& problem)
+                                     { return problem.starts_with("handoff-4094-broken.toml couldn't be loaded: line "); });
+    };
+    EXPECT_EQ(brokenProblems(), 1) << "the skipped file is kept for Settings";
+    Theme::get().loadThemes(sources, themesDir);
+    EXPECT_EQ(brokenProblems(), 1) << "loading the folder again replaces its problems, never lists one twice";
     Theme::get().setThemeById("mocha");
     static_cast<void>(Theme::get().applyPendingStyleChanges());
 }

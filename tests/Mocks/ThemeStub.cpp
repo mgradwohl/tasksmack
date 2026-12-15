@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace UI
 {
@@ -57,6 +58,12 @@ namespace
 }
 
 } // namespace
+
+// The stub loads no theme files, so none failed to load (#5124).
+auto Theme::loadProblems() const -> std::vector<std::string>
+{
+    return {};
+}
 
 auto Theme::currentThemeId() const -> const std::string&
 {
