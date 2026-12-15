@@ -274,6 +274,7 @@ main() {
         [[ "${value}" =~ ^[0-9]+$ ]] || die 2 "not a whole number: ${value}"
     done
     ERRFILE="$(mktemp)"
+    # Bash runs it on SIGINT and SIGTERM too, so a stopped gate takes its labels off (tested).
     trap cleanup EXIT
     if [[ -z "${repo}" ]]; then
         repo="$(gh_retry repo view --json nameWithOwner --jq .nameWithOwner)"
