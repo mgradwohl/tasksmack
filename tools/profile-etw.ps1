@@ -517,7 +517,9 @@ if ((Test-IsAdministrator) -and -not $ElevatedTarget -and -not $SkipTrace) {
 
 if (-not $SkipBuild) {
     Invoke-Native cmake '--preset' $Preset
-    Invoke-Native cmake '--build' '--preset' $Preset
+    # Only the binary measured: the whole preset links every test binary with ThinLTO too, which ran an 8 GB
+    # machine out of memory (#5145).
+    Invoke-Native cmake '--build' '--preset' $Preset '--target' ([IO.Path]::GetFileNameWithoutExtension($binaryName))
 }
 
 # Say which build is measured: the preset and the flags its tree was configured with (#1186).

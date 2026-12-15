@@ -15,10 +15,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -117,6 +119,11 @@ class FakeGhCase(unittest.TestCase):
         self.scratch.cleanup()
 
     def run_tool(self, tool: Path, rules: list[dict], *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+        env = self.tool_env(rules)
+        return subprocess.run([BASH, str(tool), *args], capture_output=True, text=True, env=env, input=stdin, timeout=60)
+
+    def tool_env(self, rules: list[dict]) -> dict[str, str]:
+        """The scenario written out, and the environment that has a tool run against it."""
         (self.dir / "scenario.json").write_text(json.dumps(rules), encoding="utf-8")
         (self.dir / "used.json").write_text("{}", encoding="utf-8")
         self.log.write_text("", encoding="utf-8")
@@ -129,7 +136,7 @@ class FakeGhCase(unittest.TestCase):
             TASKSMACK_AGENT_STATE=str(self.state),
             TASKSMACK_AGENT_RETRY_SLEEP="0",
         )
-        return subprocess.run([BASH, str(tool), *args], capture_output=True, text=True, env=env, input=stdin, timeout=60)
+        return env
 
     def calls(self) -> list[list[str]]:
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line]
@@ -542,6 +549,103 @@ class PrGateTests(FakeGhCase):
         result = self.gate(self.perf_rules(runs), "4900")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("running on this head", result.stdout)
+        self.assertTrue(self.called("pr merge"))
+
+    def label_calls(self) -> list[str]:
+        """The label changes and the merge, in order."""
+        return [" ".join(call[5:]) if call[:2] == ["pr", "edit"] else "merge" for call in self.calls()
+                if call[:2] in (["pr", "edit"], ["pr", "merge"])]
+
+    MERGING = ["--add-label merging", "merge", "--remove-label merging"]
+
+    def test_it_says_its_holding_the_pull_request_once_until_the_wait_ends(self):
+        running = [self.heavy(HEAD, 501, status="in_progress")]
+        rules = self.perf_rules([running, running, [self.heavy(HEAD, 501)]])
+        # The label starts checks of its own, which is no reason to take it off again.
+        self.set_rule(rules, ["pr checks"], [checks(("pass", "build"))] * 2
+                      + [checks(("pass", "build"), ("pending", "revert-guard")), checks(("pass", "build"))])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate", *self.MERGING])
+
+    def test_the_hold_ends_with_the_gate_whatever_the_outcome(self):
+        runs = [[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(HEAD, 501)]]
+        result = self.gate(self.perf_rules(runs, jobs={501: {"benchmark-regression": "failure"}}), "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate"])
+
+    def test_benchmarks_already_running_when_it_starts_are_a_hold_once_theyre_all_thats_left(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501)]])
+        benchmarks = ("pending", "benchmark-regression")
+        self.set_rule(rules, ["pr checks"], [checks(("pending", "build"), benchmarks), checks(("pass", "build"), benchmarks),
+                                             checks(("pass", "build"), ("pass", "benchmark-regression"))])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate", *self.MERGING])
+        calls = [" ".join(call) for call in self.calls()]
+        on = next(i for i, c in enumerate(calls) if "--add-label held by gate" in c)
+        self.assertEqual(sum("pr checks" in c for c in calls[:on]), 2, "not while CI's own checks run")
+
+    @unittest.skipIf(os.name == "nt", "Windows has no SIGTERM to send a Git Bash script")
+    def test_a_gate_stopped_by_a_signal_takes_its_hold_off(self):
+        running = self.heavy(HEAD, 501, status="in_progress")
+        rules = self.perf_rules([[running]] * 200)
+        gate = subprocess.Popen([BASH, str(GATE), "--repo", "o/r", "--interval", "1", "--timeout", "5", "4900"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.tool_env(rules))
+        try:
+            deadline = time.monotonic() + 30
+            while not self.called("--add-label held by gate") and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertTrue(self.called("--add-label held by gate"))
+            gate.send_signal(signal.SIGTERM)
+            gate.communicate(timeout=30)
+        finally:
+            if gate.poll() is None:
+                gate.kill()
+                gate.communicate()
+        self.assertEqual(gate.returncode, 143)
+        self.assertTrue(self.called("--remove-label held by gate"))
+        self.assertFalse(self.called("pr merge"))
+
+    def test_a_push_during_the_wait_ends_the_hold(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(OTHER, 502)]])
+        # The gate's first look, then one per poll and one more when green: the head moves after the hold.
+        self.set_rule(rules, ["pr view"], [pr()] * 4 + [pr(headRefOid=OTHER)])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("the head moved to", result.stdout)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate", *self.MERGING])
+
+    def test_a_hold_that_wont_come_off_is_tried_again_at_the_end(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(HEAD, 501)]])
+        rules.insert(0, {"match": ["--remove-label held by gate"], "answers": [{"code": 1, "err": "HTTP 502\n"}, ok()]})
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couldn't take 'held by gate' off", result.stdout)
+        self.assertEqual(self.label_calls(), ["--add-label held by gate", "--remove-label held by gate", *self.MERGING,
+                                              "--remove-label held by gate"])
+
+    def test_the_hold_ends_before_the_wait_for_anothers_merging_lock(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(HEAD, 501)]])
+        self.set_rule(rules, ["pr list", "merging"], [js([{"number": 4901}]), js([])])
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [" ".join(call) for call in self.calls()]
+        off = next(i for i, c in enumerate(calls) if "--remove-label held by gate" in c)
+        self.assertLess(off, next(i for i, c in enumerate(calls) if "pr list" in c))
+
+    def test_a_hold_a_killed_gate_left_is_taken_off(self):
+        view = pr(labels=[{"name": "bug"}, {"name": "held by gate"}])
+        result = self.gate(self.rules([checks(("pass", "build"))], view=view), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.label_calls(), ["--remove-label held by gate", *self.MERGING])
+
+    def test_a_hold_label_github_refuses_doesnt_stop_the_gate(self):
+        rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(HEAD, 501)]])
+        rules.insert(0, {"match": ["pr edit", "held by gate"], "answers": [{"code": 1, "err": "'held by gate' not found\n"}]})
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couldn't add 'held by gate'", result.stdout)
         self.assertTrue(self.called("pr merge"))
 
     def test_no_run_dispatches_one_benchmark_run_on_the_branch_and_waits(self):

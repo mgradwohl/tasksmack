@@ -866,6 +866,32 @@ TEST(LinuxSystemProbeTest, AnUnreadableBlockRootIsListedAgainOnTheNextRead)
     EXPECT_TRUE(probe.read().memory.hasZram); // within the rescan interval: listed again, not the cached empty list
 }
 
+// A node root that can't be listed isn't kept as an empty layout for a rescan interval; the next read lists it again,
+// as AnUnreadableBlockRootIsListedAgainOnTheNextRead does for zram (#4996). (A missing node root is no NUMA, and is
+// kept: LinuxNumaTest.MissingNodeRootOrNodeFilesAreLeftOut.)
+TEST(LinuxSystemProbeTest, AnUnreadableNodeRootIsListedAgainOnTheNextRead)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root reads a directory whatever its mode";
+    }
+    ScopedTempDir root("ts_test_sys_numa_unreadable");
+    const std::filesystem::path proc = root.path / "proc";
+    std::filesystem::create_directories(proc);
+    std::ofstream(proc / "meminfo") << "MemTotal: 2000 kB\nMemFree: 1000 kB\n";
+    const std::filesystem::path nodes = root.path / "sys" / "devices" / "system" / "node";
+    std::filesystem::create_directories(nodes / "node0");
+    std::ofstream(nodes / "node0" / "cpulist") << "0\n";
+    std::ofstream(nodes / "node0" / "meminfo") << "Node 0 MemTotal: 500 kB\nNode 0 MemFree: 250 kB\n";
+
+    LinuxSystemProbe probe(proc, proc / "no-sys-class-net", root.path / "no-cpu-sysfs", root.path);
+    std::filesystem::permissions(nodes, std::filesystem::perms::none);
+    const std::size_t first = probe.read().numaNodes.size();
+    std::filesystem::permissions(nodes, std::filesystem::perms::owner_all);
+    EXPECT_EQ(first, 0U);
+    EXPECT_EQ(probe.read().numaNodes.size(), 1U); // within the rescan interval: listed again, not the cached empty one
+}
+
 TEST(LinuxSystemProbeTest, CpuDetailsComeFromTheInjectedProcAndCpuSysfsRoots)
 {
     // The CPU Details block's facts are read from the roots the probe was given (#809, #1351)

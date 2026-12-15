@@ -12,7 +12,7 @@
 - sanitizers.yml "Add sanitizer summary to workflow summary": the report's file name is printed in
   Markdown code marks, not run as a command substitution (#2532).
 - main-health.yml "Open, update or close the tracking issue": a job only some runs execute (CI's
-  weekly unity build) stays red until a run that ran it passes (#2313). `gh` is a stub that answers
+  unity build, which no push runs) stays red until a run that ran it passes (#2313). `gh` is a stub that answers
   from fixtures through the step's own jq filters; only the step's `judge_branch` function runs,
   cut before the issue handling that follows it, for main (#2741 tracks release branches the same way).
 - release.yml verify-reproducibility-windows "Compare digests": matching packages pass whatever the
@@ -880,7 +880,7 @@ class MainHealthBranchTests(unittest.TestCase):
 
 @unittest.skipUnless(bash_has_jq(), "jq is not on bash's PATH")
 class MainHealthJobTests(unittest.TestCase):
-    """#2313: the weekday nightly skips the unity build, so it must not clear Sunday's unity failure."""
+    """#2313: a run that skips the unity build must not clear an earlier run's unity failure."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
