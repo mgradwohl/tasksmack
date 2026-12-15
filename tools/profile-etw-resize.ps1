@@ -150,7 +150,7 @@ function Invoke-ResizeCapture {
             Push-Location $RepoRoot
             try {
                 Invoke-ResizeCaptureCommand cmake @('--preset', $Preset) (Join-Path $RunDirectory 'configure.log')
-                Invoke-ResizeCaptureCommand cmake @('--build', '--preset', $Preset) (Join-Path $RunDirectory 'build.log')
+                Invoke-ResizeCaptureCommand cmake @('--build', '--preset', $Preset, '--target', 'TaskSmack') (Join-Path $RunDirectory 'build.log') # the app alone (#5145)
             }
             finally { Pop-Location }
         }
