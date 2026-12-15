@@ -254,6 +254,7 @@ struct FakeQueryLog
     std::uint32_t addStatus = 0;
     std::uint32_t collectStatus = 0;
     std::uint32_t readStatus = 0;
+    std::optional<std::size_t> instances; ///< What PDH reports; the number of zones when unset
     bool openFails = false;
     int afterPdh = 0;
     std::vector<WindowsThermalZones::ZoneSample> zones;
@@ -286,8 +287,9 @@ class FakeZoneQuery final : public WindowsThermalZones::ZoneQuery
         ++m_Log.collects;
         return m_Log.collectStatus;
     }
-    std::uint32_t readZones(std::vector<WindowsThermalZones::ZoneSample>& zones) override
+    std::uint32_t readZones(std::vector<WindowsThermalZones::ZoneSample>& zones, std::size_t& instances) override
     {
+        instances = m_Log.instances.value_or(m_Log.zones.size());
         zones.insert(zones.end(), m_Log.zones.begin(), m_Log.zones.end());
         return m_Log.readStatus;
     }
@@ -468,6 +470,85 @@ TEST(WindowsThermalZoneReaderTest, ComIsKeptAfterEveryReadThatWentToPdhButNotThe
     log.now += std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS);
     WindowsThermalZones::readSensors(info, reader);
     EXPECT_EQ(log.afterPdh, 2);
+}
+
+TEST(WindowsThermalZoneReaderTest, ATransientNoDataAfterZonesWereSeenIsReadAgainOnTheNextSample)
+{
+    FakeQueryLog log;
+    log.zones = {{.instance = "\\_TZ.TZ00", .kelvin = 300.0}};
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo first;
+    WindowsThermalZones::readSensors(first, reader);
+    ASSERT_EQ(first.devices.size(), 1U);
+
+    log.collectStatus = WindowsThermalZones::PDH_NO_DATA_CODE;
+    SensorsInfo blip;
+    WindowsThermalZones::readSensors(blip, reader);
+    EXPECT_TRUE(blip.devices.empty());
+    EXPECT_EQ(log.counterRemoves, 1);
+
+    // The clock hasn't moved: a machine with zones is read every sample, so this one reads PDH again.
+    log.collectStatus = 0;
+    SensorsInfo recovered;
+    WindowsThermalZones::readSensors(recovered, reader);
+    EXPECT_EQ(log.collects, 3);
+    EXPECT_EQ(log.counterAdds, 2);
+    ASSERT_EQ(recovered.devices.size(), 1U);
+}
+
+TEST(WindowsThermalZoneReaderTest, ZonesThatVanishAreReadAgainEverySampleNotCached)
+{
+    FakeQueryLog log;
+    log.zones = {{.instance = "\\_TZ.TZ00", .kelvin = 300.0}};
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo info;
+    WindowsThermalZones::readSensors(info, reader);
+    log.collectStatus = WindowsThermalZones::PDH_CSTATUS_NO_OBJECT_CODE;
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        SensorsInfo gone;
+        WindowsThermalZones::readSensors(gone, reader);
+        EXPECT_TRUE(gone.listed);
+        EXPECT_TRUE(gone.devices.empty());
+    }
+    EXPECT_EQ(log.collects, 4);
+}
+
+TEST(WindowsThermalZoneReaderTest, ASuccessWithNoInstancesWaitsTheRescanIntervalOnAReaderThatSawNoZones)
+{
+    FakeQueryLog log;
+    log.instances = 0;
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo none;
+    WindowsThermalZones::readSensors(none, reader);
+    EXPECT_TRUE(none.listed);
+    EXPECT_TRUE(none.devices.empty());
+    log.now += std::chrono::seconds(1);
+    WindowsThermalZones::readSensors(none, reader);
+    EXPECT_EQ(log.collects, 1);
+
+    log.instances.reset();
+    log.zones = {{.instance = "\\_TZ.TZ00", .kelvin = 300.0}};
+    log.now += std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS);
+    SensorsInfo found;
+    WindowsThermalZones::readSensors(found, reader);
+    EXPECT_EQ(log.collects, 2);
+    EXPECT_EQ(found.devices.size(), 1U);
+}
+
+TEST(WindowsThermalZoneReaderTest, InstancesWithNoValidValueAreReadEverySampleNotTakenForNoZones)
+{
+    FakeQueryLog log;
+    log.instances = 2; // PDH reports two instances, but neither has a valid value: none reach the zones
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        SensorsInfo info;
+        WindowsThermalZones::readSensors(info, reader);
+        EXPECT_TRUE(info.listed);
+        EXPECT_TRUE(info.devices.empty());
+    }
+    EXPECT_EQ(log.collects, 3);
 }
 
 TEST(WindowsThermalZoneReaderTest, TheQueryIsClosedWhenTheReaderIsDestroyed)

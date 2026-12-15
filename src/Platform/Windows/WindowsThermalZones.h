@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -67,8 +68,9 @@ class ZoneQuery
     [[nodiscard]] virtual std::uint32_t addCounter() = 0;
     /// Takes one collection of the counter added; the PDH status.
     [[nodiscard]] virtual std::uint32_t collect() = 0;
-    /// Appends every instance's value from the last collection; the PDH status.
-    [[nodiscard]] virtual std::uint32_t readZones(std::vector<ZoneSample>& zones) = 0;
+    /// Appends every instance's value from the last collection; the PDH status. @p instances is how many instances PDH
+    /// reported, including any left out of @p zones for want of a valid value: 0 means PDH reported none.
+    [[nodiscard]] virtual std::uint32_t readZones(std::vector<ZoneSample>& zones, std::size_t& instances) = 0;
     /// Takes the counter off the query again, so addCounter() can add it afresh.
     virtual void removeCounter() = 0;
 };
@@ -100,9 +102,12 @@ struct QueryFunctions
 }
 
 /// Reads the thermal zones from a query held open between samples (#5182): the query is opened and the counter
-/// added once, and each sample is one collect. The counter is added again only after a failure. A machine with no
-/// zones is looked at again every SENSOR_LINKS_RESCAN_INTERVAL_SECONDS (Domain/SamplingConfig.h, the device
-/// rescan interval), not every sample. Unsynchronized: each sampler owns its probe, and so its reader.
+/// added once, and each sample is one collect. The counter is added again only after a failure. A machine that has
+/// never shown a zone, and whose PDH reports none (a no-object, no-instance or no-data status, or a success with no
+/// instances), is looked at again every SENSOR_LINKS_RESCAN_INTERVAL_SECONDS (Domain/SamplingConfig.h, the device
+/// rescan interval), not every sample. Once a zone has been seen, nothing is cached: every failure, and a read that
+/// finds no zones again (hardware or a driver gone), only removes the counter and is tried again on the next sample,
+/// so a machine with zones is read at the Settings interval. Unsynchronized: each sampler owns its probe, and so its reader.
 class ZoneReader
 {
   public:
@@ -117,17 +122,19 @@ class ZoneReader
         {
             return m_NoZones->status;
         }
-        const std::uint32_t status = collectOnce(zones);
+        std::size_t instances = 0;
+        const std::uint32_t status = collectOnce(zones, instances);
         m_Fns.afterPdh();
-        if (status == 0)
+        if (status == 0 && instances > 0)
         {
+            m_SeenZones = true;
             m_NoZones.reset();
         }
-        else if (meansNoZones(status))
+        else if (!m_SeenZones && (status == 0 || meansNoZones(status)))
         {
-            m_NoZones = NoZones{.at = now, .status = status};
+            m_NoZones = NoZones{.at = now, .status = status}; // PDH said there are none: look again later
         }
-        else if (m_CounterAdded)
+        else if (status != 0 && m_CounterAdded)
         {
             m_Query->removeCounter(); // the next sample adds it again
             m_CounterAdded = false;
@@ -142,7 +149,7 @@ class ZoneReader
         std::uint32_t status = 0;
     };
 
-    [[nodiscard]] std::uint32_t collectOnce(std::vector<ZoneSample>& zones)
+    [[nodiscard]] std::uint32_t collectOnce(std::vector<ZoneSample>& zones, std::size_t& instances)
     {
         if (!m_Query)
         {
@@ -165,12 +172,13 @@ class ZoneReader
         {
             return status;
         }
-        return m_Query->readZones(zones);
+        return m_Query->readZones(zones, instances);
     }
 
     QueryFunctions m_Fns;
     std::unique_ptr<ZoneQuery> m_Query;
     bool m_CounterAdded = false;
+    bool m_SeenZones = false; ///< PDH has reported an instance: from then on, no result is cached
     std::optional<NoZones> m_NoZones;
 };
 

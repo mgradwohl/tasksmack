@@ -32,9 +32,11 @@ namespace Platform::WindowsThermalZones
 namespace
 {
 
-/// Every instance's formatted value of @p counter, after one collection.
-[[nodiscard]] PDH_STATUS readCounterArray(PDH_HCOUNTER counter, std::vector<ZoneSample>& zones)
+/// Every instance's formatted value of @p counter, after one collection. @p instances is how many instances PDH
+/// reported, those with no valid value included (0 only when it reported none).
+[[nodiscard]] PDH_STATUS readCounterArray(PDH_HCOUNTER counter, std::vector<ZoneSample>& zones, std::size_t& instances)
 {
+    instances = 0;
     DWORD bytes = 0;
     DWORD count = 0;
     PDH_STATUS status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, nullptr);
@@ -50,7 +52,8 @@ namespace
     {
         return status;
     }
-    for (const PDH_FMT_COUNTERVALUE_ITEM_W& item : std::span(buffer.data(), std::min<std::size_t>(count, buffer.size())))
+    instances = std::min<std::size_t>(count, buffer.size());
+    for (const PDH_FMT_COUNTERVALUE_ITEM_W& item : std::span(buffer.data(), instances))
     {
         if (item.szName == nullptr || (item.FmtValue.CStatus != PDH_CSTATUS_VALID_DATA && item.FmtValue.CStatus != PDH_CSTATUS_NEW_DATA))
         {
@@ -83,9 +86,9 @@ class PdhZoneQuery final : public ZoneQuery
         return static_cast<std::uint32_t>(PdhCollectQueryData(m_Query.get()));
     }
 
-    [[nodiscard]] std::uint32_t readZones(std::vector<ZoneSample>& zones) override
+    [[nodiscard]] std::uint32_t readZones(std::vector<ZoneSample>& zones, std::size_t& instances) override
     {
-        return static_cast<std::uint32_t>(readCounterArray(m_Counter, zones));
+        return static_cast<std::uint32_t>(readCounterArray(m_Counter, zones, instances));
     }
 
     void removeCounter() override
@@ -118,7 +121,8 @@ class PdhZoneQuery final : public ZoneQuery
     }
     if (status == 0)
     {
-        status = query.readZones(zones);
+        std::size_t instances = 0;
+        status = query.readZones(zones, instances);
     }
     // PDH's connection, and the perf providers it loaded, outlive the query (#1898).
     Windows::keepComForPerfProviders();
