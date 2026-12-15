@@ -81,6 +81,12 @@ TEST(ImageSignatureTest, TheTooltipSaysHowItIsSignedOrWhyNot)
               "The signature couldn't be checked: Access is denied.");
     EXPECT_EQ(signatureTooltip({.signature = ImageSignature::Unknown, .note = {}, .signer = {}}), "The signature couldn't be checked.");
     EXPECT_EQ(signatureTooltip({}), SIGNATURE_NOT_CHECKED_NOTE);
+    // #5169: a process whose executable Windows won't name reads as a sentence, not "not checked yet" for good.
+    EXPECT_EQ(signatureTooltip({.signature = ImageSignature::Unknown, .note = SIGNATURE_PATH_REFUSED_NOTE, .signer = {}}),
+              "The signature couldn't be checked: Windows doesn't show TaskSmack this process's executable, so there is no "
+              "file to check. Another account's process, such as a service, is shown only to an administrator; a system process "
+              "such as System or Registry has no executable file.");
+    EXPECT_FALSE(std::string_view(SIGNATURE_NOT_CHECKED_NOTE).contains("protected")) << "the reason is the other note's now";
 }
 
 TEST(ImageSignatureTest, VerifiedSortsFirstBySignerThenUnsignedInvalidAndUnchecked)
@@ -144,8 +150,11 @@ TEST(WindowsImageSignatureTest, AFileIdOfAllZerosIsNone)
     bytes[FileId::SIZE - 1] = 0x5A;
     const std::optional<FileId> id = makeFileId(7, bytes);
     ASSERT_TRUE(id.has_value());
-    EXPECT_EQ(id->volumeSerial, 7U);
-    EXPECT_EQ(id->id, bytes);
+    if (id.has_value()) // clang-tidy can't see through ASSERT_TRUE
+    {
+        EXPECT_EQ(id->volumeSerial, 7U);
+        EXPECT_EQ(id->id, bytes);
+    }
     EXPECT_NE(makeFileId(8, bytes), id) << "the same ID on another volume is another file";
 }
 
@@ -161,7 +170,11 @@ TEST(WindowsImageSignatureTest, TheCacheMatchesOnlyTheSameStampAndEmptiesWhenFul
     EXPECT_FALSE(cache.find("a", stampOf(10, 100, 2)).has_value()) << "another file in its place";
     EXPECT_FALSE(cache.find("a", stampOf(10, 100, 1, 501)).has_value()) << "a new change journal record (#3313)";
     FileStamp otherVolume = stamp;
-    otherVolume.fileId->volumeSerial = 8;
+    ASSERT_TRUE(otherVolume.fileId.has_value());
+    if (otherVolume.fileId.has_value()) // clang-tidy can't see through ASSERT_TRUE
+    {
+        otherVolume.fileId->volumeSerial = 8;
+    }
     EXPECT_FALSE(cache.find("a", otherVolume).has_value()) << "the same ID on another volume";
     EXPECT_FALSE(cache.find("b", stamp).has_value());
 
