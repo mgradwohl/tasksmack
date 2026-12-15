@@ -87,12 +87,10 @@ constexpr const char* TOTAL_RECV_LABEL = "Received";
 constexpr const char* TOTAL_SENT_BEHIND_LABEL = "Sent (Total)";
 constexpr const char* TOTAL_RECV_BEHIND_LABEL = "Received (Total)";
 
-} // namespace
-
-void renderDiskIOSection(const RenderContext& ctx)
+/// The Storage section's context from the tab's (renderDiskIOSection(), and the Network chart's bar columns, #5171).
+StorageSection::RenderContext storageContext(const RenderContext& ctx)
 {
-    // Delegate to StorageSection - this wrapper maintains API compatibility
-    StorageSection::RenderContext storageCtx{
+    return StorageSection::RenderContext{
         .publication = ctx.storagePublication,
         .chartDataGeneration = ctx.storageChartDataGeneration,
         .maxHistorySeconds = ctx.maxHistorySeconds,
@@ -106,6 +104,14 @@ void renderDiskIOSection(const RenderContext& ctx)
         .sensorHomes = ctx.sensorHomes,
         .sensorDataGeneration = ctx.sensorDataGeneration,
     };
+}
+
+} // namespace
+
+void renderDiskIOSection(const RenderContext& ctx)
+{
+    // Delegate to StorageSection - this wrapper maintains API compatibility
+    StorageSection::RenderContext storageCtx = storageContext(ctx);
     StorageSection::renderStorageSection(storageCtx);
 }
 
@@ -576,7 +582,9 @@ void renderNetworkChartAndTable(RenderContext& ctx, const UI::Theme& theme, doub
         // No spacing after it: the value strip below shares this line, aligned to the chart's axis (#1882).
         ImGui::TextColored(theme.scheme().textMuted, "Per-interface history unavailable; showing total network history below.");
     }
-    constexpr size_t NETWORK_NOW_BAR_COLUMNS = 2; // Sent, Recv
+    // Sent and Received, and an empty column where the disk chart below has a temperature bar (#5171), so the two
+    // charts' plots and bars line up.
+    const size_t netBarColumns = std::max<size_t>(2, StorageSection::diskChartBarColumns(storageContext(ctx)));
     // Drawn here rather than by renderHistoryWithNowBars() so it can list the totals behind an
     // interface (stripExtras) beside the bars' series; on the heading's line like every chart's.
     UI::Widgets::renderNowBarValueStrip(
@@ -586,12 +594,9 @@ void renderNetworkChartAndTable(RenderContext& ctx, const UI::Theme& theme, doub
         "SystemNetHistoryLayout",
         // The row renderHistoryWithNowBars() below lays out in, so the strip
         // reserves the same capped bar column the chart does (#1300 review)
-        UI::Widgets::nowBarsReservedWidth(netBars.size(), NETWORK_NOW_BAR_COLUMNS, false, ImGui::GetContentRegionAvail().x));
-    renderHistoryWithNowBars("SystemNetHistoryLayout",
-                             plotHeight,
-                             plot,
-                             netBars,
-                             {.minBarColumns = NETWORK_NOW_BAR_COLUMNS, .values = UI::Widgets::NowBarValues::None});
+        UI::Widgets::nowBarsReservedWidth(netBars.size(), netBarColumns, false, ImGui::GetContentRegionAvail().x));
+    renderHistoryWithNowBars(
+        "SystemNetHistoryLayout", plotHeight, plot, netBars, {.minBarColumns = netBarColumns, .values = UI::Widgets::NowBarValues::None});
     UI::Widgets::endChartCard("##NetThroughputCard", plotHeight);
     if (ctx.fill != nullptr)
     {

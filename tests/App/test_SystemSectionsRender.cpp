@@ -10,14 +10,17 @@
 #include "App/Panels/NetInterfaceUtils.h"
 #include "App/Panels/NetworkSection.h"
 #include "App/Panels/SectionCopyButton.h"
+#include "App/Panels/SensorOverlay.h"
 #include "App/Panels/StorageSection.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SharedHistory.h"
 #include "Domain/StorageModel.h"
 #include "Domain/StorageSnapshot.h"
 #include "Domain/SystemModel.h"
 #include "Domain/SystemSnapshot.h"
 #include "HatchVertices.h"
+#include "Platform/ISystemInfoProbe.h"
 #include "Platform/Synthetic/SyntheticProbes.h"
 #include "Platform/Synthetic/SyntheticWorkload.h"
 #include "Platform/SystemTypes.h"
@@ -43,6 +46,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -689,7 +693,7 @@ TEST(MemorySectionCommitTest, TooltipHasThePeakOnlyWhenThePlatformKeepsOne)
 
 TEST(CpuCoresSmoothingTest, NullSmoothedVectorIsANoOp)
 {
-    CpuCoresSection::RenderContext ctx;
+    const CpuCoresSection::RenderContext ctx;
     const auto snap = coresSnapshot({50.0});
     CpuCoresSection::updateSmoothedPerCore(snap, ctx); // must not dereference null
     EXPECT_EQ(ctx.smoothedPerCore, nullptr);
@@ -698,7 +702,7 @@ TEST(CpuCoresSmoothingTest, NullSmoothedVectorIsANoOp)
 TEST(CpuCoresSmoothingTest, NewCoresStartAtTheirClampedValue)
 {
     std::vector<double> smoothed;
-    CpuCoresSection::RenderContext ctx{.lastDeltaSeconds = 0.1F, .refreshInterval = REFRESH, .smoothedPerCore = &smoothed};
+    const CpuCoresSection::RenderContext ctx{.lastDeltaSeconds = 0.1F, .refreshInterval = REFRESH, .smoothedPerCore = &smoothed};
 
     CpuCoresSection::updateSmoothedPerCore(coresSnapshot({25.0, 140.0}), ctx);
 
@@ -711,7 +715,7 @@ TEST(CpuCoresSmoothingTest, KnownCoresEaseAndAnAddedCoreStartsAtItsValue)
 {
     std::vector<double> smoothed;
     constexpr float DELTA = 0.1F;
-    CpuCoresSection::RenderContext ctx{.lastDeltaSeconds = DELTA, .refreshInterval = REFRESH, .smoothedPerCore = &smoothed};
+    const CpuCoresSection::RenderContext ctx{.lastDeltaSeconds = DELTA, .refreshInterval = REFRESH, .smoothedPerCore = &smoothed};
     CpuCoresSection::updateSmoothedPerCore(coresSnapshot({10.0}), ctx);
 
     CpuCoresSection::updateSmoothedPerCore(coresSnapshot({90.0, 60.0}), ctx);
@@ -725,7 +729,7 @@ TEST(CpuCoresSmoothingTest, KnownCoresEaseAndAnAddedCoreStartsAtItsValue)
 TEST(CpuCoresSmoothingTest, AnUnreadCoreIsNaNAndRestartsAtItsValueWhenItReturns)
 {
     std::vector<double> smoothed;
-    CpuCoresSection::RenderContext ctx{.lastDeltaSeconds = 0.1F, .refreshInterval = REFRESH, .smoothedPerCore = &smoothed};
+    const CpuCoresSection::RenderContext ctx{.lastDeltaSeconds = 0.1F, .refreshInterval = REFRESH, .smoothedPerCore = &smoothed};
     CpuCoresSection::updateSmoothedPerCore(coresSnapshot({30.0, 30.0}), ctx);
 
     CpuCoresSection::updateSmoothedPerCore(coresSnapshot({30.0, NOT_A_NUMBER}), ctx); // core 1 offline
@@ -887,7 +891,7 @@ TEST_F(SystemSectionsRenderTest, CpuCoresShowNoMarkerOnAHomogeneousCpu)
 
 TEST(StorageSmoothingTest, MissingPointersAreANoOp)
 {
-    StorageSection::RenderContext ctx;
+    const StorageSection::RenderContext ctx;
     StorageSection::updateSmoothedDiskIO(1.0, 2.0, 0.1F, ctx); // must not dereference null
     EXPECT_EQ(ctx.smoothedReadBytesPerSec, nullptr);
 }
@@ -897,10 +901,12 @@ TEST(StorageSmoothingTest, FirstSampleStartsAtTheTargetThenEases)
     double read = 0.0;
     double write = 0.0;
     bool initialized = false;
-    StorageSection::RenderContext ctx{.refreshInterval = REFRESH,
-                                      .smoothedReadBytesPerSec = &read,
-                                      .smoothedWriteBytesPerSec = &write,
-                                      .smoothedInitialized = &initialized};
+    const StorageSection::RenderContext ctx{
+        .refreshInterval = REFRESH,
+        .smoothedReadBytesPerSec = &read,
+        .smoothedWriteBytesPerSec = &write,
+        .smoothedInitialized = &initialized,
+    };
 
     StorageSection::updateSmoothedDiskIO(1000.0, 2000.0, 0.1F, ctx);
     EXPECT_TRUE(initialized);
@@ -917,7 +923,10 @@ TEST(StorageSmoothingTest, FirstSampleStartsAtTheTargetThenEases)
 [[nodiscard]] Domain::PerDiskHistory diskHistory(const std::string& name, double read, double write)
 {
     return Domain::PerDiskHistory{
-        .deviceName = name, .readBytesPerSec = viewOf(constant(read)), .writeBytesPerSec = viewOf(constant(write))};
+        .deviceName = name,
+        .readBytesPerSec = viewOf(constant(read)),
+        .writeBytesPerSec = viewOf(constant(write)),
+    };
 }
 
 [[nodiscard]] Domain::DiskSnapshot diskSample(const std::string& name, double read, double write)
@@ -953,10 +962,12 @@ TEST_F(SystemSectionsRenderTest, StorageWithOneDiskDrawsTheAggregateChart)
     double read = 0.0;
     double write = 0.0;
     bool initialized = false;
-    StorageSection::RenderContext ctx{.publication = &publication,
-                                      .smoothedReadBytesPerSec = &read,
-                                      .smoothedWriteBytesPerSec = &write,
-                                      .smoothedInitialized = &initialized};
+    StorageSection::RenderContext ctx{
+        .publication = &publication,
+        .smoothedReadBytesPerSec = &read,
+        .smoothedWriteBytesPerSec = &write,
+        .smoothedInitialized = &initialized,
+    };
     const auto draw = [&]
     {
         runFrame([&] { StorageSection::renderStorageSection(ctx); });
@@ -984,10 +995,12 @@ TEST(StorageSmoothingTest, NoReadingIsNaNAndTheNextReadingStartsAfresh)
     double read = 100.0;
     double write = 200.0;
     bool initialized = true;
-    StorageSection::RenderContext ctx{.refreshInterval = REFRESH,
-                                      .smoothedReadBytesPerSec = &read,
-                                      .smoothedWriteBytesPerSec = &write,
-                                      .smoothedInitialized = &initialized};
+    const StorageSection::RenderContext ctx{
+        .refreshInterval = REFRESH,
+        .smoothedReadBytesPerSec = &read,
+        .smoothedWriteBytesPerSec = &write,
+        .smoothedInitialized = &initialized,
+    };
     constexpr double NO_READING = std::numeric_limits<double>::quiet_NaN();
 
     // #3025: an unmeasured total is no reading, not a 0 the bar would ease down to.
@@ -1017,10 +1030,12 @@ TEST_F(SystemSectionsRenderTest, StorageAggregateBarsShowUnmeasuredTotalsAsNA)
     double read = 4096.0;
     double write = 1024.0;
     bool initialized = true;
-    StorageSection::RenderContext ctx{.publication = &publication,
-                                      .smoothedReadBytesPerSec = &read,
-                                      .smoothedWriteBytesPerSec = &write,
-                                      .smoothedInitialized = &initialized};
+    StorageSection::RenderContext ctx{
+        .publication = &publication,
+        .smoothedReadBytesPerSec = &read,
+        .smoothedWriteBytesPerSec = &write,
+        .smoothedInitialized = &initialized,
+    };
     runFrame([&] { StorageSection::renderStorageSection(ctx); });
     EXPECT_TRUE(std::isnan(read)) << "no reading, not 0";
     EXPECT_TRUE(std::isnan(write)) << "no reading, not 0";
@@ -1634,6 +1649,79 @@ TEST_F(SystemSectionsRenderTest, DiskHistoryIsACardAlignedWithTheNetworkChart)
     EXPECT_NEAR(diskPlot->FrameRect.Max.x, network->FrameRect.Max.x, 1.0F) << "the NowBar columns start at different x";
 }
 
+// #5171: with one disk that reports its temperature, the disk chart has a third bar, and the Network chart above it
+// leaves an empty column for it, so the two still line up: their plots narrower by that column, and their bars and
+// plot edges at the same x.
+TEST_F(SystemSectionsRenderTest, ADiskTemperatureBarKeepsTheDiskChartAlignedWithTheNetworkChart)
+{
+    NetworkInputs inputs;
+    Domain::StoragePublication storage;
+    storage.timestamps = viewOf(timestampsToNow());
+    storage.totalReadHistory = viewOf(constant(250.0 * 1024.0 * 1024.0));
+    storage.totalWriteHistory = viewOf(constant(120.0 * 1024.0 * 1024.0));
+    inputs.ctx.storagePublication = &storage;
+    UI::Widgets::PlotFillState fillState;
+    inputs.ctx.fillState = &fillState;
+    const auto networkPlotRight = [&]
+    {
+        for (int frame = 0; frame < 4; ++frame) // The fill layout and the stack measure from the previous frame
+        {
+            runFrame([&] { NetworkSection::renderNetworkSection(inputs.ctx); });
+        }
+        ImPlotContext& context = *ImPlot::GetCurrentContext();
+        return context.Plots.GetBufSize() == 2 ? context.Plots.GetByIndex(0)->PlotRect.Max.x : 0.0F;
+    };
+    const float withoutTemperature = networkPlotRight();
+    ASSERT_GT(withoutTemperature, 0.0F);
+
+    Domain::SensorHomes homes;
+    homes.disks["0 C:"].push_back(Domain::HomedSensor{
+        .key = "disk0:temperature",
+        .deviceName = "Disk 0",
+        .reading =
+            {.kind = Platform::SensorKind::Temperature, .label = "Temperature", .id = "t", .value = 42.0, .high = {}, .critical = {}},
+        .history = {},
+        .range = std::nullopt,
+    });
+    inputs.ctx.sensorHomes = &homes;
+    const float withTemperature = networkPlotRight();
+
+    ImPlotContext& context = *ImPlot::GetCurrentContext();
+    ASSERT_EQ(context.Plots.GetBufSize(), 2); // Network, then the disk chart
+    const ImPlotPlot* network = context.Plots.GetByIndex(0);
+    const ImPlotPlot* diskPlot = context.Plots.GetByIndex(1);
+    ASSERT_NE(network, nullptr);
+    ASSERT_NE(diskPlot, nullptr);
+    EXPECT_LT(withTemperature, withoutTemperature) << "the Network chart left no column for the disk's temperature bar";
+    EXPECT_NEAR(diskPlot->PlotRect.Max.x, network->PlotRect.Max.x, 1.0F) << "the plots' right edges differ";
+    EXPECT_NEAR(diskPlot->FrameRect.Max.x, network->FrameRect.Max.x, 1.0F) << "the NowBar columns start at different x";
+}
+
+// #5171: every chart's temperature bar is its reading in °C, filled as a share of 100°C as its line is drawn, and
+// hatched with N/A when it has no reading.
+TEST(SensorOverlayTest, ATemperatureBarIsItsReadingAsAShareOfTheLinesScale)
+{
+    Domain::HomedSensor sensor{
+        .key = "k",
+        .deviceName = "coretemp",
+        .reading = {.kind = Platform::SensorKind::Temperature, .label = "Core 0", .id = "t", .value = 42.0, .high = {}, .critical = {}},
+        .history = {},
+        .range = std::nullopt,
+    };
+    const ImVec4 color(1.0F, 0.5F, 0.0F, 1.0F);
+    const UI::Widgets::NowBar bar = SensorOverlay::temperatureBar(sensor, SensorOverlay::temperatureLabel(), color, ImPlotMarker_Square);
+    EXPECT_EQ(bar.valueText, UI::Format::formatCelsius(42.0));
+    EXPECT_EQ(bar.label, SensorOverlay::temperatureLabel());
+    EXPECT_DOUBLE_EQ(bar.value01, 42.0 / SensorOverlay::TEMPERATURE_SCALE_C);
+    EXPECT_EQ(bar.marker, ImPlotMarker_Square) << "the line's marker, so the strip keys it";
+    EXPECT_TRUE(bar.available);
+
+    sensor.reading.value = std::numeric_limits<double>::quiet_NaN();
+    const UI::Widgets::NowBar none = SensorOverlay::temperatureBar(sensor, "Temperature", color, ImPlotMarker_Square);
+    EXPECT_FALSE(none.available) << "hatched, not a 0°C bar";
+    EXPECT_EQ(none.valueText, UI::Format::formatCelsius(std::numeric_limits<double>::quiet_NaN()));
+}
+
 // A centred compact strip sits in the middle of its row (#1588): drawn under a Compact one with the
 // same entries, it is that strip's width, with equal space either side of it.
 TEST_F(SystemSectionsRenderTest, CompactCenteredValueStripIsCentredInItsRow)
@@ -1759,10 +1847,12 @@ TEST_F(SystemSectionsRenderTest, AnUnmeasuredDiskTotalHasUnavailableBars)
         double read = 0.0;
         double write = 0.0;
         bool initialized = false;
-        StorageSection::RenderContext ctx{.publication = &publication,
-                                          .smoothedReadBytesPerSec = &read,
-                                          .smoothedWriteBytesPerSec = &write,
-                                          .smoothedInitialized = &initialized};
+        StorageSection::RenderContext ctx{
+            .publication = &publication,
+            .smoothedReadBytesPerSec = &read,
+            .smoothedWriteBytesPerSec = &write,
+            .smoothedInitialized = &initialized,
+        };
         runFrame([&] { StorageSection::renderStorageSection(ctx); });
         runFrame([&] { StorageSection::renderStorageSection(ctx); });
         ASSERT_FALSE(StorageSection::usesDiskGrid(&publication));

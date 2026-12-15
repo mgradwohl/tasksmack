@@ -230,9 +230,11 @@ void renderCpuCoresSection(RenderContext& ctx)
         // rows/scrolling (#823 review).
         const float approxLabelOverhead = (ImGui::GetStyle().WindowPadding.y * 2.0F) + ImGui::GetTextLineHeight() +
                                           (ImGui::GetStyle().ItemSpacing.y * 2.0F) + (ImGui::GetStyle().CellPadding.y * 2.0F);
-        // The width renderHistoryWithNowBars takes beside the plot: the one-bar column and the cell
-        // padding that separates it from the plot.
-        const float barColumnAllowance = UI::Widgets::nowBarsReservedWidth(1, 0, false);
+        // The width renderHistoryWithNowBars takes beside the plot: the core's bar column, a temperature's beside it
+        // when any core reports one (#5171; every cell gets the column, so their plots line up), and the cell
+        // padding that separates them from the plot.
+        const std::size_t coreBarColumns = (ctx.sensorHomes != nullptr && !ctx.sensorHomes->coreTemperatures.empty()) ? 2 : 1;
+        const float barColumnAllowance = UI::Widgets::nowBarsReservedWidth(coreBarColumns, 0, false);
 
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const ChartGridConfig gridConfig{
@@ -304,6 +306,14 @@ void renderCpuCoresSection(RenderContext& ctx)
 
                 NowBarList bars;
                 bars.push_back(bar);
+                if (coreTemperature != nullptr)
+                {
+                    // Its temperature's bar (#5171), as every chart with a temperature line has.
+                    bars.push_back(SensorOverlay::temperatureBar(*coreTemperature,
+                                                                 SensorOverlay::temperatureLabel(),
+                                                                 theme.scheme().gpuTemperature,
+                                                                 UI::Widgets::seriesStyle(UI::Widgets::SeriesRole::Secondary, 0).marker));
+                }
 
                 // The cell's own label carries the core's current value, readable without
                 // hovering (#1193). The value strip renderHistoryWithNowBars() draws above
@@ -432,7 +442,7 @@ void renderCpuCoresSection(RenderContext& ctx)
                                 if (coreTemperature != nullptr)
                                 {
                                     rows.push_back({
-                                        .label = "Temperature",
+                                        .label = SensorOverlay::temperatureLabel(),
                                         .color = themeRef.scheme().gpuTemperature,
                                         .value = UI::Format::formatCelsius(SensorOverlay::valueAt(temperature, mouse.x)),
                                     });
@@ -450,7 +460,8 @@ void renderCpuCoresSection(RenderContext& ctx)
                 // from collapsing all cores into one (#823 review).
                 // Not compactSpacing: the bar keeps the same gap from its chart as on every
                 // other tab, rather than touching the plot's edge.
-                renderHistoryWithNowBars(coreLabel.c_str(), plotHeight, plotFn, bars, {.values = NowBarValues::None});
+                renderHistoryWithNowBars(
+                    coreLabel.c_str(), plotHeight, plotFn, bars, {.minBarColumns = coreBarColumns, .values = NowBarValues::None});
             },
             // Each cell's ImGui id is its core's name, not its position: a core id first
             // reported mid-session can land between charted ones and shift the later cells,

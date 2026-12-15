@@ -28,6 +28,9 @@ namespace Domain
 /// One immutable generation of the system model's state. The histories are views of the model's
 /// shared history (#1412): a publish shares their samples rather than copying them, so it costs
 /// O(series), not O(history x series). Every series is aligned sample for sample with timestamps.
+// MSVC's std::unordered_map move constructor allocates its buckets, so the implicit move can throw there; a bad_alloc
+// from it ends that sample like any other allocation failure (BackgroundSampler catches it).
+// NOLINTNEXTLINE(bugprone-exception-escape)
 struct SystemPublication
 {
     std::uint64_t version = 0;
