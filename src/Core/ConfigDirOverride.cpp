@@ -130,6 +130,17 @@ std::shared_ptr<const Platform::IHandedOverFolder> handedOverFolder()
 std::optional<std::expected<std::vector<HandedOverFile>, std::string>> readHandedOverFiles(const std::filesystem::path& folder,
                                                                                            std::string_view extension)
 {
+    auto read = readHandedOverFilesWithSkips(folder, extension);
+    if (!read.has_value())
+    {
+        return std::nullopt;
+    }
+    return std::move(*read).transform([](HandedOverFiles files) { return std::move(files.files); });
+}
+
+std::optional<std::expected<HandedOverFiles, std::string>> readHandedOverFilesWithSkips(const std::filesystem::path& folder,
+                                                                                        std::string_view extension)
+{
     // The hold first, kept for the whole listing and every read; then whether a hand-off let go of it.
     const std::shared_ptr<const Platform::IHandedOverFolder> held = handedOverFolder();
     if (held == nullptr)
@@ -145,7 +156,7 @@ std::optional<std::expected<std::vector<HandedOverFile>, std::string>> readHande
     {
         return std::unexpected(std::move(names.error()));
     }
-    std::vector<HandedOverFile> files;
+    HandedOverFiles files;
     for (const std::filesystem::path& name : *names)
     {
         if (name.extension() != std::filesystem::path(extension))
@@ -156,11 +167,12 @@ std::optional<std::expected<std::vector<HandedOverFile>, std::string>> readHande
         if (!text.has_value())
         {
             spdlog::warn("Skipping {}: {}", Core::pathToUtf8(held->path() / folder / name), text.error());
+            files.skipped.push_back(HandedOverSkip{.path = held->path() / folder / name, .reason = std::move(text.error())});
             continue;
         }
         if (text->has_value())
         {
-            files.push_back(HandedOverFile{.path = held->path() / folder / name, .text = std::move(**text)});
+            files.files.push_back(HandedOverFile{.path = held->path() / folder / name, .text = std::move(**text)});
         }
     }
     return files;

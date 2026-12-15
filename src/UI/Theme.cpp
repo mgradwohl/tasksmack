@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -70,7 +71,17 @@ void Theme::loadThemes(const std::filesystem::path& themesDir)
 {
     spdlog::info("Loading themes from: {}", Core::pathToUtf8(themesDir));
 
-    std::vector<LoadedTheme> loaded = ThemeLoader::loadDirectory(themesDir);
+    ThemeDirectoryLoad load = ThemeLoader::loadDirectoryWithProblems(themesDir);
+    clearLoadProblems(themesDir);
+    if (load.folderProblem.has_value())
+    {
+        noteLoadProblem(themesDir, ThemeLoader::folderProblemText(*load.folderProblem)); // #5124
+    }
+    for (const ThemeLoadProblem& problem : load.problems)
+    {
+        m_LoadProblems.push_back({.themesDir = themesDir, .text = ThemeLoader::problemText(problem)}); // said in Settings (#5124)
+    }
+    std::vector<LoadedTheme> loaded = std::move(load.themes);
 
     if (loaded.empty())
     {
@@ -93,16 +104,18 @@ void Theme::loadThemes(const std::vector<ThemeSource>& sources, const std::files
 {
     spdlog::info("Loading themes from: {}", Core::pathToUtf8(themesDir));
     std::vector<LoadedTheme> loaded;
+    clearLoadProblems(themesDir);
     for (const ThemeSource& source : sources)
     {
-        auto theme = ThemeLoader::loadFromString(source.text, source.path);
+        auto theme = ThemeLoader::parseTheme(source.text, source.path);
         if (theme.has_value())
         {
             loaded.push_back(std::move(*theme));
         }
         else
         {
-            spdlog::error("{}", theme.error());
+            spdlog::error("{}", ThemeLoader::problemLogText(theme.error()));
+            m_LoadProblems.push_back({.themesDir = themesDir, .text = ThemeLoader::problemText(theme.error())}); // #5124
         }
     }
     // Sorted by name, as ThemeLoader::loadDirectory() sorts what it finds.
@@ -138,6 +151,22 @@ void Theme::adoptThemes(std::vector<LoadedTheme> loaded, const std::filesystem::
                               .value_or(0);
 
     spdlog::info("Loaded {} themes, current: {}", m_Themes.size(), m_Themes[m_CurrentThemeIndex].info.name);
+}
+
+auto Theme::loadProblems(const std::filesystem::path& themesDir) const -> std::vector<std::string>
+{
+    return m_LoadProblems | std::views::filter([&themesDir](const LoadProblem& problem) { return problem.themesDir == themesDir; }) |
+           std::views::transform(&LoadProblem::text) | std::ranges::to<std::vector>();
+}
+
+void Theme::clearLoadProblems(const std::filesystem::path& themesDir)
+{
+    std::erase_if(m_LoadProblems, [&themesDir](const LoadProblem& problem) { return problem.themesDir == themesDir; });
+}
+
+void Theme::noteLoadProblem(const std::filesystem::path& themesDir, std::string text)
+{
+    m_LoadProblems.push_back({.themesDir = themesDir, .text = std::move(text)});
 }
 
 auto Theme::currentThemeId() const -> const std::string&

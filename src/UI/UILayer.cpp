@@ -2,6 +2,7 @@
 
 #include "Core/Application.h"
 #include "Core/ConfigDirOverride.h"
+#include "Core/ErrorCodeText.h"
 #include "Core/Event.h"
 #include "Core/Layer.h"
 #include "Core/ResizePerfOperation.h"
@@ -146,23 +147,36 @@ void UILayer::onAttach()
         // directory from throwing out of onAttach.
         const auto userThemesDir = Core::Application::get().paths().userConfigDir() / "themes";
         std::error_code ec;
-        // A hand-off session never falls through to the path below: readHandedOverFiles() answers for it, an error
-        // once its folder is no longer held.
-        if (auto handedOver = Core::ConfigDirOverride::readHandedOverFiles("themes", ".toml"); handedOver.has_value())
+        Theme::get().clearLoadProblems(userThemesDir); // what this load finds, for Settings (#5124)
+        // A hand-off session never falls through to the path below: readHandedOverFilesWithSkips() answers for it, an
+        // error once its folder is no longer held.
+        if (auto handedOver = Core::ConfigDirOverride::readHandedOverFilesWithSkips("themes", ".toml"); handedOver.has_value())
         {
             // A handed-over config folder's themes (#3774): listed and read through the folder held, never by path.
             if (!handedOver->has_value())
             {
                 spdlog::warn("Skipping user themes in {}: {}", Core::pathToUtf8(userThemesDir), handedOver->error());
+                Theme::get().noteLoadProblem(userThemesDir, ThemeLoader::folderProblemText(handedOver->error())); // #5124
             }
-            else if (!(*handedOver)->empty())
+            else
             {
-                std::vector<Theme::ThemeSource> sources;
-                for (Core::ConfigDirOverride::HandedOverFile& file : **handedOver)
+                if (!(*handedOver)->files.empty())
                 {
-                    sources.push_back(Theme::ThemeSource{.path = std::move(file.path), .text = std::move(file.text)});
+                    std::vector<Theme::ThemeSource> sources;
+                    for (Core::ConfigDirOverride::HandedOverFile& file : (*handedOver)->files)
+                    {
+                        sources.push_back(Theme::ThemeSource{.path = std::move(file.path), .text = std::move(file.text)});
+                    }
+                    Theme::get().loadThemes(sources, userThemesDir);
                 }
-                Theme::get().loadThemes(sources, userThemesDir);
+                // The files the held folder refused (a link, a hard link), said in Settings too (#5124).
+                for (const Core::ConfigDirOverride::HandedOverSkip& skipped : (*handedOver)->skipped)
+                {
+                    Theme::get().noteLoadProblem(
+                        userThemesDir,
+                        ThemeLoader::problemText(
+                            {.path = skipped.path, .kind = ThemeLoadProblem::Kind::Unreadable, .reason = skipped.reason}));
+                }
             }
         }
         else if (std::filesystem::is_directory(userThemesDir, ec))
@@ -174,6 +188,7 @@ void UILayer::onAttach()
             // An absent directory is normal and stays quiet; anything else (permissions, a
             // symlink loop) would otherwise drop the user's themes without a word.
             spdlog::warn("{}", ThemeLoader::userThemesSkippedMessage(userThemesDir, ec));
+            Theme::get().noteLoadProblem(userThemesDir, ThemeLoader::folderProblemText(Core::errorCodeText(ec))); // #5124
         }
 
         // Apply default/fallback theme colors (user config will override later)

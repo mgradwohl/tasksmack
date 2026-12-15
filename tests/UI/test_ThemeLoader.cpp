@@ -496,6 +496,48 @@ text_error = "#00FF00"
     EXPECT_FLOAT_EQ(themes[1].scheme.textError.y, 1.0F);
 }
 
+// #5124: a directory load also says which files it left out and why, in words Settings can show: the file's name,
+// not its whole path, and the line the TOML went wrong on. The themes it did load are the same.
+TEST_F(ThemeLoaderDiscoveryTest, LoadDirectoryWithProblemsSaysWhichFilesWereLeftOutAndWhy)
+{
+    createThemeFile("good.toml", "[meta]\nname = \"Good\"\n");
+    createThemeFile("broken.toml", "[meta]\nname = \"Broken\"\n[semantic\n");
+
+    const ThemeDirectoryLoad load = ThemeLoader::loadDirectoryWithProblems(m_TempDir);
+    ASSERT_EQ(load.themes.size(), 1U);
+    EXPECT_EQ(load.themes[0].info.id, "good");
+    ASSERT_EQ(load.problems.size(), 1U);
+    const ThemeLoadProblem& problem = load.problems[0];
+    EXPECT_EQ(problem.path, m_TempDir / "broken.toml");
+    EXPECT_EQ(problem.kind, ThemeLoadProblem::Kind::Unparsable);
+    EXPECT_TRUE(problem.reason.starts_with("line 3: ")) << problem.reason;
+
+    const std::string shown = ThemeLoader::problemText(problem);
+    EXPECT_TRUE(shown.starts_with("broken.toml couldn't be loaded: line 3: ")) << shown;
+    EXPECT_FALSE(shown.contains(Core::pathToUtf8(m_TempDir))) << "the file's name, not its folder: " << shown;
+    const std::string logged = ThemeLoader::problemLogText(problem);
+    EXPECT_TRUE(logged.starts_with("Failed to parse theme ")) << logged;
+    EXPECT_TRUE(logged.contains(Core::pathToUtf8(m_TempDir / "broken.toml"))) << "the log names the whole path: " << logged;
+
+    EXPECT_EQ(ThemeLoader::loadDirectory(m_TempDir).size(), 1U) << "loadDirectory() loads the same themes";
+    EXPECT_FALSE(load.folderProblem.has_value()) << "the folder was listed";
+    EXPECT_FALSE(ThemeLoader::loadDirectoryWithProblems(m_TempDir / "not-there").folderProblem.has_value())
+        << "a folder that isn't there is normal and stays quiet";
+}
+
+// #5124: a file that can't be opened is said as one, in Settings' words and the log's.
+TEST(ThemeLoadProblemTest, AnUnreadableFileIsSaidAsOne)
+{
+    const ThemeLoadProblem problem{
+        .path = std::filesystem::path("themes") / "locked.toml",
+        .kind = ThemeLoadProblem::Kind::Unreadable,
+        .reason = "the file couldn't be opened",
+    };
+    EXPECT_EQ(ThemeLoader::problemText(problem), "locked.toml couldn't be loaded: the file couldn't be opened");
+    EXPECT_TRUE(ThemeLoader::problemLogText(problem).starts_with("Failed to read theme ")) << ThemeLoader::problemLogText(problem);
+    EXPECT_TRUE(ThemeLoader::problemLogText(problem).ends_with(": it couldn't be opened")) << ThemeLoader::problemLogText(problem);
+}
+
 TEST_F(ThemeLoaderDiscoveryTest, LoadDirectoryOfAMissingFolderIsEmpty)
 {
     EXPECT_TRUE(ThemeLoader::loadDirectory(m_TempDir / "nonexistent").empty());
@@ -731,6 +773,11 @@ TEST_F(ThemeLoaderDiscoveryTest, DiscoverThemes_UnreadableDirectoryIsEmpty)
     std::vector<ThemeInfo> themes;
     EXPECT_NO_THROW(themes = ThemeLoader::discoverThemes(m_TempDir));
     EXPECT_TRUE(themes.empty());
+
+    // #5124: and said, since the folder is there: Settings would otherwise stay silent with every theme missing.
+    const ThemeDirectoryLoad load = ThemeLoader::loadDirectoryWithProblems(m_TempDir);
+    ASSERT_TRUE(load.folderProblem.has_value()) << "a folder that's there but can't be listed is a problem";
+    EXPECT_TRUE(ThemeLoader::folderProblemText(*load.folderProblem).starts_with("Your themes folder couldn't be read: "));
 
     std::filesystem::permissions(m_TempDir, std::filesystem::perms::owner_all); // let TearDown remove it
 }

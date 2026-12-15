@@ -298,6 +298,19 @@ class Theme
         return std::views::transform(m_Themes, &LoadedTheme::info);
     }
 
+    /// Each theme file in @p themesDir that loadThemes() couldn't load, and why, as Settings says it (#5124):
+    /// "mytheme.toml couldn't be loaded: line 12: expected a value", or the folder's own, and any noteLoadProblem()
+    /// added. In the order found; empty when every one loaded. Loading a folder again replaces what its last load
+    /// found, so a file is never listed twice.
+    [[nodiscard]] auto loadProblems(const std::filesystem::path& themesDir) const -> std::vector<std::string>;
+
+    /// Forgets what earlier loads of @p themesDir found, for a load that may not call loadThemes() (#5124).
+    void clearLoadProblems(const std::filesystem::path& themesDir);
+
+    /// Adds @p text to @p themesDir's problems: one found outside loadThemes(), such as a folder that couldn't be read
+    /// or a handed-over file that couldn't be (#5124).
+    void noteLoadProblem(const std::filesystem::path& themesDir, std::string text);
+
     /// Get current theme ID (filename without extension)
     [[nodiscard]] auto currentThemeId() const -> const std::string&;
 
@@ -530,6 +543,13 @@ class Theme
     void adoptThemes(std::vector<LoadedTheme> loaded, const std::filesystem::path& themesDir);
 
     std::vector<LoadedTheme> m_Themes; // Sorted by name; each theme's metadata with its colours (#4429)
+    /// loadProblems(), with the folder each was found in: replaced by that folder's next load (#5124).
+    struct LoadProblem
+    {
+        std::filesystem::path themesDir;
+        std::string text;
+    };
+    std::vector<LoadProblem> m_LoadProblems;
     std::size_t m_CurrentThemeIndex = 0;
     std::optional<std::size_t> m_PendingThemeIndex; // Deferred theme change (applied next frame)
     // Set when a font-size or display-scale change needs the style rebuilt; flushed at the next

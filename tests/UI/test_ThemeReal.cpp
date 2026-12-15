@@ -390,6 +390,22 @@ TEST_F(ThemeRealTest, ThemesFromSourcesAreOfferedAndABadOneIsSkippedWithItsReaso
     const std::string logged = log.text();
     EXPECT_TRUE(logged.contains("Failed to parse theme")) << logged;
     EXPECT_TRUE(logged.contains("handoff-4094-broken.toml")) << "the skipped file is named: " << logged;
+    // #5124: and kept for Settings, by the file's name.
+    const auto brokenProblems = [&themesDir]
+    {
+        return std::ranges::count_if(Theme::get().loadProblems(themesDir),
+                                     [](const std::string& problem)
+                                     { return problem.starts_with("handoff-4094-broken.toml couldn't be loaded: line "); });
+    };
+    EXPECT_EQ(brokenProblems(), 1) << "the skipped file is kept for Settings";
+    Theme::get().loadThemes(sources, themesDir);
+    EXPECT_EQ(brokenProblems(), 1) << "loading the folder again replaces its problems, never lists one twice";
+    EXPECT_TRUE(Theme::get().loadProblems(std::filesystem::path("another") / "themes").empty()) << "only that folder's";
+    Theme::get().noteLoadProblem(themesDir, "x.toml couldn't be loaded: it is hard-linked");
+    EXPECT_EQ(brokenProblems(), 1) << "a problem noted is added to the load's";
+    EXPECT_EQ(Theme::get().loadProblems(themesDir).size(), 2U);
+    Theme::get().clearLoadProblems(themesDir);
+    EXPECT_TRUE(Theme::get().loadProblems(themesDir).empty()) << "cleared for a load that may not call loadThemes()";
     Theme::get().setThemeById("mocha");
     static_cast<void>(Theme::get().applyPendingStyleChanges());
 }

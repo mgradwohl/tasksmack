@@ -2,6 +2,7 @@
 
 #include "Theme.h"
 
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <optional>
@@ -16,6 +17,30 @@ namespace UI
 /// Information about a discovered theme file: the same fields as Theme's DiscoveredTheme, which it was copied
 /// into field by field (#4429).
 using ThemeInfo = DiscoveredTheme;
+
+/// A theme file that couldn't be loaded (#5124): which, and why, for the log and for Settings.
+struct ThemeLoadProblem
+{
+    enum class Kind : std::uint8_t
+    {
+        Unreadable, ///< The file couldn't be opened
+        Unparsable, ///< Not valid TOML
+        Invalid,    ///< Valid TOML that isn't a theme
+    };
+    std::filesystem::path path;
+    Kind kind = Kind::Invalid;
+    std::string reason; ///< In a user's words: "line 12: expected a value", "the file couldn't be opened"
+};
+
+/// The themes in a directory, sorted by name, and the files there that couldn't be loaded, in the order they were read.
+struct ThemeDirectoryLoad
+{
+    std::vector<LoadedTheme> themes;
+    std::vector<ThemeLoadProblem> problems;
+    /// Why the folder, which is there, couldn't be listed, or listed to its end (#5124): its files may be missing
+    /// from the two above. Empty when it was listed, or isn't there at all.
+    std::optional<std::string> folderProblem;
+};
 
 /**
  * @brief Loads themes from TOML files
@@ -42,6 +67,21 @@ class ThemeLoader
      * @return Each valid theme's metadata and colours, sorted by name, as discoverThemes() sorts
      */
     static auto loadDirectory(const std::filesystem::path& themesDir) -> std::vector<LoadedTheme>;
+
+    /// As loadDirectory(), with each file it couldn't load and why (#5124), each logged as loadThemeFile() logs it.
+    static auto loadDirectoryWithProblems(const std::filesystem::path& themesDir) -> ThemeDirectoryLoad;
+
+    /// As loadFromString(), with why the theme couldn't be loaded as a ThemeLoadProblem (#5124), logged by nobody.
+    static auto parseTheme(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, ThemeLoadProblem>;
+
+    /// @p problem as the log says it, naming the whole path: "Failed to parse theme <path>: line 12: ...".
+    static auto problemLogText(const ThemeLoadProblem& problem) -> std::string;
+
+    /// @p problem as Settings says it, naming the file alone: "mytheme.toml couldn't be loaded: line 12: ..." (#5124).
+    static auto problemText(const ThemeLoadProblem& problem) -> std::string;
+
+    /// A themes folder that couldn't be read, as Settings says it (#5124): "Your themes folder couldn't be read: ...".
+    static auto folderProblemText(std::string_view reason) -> std::string;
 
     /**
      * @brief Load a theme's metadata and colours from TOML text, with one parse and no file I/O (#4429)
