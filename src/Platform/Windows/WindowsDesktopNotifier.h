@@ -65,6 +65,10 @@ class WindowsDesktopNotifier final : public IDesktopNotifier
 
   private:
     [[nodiscard]] std::expected<void, std::string> startLocked();
+    /// The icon's window is still there, on m_Thread: not closed from outside, and its thread still runs (#5140).
+    [[nodiscard]] bool windowAliveLocked() noexcept;
+    /// Ends a lost window's thread, so the next notification starts both again (#5140).
+    void forgetWindowLocked() noexcept;
 
     Calls m_Calls;
     std::mutex m_Mutex;      ///< One notify() at a time
