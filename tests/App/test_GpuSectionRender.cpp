@@ -7,9 +7,11 @@
 #include "Domain/GPUModel.h"
 #include "Domain/GPUSnapshot.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SharedHistory.h"
 #include "HatchVertices.h"
 #include "Platform/GPUTypes.h"
+#include "Platform/ISystemInfoProbe.h"
 #include "UI/Theme.h"
 
 #include <gtest/gtest.h>
@@ -511,6 +513,106 @@ TEST_F(GpuSectionRenderTest, TheThermalCardNotesTheSensorsTheGpuLacks)
     EXPECT_TRUE(text.contains("power draw")) << text;
     EXPECT_TRUE(text.contains("fan speed")) << text;
     EXPECT_FALSE(text.contains("GPU temperature")) << text;
+}
+
+/// One hwmon reading the sensor sampler placed on a GPU (#4876).
+[[nodiscard]] Domain::HomedSensor gpuSensor(const std::string& device, Platform::SensorKind kind, const std::string& label, double value)
+{
+    Domain::HomedSensor sensor;
+    sensor.key = device + ":" + label;
+    sensor.deviceName = device;
+    sensor.reading.kind = kind;
+    sensor.reading.label = label;
+    sensor.reading.id = label;
+    sensor.reading.value = value;
+    return sensor;
+}
+
+/// Clock speeds only: no temperature, power or fan of the GPU's own (an amdgpu the probe reads no sensors of).
+[[nodiscard]] Platform::GPUCapabilities clocksOnly()
+{
+    Platform::GPUCapabilities caps;
+    caps.hasClockSpeeds = true;
+    return caps;
+}
+
+// #4876, #4892: a GPU with no thermal chart lists its own hwmon readings under its core chart, by device and
+// label, and the "doesn't report" note leaves out what they cover: here only the fan is missing, and no reason
+// follows, since the GPU reports some of them.
+TEST_F(GpuSectionRenderTest, AGpusHwmonSensorsAreListedAndNotCalledMissing)
+{
+    Domain::GPUPublication publication;
+    publication.gpuInfoKnown = true;
+    publication.capabilities = allSensors();
+    addGpu(publication, "0000:03:00.0", "AMD Radeon RX 7800 XT");
+    publication.gpuInfo[0].sensorCapabilities = clocksOnly();
+    Domain::SensorHomes homes;
+    homes.gpus["0000:03:00.0"] = {
+        gpuSensor("amdgpu", Platform::SensorKind::Temperature, "edge", 55.0),
+        gpuSensor("amdgpu", Platform::SensorKind::Power, "PPT", 30.0),
+    };
+    GpuSection::RenderContext ctx = context(&publication);
+    ctx.sensorHomes = &homes;
+    static_cast<void>(renderAndCapture(ctx));
+    const std::string text = renderAndCapture(ctx);
+    EXPECT_TRUE(text.contains("amdgpu: edge")) << text;
+    EXPECT_TRUE(text.contains("PPT 30")) << text;
+    EXPECT_TRUE(text.contains("fan speed")) << text;
+    EXPECT_FALSE(text.contains("temperature,")) << text; // not named as missing
+    EXPECT_FALSE(text.contains("power draw")) << text;
+    EXPECT_EQ(cardsNamed("GpuThermalCard").size(), 0U);
+}
+
+// #4876: sensors at a PCI address no listed GPU has (nouveau's, which no GPU probe reads) are drawn after the
+// GPUs with their address, and on the empty states too, so they're lost from neither this tab nor the System tab.
+TEST_F(GpuSectionRenderTest, SensorsOfAGpuNotListedAreDrawnWithTheirAddress)
+{
+    Domain::SensorHomes homes;
+    homes.gpus["0000:09:00.0"] = {gpuSensor("nouveau", Platform::SensorKind::Temperature, "temp1", 48.0)};
+    homes.gpus["0000:0a:00.0"] = {}; // a GPU's chip with no readings: nothing drawn for it
+
+    Domain::GPUPublication publication;
+    publication.gpuInfoKnown = true;
+    publication.capabilities = allSensors();
+    addGpu(publication, "0000:03:00.0", "NVIDIA GeForce RTX 4080");
+    GpuSection::RenderContext ctx = context(&publication);
+    ctx.sensorHomes = &homes;
+    static_cast<void>(renderAndCapture(ctx));
+    const std::string listed = renderAndCapture(ctx);
+    EXPECT_TRUE(listed.contains("nouveau (0000:09:00.0): temp1")) << listed;
+    EXPECT_FALSE(listed.contains("0000:0a:00.0")) << listed;
+
+    Domain::GPUPublication noDevices;
+    noDevices.gpuInfoKnown = true;
+    GpuSection::RenderContext none = context(&noDevices);
+    none.sensorHomes = &homes;
+    const std::string empty = renderAndCapture(none);
+    EXPECT_TRUE(empty.contains("No GPU detected")) << empty;
+    EXPECT_TRUE(empty.contains("nouveau (0000:09:00.0)")) << empty;
+
+    GpuSection::RenderContext unavailable = context(nullptr);
+    unavailable.sensorHomes = &homes;
+    EXPECT_TRUE(renderAndCapture(unavailable).contains("nouveau (0000:09:00.0)"));
+}
+
+// #4876: a GPU this read returned nothing for keeps its slot, says "No reading", and still lists its hwmon
+// sensors, which are sampled on their own.
+TEST_F(GpuSectionRenderTest, AGpuWithNoReadingStillListsItsSensors)
+{
+    Domain::GPUPublication publication;
+    publication.gpuInfoKnown = true;
+    publication.capabilities = allSensors();
+    addGpu(publication, "0000:03:00.0", "AMD Radeon RX 7800 XT");
+    publication.snapshots.clear(); // enumerated, but this read missed it
+    Domain::SensorHomes homes;
+    homes.gpus["0000:03:00.0"] = {gpuSensor("amdgpu", Platform::SensorKind::Temperature, "junction", 70.0)};
+    GpuSection::RenderContext ctx = context(&publication);
+    ctx.sensorHomes = &homes;
+    static_cast<void>(renderAndCapture(ctx));
+    const std::string text = renderAndCapture(ctx);
+    EXPECT_TRUE(text.contains("No reading")) << text;
+    EXPECT_TRUE(text.contains("amdgpu: junction")) << text;
+    EXPECT_FALSE(text.contains("(0000:03:00.0)")) << text << "matched to its GPU, not drawn as unlisted";
 }
 
 /// An NPU or compute accelerator (#1799), as DXCore enumerates an Intel AI Boost: its kind, vendor,
