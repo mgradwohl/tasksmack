@@ -9,14 +9,17 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <format>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace Domain
 {
@@ -76,14 +79,67 @@ std::atomic<int>& drainsEnded()
     return count;
 }
 
+/// Every hook call in order, with the thread it ran on (#5160): printed when the counts don't add up.
+struct DrainEvents
+{
+    std::mutex mutex;
+    std::vector<std::string> events;
+};
+
+DrainEvents& drainEvents()
+{
+    static DrainEvents events;
+    return events;
+}
+
+void recordDrainEvent(std::string_view what, int count)
+{
+    std::ostringstream thread;
+    thread << std::this_thread::get_id();
+    const std::scoped_lock lock(drainEvents().mutex);
+    drainEvents().events.push_back(std::format("{} {} on {}", what, count, thread.str()));
+}
+
+/// The hook calls so far, one line each.
+[[nodiscard]] std::string drainEventLog()
+{
+    const std::scoped_lock lock(drainEvents().mutex);
+    std::string log;
+    for (const std::string& event : drainEvents().events)
+    {
+        log += event;
+        log += '\n';
+    }
+    return log;
+}
+
 void beginDrain()
 {
-    ++drainsBegun();
+    recordDrainEvent("begin", ++drainsBegun());
 }
 
 void endDrain()
 {
-    ++drainsEnded();
+    recordDrainEvent("end", ++drainsEnded());
+}
+
+/// The passes begun once each has ended too, waiting up to @p wait for the last end hook: it runs on the worker's
+/// thread just after the queue empties, so after waitUntilIdle() has returned (#5160). The two counts are separate
+/// loads: a whole pass between them would read as one end too many, and the next try reads them again. Counts still
+/// unequal at the deadline mean a pass that never ended or one that kept running, and the hook log shows which.
+[[nodiscard]] std::pair<int, int> settledDrainCounts(std::chrono::milliseconds wait)
+{
+    const auto deadline = std::chrono::steady_clock::now() + wait;
+    while (true)
+    {
+        const int begun = drainsBegun().load();
+        const int ended = drainsEnded().load();
+        if (begun == ended || std::chrono::steady_clock::now() >= deadline)
+        {
+            return {begun, ended};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 }
 
 std::string lookUp(const std::string& key)
@@ -132,6 +188,10 @@ class KeyedLookupTest : public ::testing::Test
         fakeTicks() = 0;
         drainsBegun() = 0;
         drainsEnded() = 0;
+        {
+            const std::scoped_lock events(drainEvents().mutex);
+            drainEvents().events.clear();
+        }
     }
     void TearDown() override
     {
@@ -375,13 +435,18 @@ TEST_F(KeyedLookupTest, ALookupThatEndsTheWorkerLeavesNoKeyWaiting)
     EXPECT_EQ(lookup.find("queued"), std::nullopt);
     setGate(true);
     ASSERT_TRUE(lookup.waitUntilIdle(LOOKUP_WAIT)) << "the wait ends with the worker";
+    const auto [begunAtEnd, endedAtEnd] = settledDrainCounts(LOOKUP_WAIT);
+    EXPECT_EQ(begunAtEnd, endedAtEnd) << "the pass the lookup ended ended what it began\n" << drainEventLog();
 
     EXPECT_EQ(lookup.find("fatal"), none);
     EXPECT_EQ(lookup.find("queued"), none);
     EXPECT_EQ(lookup.find("throws"), none);
     EXPECT_EQ(lookup.find("asked after"), none) << "at once, not queued for a worker that's gone";
     EXPECT_EQ(lookup.find("App.1"), std::optional<std::string>("name of App.1")) << "an answer already given stays";
-    EXPECT_EQ(drainsBegun().load(), drainsEnded().load()) << "the last pass ended what it began too";
+    // #5160: nothing asked after the worker ended starts a pass, and every pass begun has ended.
+    const auto [begun, ended] = settledDrainCounts(LOOKUP_WAIT);
+    EXPECT_EQ(begun, begunAtEnd) << "no pass begins after the worker has ended\n" << drainEventLog();
+    EXPECT_EQ(begun, ended) << "every pass ended what it began\n" << drainEventLog();
 
     advanceClock(LATER_RETRY * 100);
     EXPECT_EQ(lookup.find("throws"), none);
