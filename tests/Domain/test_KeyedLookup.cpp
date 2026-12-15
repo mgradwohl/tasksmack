@@ -124,8 +124,9 @@ void endDrain()
 }
 
 /// The passes begun once each has ended too, waiting up to @p wait for the last end hook: it runs on the worker's
-/// thread just after the queue empties, so after waitUntilIdle() has returned (#5160). The two counts are read in a
-/// fixed order, begun first, so a pass that runs between them shows as a later begin, never as an extra end.
+/// thread just after the queue empties, so after waitUntilIdle() has returned (#5160). The two counts are separate
+/// loads: a whole pass between them would read as one end too many, and the next try reads them again. Counts still
+/// unequal at the deadline mean a pass that never ended or one that kept running, and the hook log shows which.
 [[nodiscard]] std::pair<int, int> settledDrainCounts(std::chrono::milliseconds wait)
 {
     const auto deadline = std::chrono::steady_clock::now() + wait;
