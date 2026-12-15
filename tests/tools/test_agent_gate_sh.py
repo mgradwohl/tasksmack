@@ -15,10 +15,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -117,6 +119,11 @@ class FakeGhCase(unittest.TestCase):
         self.scratch.cleanup()
 
     def run_tool(self, tool: Path, rules: list[dict], *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+        env = self.tool_env(rules)
+        return subprocess.run([BASH, str(tool), *args], capture_output=True, text=True, env=env, input=stdin, timeout=60)
+
+    def tool_env(self, rules: list[dict]) -> dict[str, str]:
+        """The scenario written out, and the environment that has a tool run against it."""
         (self.dir / "scenario.json").write_text(json.dumps(rules), encoding="utf-8")
         (self.dir / "used.json").write_text("{}", encoding="utf-8")
         self.log.write_text("", encoding="utf-8")
@@ -129,7 +136,7 @@ class FakeGhCase(unittest.TestCase):
             TASKSMACK_AGENT_STATE=str(self.state),
             TASKSMACK_AGENT_RETRY_SLEEP="0",
         )
-        return subprocess.run([BASH, str(tool), *args], capture_output=True, text=True, env=env, input=stdin, timeout=60)
+        return env
 
     def calls(self) -> list[list[str]]:
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines() if line]
@@ -578,6 +585,27 @@ class PrGateTests(FakeGhCase):
         calls = [" ".join(call) for call in self.calls()]
         on = next(i for i, c in enumerate(calls) if "--add-label held by gate" in c)
         self.assertEqual(sum("pr checks" in c for c in calls[:on]), 2, "not while CI's own checks run")
+
+    @unittest.skipIf(os.name == "nt", "Windows has no SIGTERM to send a Git Bash script")
+    def test_a_gate_stopped_by_a_signal_takes_its_hold_off(self):
+        running = self.heavy(HEAD, 501, status="in_progress")
+        rules = self.perf_rules([[running]] * 200)
+        gate = subprocess.Popen([BASH, str(GATE), "--repo", "o/r", "--interval", "1", "--timeout", "5", "4900"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.tool_env(rules))
+        try:
+            deadline = time.monotonic() + 30
+            while not self.called("--add-label held by gate") and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.assertTrue(self.called("--add-label held by gate"))
+            gate.send_signal(signal.SIGTERM)
+            gate.communicate(timeout=30)
+        finally:
+            if gate.poll() is None:
+                gate.kill()
+                gate.communicate()
+        self.assertEqual(gate.returncode, 143)
+        self.assertTrue(self.called("--remove-label held by gate"))
+        self.assertFalse(self.called("pr merge"))
 
     def test_a_push_during_the_wait_ends_the_hold(self):
         rules = self.perf_rules([[self.heavy(HEAD, 501, status="in_progress")], [self.heavy(OTHER, 502)]])
