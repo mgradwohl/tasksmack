@@ -2030,5 +2030,28 @@ TEST(TitleBarGeometryTest, IconAtEveryCommonScaleIsNeverUpscaled)
         EXPECT_GE(static_cast<float>(selectIconPixelSize(iconPx, APP_ICON_PIXEL_SIZES)), iconPx) << scale;
     }
 }
+
+// #5151: a step that moves the window shrinks it first, on each side it shrinks, so it never reaches
+// past its far edge on the way.
+TEST(TitleBarGeometryTest, AResizeThatShrinksTheWindowShrinksItBeforeItMoves)
+{
+    EXPECT_EQ(sizeBeforeResizeMove({1280, 720}, {1033, 720}), (std::pair{1033, 720})); // left edge pulled right
+    EXPECT_EQ(sizeBeforeResizeMove({1280, 720}, {1280, 200}), (std::pair{1280, 200})); // top edge pulled down
+    EXPECT_EQ(sizeBeforeResizeMove({1280, 720}, {1220, 660}), (std::pair{1220, 660})); // top-left corner pulled in
+}
+
+TEST(TitleBarGeometryTest, AResizeThatOnlyGrowsTheWindowMovesItFirst)
+{
+    EXPECT_EQ(sizeBeforeResizeMove({1280, 720}, {1340, 780}), std::nullopt); // top-left corner pulled out
+    EXPECT_EQ(sizeBeforeResizeMove({1280, 720}, {1280, 720}), std::nullopt); // the same size
+}
+
+TEST(TitleBarGeometryTest, AResizeThatShrinksOneSideAndGrowsTheOtherShrinksOnlyThatSide)
+{
+    // The top-right corner pulled up and in: narrower and taller. Only the width is taken in first; the
+    // window grows taller once it has moved up.
+    EXPECT_EQ(sizeBeforeResizeMove({1280, 720}, {1220, 780}), (std::pair{1220, 720}));
+    EXPECT_EQ(sizeBeforeResizeMove({1280, 720}, {1340, 660}), (std::pair{1280, 660}));
+}
 } // namespace
 } // namespace App

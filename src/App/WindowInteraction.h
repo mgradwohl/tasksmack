@@ -201,7 +201,10 @@ class RestoreSettle
 
 /// A resize from a window edge or corner. The position follows every sample; the size is committed at
 /// most every SIZE_COMMIT_INTERVAL_SECONDS, the latest one held back until then (or until the end of
-/// the drag), and dropped if the pointer comes back to the committed size first. A WindowResizedEvent
+/// the drag), and dropped if the pointer comes back to the committed size first. Begun with
+/// moveWithShrink (Linux), a move that shrinks the window waits for its size instead (#5151): moved
+/// first at its old size, it would reach past its far edge, and a window manager that keeps windows on
+/// the display (GNOME's) pulls it back, so the edge across from the pointer creeps. A WindowResizedEvent
 /// for a commit is raised at most every RESIZE_EVENT_INTERVAL_SECONDS, and only for a new pixel size.
 class ResizeTracker
 {
@@ -215,13 +218,18 @@ class ResizeTracker
     {
         std::optional<std::pair<int, int>> moveTo; ///< move the window to (x, y)
         std::optional<std::pair<int, int>> size;   ///< resize the window to (width, height): a commit
+        /// Before moving, shrink the window to this (#5151): only for a move held back with its size
+        /// (moveWithShrink), from the size last committed, not the window's reported one, which on X11
+        /// can lag a resize the window manager hasn't answered yet.
+        std::optional<std::pair<int, int>> sizeFirst;
     };
 
     /// The press on @p edge: the pointer and the window's rectangle in global coordinates, at @p now.
-    void begin(ResizeEdge edge, int mouseX, int mouseY, WindowRect window, double now) noexcept
+    void begin(ResizeEdge edge, int mouseX, int mouseY, WindowRect window, double now, bool moveWithShrink = false) noexcept
     {
         *this = {};
         m_Edge = edge;
+        m_MoveWithShrink = moveWithShrink;
         m_StartMouseX = mouseX;
         m_StartMouseY = mouseY;
         m_Start = window;
@@ -242,21 +250,42 @@ class ResizeTracker
                                                         minWidth,
                                                         minHeight);
         Step result;
-        if (target.x != m_LastApplied.x || target.y != m_LastApplied.y)
+        const bool shrinks = target.width < m_LastApplied.width || target.height < m_LastApplied.height;
+        if (target.x == m_LastApplied.x && target.y == m_LastApplied.y)
+        {
+            m_PendingMove.reset();
+        }
+        else if (m_MoveWithShrink && shrinks)
+        {
+            m_PendingMove = std::pair{target.x, target.y}; // with the size, below or at the end of the drag
+        }
+        else
         {
             result.moveTo = std::pair{target.x, target.y};
             m_LastApplied.x = target.x;
             m_LastApplied.y = target.y;
+            m_PendingMove.reset();
         }
         if (target.width != m_LastApplied.width || target.height != m_LastApplied.height)
         {
             if (now - m_LastSizeCommitTime >= SIZE_COMMIT_INTERVAL_SECONDS)
             {
                 result.size = std::pair{target.width, target.height};
+                if (m_PendingMove.has_value())
+                {
+                    result.sizeFirst = sizeBeforeResizeMove({m_LastApplied.width, m_LastApplied.height}, *result.size);
+                }
                 m_LastApplied.width = target.width;
                 m_LastApplied.height = target.height;
                 m_LastSizeCommitTime = now;
                 m_Pending.reset();
+                if (m_PendingMove.has_value())
+                {
+                    result.moveTo = m_PendingMove;
+                    m_LastApplied.x = m_PendingMove->first;
+                    m_LastApplied.y = m_PendingMove->second;
+                    m_PendingMove.reset();
+                }
             }
             else
             {
@@ -278,6 +307,22 @@ class ResizeTracker
         return m_Pending;
     }
 
+    /// The move held back with that size (moveWithShrink), if any.
+    [[nodiscard]] std::optional<std::pair<int, int>> pendingMove() const noexcept
+    {
+        return m_PendingMove;
+    }
+
+    /// The size to give the window before that move, as Step::sizeFirst, if any.
+    [[nodiscard]] std::optional<std::pair<int, int>> pendingSizeFirst() const noexcept
+    {
+        if (!m_PendingMove.has_value() || !m_Pending.has_value())
+        {
+            return std::nullopt;
+        }
+        return sizeBeforeResizeMove({m_LastApplied.width, m_LastApplied.height}, *m_Pending);
+    }
+
     /// The window's final rectangle for a release with the pointer at @p mouseX, @p mouseY (global),
     /// with the window's minimum size, or nothing when the window already has it. Unlike step(), no
     /// commit interval applies: the release is the end of the drag. It covers pointer motion no step()
@@ -296,6 +341,7 @@ class ResizeTracker
                                                         minWidth,
                                                         minHeight);
         m_Pending.reset();
+        m_PendingMove.reset();
         if (target.x == m_LastApplied.x && target.y == m_LastApplied.y && target.width == m_LastApplied.width &&
             target.height == m_LastApplied.height)
         {
@@ -332,6 +378,8 @@ class ResizeTracker
     WindowRect m_Start{};
     WindowRect m_LastApplied{};
     std::optional<std::pair<int, int>> m_Pending;
+    std::optional<std::pair<int, int>> m_PendingMove;
+    bool m_MoveWithShrink = false;
     double m_LastSizeCommitTime = 0.0;
     int m_LastEventPixelWidth = 0;
     int m_LastEventPixelHeight = 0;

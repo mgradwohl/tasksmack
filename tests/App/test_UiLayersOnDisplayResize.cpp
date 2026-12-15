@@ -199,6 +199,35 @@ expectedResizeRect(App::ResizeEdge edge, const App::WindowRect& start, std::pair
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
 
+/// Where to move the window so it and the rectangle a resize should give both fit the usable area of
+/// the window's display, or nullopt if they fit already, or can't (#5151). A window manager keeps a
+/// window inside that area: GNOME's makes one grown past its bottom edge the area's full height.
+[[nodiscard]] std::optional<std::pair<int, int>>
+originKeepingOnDisplay(const Core::Window& window, const App::WindowRect& now, const App::WindowRect& expected)
+{
+    SDL_Rect usable{};
+    if (!SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window.getHandle()), &usable))
+    {
+        return std::nullopt;
+    }
+    const int left = std::min(now.x, expected.x);
+    const int top = std::min(now.y, expected.y);
+    const int right = std::max(now.x + now.width, expected.x + expected.width);
+    const int bottom = std::max(now.y + now.height, expected.y + expected.height);
+    if (right - left > usable.w || bottom - top > usable.h)
+    {
+        return std::nullopt;
+    }
+    // Moved just far enough: in from whichever edge it crosses.
+    const int dx = std::clamp(left, usable.x, usable.x + usable.w - (right - left)) - left;
+    const int dy = std::clamp(top, usable.y, usable.y + usable.h - (bottom - top)) - top;
+    if (dx == 0 && dy == 0)
+    {
+        return std::nullopt;
+    }
+    return std::pair{now.x + dx, now.y + dy};
+}
+
 [[nodiscard]] bool withinRect(const App::WindowRect& a, const App::WindowRect& b) noexcept
 {
     return std::abs(a.x - b.x) <= RESIZE_TOLERANCE_PX && std::abs(a.y - b.y) <= RESIZE_TOLERANCE_PX &&
@@ -331,6 +360,22 @@ class EdgeResizeDriverLayer : public Core::Layer
             m_Minimum = resizeMinimum(window);
             m_Offset = resizeCase.pastMinimum ? pastMinimumOffset(resizeCase.edge, now) : resizeCase.offset;
             m_Expected = expectedResizeRect(resizeCase.edge, now, m_Offset, m_Minimum);
+            // A case that would take the window past the display's usable area moves it in first, where
+            // a window manager lets it be (#5151). CI (TASKSMACK_REQUIRE_DISPLAY=1, no window manager)
+            // places windows anywhere, so runs every case where the one before left the window.
+            if (!m_Refitted && m_Observed.positionsApply && !TestSupport::displayRequired())
+            {
+                if (const std::optional<std::pair<int, int>> origin = originKeepingOnDisplay(window, now, m_Expected))
+                {
+                    m_Refitted = true;
+                    m_Start = now;
+                    window.setPosition(origin->first, origin->second);
+                    m_Deadline = frame + WAIT_LIMIT;
+                    next(Phase::AwaitRefit, 1);
+                    break;
+                }
+            }
+            m_Refitted = false;
             if (resizeCase.pastMinimum)
             {
                 m_Observed.minimumWidth = m_Minimum.first;
@@ -351,6 +396,10 @@ class EdgeResizeDriverLayer : public Core::Layer
             next(Phase::AwaitCase, 1);
             break;
         }
+        case Phase::AwaitRefit:
+            // Moved, or never: either way the case runs from where the window is now.
+            next(sameRect(now, m_Start) && waiting ? Phase::AwaitRefit : Phase::Press, sameRect(now, m_Start) && waiting ? 1 : STEP);
+            break;
         case Phase::AwaitCase:
         {
             const Case& resizeCase = CASES.at(m_Case);
@@ -458,6 +507,7 @@ class EdgeResizeDriverLayer : public Core::Layer
         ProbeMove,
         AwaitProbeMove,
         Press,
+        AwaitRefit,
         AwaitCase,
         Stop,
     };
@@ -493,6 +543,7 @@ class EdgeResizeDriverLayer : public Core::Layer
     EdgeResizeObserved& m_Observed;
     App::TitleBarLayer& m_TitleBar;
     Phase m_Phase = Phase::ProbeMove;
+    bool m_Refitted = false; ///< The window was moved in for this case already (#5151)
     int m_NextFrame = SETTLE;
     int m_Deadline = 0;
     std::size_t m_Case = 0;

@@ -457,7 +457,8 @@ void TitleBarLayer::beginWindowInteraction(const SDL_Event& event)
                        globalMouseX,
                        globalMouseY,
                        {.x = windowOriginX, .y = windowOriginY, .width = windowWidth, .height = windowHeight},
-                       Core::Application::getTime());
+                       Core::Application::getTime(),
+                       !Core::VideoBackend::isWindows()); // Windows leaves a window wherever it is put (#5151)
         return;
     }
 
@@ -675,6 +676,12 @@ void TitleBarLayer::updateResize(
     const ResizeTracker::Step step = m_Resize.step(mx, my, minimumWidth, minimumHeight, Core::Application::getTime());
     if (const auto moveTo = step.moveTo; moveTo.has_value())
     {
+        // Shrunk before it moves, so it never reaches past its far edge, where a window manager would pull
+        // it back (#5151). Only a move the tracker held back (moveWithShrink) has one.
+        if (const auto first = step.sizeFirst; first.has_value())
+        {
+            timedOp(m_TraceEnabled, setSizeMs, [&] { SDL_SetWindowSize(window.getHandle(), first->first, first->second); });
+        }
         timedOp(m_TraceEnabled, setPositionMs, [&] { window.setPosition(moveTo->first, moveTo->second); });
         Core::Application::get().signalWindowGeometryChanged();
     }
@@ -778,9 +785,19 @@ void TitleBarLayer::endWindowInteraction()
     if (const std::optional<std::pair<int, int>> pending = m_Resize.pendingSize();
         m_InteractionMode == InteractionMode::Resize && pending.has_value())
     {
-        if (SDL_Window* sdlWindow = Core::Application::get().getWindow().getHandle(); sdlWindow != nullptr)
+        const Core::Window& window = Core::Application::get().getWindow();
+        if (SDL_Window* sdlWindow = window.getHandle(); sdlWindow != nullptr)
         {
             const auto [width, height] = *pending;
+            // A move held back with that size, after the window is shrunk (#5151, as updateResize())
+            if (const std::optional<std::pair<int, int>> move = m_Resize.pendingMove(); move.has_value())
+            {
+                if (const std::optional<std::pair<int, int>> first = m_Resize.pendingSizeFirst(); first.has_value())
+                {
+                    SDL_SetWindowSize(sdlWindow, first->first, first->second);
+                }
+                window.setPosition(move->first, move->second);
+            }
             Core::traceResizePerfSDL(
                 Core::ResizePerfOperation::FinalSizeCommit, width, height, [&] { return SDL_SetWindowSize(sdlWindow, width, height); });
         }

@@ -717,18 +717,28 @@ class DragGeometryDriverLayer : public Core::Layer
                 return std::pair{static_cast<int>(std::lround(static_cast<double>(pointerX - x) - (m_Fraction * width))),
                                  (pointerY - y) - m_PressLocalY};
             };
+            // Where the pointer asks for the window, or where a window manager keeps it instead: GNOME's
+            // keeps a window that fits on the display fully on it (#5151), so pressed near the left end
+            // and pulled left past the edge, it stops at the edge, with the pointer off its grab point.
+            // CI (TASKSMACK_REQUIRE_DISPLAY=1, no window manager) places it exactly, so asserts the drag.
+            const auto at = [&](std::pair<int, int> offset)
+            {
+                const auto [errorX, errorY] = pointerError(offset);
+                return within(errorX, errorY) ||
+                       (!TestSupport::displayRequired() && keptOnDisplay(x + errorX, y + errorY, x, y, width, height));
+            };
             // Still maximized well after the pointer passed the threshold, or still where the last
             // position put it: the press or the drag was lost (see retryDue()), so the press is made
             // again where the pointer was.
             const std::pair<int, int> previous = m_Sample == 0 ? std::pair{0, 0} : RESTORE_OFFSETS.at(m_Sample - 1);
-            const bool lost = m_Sample == 0 ? maximized : !maximized && within(pointerError(previous).first, pointerError(previous).second);
+            const bool lost = m_Sample == 0 ? maximized : !maximized && at(previous);
             if (lost && waiting && retryDue(frame))
             {
                 retryPress(x, y, width, maximized, previous, RESTORE_OFFSETS.at(m_Sample), frame);
             }
             const auto [dx, dy] = RESTORE_OFFSETS.at(m_Sample);
             const auto [errorX, errorY] = pointerError({dx, dy});
-            const bool placed = !maximized && within(errorX, errorY);
+            const bool placed = !maximized && at({dx, dy});
             if (!placed && (m_Observed.positionsApply || maximized) && waiting)
             {
                 next(Phase::AwaitRestoreSample, 1);
@@ -738,7 +748,7 @@ class DragGeometryDriverLayer : public Core::Layer
             {
                 m_Observed.restoredByDrag.at(m_End) = !maximized;
             }
-            check(within(errorX, errorY),
+            check(placed,
                   std::format("{} end, pointer moved by ({}, {}): {:.3f} across a {}-wide window, {} px down; pointer off by ({}, {})",
                               m_End == 0 ? "left" : "right",
                               dx,
@@ -775,6 +785,32 @@ class DragGeometryDriverLayer : public Core::Layer
     [[nodiscard]] static bool within(int errorX, int errorY) noexcept
     {
         return std::abs(errorX) <= TOLERANCE_PX && std::abs(errorY) <= TOLERANCE_PX;
+    }
+
+    /// Whether a window asked for at (wantedX, wantedY) but found at (x, y) is where a window manager
+    /// that keeps windows on the display would put it: the wanted rectangle moved just far enough to sit
+    /// inside the window's display, or inside its usable area (#5151).
+    [[nodiscard]] static bool keptOnDisplay(int wantedX, int wantedY, int x, int y, int width, int height)
+    {
+        SDL_Window* const window = Core::Application::get().getWindow().getHandle();
+        const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+        std::array<SDL_Rect, 2> areas{};
+        const std::array<bool, 2> known{SDL_GetDisplayBounds(display, areas.data()), SDL_GetDisplayUsableBounds(display, &areas[1])};
+        for (std::size_t i = 0; i < areas.size(); ++i)
+        {
+            const SDL_Rect& area = areas.at(i);
+            if (!known.at(i) || width > area.w || height > area.h)
+            {
+                continue;
+            }
+            const int keptX = std::clamp(wantedX, area.x, area.x + area.w - width);
+            const int keptY = std::clamp(wantedY, area.y, area.y + area.h - height);
+            if (std::pair{keptX, keptY} != std::pair{wantedX, wantedY} && within(x - keptX, y - keptY))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// One position checked; a miss is recorded only where SDL can place windows.
