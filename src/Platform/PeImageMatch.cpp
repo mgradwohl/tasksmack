@@ -1088,6 +1088,69 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
     return name == "cygwin1.dll" || name == "msys-2.0.dll";
 }
 
+/// What an image's import descriptors say, walked once for loaderWrites() and pseudoRelocations() (#5142): the two
+/// must agree on which slots are the imports', or the pseudo-relocation search could accept a slot the comparison
+/// doesn't skip.
+struct ImportWalk
+{
+    std::optional<Range> table;                   ///< The descriptors, through the null one; none without imports
+    std::vector<Range> slots;                     ///< Each import's thunk slots, in descriptor order
+    std::vector<std::optional<Range>> nameTables; ///< Each one's name table, with its null entry, where it has one
+    std::vector<std::uint64_t> names;             ///< Each one's DLL name, as an RVA
+};
+
+/// Walks the import table; @p slotsLeft is how many more thunk slots may be counted in this image. Unreadable when a
+/// descriptor or a table can't be read, or the table has no end.
+[[nodiscard]] std::expected<ImportWalk, Unreadable> walkImports(const Layout& layout, const ReadAt& file, std::uint64_t& slotsLeft)
+{
+    ImportWalk walked;
+    const Directory& imports = layout.directories[DIRECTORY_IMPORT];
+    if (imports.rva == 0 || imports.size == 0)
+    {
+        return walked;
+    }
+    constexpr std::uint64_t DESCRIPTOR = 20;
+    for (std::uint64_t at = imports.rva;; at += DESCRIPTOR)
+    {
+        if (at - imports.rva > MAX_DESCRIPTORS * DESCRIPTOR)
+        {
+            return std::unexpected(Unreadable{.why = "its import table has no end"});
+        }
+        auto descriptor = readRva(layout, file, at, DESCRIPTOR, "import table");
+        if (!descriptor.has_value())
+        {
+            return std::unexpected(std::move(descriptor.error()));
+        }
+        const std::uint64_t nameTable = u32(*descriptor, 0);
+        const std::uint64_t name = u32(*descriptor, 12);
+        const std::uint64_t firstThunk = u32(*descriptor, 16);
+        if (nameTable == 0 && firstThunk == 0)
+        {
+            walked.table = Range{.begin = imports.rva, .end = at + DESCRIPTOR};
+            return walked;
+        }
+        auto slots = thunkSlots(layout, file, nameTable, firstThunk, slotsLeft);
+        if (!slots.has_value())
+        {
+            return std::unexpected(std::move(slots.error()));
+        }
+        walked.slots.push_back(*slots);
+        walked.nameTables.push_back(nameTable != 0 ? std::optional<Range>{Range{
+                                                         .begin = nameTable,
+                                                         .end = nameTable + (slots->end - slots->begin) + layout.pointerSize,
+                                                     }}
+                                                   : std::nullopt);
+        walked.names.push_back(name);
+    }
+}
+
+/// What loaderWrites() finds: the bytes, and the import walk they came from, which pseudoRelocations() searches by.
+struct LoaderWrites
+{
+    std::vector<Range> ranges;
+    ImportWalk imports;
+};
+
 /// What Cygwin's or MSYS2's runtime patches in an image that imports it (#4988), into @p layout's patches. Their
 /// runtime (cygwin1.dll, msys-2.0.dll) applies the image's pseudo-relocations after the loader is done: references
 /// to imported data, in read-only data too, rewritten from each import's slot. binutils' ld lays the list out at the
@@ -1104,53 +1167,31 @@ thunkSlots(const Layout& layout, const ReadAt& file, std::uint64_t nameTable, st
 /// Unreadable when the list can't be found, is found twice, or breaks those rules; a version 1 list, which has no
 /// header, can't be found. Nothing at all happens for an image that doesn't import the runtime, or whose imports
 /// can't be followed (loaderWrites() refuses those).
-[[nodiscard]] std::expected<void, Unreadable>
-pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> skipped, std::span<const Fixup> fixups)
+[[nodiscard]] std::expected<void, Unreadable> pseudoRelocations(
+    Layout& layout, const ReadAt& file, const ImportWalk& walked, std::span<const Range> skipped, std::span<const Fixup> fixups)
 {
     const auto malformed = [](std::string why)
     {
         return std::unexpected(Unreadable{.why = std::move(why)});
     };
-    const Directory& imports = layout.directories[DIRECTORY_IMPORT];
-    if (imports.rva == 0 || imports.size == 0)
+    if (!walked.table.has_value())
     {
         return {};
     }
     bool cygwin = false;
-    std::uint64_t slotsLeft = MAX_THUNKS;
-    std::vector<Range> slots;
+    std::vector<Range> slots = walked.slots;
     std::vector<Range> fixed = layout.steering; // what no pseudo-relocation may patch
-    constexpr std::uint64_t DESCRIPTOR = 20;
-    for (std::uint64_t at = imports.rva;; at += DESCRIPTOR)
+    fixed.push_back(*walked.table);
+    fixed.insert(fixed.end(), walked.slots.begin(), walked.slots.end());
+    for (const std::optional<Range>& nameTable : walked.nameTables)
     {
-        if (at - imports.rva > MAX_DESCRIPTORS * DESCRIPTOR)
+        if (nameTable.has_value())
         {
-            return {};
+            fixed.push_back(*nameTable);
         }
-        auto descriptor = readRva(layout, file, at, DESCRIPTOR, "import table");
-        if (!descriptor.has_value())
-        {
-            return {};
-        }
-        const std::uint64_t nameTable = u32(*descriptor, 0);
-        const std::uint64_t name = u32(*descriptor, 12);
-        const std::uint64_t firstThunk = u32(*descriptor, 16);
-        if (nameTable == 0 && firstThunk == 0)
-        {
-            fixed.push_back({.begin = imports.rva, .end = at + DESCRIPTOR});
-            break;
-        }
-        auto thunks = thunkSlots(layout, file, nameTable, firstThunk, slotsLeft);
-        if (!thunks.has_value())
-        {
-            return {};
-        }
-        slots.push_back(*thunks);
-        fixed.push_back(*thunks);
-        if (nameTable != 0)
-        {
-            fixed.push_back({.begin = nameTable, .end = nameTable + (thunks->end - thunks->begin) + layout.pointerSize});
-        }
+    }
+    for (const std::uint64_t name : walked.names)
+    {
         if (const Section* holding = sectionHolding(layout, {.begin = name, .end = name + 1}); holding != nullptr)
         {
             constexpr std::uint64_t MAX_NAME = 256;
@@ -1265,8 +1306,9 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
 /// The bytes the loader writes into the image, which are never compared: each import's and delay import's thunk slots
 /// (and a delay import's module handle), the load configuration's function pointers and security cookie, and the TLS
 /// index; with @p emulated (@p file is emulatedView()'s), what the loader fills for an emulated x64 process too.
-/// Sorted; refused when one overlaps another, or a table it was worked out from.
-[[nodiscard]] std::expected<std::vector<Range>, Unreadable> loaderWrites(Layout& layout, const ReadAt& file, bool emulated)
+/// Sorted; refused when one overlaps another, or a table it was worked out from. With them, the import walk they came
+/// from (#5142).
+[[nodiscard]] std::expected<LoaderWrites, Unreadable> loaderWrites(Layout& layout, const ReadAt& file, bool emulated)
 {
     std::vector<Range> writes;
     std::vector<Table> tables;
@@ -1295,39 +1337,23 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
         return std::nullopt;
     };
 
-    if (const Directory& imports = layout.directories[DIRECTORY_IMPORT]; imports.rva != 0 && imports.size != 0)
+    std::expected<ImportWalk, Unreadable> walked = walkImports(layout, file, slotsLeft);
+    if (!walked.has_value())
     {
-        constexpr std::uint64_t DESCRIPTOR = 20;
+        return std::unexpected(std::move(walked.error()));
+    }
+    if (walked->table.has_value())
+    {
         const std::size_t first = writes.size();
-        for (std::uint64_t at = imports.rva;; at += DESCRIPTOR)
+        for (std::size_t i = 0; i < walked->slots.size(); ++i)
         {
-            if (at - imports.rva > MAX_DESCRIPTORS * DESCRIPTOR)
+            writes.push_back(walked->slots[i]);
+            if (const std::optional<Range>& nameTable = walked->nameTables[i]; nameTable.has_value())
             {
-                return std::unexpected(Unreadable{.why = "its import table has no end"});
-            }
-            auto descriptor = readRva(layout, file, at, DESCRIPTOR, "import table");
-            if (!descriptor.has_value())
-            {
-                return std::unexpected(std::move(descriptor.error()));
-            }
-            const std::uint64_t nameTable = u32(*descriptor, 0);
-            const std::uint64_t firstThunk = u32(*descriptor, 16);
-            if (nameTable == 0 && firstThunk == 0)
-            {
-                table({.begin = imports.rva, .end = at + DESCRIPTOR}, first);
-                break;
-            }
-            auto slots = thunkSlots(layout, file, nameTable, firstThunk, slotsLeft);
-            if (!slots.has_value())
-            {
-                return std::unexpected(std::move(slots.error()));
-            }
-            writes.push_back(*slots);
-            if (nameTable != 0)
-            {
-                table({.begin = nameTable, .end = nameTable + (slots->end - slots->begin) + layout.pointerSize}, writes.size() - 1);
+                table(*nameTable, writes.size() - 1);
             }
         }
+        table(*walked->table, first);
     }
     const std::size_t importSlots = writes.size(); // the writes before this are the imports' slots
     if (const Directory& delay = layout.directories[DIRECTORY_DELAY_IMPORT]; delay.rva != 0 && delay.size != 0)
@@ -1575,7 +1601,7 @@ pseudoRelocations(Layout& layout, const ReadAt& file, std::span<const Range> ski
             }
         }
     }
-    return writes;
+    return LoaderWrites{.ranges = std::move(writes), .imports = std::move(*walked)};
 }
 
 /// Whether the import and delay-import descriptor tables read differently from the file and from memory. Both hold only
@@ -1918,8 +1944,8 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
 
     // A converted image's loader writes nothing into it and doesn't relocate it (convertedToPe32Plus()): it is compared
     // whole, as its file. Its import slots lie in its code, which loaderWrites() would refuse.
-    std::expected<std::vector<Range>, Unreadable> writes =
-        asPe32Plus ? std::expected<std::vector<Range>, Unreadable>{} : loaderWrites(*layout, view, emulated);
+    std::expected<LoaderWrites, Unreadable> writes =
+        asPe32Plus ? std::expected<LoaderWrites, Unreadable>{} : loaderWrites(*layout, view, emulated);
     if (!writes.has_value())
     {
         // The file's import tables couldn't be followed. They hold only RVAs, which the loader never relocates or
@@ -1955,9 +1981,10 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     // mismatch anywhere unreadable. Its targets are never in the headers, compared above.
     if (layout->patchedBy.empty() && !asPe32Plus)
     {
-        std::vector<Range> skipped = *writes;
+        std::vector<Range> skipped = writes->ranges;
         skipped.insert(skipped.end(), layout->patches.begin(), layout->patches.end());
-        if (std::expected<void, Unreadable> pseudo = pseudoRelocations(*layout, view, skipped, fixups); !pseudo.has_value())
+        if (std::expected<void, Unreadable> pseudo = pseudoRelocations(*layout, view, writes->imports, skipped, fixups);
+            !pseudo.has_value())
         {
             layout->patchedBy = std::format("its Cygwin or MSYS2 runtime's pseudo-relocations: {}", pseudo.error().why);
         }
@@ -1968,7 +1995,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
     // that points elsewhere into the image was written by something else, and could steer calls into chosen code.
     std::vector<std::byte> fileSlots;
     std::vector<std::byte> memorySlots;
-    for (const Range& write : *writes)
+    for (const Range& write : writes->ranges)
     {
         const Section* section = sectionHolding(*layout, write);
         if (write.kind == SlotKind::Opaque || section == nullptr || !section->compared())
@@ -2056,7 +2083,7 @@ compareMappedImage(const ReadAt& file, std::uint64_t fileSize, const ReadAt& mem
             {
                 addDelta(fromFile, it->rva - rva, it->width, delta);
             }
-            for (const Range& write : *writes)
+            for (const Range& write : writes->ranges)
             {
                 const std::uint64_t from = std::max(write.begin, rva);
                 const std::uint64_t to = std::min(write.end, end);
