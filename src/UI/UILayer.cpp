@@ -2,6 +2,7 @@
 
 #include "Core/Application.h"
 #include "Core/ConfigDirOverride.h"
+#include "Core/ErrorCodeText.h"
 #include "Core/Event.h"
 #include "Core/Layer.h"
 #include "Core/ResizePerfOperation.h"
@@ -154,6 +155,7 @@ void UILayer::onAttach()
             if (!handedOver->has_value())
             {
                 spdlog::warn("Skipping user themes in {}: {}", Core::pathToUtf8(userThemesDir), handedOver->error());
+                Theme::get().noteFolderProblem(userThemesDir, "Your themes folder couldn't be read: " + handedOver->error()); // #5124
             }
             else if (!(*handedOver)->empty())
             {
@@ -174,6 +176,7 @@ void UILayer::onAttach()
             // An absent directory is normal and stays quiet; anything else (permissions, a
             // symlink loop) would otherwise drop the user's themes without a word.
             spdlog::warn("{}", ThemeLoader::userThemesSkippedMessage(userThemesDir, ec));
+            Theme::get().noteFolderProblem(userThemesDir, "Your themes folder couldn't be read: " + Core::errorCodeText(ec)); // #5124
         }
 
         // Apply default/fallback theme colors (user config will override later)

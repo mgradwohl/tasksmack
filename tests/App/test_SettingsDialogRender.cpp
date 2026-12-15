@@ -333,6 +333,7 @@ TEST_F(SettingsDialogRenderTest, ThemeFilesThatCouldntBeLoadedAreSaidAboveOpenTh
     static_cast<void>(openAndSettle());
     std::string text = runFrameText();
     EXPECT_FALSE(text.contains("couldn't be loaded")) << text;
+    EXPECT_FALSE(text.contains("restart it after fixing one")) << text;
 
     m_State.themeProblems = {"mine.toml couldn't be loaded: line 12: expected a value",
                              "other.toml couldn't be loaded: the file couldn't be opened"};
@@ -345,6 +346,7 @@ TEST_F(SettingsDialogRenderTest, ThemeFilesThatCouldntBeLoadedAreSaidAboveOpenTh
     ASSERT_NE(button, std::string::npos) << text;
     EXPECT_LT(first, second) << "in the order the files were read";
     EXPECT_LT(second, button) << "said above the button that opens the folder";
+    EXPECT_TRUE(text.contains("restart it after fixing one")) << "a fix shows after a restart: " << text;
 }
 
 // #3376 review: a hand-edited scale with no preset (interface_scale = 180) reads Custom (180%), not Auto, and under WSL

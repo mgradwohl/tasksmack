@@ -149,9 +149,16 @@ void Theme::adoptThemes(std::vector<LoadedTheme> loaded, const std::filesystem::
     spdlog::info("Loaded {} themes, current: {}", m_Themes.size(), m_Themes[m_CurrentThemeIndex].info.name);
 }
 
-auto Theme::loadProblems() const -> std::vector<std::string>
+auto Theme::loadProblems(const std::filesystem::path& themesDir) const -> std::vector<std::string>
 {
-    return m_LoadProblems | std::views::transform(&LoadProblem::text) | std::ranges::to<std::vector>();
+    return m_LoadProblems | std::views::filter([&themesDir](const LoadProblem& problem) { return problem.themesDir == themesDir; }) |
+           std::views::transform(&LoadProblem::text) | std::ranges::to<std::vector>();
+}
+
+void Theme::noteFolderProblem(const std::filesystem::path& themesDir, std::string text)
+{
+    std::erase_if(m_LoadProblems, [&themesDir](const LoadProblem& problem) { return problem.themesDir == themesDir; });
+    m_LoadProblems.push_back({.themesDir = themesDir, .text = std::move(text)});
 }
 
 auto Theme::currentThemeId() const -> const std::string&

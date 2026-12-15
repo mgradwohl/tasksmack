@@ -391,15 +391,19 @@ TEST_F(ThemeRealTest, ThemesFromSourcesAreOfferedAndABadOneIsSkippedWithItsReaso
     EXPECT_TRUE(logged.contains("Failed to parse theme")) << logged;
     EXPECT_TRUE(logged.contains("handoff-4094-broken.toml")) << "the skipped file is named: " << logged;
     // #5124: and kept for Settings, by the file's name.
-    const auto brokenProblems = []
+    const auto brokenProblems = [&themesDir]
     {
-        return std::ranges::count_if(Theme::get().loadProblems(),
+        return std::ranges::count_if(Theme::get().loadProblems(themesDir),
                                      [](const std::string& problem)
                                      { return problem.starts_with("handoff-4094-broken.toml couldn't be loaded: line "); });
     };
     EXPECT_EQ(brokenProblems(), 1) << "the skipped file is kept for Settings";
     Theme::get().loadThemes(sources, themesDir);
     EXPECT_EQ(brokenProblems(), 1) << "loading the folder again replaces its problems, never lists one twice";
+    EXPECT_TRUE(Theme::get().loadProblems(std::filesystem::path("another") / "themes").empty()) << "only that folder's";
+    Theme::get().noteFolderProblem(themesDir, "Your themes folder couldn't be read: denied");
+    EXPECT_EQ(Theme::get().loadProblems(themesDir), std::vector<std::string>{"Your themes folder couldn't be read: denied"})
+        << "the folder's own problem replaces its files'";
     Theme::get().setThemeById("mocha");
     static_cast<void>(Theme::get().applyPendingStyleChanges());
 }

@@ -60,10 +60,13 @@ namespace
 } // namespace
 
 // The stub loads no theme files, so none failed to load (#5124).
-auto Theme::loadProblems() const -> std::vector<std::string>
+auto Theme::loadProblems(const std::filesystem::path& /*themesDir*/) const -> std::vector<std::string>
 {
     return {};
 }
+
+void Theme::noteFolderProblem(const std::filesystem::path& /*themesDir*/, std::string /*text*/)
+{}
 
 auto Theme::currentThemeId() const -> const std::string&
 {
