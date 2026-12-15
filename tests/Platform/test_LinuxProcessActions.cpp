@@ -3572,6 +3572,10 @@ TEST(LinuxProcessActionsTest, RunProgramSaysWhatIsWrongWithTheCommand)
     const auto missing = actions.runProgram({.commandLine = "tasksmack-no-such-program-3065 --x", .asAdministrator = false});
     EXPECT_FALSE(missing.success);
     EXPECT_NE(missing.errorMessage.find("wasn't found"), std::string::npos) << missing.errorMessage;
+    // A path that isn't a full one is never looked up in PATH or the current folder: it says to type one.
+    const auto relative = actions.runProgram({.commandLine = "bin/tasksmack-no-such-program-3065", .asAdministrator = false});
+    EXPECT_FALSE(relative.success);
+    EXPECT_NE(relative.errorMessage.find("isn't a full path"), std::string::npos) << relative.errorMessage;
     if (::geteuid() != 0)
     {
         const auto noPkexec = actions.runProgram({.commandLine = "true", .asAdministrator = true});

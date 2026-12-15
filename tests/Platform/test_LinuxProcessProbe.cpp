@@ -2990,6 +2990,36 @@ TEST(LinuxProcessProbeTest, ACutCommandLineEndsOnACharacterBoundary)
     EXPECT_EQ(command.find('\xC3'), std::string::npos);
 }
 
+TEST(LinuxProcessProbeTest, ACutCommandLineLeavesOutA3Or4ByteCharacterTheCapEndsInside)
+{
+    // The é case above, for the longer characters: the cap falls 1, 2 or 3 bytes into a euro sign (E2 82 AC) or an
+    // emoji (F0 9F 8E 89), and the character is left out whole; one that ends exactly at the cap is kept.
+    const std::string prefix = "/usr/bin/app"; // 12 bytes, then its NUL
+    for (const std::string& character : {std::string("\xE2\x82\xAC"), std::string("\xF0\x9F\x8E\x89")})
+    {
+        for (std::size_t inside = 1; inside <= character.size(); ++inside)
+        {
+            ScopedTempDir proc("ts_test_proc_cmdline_boundary_long");
+            const std::string filler(std::size_t{65536} - 13 - inside, 'x'); // the character's first `inside` bytes fit
+            writeCmdlineProcess(proc.path, 4242, "app", 'S', 100, cmdlineOf({prefix, filler + character + std::string(100, 'y')}));
+            LinuxProcessProbe probe(proc.path);
+            const std::string command = enumerateOne(probe, 4242).command;
+            const std::string what = std::format("{} of {} bytes inside the cap", inside, character.size());
+            if (inside < character.size())
+            {
+                EXPECT_TRUE(command.ends_with("x \xE2\x80\xA6")) << what << ": cut before the character";
+                // Before the cut mark, which itself starts with E2
+                const std::string_view kept = std::string_view(command).substr(0, command.size() - 4);
+                EXPECT_EQ(kept.find(character.substr(0, inside)), std::string_view::npos) << what;
+            }
+            else
+            {
+                EXPECT_TRUE(command.ends_with("x" + character + " \xE2\x80\xA6")) << what << ": the whole character kept";
+            }
+        }
+    }
+}
+
 TEST(LinuxProcessProbeTest, AResolvedNameLongerThanAFileNameIsNotTaken)
 {
     // #4386: the arguments are the process's to write, so a "full name" over NAME_MAX keeps the comm.
