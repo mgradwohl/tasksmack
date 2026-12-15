@@ -1092,6 +1092,31 @@ TEST(HelperAvailabilityCheckTest, TheCheckRunsOnceOnAWorkerAndOnlyTheAnswerIsWai
     EXPECT_EQ(runs, 1);
 }
 
+// #5141: the check lives in a function-local static, so it is destroyed at exit. That mustn't wait for a check still
+// walking slow folders.
+TEST(HelperAvailabilityCheckTest, DestroyingItDoesntWaitForACheckStillRunning)
+{
+    constexpr auto BOUND = std::chrono::seconds(30);
+    auto entered = std::make_shared<std::promise<void>>();
+    auto release = std::make_shared<std::promise<void>>();
+    auto finished = std::make_shared<std::promise<void>>();
+    auto check = std::make_unique<HelperLauncher::AvailabilityCheck>(
+        [entered, held = release->get_future().share(), finished, BOUND] -> std::expected<void, std::string>
+        {
+            entered->set_value();
+            static_cast<void>(held.wait_for(BOUND));
+            finished->set_value();
+            return {};
+        });
+    check->begin();
+    ASSERT_EQ(entered->get_future().wait_for(BOUND), std::future_status::ready);
+    const auto before = std::chrono::steady_clock::now();
+    check.reset();
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(5)) << "destroying it waited for the check";
+    release->set_value();
+    EXPECT_EQ(finished->get_future().wait_for(BOUND), std::future_status::ready) << "the check went on, and ended";
+}
+
 TEST(HelperAvailabilityCheckTest, TheAnswerStartsACheckNobodyBegan)
 {
     int runs = 0;

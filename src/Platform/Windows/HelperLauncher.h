@@ -48,6 +48,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -55,6 +56,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -130,10 +132,18 @@ class AvailabilityCheck
     /// Its answer: starts it if begin() hasn't, and waits until it is there.
     [[nodiscard]] const std::expected<void, std::string>& result();
 
+    /// The check and its answer, shared with the thread it runs on, which may outlive this object (#5141).
+    struct State
+    {
+        Check check;
+        std::mutex mutex;
+        std::condition_variable answered;
+        std::optional<std::expected<void, std::string>> answer; ///< Set once, under mutex
+    };
+
   private:
-    Check m_Check;
+    std::shared_ptr<State> m_State;
     std::once_flag m_Begun;
-    std::shared_future<std::expected<void, std::string>> m_Answer;
 };
 
 /// Whether a helper started from a token of @p elevationType is expected to run as that token's own

@@ -13,8 +13,10 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -28,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -390,19 +393,58 @@ std::expected<void, std::string> availability()
     return availability(isProcessElevated(), *image, &BrokerHelper::checkUnchangeableByParent);
 }
 
-AvailabilityCheck::AvailabilityCheck(Check check) : m_Check(std::move(check))
-{}
+namespace
+{
+
+void runAvailabilityCheck(AvailabilityCheck::State& state)
+{
+    std::expected<void, std::string> answer;
+    try
+    {
+        answer = state.check();
+    }
+    catch (const std::exception& error)
+    {
+        answer = std::unexpected(std::format("couldn't check the helper: {}", error.what()));
+    }
+    {
+        const std::scoped_lock lock(state.mutex);
+        state.answer = std::move(answer);
+    }
+    state.answered.notify_all();
+}
+
+} // namespace
+
+AvailabilityCheck::AvailabilityCheck(Check check) : m_State(std::make_shared<State>())
+{
+    m_State->check = std::move(check);
+}
 
 void AvailabilityCheck::begin()
 {
-    // "async | deferred": with no thread to be had, whoever asks for the answer works it out.
-    std::call_once(m_Begun, [this] { m_Answer = std::async(std::launch::async | std::launch::deferred, m_Check).share(); });
+    std::call_once(m_Begun,
+                   [this]
+                   {
+                       // Detached, not joined (#5141): the check can walk slow folders (a network share, a virus scan), and
+                       // exit doesn't wait for it. The thread shares the state, so it may outlive this object.
+                       try
+                       {
+                           std::thread([state = m_State] { runAvailabilityCheck(*state); }).detach();
+                       }
+                       catch (const std::system_error&)
+                       {
+                           runAvailabilityCheck(*m_State); // no thread to be had: work it out here, once
+                       }
+                   });
 }
 
 const std::expected<void, std::string>& AvailabilityCheck::result()
 {
     begin();
-    return m_Answer.get();
+    std::unique_lock lock(m_State->mutex);
+    m_State->answered.wait(lock, [this] { return m_State->answer.has_value(); });
+    return *m_State->answer; // set once and never changed again: the reference stays good
 }
 
 } // namespace Platform::Windows::HelperLauncher
