@@ -87,11 +87,10 @@ log() { echo "pr-gate #${PR}: $*"; }
 hold() {
     [[ -z "${HOLD_TRIED:-}" ]] || return 0
     HOLD_TRIED=1
-    if "${GH}" pr edit "${PR}" --repo "${REPO}" --add-label "${HELD_LABEL}" >/dev/null 2>&1; then
-        HELD=1
-    else
-        log "couldn't add '${HELD_LABEL}'; going on"
-    fi
+    # Held before GitHub is asked: a signal that comes during the call is handled once it returns, and the cleanup
+    # must then take off what it may have put on. Taking off a label that isn't there is harmless.
+    HELD=1
+    "${GH}" pr edit "${PR}" --repo "${REPO}" --add-label "${HELD_LABEL}" >/dev/null 2>&1 || log "couldn't add '${HELD_LABEL}'; going on"
 }
 release_hold() {
     HOLD_TRIED=""
