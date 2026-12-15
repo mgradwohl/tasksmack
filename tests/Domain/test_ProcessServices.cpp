@@ -25,6 +25,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -127,6 +128,30 @@ TEST(ProcessServicesTest, TheColumnTextJoinsTheNames)
     EXPECT_EQ(joinNames(std::vector<std::string>{}), "");
     EXPECT_EQ(joinNames(std::vector<std::string>{"BFE"}), "BFE");
     EXPECT_EQ(joinNames(std::vector<std::string>{"Dhcp", "EventLog", "nsi"}), "Dhcp, EventLog, nsi");
+}
+
+// The Services rows and their Copy text both split the column text with takeName(): every name joinNames() joined
+// comes back, in order, and nothing else does.
+TEST(ProcessServicesTest, TakeNameSplitsWhatJoinNamesJoined)
+{
+    using ProcessServices::joinNames;
+    using ProcessServices::takeName;
+    for (const std::vector<std::string>& names : {std::vector<std::string>{"BFE"},
+                                                  std::vector<std::string>{"Dhcp", "EventLog", "nsi"},
+                                                  std::vector<std::string>{"a b.service", "c,d.service"}})
+    {
+        const std::string joined = joinNames(names);
+        std::string_view rest = joined;
+        std::vector<std::string> taken;
+        while (!rest.empty())
+        {
+            taken.emplace_back(takeName(rest));
+        }
+        EXPECT_EQ(taken, names) << joined;
+    }
+    std::string_view none;
+    EXPECT_EQ(takeName(none), "");
+    EXPECT_TRUE(none.empty());
 }
 
 TEST(ProcessServicesTest, AListIsCurrentForThreeRefreshes)
