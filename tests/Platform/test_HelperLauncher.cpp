@@ -1092,6 +1092,47 @@ TEST(HelperAvailabilityCheckTest, TheCheckRunsOnceOnAWorkerAndOnlyTheAnswerIsWai
     EXPECT_EQ(runs, 1);
 }
 
+// #5141: the check lives in a function-local static, so it is destroyed at exit. That mustn't wait for a check still
+// walking slow folders.
+TEST(HelperAvailabilityCheckTest, DestroyingItDoesntWaitForACheckStillRunning)
+{
+    constexpr auto BOUND = std::chrono::seconds(30);
+    const auto entered = std::make_shared<std::promise<void>>();
+    const auto release = std::make_shared<std::promise<void>>();
+    const auto finished = std::make_shared<std::promise<void>>();
+    auto check = std::make_unique<HelperLauncher::AvailabilityCheck>(
+        [entered, held = release->get_future().share(), finished, BOUND] -> std::expected<void, std::string>
+        {
+            entered->set_value();
+            static_cast<void>(held.wait_for(BOUND));
+            finished->set_value();
+            return {};
+        });
+    check->begin();
+    ASSERT_EQ(entered->get_future().wait_for(BOUND), std::future_status::ready);
+    const auto before = std::chrono::steady_clock::now();
+    check.reset();
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(5)) << "destroying it waited for the check";
+    release->set_value();
+    EXPECT_EQ(finished->get_future().wait_for(BOUND), std::future_status::ready) << "the check went on, and ended";
+}
+
+// #5141 review: the check runs on a detached thread, so an exception it throws, of any type, is an error answer, not
+// one escaping the thread (std::terminate).
+TEST(HelperAvailabilityCheckTest, ACheckThatThrowsAnythingIsAnErrorAnswer)
+{
+    HelperLauncher::AvailabilityCheck standard([] -> std::expected<void, std::string> { throw std::runtime_error("disk gone"); });
+    EXPECT_EQ(standard.result().error_or(""), "couldn't check the helper: disk gone");
+    // NOLINTBEGIN(bugprone-std-exception-baseclass) - an exception of any type is the case under test
+    const auto throwsAnInt = [] -> std::expected<void, std::string>
+    {
+        throw 42;
+    };
+    // NOLINTEND(bugprone-std-exception-baseclass)
+    HelperLauncher::AvailabilityCheck other(throwsAnInt);
+    EXPECT_EQ(other.result().error_or(""), "couldn't check the helper: an unknown error");
+}
+
 TEST(HelperAvailabilityCheckTest, TheAnswerStartsACheckNobodyBegan)
 {
     int runs = 0;
