@@ -104,6 +104,23 @@ TEST(ReplaceFileTest, AFailureLeavesTheOldFileAndNoStagingFile)
     EXPECT_EQ(filesIn(dir.path), 1U);
 }
 
+TEST(ReplaceFileTest, ARenameThatFailsRemovesTheStagingFileAndSaysWhy)
+{
+    // The staging file is written, but can't be renamed over a folder that holds something (EISDIR or ENOTEMPTY):
+    // it's removed, the folder is left as it was, and the error names both.
+    const TestSupport::ScopedTempDir dir("tasksmack_replace_rename");
+    const std::filesystem::path path = dir.path / "entry.desktop";
+    std::filesystem::create_directory(path);
+    std::ofstream(path / "kept") << "kept\n";
+    const auto replaced = ReplaceFile::replace(path, "new\n");
+    ASSERT_FALSE(replaced.has_value());
+    EXPECT_NE(replaced.error().find("couldn't rename"), std::string::npos) << replaced.error();
+    EXPECT_NE(replaced.error().find(path.string()), std::string::npos) << replaced.error();
+    EXPECT_TRUE(std::filesystem::is_directory(path));
+    EXPECT_EQ(contents(path / "kept"), "kept\n");
+    EXPECT_EQ(filesIn(dir.path), 1U) << "no staging file left beside it";
+}
+
 } // namespace
 } // namespace Platform
 

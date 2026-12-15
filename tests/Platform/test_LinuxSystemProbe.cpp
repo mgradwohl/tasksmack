@@ -668,6 +668,9 @@ TEST(LinuxSystemProbeTest, CompressedSwapComesFromMeminfoAndZramMmStat)
         std::ofstream(root.path / "sys" / "block" / name / "mm_stat") << stat;
     }
     std::filesystem::create_directories(root.path / "sys" / "block" / "sda"); // not zram: left out
+    // A zram device not set up yet (no disksize) reads an empty mm_stat: skipped, the others still summed.
+    std::filesystem::create_directories(root.path / "sys" / "block" / "zram2");
+    std::ofstream(root.path / "sys" / "block" / "zram2" / "mm_stat") << "";
 
     LinuxSystemProbe probe(proc, proc / "no-sys-class-net", root.path / "no-cpu-sysfs", root.path);
     const MemoryCounters memory = probe.read().memory;
