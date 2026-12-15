@@ -272,6 +272,9 @@ class ProfileHeapDurationTest(unittest.TestCase):
              "--duration", "5"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**self.env, "STUB_APP_MODE": "clean", **env}, cwd=self.root,
+            # SIGINT as a terminal leaves it (#5105): bash can't trap a signal it was started with ignored, so run from
+            # anything that ignores it (a background job, nohup), the script never saw the Ctrl+C and exited 0.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
         # Not a fixed delay (#5008): a loaded machine can take longer than any guess to get there.
         deadline = time.monotonic() + 30
