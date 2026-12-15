@@ -193,6 +193,14 @@ Merge it before the patch's candidate (docs/dev/release-process.md, "Versions").
 "@
 }
 
+# Every call to gh comes here: the GitHub CLI is asked for when a step first needs it, after its arguments are checked,
+# so a step refused up front says why on a machine without gh too (#5144).
+function gh {
+    $exe = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $exe) { throw 'gh (GitHub CLI) is required.' }
+    & $exe @args
+}
+
 function Invoke-Gh {
     # Runs gh, returns its stdout lines, and throws when it fails.
     param([string[]]$Arguments)
@@ -654,7 +662,6 @@ function Invoke-WingetStep {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 if (-not $Step) { throw 'Give -Step Bump, DryRun, Tag, Verify, Status or WinGet (Get-Help tools/release.ps1).' }
-if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'gh (GitHub CLI) is required.' }
 switch ($Step) {
     'Bump' { Invoke-BumpStep -Value $Version -TrackerNumber $Tracker }
     'DryRun' { Invoke-DryRunStep -Branch $Ref -ExpectedSha $Sha -NoWait:$NoWait }

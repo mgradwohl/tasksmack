@@ -76,10 +76,20 @@ finally {
     Set-Item -Path function:Invoke-GhJson -Value $saved
 }
 
-# Argument checks, run as a real process so a throw is an exit code. Each is refused before gh is called.
+# Argument checks, run as a real process so a throw is an exit code. Each is refused before gh is called, so they run
+# with no gh on PATH, as on a newcomer's machine (#5144).
+$pwshPath = (Get-Process -Id $PID).Path
+$noGh = (($env:PATH -split [IO.Path]::PathSeparator) | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'gh.exe')) -and -not (Test-Path (Join-Path $_ 'gh')) }) -join [IO.Path]::PathSeparator
 function Invoke-Release {
-    param([string[]]$Arguments)
-    $output = & pwsh -NoProfile -File $script @Arguments 2>&1 | Out-String
+    param([string[]]$Arguments, [string]$Path = $noGh)
+    $saved = $env:PATH
+    try {
+        $env:PATH = $Path
+        $output = & $pwshPath -NoProfile -File $script @Arguments 2>&1 | Out-String
+    }
+    finally {
+        $env:PATH = $saved
+    }
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
 }
 foreach ($case in @(
@@ -103,6 +113,10 @@ foreach ($case in @(
     Assert-True ($result.ExitCode -ne 0) "release.ps1 $($case.Args -join ' ') should fail"
     Assert-True ($result.Output -match $case.Expect) "release.ps1 $($case.Args -join ' '): expected /$($case.Expect)/ in: $($result.Output)"
 }
+
+# A step that gets as far as calling gh, on a machine without it, says gh is needed: Status reports each part unavailable.
+$result = Invoke-Release @('-Step', 'Status', '-Version', '0.11.1')
+Assert-True ($result.Output -match 'unavailable: gh \(GitHub CLI\) is required') "-Step Status without gh: $($result.Output)"
 
 # The WinGet step (#4866): the path decision and the re-run guard, with gh mocked. Functions redefined here win over
 # release.ps1's, so no gh call, sleep or network is made.
