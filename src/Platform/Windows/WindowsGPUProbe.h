@@ -89,6 +89,9 @@ class WindowsGPUProbe : public IGPUProbe
                                                                         bool takeUtilization,
                                                                         const std::unordered_set<std::string>& idleDevices);
     void mergePDHAdapterUtilization(std::vector<GPUCounters>& dxgiCounters, const std::unordered_set<std::string>& nvmlSourcedIds);
+    /// The per-process PDH figures for this refresh: those of the collect readGPUCounters() just
+    /// made, if one is pending, else those of a collect made now (#5178).
+    [[nodiscard]] std::vector<ProcessGPUCounters> takePDHProcessCounters();
 
     /// Decide, at enumeration, which of @p gpus (DXGI's, in enumeration order) get their sensors from
     /// D3DKMT adapter perf data (#2586): every GPU without an NVML device, by one reading each
@@ -105,15 +108,19 @@ class WindowsGPUProbe : public IGPUProbe
 
     std::unique_ptr<DXGIGPUProbe> m_DXGIProbe;
     std::unique_ptr<NVMLGPUProbe> m_NVMLProbe;
-    // Two PDH probes, one per sampler: m_PDHProbe for per-process counters (process sampler),
-    // m_PDHAdapterProbe for adapter utilization (system sampler). PDH computes rates between
-    // consecutive collects on a query, so with one shared query each sampler's reading covered
-    // only the slice since the *other* sampler's collect (#1034). Each query now spans its own
-    // sampler's whole interval. (Access was already serialized by GPUModel's m_ProbeMutex; this
-    // is about the measurement window, not thread safety.) Each adds only its role's counters, so
-    // neither collects the other's memory counters or builds aggregates it discards (#1175).
+    // One PDH probe, one query, for the adapter figures and the per-process ones (#5178). The GPU
+    // sampler reads both every refresh (#1417), so the query is collected once a refresh, and its
+    // rates span the refresh interval. (Two queries, one per sampler, were for samplers that ran at
+    // different intervals, #1034.)
     std::unique_ptr<PDHGPUProbe> m_PDHProbe;
-    std::unique_ptr<PDHGPUProbe> m_PDHAdapterProbe;
+
+    /// The per-process figures of the PDH collect readGPUCounters() made, for the
+    /// readProcessGPUCounters() that follows it in the same refresh to take rather than collect again
+    /// (#5178), and when it was made. Taken once, and only while younger than the shortest refresh
+    /// interval: a second readProcessGPUCounters(), or one with no readGPUCounters() just before it
+    /// (a lone call), collects for itself.
+    std::optional<std::vector<ProcessGPUCounters>> m_PendingPDHProcessCounters;
+    std::chrono::steady_clock::time_point m_PendingPDHCollectTime;
 
     // Map DXGI GPU index to NVML GPU index (for merging data)
     std::unordered_map<uint32_t, uint32_t> m_DXGIToNVMLMap;

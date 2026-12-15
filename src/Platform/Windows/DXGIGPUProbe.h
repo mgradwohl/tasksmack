@@ -126,6 +126,16 @@ class DXGIGPUProbe : public IGPUProbe
                                         std::uint32_t luidLowPart,
                                         const std::function<std::optional<PciLocation>()>& pciLocation);
 
+    /// One listed DXGI adapter's counter identity: its id and memory size, what readGPUCounters()
+    /// reports for it. Neither changes while the factory that listed it is current.
+    struct AdapterEntry
+    {
+        std::string id;
+        std::uint64_t memoryTotalBytes = 0;
+    };
+    /// Walk the factory's adapters for their AdapterEntry, skipping those enumerateGPUs() skips.
+    [[nodiscard]] std::vector<AdapterEntry> listAdapterEntries();
+
     FactoryCreator m_CreateFactory;
     /// The kernel-mode adapter calls behind the PCI location and adapter-type queries (gdi32's, or
     /// fakes in tests).
@@ -135,6 +145,10 @@ class DXGIGPUProbe : public IGPUProbe
     /// isListedAdapter()'s decision per adapter LUID, so the adapter-type query (which opens the
     /// kernel adapter) runs once per adapter rather than on every counter read (#1251).
     std::unordered_map<std::uint64_t, bool> m_ListedByLuid;
+    /// The listed adapters of the last enumerateGPUs() -- or of readGPUCounters()'s own walk, before
+    /// one -- in DXGI's order, so readGPUCounters() reports their static figures without walking the
+    /// adapters every sample (#5178). Unset until then, and again once a new factory is made.
+    std::optional<std::vector<AdapterEntry>> m_Adapters;
     /// isIntegratedAdapter()'s decision per adapter LUID (#1263).
     std::unordered_map<std::uint64_t, bool> m_IntegratedByLuid;
     /// adapterId()'s id per adapter LUID (#1317).

@@ -47,28 +47,12 @@ TEST(WindowsPDHGPUProbeTest, CapabilitiesRelationshipsAreConsistent)
     const PDHGPUProbe probe;
     const auto caps = probe.capabilities();
 
-    EXPECT_EQ(caps.hasPerProcessMetrics, caps.hasEngineUtilization);    // Process role (the default)
+    EXPECT_EQ(caps.hasPerProcessMetrics, caps.hasEngineUtilization);    // Both from the one query (#5178)
     EXPECT_EQ(caps.hasPerProcessNpuMetrics, caps.hasPerProcessMetrics); // The same per-LUID counters (#1973)
     EXPECT_FALSE(caps.hasTemperature);
     EXPECT_FALSE(caps.hasPowerMetrics);
     EXPECT_FALSE(caps.hasClockSpeeds);
     EXPECT_FALSE(caps.hasFanSpeed);
-}
-
-// An Adapter-role probe returns no per-process counters, so it must not advertise them; engine
-// utilization (its adapter totals) it does report (#1365 review).
-TEST(WindowsPDHGPUProbeTest, AdapterRoleDoesNotAdvertisePerProcessCounters)
-{
-    const PDHGPUProbe probe(PDHGPUProbe::Role::Adapter);
-    const auto caps = probe.capabilities();
-    EXPECT_FALSE(caps.hasPerProcessMetrics);
-    EXPECT_FALSE(caps.hasPerProcessUtilization);
-    EXPECT_FALSE(caps.hasPerProcessNpuMetrics);
-    EXPECT_FALSE(caps.hasPerProcessNpuUtilization);
-    if (probe.isAvailable())
-    {
-        EXPECT_TRUE(caps.hasEngineUtilization);
-    }
 }
 
 TEST(WindowsPDHGPUProbeTest, MoveConstructionAndAssignmentTransferState)
@@ -162,6 +146,7 @@ struct FakeScenario
     std::unordered_map<PDH_HCOUNTER, std::vector<DWORD>> seenBufferSizes;
     std::unordered_map<PDH_HCOUNTER, std::vector<void*>> seenBufferPointers;
     int getArrayCallCount = 0;
+    std::unordered_map<PDH_HCOUNTER, int> formattedReads; // Successful array reads, per counter (#5178)
     std::uintptr_t nextHandleValue = 1;
     /// When set for a counter, fakeGetFormattedCounterArray returns this status immediately
     /// (neither ERROR_SUCCESS nor PDH_MORE_DATA), simulating a hard PDH failure.
@@ -231,6 +216,7 @@ fakeGetFormattedCounterArray(PDH_HCOUNTER counter, DWORD format, LPDWORD bufferS
         g_scenario->seenBufferSizes[counter].push_back(*bufferSize);
         g_scenario->seenBufferPointers[counter].push_back(buffer);
         *itemCount = 0;
+        ++g_scenario->formattedReads[counter];
         return ERROR_SUCCESS;
     }
 
@@ -259,6 +245,7 @@ fakeGetFormattedCounterArray(PDH_HCOUNTER counter, DWORD format, LPDWORD bufferS
     g_scenario->seenBufferPointers[counter].push_back(buffer);
 
     *itemCount = static_cast<DWORD>(list.size());
+    ++g_scenario->formattedReads[counter];
     for (std::size_t i = 0; i < list.size(); ++i)
     {
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast) - PDH's szName is LPWSTR, but callers only read it
@@ -278,10 +265,9 @@ fakeGetFormattedCounterArray(PDH_HCOUNTER counter, DWORD format, LPDWORD bufferS
     return ERROR_SUCCESS;
 }
 
-std::unique_ptr<Impl> makeInjectedImpl(PDHGPUProbe::Role role = PDHGPUProbe::Role::Process)
+std::unique_ptr<Impl> makeInjectedImpl()
 {
     auto impl = std::make_unique<Impl>();
-    impl->role = role;
     impl->pdhOpenQuery = fakeOpenQuery;
     impl->pdhCloseQuery = fakeCloseQuery;
     impl->pdhAddEnglishCounter = fakeAddEnglishCounter;
@@ -313,24 +299,19 @@ class WindowsPDHGPUProbeInjectedTest : public ::testing::Test
     std::unique_ptr<FakeScenario> m_Scenario;
 };
 
-// The per-process counters are per adapter LUID, an NPU's or compute accelerator's among them, so a
-// Process-role probe advertises per-process NPU data and utilization with the GPU's; an Adapter-role
-// probe, which returns no per-process counters, advertises neither, and an uninitialised one nothing
-// (#1973).
-TEST_F(WindowsPDHGPUProbeInjectedTest, PerProcessNpuCapabilitiesFollowTheProcessRole)
+// The per-process counters are per adapter LUID, an NPU's or compute accelerator's among them, so the
+// probe advertises per-process NPU data and utilization with the GPU's, and an uninitialised one
+// nothing (#1973).
+TEST_F(WindowsPDHGPUProbeInjectedTest, PerProcessNpuCapabilitiesComeWithThePerProcessCounters)
 {
-    const PDHGPUProbe processProbe(makeInjectedImpl(PDHGPUProbe::Role::Process));
+    const PDHGPUProbe processProbe(makeInjectedImpl());
     const auto processCaps = processProbe.capabilities();
     EXPECT_TRUE(processCaps.hasPerProcessMetrics);
     EXPECT_TRUE(processCaps.hasPerProcessNpuMetrics);
     EXPECT_TRUE(processCaps.hasPerProcessNpuUtilization);
+    EXPECT_TRUE(processCaps.hasEngineUtilization);
     EXPECT_TRUE(perProcessNpuMetricsSupported(processCaps));
     EXPECT_TRUE(perProcessNpuUtilizationSupported(processCaps));
-
-    const PDHGPUProbe adapterProbe(makeInjectedImpl(PDHGPUProbe::Role::Adapter));
-    const auto adapterCaps = adapterProbe.capabilities();
-    EXPECT_FALSE(adapterCaps.hasPerProcessNpuMetrics);
-    EXPECT_FALSE(adapterCaps.hasPerProcessNpuUtilization);
 
     const PDHGPUProbe uninitialised(std::make_unique<Impl>());
     const auto uninitialisedCaps = uninitialised.capabilities();
@@ -411,45 +392,28 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AllCountersFailingToAddReturnsStaleCacheW
 }
 
 // =============================================================================
-// Roles: each query adds and reads only the counters it uses (#1175)
+// One query, one collect per read (#5178)
 // =============================================================================
 
-TEST_F(WindowsPDHGPUProbeInjectedTest, ProcessRoleAddsEngineAndProcessMemoryCountersOnly)
+TEST_F(WindowsPDHGPUProbeInjectedTest, OneQueryAddsEveryCounterTheSamplerReads)
 {
-    const auto impl = makeInjectedImpl(PDHGPUProbe::Role::Process);
+    const auto impl = makeInjectedImpl();
 
     const std::vector<std::wstring> expected = {
         Impl::UTILIZATION_COUNTER_PATH,
         Impl::DEDICATED_MEMORY_COUNTER_PATH,
         Impl::SHARED_MEMORY_COUNTER_PATH,
-    };
-    EXPECT_EQ(m_Scenario->addedPaths, expected);
-    EXPECT_EQ(impl->adapterDedicatedCounter, nullptr);
-    EXPECT_EQ(impl->adapterSharedCounter, nullptr);
-}
-
-TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterRoleAddsEngineAndAdapterMemoryCountersOnly)
-{
-    // GPU Engine stays in both queries: its rates are per query, and the two samplers collect at
-    // different intervals.
-    const auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
-
-    const std::vector<std::wstring> expected = {
-        Impl::UTILIZATION_COUNTER_PATH,
         Impl::ADAPTER_DEDICATED_COUNTER_PATH,
         Impl::ADAPTER_SHARED_COUNTER_PATH,
     };
     EXPECT_EQ(m_Scenario->addedPaths, expected);
-    EXPECT_EQ(impl->dedicatedMemoryCounter, nullptr);
-    EXPECT_EQ(impl->sharedMemoryCounter, nullptr);
 }
 
-TEST_F(WindowsPDHGPUProbeInjectedTest, AFailedCounterIsRetriedOnlyForItsOwnRole)
+TEST_F(WindowsPDHGPUProbeInjectedTest, AFailedCounterIsRetriedAlone)
 {
-    // A counter that failed to add is retried by its own query, and the retry adds nothing of the
-    // other role's.
+    // A counter that failed to add is retried on the next read, and the retry adds nothing else again.
     m_Scenario->failToAdd[Impl::ADAPTER_SHARED_COUNTER_PATH] = true;
-    const auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    const auto impl = makeInjectedImpl();
     ASSERT_EQ(impl->adapterSharedCounter, nullptr);
     m_Scenario->addedPaths.clear();
     m_Scenario->failToAdd[Impl::ADAPTER_SHARED_COUNTER_PATH] = false;
@@ -459,35 +423,145 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AFailedCounterIsRetriedOnlyForItsOwnRole)
     EXPECT_EQ(m_Scenario->addedPaths, (std::vector<std::wstring>{Impl::ADAPTER_SHARED_COUNTER_PATH}));
 }
 
-TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterRoleReadsAdapterFiguresWithoutPerProcessResults)
+// The per-process figures and the adapter ones come from the same collect, with the "GPU Engine" array
+// formatted once for both -- not a collect and a format each, as the two queries were.
+TEST_F(WindowsPDHGPUProbeInjectedTest, OneCollectServesTheAdapterAndProcessFigures)
 {
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     const PDH_HCOUNTER utilization = impl->utilizationCounter;
     m_Scenario->items[utilization] = {
         {.name = L"pid_1400_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 25.0},
+        {.name = L"pid_1401_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 10.0},
+        {.name = L"pid_1401_luid_0x0_0x1_phys_0_eng_1_engtype_Copy", .doubleValue = 30.0},
     };
+    m_Scenario->items[impl->dedicatedMemoryCounter] = {{.name = L"pid_1400_luid_0x0_0x1_phys_0", .largeValue = 2048}};
     m_Scenario->items[impl->adapterDedicatedCounter] = {{.name = L"luid_0x0_0x1_phys_0", .largeValue = 4096}};
     PDHGPUProbe probe(std::move(impl));
 
-    EXPECT_TRUE(probe.readProcessGPUCounters().empty()) << "the adapter query builds no per-process results";
-    EXPECT_DOUBLE_EQ(probe.adapterUtilization().at("GPU_0x0_0x1"), 25.0);
+    auto results = probe.readProcessGPUCounters();
+
+    EXPECT_EQ(m_Scenario->collectCallCount, 1);
+    EXPECT_EQ(m_Scenario->formattedReads[utilization], 1) << "the GPU Engine array is formatted once";
+    std::ranges::sort(results, {}, &ProcessGPUCounters::pid);
+    ASSERT_EQ(results.size(), 2U);
+    EXPECT_DOUBLE_EQ(results[0].gpuUtilPercent, 25.0);
+    EXPECT_EQ(results[0].gpuMemoryBytes, 2048U);
+    EXPECT_DOUBLE_EQ(results[1].gpuUtilPercent, 30.0) << "its busiest engine";
+    // The adapter: engine 0 is 25 + 10 = 35 %, engine 1 30 %.
+    EXPECT_DOUBLE_EQ(probe.adapterUtilization().at("GPU_0x0_0x1"), 35.0);
+    EXPECT_TRUE(probe.adapterUtilizationCurrent());
     EXPECT_EQ(probe.adapterMemory().at("GPU_0x0_0x1").dedicatedBytes, 4096ULL);
 }
 
-TEST_F(WindowsPDHGPUProbeInjectedTest, ProcessRoleReadsNoAdapterFigures)
+// Every read collects afresh: no figure is left over from the read before.
+TEST_F(WindowsPDHGPUProbeInjectedTest, EachReadCollectsAfresh)
 {
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Process);
+    auto impl = makeInjectedImpl();
+    const PDH_HCOUNTER utilization = impl->utilizationCounter;
+    const PDH_HCOUNTER adapterShared = impl->adapterSharedCounter;
+    m_Scenario->items[utilization] = {{.name = L"pid_1410_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 25.0}};
+    m_Scenario->items[adapterShared] = {{.name = L"luid_0x0_0x1_phys_0", .largeValue = 100}};
+    PDHGPUProbe probe(std::move(impl));
+    ASSERT_EQ(probe.readProcessGPUCounters().size(), 1U);
+
+    m_Scenario->items[utilization] = {{.name = L"pid_1410_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 60.0}};
+    m_Scenario->items[adapterShared] = {{.name = L"luid_0x0_0x1_phys_0", .largeValue = 700}};
+    const auto results = probe.readProcessGPUCounters();
+
+    EXPECT_EQ(m_Scenario->collectCallCount, 2);
+    ASSERT_EQ(results.size(), 1U);
+    EXPECT_DOUBLE_EQ(results[0].gpuUtilPercent, 60.0);
+    EXPECT_DOUBLE_EQ(probe.adapterUtilization().at("GPU_0x0_0x1"), 60.0);
+    EXPECT_EQ(probe.adapterMemory().at("GPU_0x0_0x1").sharedBytes, 700ULL);
+}
+
+// The parsed instances name their adapter, engine and engine type by index in the probe's tables, so a
+// read compares integers. Each distinct text is its own entry: LUIDs written differently stay apart, as
+// the strings did, and the ids returned are the instance names' own text.
+TEST_F(WindowsPDHGPUProbeInjectedTest, ParsedInstancesKeepEachDistinctLuidAndEngineApart)
+{
+    auto impl = makeInjectedImpl();
     m_Scenario->items[impl->utilizationCounter] = {
-        {.name = L"pid_1410_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 25.0},
+        {.name = L"pid_1500_luid_0x00000000_0x0000D3A0_phys_0_eng_1_engtype_3D", .doubleValue = 5.0},
+        {.name = L"pid_1500_luid_0x00000000_0x0000D3A0_phys_0_eng_10_engtype_3D", .doubleValue = 7.0},
+        {.name = L"pid_1500_luid_0x00000000_0x0000d3a0_phys_0_eng_1_engtype_Graphics_1", .doubleValue = 9.0},
+        {.name = L"pid_1501_luid_0x00000000_0x0000D3A0_engtype_VideoDecode", .doubleValue = 4.0},
+        {.name = L"pid_1501_luid_0x00000000_0x0000D3A0_engtype_VideoDecode", .doubleValue = 3.0},
     };
     PDHGPUProbe probe(std::move(impl));
 
     const auto results = probe.readProcessGPUCounters();
 
+    std::unordered_map<std::string, const ProcessGPUCounters*> byKey;
+    for (const auto& counter : results)
+    {
+        byKey[std::to_string(counter.pid) + counter.gpuId] = &counter;
+    }
+    ASSERT_EQ(byKey.size(), 3U);
+    const ProcessGPUCounters* upper = byKey.at("1500GPU_0x00000000_0x0000D3A0");
+    EXPECT_DOUBLE_EQ(upper->gpuUtilPercent, 7.0) << "eng_1 and eng_10 are different engines";
+    EXPECT_EQ(upper->activeEngines, std::vector<std::string>{"3D"});
+    const ProcessGPUCounters* lower = byKey.at("1500GPU_0x00000000_0x0000d3a0");
+    EXPECT_DOUBLE_EQ(lower->gpuUtilPercent, 9.0);
+    EXPECT_EQ(lower->activeEngines, std::vector<std::string>{"3D"}) << "Graphics_1 normalized";
+    // The simplified format's engine is its type: two instances of it add up.
+    EXPECT_DOUBLE_EQ(byKey.at("1501GPU_0x00000000_0x0000D3A0")->gpuUtilPercent, 7.0);
+
+    const auto adapters = probe.adapterUtilization();
+    ASSERT_EQ(adapters.size(), 2U);
+    // eng_1 (5) and eng_10 (7) of the upper-case LUID, and engtype_VideoDecode (4 + 3)
+    EXPECT_DOUBLE_EQ(adapters.at("GPU_0x00000000_0x0000D3A0"), 7.0);
+    EXPECT_DOUBLE_EQ(adapters.at("GPU_0x00000000_0x0000d3a0"), 9.0);
+}
+
+// An adapter-memory instance name is converted and parsed once, malformed ones included, not on every
+// read; the cache stays as small as the adapters' instances.
+TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterMemoryInstanceNamesAreParsedOnce)
+{
+    auto impl = makeInjectedImpl();
+    const Impl& state = *impl;
+    m_Scenario->items[impl->adapterDedicatedCounter] = {
+        {.name = L"luid_0x0_0x1_phys_0", .largeValue = 300},
+        {.name = L"luid_0x0_0x1_phys_1", .largeValue = 200},
+        {.name = L"not_an_adapter_instance", .largeValue = 999},
+    };
+    PDHGPUProbe probe(std::move(impl));
+
+    for (int read = 0; read < 3; ++read)
+    {
+        static_cast<void>(probe.readProcessGPUCounters());
+        const auto memory = probe.adapterMemory();
+        ASSERT_EQ(memory.size(), 1U);
+        EXPECT_EQ(memory.at("GPU_0x0_0x1").dedicatedBytes, 500ULL);
+    }
+    EXPECT_EQ(state.adapterInstanceCache.size(), 3U);
+    EXPECT_EQ(state.gpuIds.size(), 1U);
+}
+
+// Past MAX_STRING_TABLE_ENTRIES the tables start again, with every cache holding their indices, before a
+// read: the read's figures are still right.
+TEST_F(WindowsPDHGPUProbeInjectedTest, OversizedStringTablesStartAgainBeforeARead)
+{
+    auto impl = makeInjectedImpl();
+    Impl& state = *impl;
+    m_Scenario->items[impl->utilizationCounter] = {{.name = L"pid_1600_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 12.0}};
+    m_Scenario->items[impl->adapterSharedCounter] = {{.name = L"luid_0x0_0x1_phys_0", .largeValue = 64}};
+    PDHGPUProbe probe(std::move(impl));
+    ASSERT_EQ(probe.readProcessGPUCounters().size(), 1U);
+
+    for (std::size_t i = 0; i <= Impl::MAX_STRING_TABLE_ENTRIES; ++i)
+    {
+        static_cast<void>(state.engineKeys.intern("filler_" + std::to_string(i)));
+    }
+    const auto results = probe.readProcessGPUCounters();
+
+    EXPECT_LT(state.engineKeys.size(), 10U) << "started again";
     ASSERT_EQ(results.size(), 1U);
-    EXPECT_DOUBLE_EQ(results[0].gpuUtilPercent, 25.0);
-    EXPECT_TRUE(probe.adapterUtilization().empty());
-    EXPECT_TRUE(probe.adapterMemory().empty());
+    EXPECT_EQ(results[0].gpuId, "GPU_0x0_0x1");
+    EXPECT_DOUBLE_EQ(results[0].gpuUtilPercent, 12.0);
+    EXPECT_EQ(results[0].activeEngines, std::vector<std::string>{"3D"});
+    EXPECT_DOUBLE_EQ(probe.adapterUtilization().at("GPU_0x0_0x1"), 12.0);
+    EXPECT_EQ(probe.adapterMemory().at("GPU_0x0_0x1").sharedBytes, 64ULL);
 }
 
 TEST_F(WindowsPDHGPUProbeInjectedTest, CollectQueryDataFailureReturnsCachedResults)
@@ -546,7 +620,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterUtilizationSumsProcessesPerEngineT
 {
     // Two processes share the 3D engine (30 + 30 = 60 %); a third decodes at 50 %. The adapter is
     // 60 % busy, not 110 % clamped to 100.
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     m_Scenario->items[impl->utilizationCounter] = {
         {.name = L"pid_1100_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 30.0},
         {.name = L"pid_1101_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 30.0},
@@ -565,7 +639,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterUtilizationSumsProcessesPerEngineT
 TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterUtilizationIsCappedAtOneHundred)
 {
     // Per-process readings of one engine are sampled independently and can add up past 100.
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     m_Scenario->items[impl->utilizationCounter] = {
         {.name = L"pid_1200_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 70.0},
         {.name = L"pid_1201_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 45.0},
@@ -598,7 +672,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, WarmUpCollectLeavesAdapterUtilizationUnre
 {
     // The warm-up collect has no rates: its adapter utilization is unread, not 0% and not a
     // reading left over from before a counter re-add (#1166).
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     impl->warmedUp = false;
     impl->lastAdapterUtilization = {{"GPU_0x0_0x1", 80.0}};
     m_Scenario->items[impl->utilizationCounter] = {
@@ -620,7 +694,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, ASuccessfulCollectWithNoEngineActivityIsC
 {
     // PDH has GPU Engine instances only for processes using an adapter. A successful collect with
     // none is an idle GPU: current (so it publishes 0%), not unread like a warm-up (#1166).
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     impl->warmedUp = true;
     m_Scenario->items[impl->utilizationCounter] = {};
     PDHGPUProbe probe(std::move(impl));
@@ -634,7 +708,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, ASuccessfulCollectWithNoEngineActivityIsC
 // "current" -- otherwise every mapped adapter would publish as idle 0% instead of a gap.
 TEST_F(WindowsPDHGPUProbeInjectedTest, AFailedUtilizationArrayReadIsNotCurrent)
 {
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     impl->warmedUp = true;
     m_Scenario->hardFailureStatus[impl->utilizationCounter] = static_cast<PDH_STATUS>(PDH_INVALID_HANDLE);
     PDHGPUProbe probe(std::move(impl));
@@ -648,7 +722,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AFailedUtilizationArrayReadIsNotCurrent)
 // unread. Another adapter with a readable item keeps its reading.
 TEST_F(WindowsPDHGPUProbeInjectedTest, AnAdapterWithOnlyUnreadableEngineItemsIsUnreadNotIdle)
 {
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     impl->warmedUp = true;
     m_Scenario->items[impl->utilizationCounter] = {
         {.name = L"pid_610_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .cstatus = PDH_CSTATUS_INVALID_DATA, .doubleValue = 50.0},
@@ -668,7 +742,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, WarmUpDoesNotMakeAnOldProcessCacheLookFre
 {
     // The warm-up after a counter re-add used to return the cached per-process results and stamp
     // them as just read, so results from long before stood in for another staleness window.
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Process);
+    auto impl = makeInjectedImpl();
     impl->warmedUp = false;
     ProcessGPUCounters old;
     old.pid = 4242;
@@ -683,7 +757,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AFailedCollectClearsTheAdapterReadingsEve
 {
     // A failed collect may hand back the recent per-process results (#1034), but the adapter's
     // utilization and memory were not read: reusing them made a stale value look fresh (#1166).
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     m_Scenario->items[impl->utilizationCounter] = {
         {.name = L"pid_1320_luid_0x0_0x1_phys_0_eng_0_engtype_3D", .doubleValue = 30.0},
     };
@@ -747,7 +821,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterMemoryIsReadFromTheAdapterCounters
 {
     // The GPU tab's Memory line used to be TaskSmack's own usage (DXGI QueryVideoMemoryInfo);
     // it now comes from the adapter-wide counters, summed over physical nodes (#1029).
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     ASSERT_NE(impl->adapterDedicatedCounter, nullptr);
     ASSERT_NE(impl->adapterSharedCounter, nullptr);
     m_Scenario->items[impl->adapterDedicatedCounter] = {
@@ -777,7 +851,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AZeroByteAdapterItemIsAReadingAndAFailedS
 {
     // #1246: an idle adapter's 0 B is a reading, so its entry exists with that segment read. A
     // segment whose array failed is unread for every adapter, even where the other one was read.
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     m_Scenario->items[impl->adapterDedicatedCounter] = {
         {.name = L"luid_0x0_0x1_phys_0", .largeValue = 0},
         {.name = L"luid_0x0_0x2_phys_0", .cstatus = PDH_CSTATUS_INVALID_DATA, .largeValue = 77},
@@ -802,7 +876,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterMemoryIsCollectedWhenOnlyTheAdapte
     m_Scenario->failToAdd[Impl::UTILIZATION_COUNTER_PATH] = true;
     m_Scenario->failToAdd[Impl::DEDICATED_MEMORY_COUNTER_PATH] = true;
     m_Scenario->failToAdd[Impl::SHARED_MEMORY_COUNTER_PATH] = true;
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     ASSERT_EQ(impl->utilizationCounter, nullptr);
     ASSERT_NE(impl->adapterSharedCounter, nullptr);
     m_Scenario->items[impl->adapterSharedCounter] = {{.name = L"luid_0x0_0x1_phys_0", .largeValue = 1234}};
@@ -819,7 +893,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterMemoryIsReadOnTheWarmUpCollect)
 {
     // The adapter memory counters are gauges, so the first collect already has them; skipping
     // them during warm-up published the first GPU refresh with 0 bytes in use (#1029).
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     impl->warmedUp = false;
     m_Scenario->items[impl->adapterSharedCounter] = {{.name = L"luid_0x0_0x1_phys_0", .largeValue = 1234}};
     m_Scenario->items[impl->utilizationCounter] = {
@@ -1229,7 +1303,7 @@ TEST(WindowsPDHGPUProbeInstanceCacheTest, CacheClearsPastLimitWithoutLosingCorre
     const auto& reparsed = impl.instanceFor(L"pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D");
     EXPECT_TRUE(reparsed.valid);
     EXPECT_EQ(reparsed.pid, 1);
-    EXPECT_EQ(reparsed.engineType, "3D");
+    EXPECT_EQ(impl.engineTypes.at(reparsed.engineType), "3D");
 }
 
 // #1166: with no GPU Engine instances at all, PDH answers the first (zero-byte) array read with
@@ -1238,7 +1312,7 @@ TEST(WindowsPDHGPUProbeInstanceCacheTest, CacheClearsPastLimitWithoutLosingCorre
 // attempts ran out and the read failed, as AFailedUtilizationArrayReadIsNotCurrent shows.)
 TEST_F(WindowsPDHGPUProbeInjectedTest, AZeroByteMoreDataAnswerIsAnEmptySuccessfulRead)
 {
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     ASSERT_TRUE(impl->arrayBuffer.empty()); // So the first read offers, and is told it needs, zero bytes
     m_Scenario->hardFailureStatus[impl->utilizationCounter] = static_cast<PDH_STATUS>(PDH_MORE_DATA);
     PDHGPUProbe probe(std::move(impl));
@@ -1291,16 +1365,16 @@ struct GpuProcessChurn
         firstPid += CHURN;
     }
 
-    /// Distinct instance names one pass lists, for @p role.
-    [[nodiscard]] static std::size_t liveNames(PDHGPUProbe::Role role)
+    /// Distinct instance names one pass lists.
+    [[nodiscard]] static std::size_t liveNames()
     {
-        return static_cast<std::size_t>(LIVE * ENGINES) + (role == PDHGPUProbe::Role::Process ? static_cast<std::size_t>(LIVE) : 0U);
+        return static_cast<std::size_t>(LIVE * ENGINES) + static_cast<std::size_t>(LIVE);
     }
 };
 
-TEST_F(WindowsPDHGPUProbeInjectedTest, ExitedProcessesInstanceNamesAreDroppedFromTheProcessQuerysCache)
+TEST_F(WindowsPDHGPUProbeInjectedTest, ExitedProcessesInstanceNamesAreDroppedFromTheCache)
 {
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Process);
+    auto impl = makeInjectedImpl();
     const Impl& state = *impl;
     PDHGPUProbe probe(std::move(impl));
     GpuProcessChurn churn;
@@ -1313,7 +1387,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, ExitedProcessesInstanceNamesAreDroppedFro
         largest = std::max(largest, probe.instanceCacheStats().cachedEntries);
     }
     // The names listed now, the slack, and one pass's new names: not every name ever seen (over 5,500).
-    const std::size_t bound = GpuProcessChurn::liveNames(PDHGPUProbe::Role::Process) + Impl::INSTANCE_CACHE_SLACK +
+    const std::size_t bound = GpuProcessChurn::liveNames() + Impl::INSTANCE_CACHE_SLACK +
                               (static_cast<std::size_t>(GpuProcessChurn::CHURN) * (GpuProcessChurn::ENGINES + 1));
     EXPECT_LE(largest, bound);
     EXPECT_EQ(probe.instanceCacheStats().clears, 0U) << "the size cap is never reached";
@@ -1328,9 +1402,9 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, ExitedProcessesInstanceNamesAreDroppedFro
     }
 }
 
-TEST_F(WindowsPDHGPUProbeInjectedTest, ExitedProcessesInstanceNamesAreDroppedFromTheAdapterQuerysCache)
+TEST_F(WindowsPDHGPUProbeInjectedTest, AdapterUtilizationStaysRightAsExitedProcessesNamesAreDropped)
 {
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Adapter);
+    auto impl = makeInjectedImpl();
     const Impl& state = *impl;
     PDHGPUProbe probe(std::move(impl));
     GpuProcessChurn churn;
@@ -1341,8 +1415,8 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, ExitedProcessesInstanceNamesAreDroppedFro
         static_cast<void>(probe.readProcessGPUCounters());
         largest = std::max(largest, probe.instanceCacheStats().cachedEntries);
     }
-    const std::size_t bound = GpuProcessChurn::liveNames(PDHGPUProbe::Role::Adapter) + Impl::INSTANCE_CACHE_SLACK +
-                              (static_cast<std::size_t>(GpuProcessChurn::CHURN) * GpuProcessChurn::ENGINES);
+    const std::size_t bound = GpuProcessChurn::liveNames() + Impl::INSTANCE_CACHE_SLACK +
+                              (static_cast<std::size_t>(GpuProcessChurn::CHURN) * (GpuProcessChurn::ENGINES + 1));
     EXPECT_LE(largest, bound);
     // Twenty processes on each of the adapter's eight engines, 1% apiece.
     const auto utilization = probe.adapterUtilization();
@@ -1354,7 +1428,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, ExitedProcessesInstanceNamesAreDroppedFro
 // the next good read of the same instances finds them all again by position (#3215).
 TEST_F(WindowsPDHGPUProbeInjectedTest, AFailedArrayReadKeepsTheParsedInstanceNames)
 {
-    auto impl = makeInjectedImpl(PDHGPUProbe::Role::Process);
+    auto impl = makeInjectedImpl();
     const Impl& state = *impl;
     PDHGPUProbe probe(std::move(impl));
     GpuProcessChurn churn;
@@ -1364,7 +1438,7 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, AFailedArrayReadKeepsTheParsedInstanceNam
         static_cast<void>(probe.readProcessGPUCounters());
     }
     const std::size_t before = probe.instanceCacheStats().cachedEntries;
-    EXPECT_GE(before, GpuProcessChurn::liveNames(PDHGPUProbe::Role::Process));
+    EXPECT_GE(before, GpuProcessChurn::liveNames());
 
     for (PDH_HCOUNTER counter : {state.utilizationCounter, state.dedicatedMemoryCounter, state.sharedMemoryCounter})
     {

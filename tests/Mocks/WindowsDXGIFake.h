@@ -18,6 +18,7 @@
 #include "Platform/Windows/DXGIGPUProbeMath.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -96,6 +97,8 @@ struct FakeDXGIState
     std::optional<UINT> nullAdapterAt;
     // Kernel adapters opened, so a test can see a per-LUID decision being made again.
     int adapterOpens = 0;
+    // IDXGIFactory1::EnumAdapters1 calls, so a test can see the adapters walked or not (#5178).
+    int adapterEnumerations = 0;
     // Perf-data queries (KMTQAITYPE_ADAPTERPERFDATA) answered or refused, so a test can see that a
     // sleeping adapter wasn't asked (#2586).
     int perfQueries = 0;
@@ -281,6 +284,7 @@ class FakeDXGIFactory final : public IDXGIFactory1
     }
     HRESULT STDMETHODCALLTYPE EnumAdapters1(UINT index, IDXGIAdapter1** adapter) override
     {
+        ++dxgiState().adapterEnumerations;
         if (index >= m_Adapters.size())
         {
             *adapter = nullptr;
@@ -368,7 +372,8 @@ inline const std::optional<PciLocation>* locationWithLuid(const LUID& luid)
     }
     for (const auto& accelerator : dxgiState().accelerators)
     {
-        if (accelerator.record.luidLowPart == luid.LowPart && accelerator.record.luidHighPart == static_cast<std::uint32_t>(luid.HighPart))
+        if (std::cmp_equal(accelerator.record.luidLowPart, luid.LowPart) &&
+            accelerator.record.luidHighPart == std::bit_cast<std::uint32_t>(luid.HighPart))
         {
             return &accelerator.pciLocation;
         }
@@ -519,6 +524,7 @@ struct DXGIGPUProbeTestAccessor
         probe.m_ListedByLuid.clear();
         probe.m_IntegratedByLuid.clear();
         probe.m_IdByLuid.clear();
+        probe.m_Adapters.reset(); // The fake factory's adapters, listed afresh (#5178)
         probe.m_Initialized = probe.initialize();
     }
 

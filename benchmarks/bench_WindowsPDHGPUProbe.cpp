@@ -5,16 +5,121 @@
 // instance-cache's hit/miss/clear counts alongside timing, to distinguish "high call volume
 // against a warm cache" from "cache churn forcing repeated parses" as the actual cause.
 
+#include "AllocationCounter.h"
 #include "Platform/Windows/PDHGPUProbe.h"
+#include "Platform/Windows/WindowsGPUProbe.h"
 
 #include <benchmark/benchmark.h>
 
 #include <array>
 #include <cstddef>
+#include <cstdlib>
+#include <new>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+#include <malloc.h> // _msize
+
+// ============================================================================
+// Allocation counting (#5178). The global operator new/delete below record into
+// BenchmarkUtils::AllocationCounter, but only on a thread inside a CountingScope, so every
+// other benchmark in this binary pays one thread-local check per allocation and is otherwise
+// unaffected. Only the plain and array forms are replaced; the aligned and nothrow ones keep the
+// runtime's own, uncounted.
+// ============================================================================
+
+namespace
+{
+
+thread_local bool t_CountAllocations = false; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+/// Counts this thread's allocations while it lives, from a reset counter.
+class CountingScope
+{
+  public:
+    CountingScope() noexcept
+    {
+        BenchmarkUtils::AllocationCounter::instance().reset();
+        t_CountAllocations = true;
+    }
+    ~CountingScope()
+    {
+        t_CountAllocations = false;
+    }
+    CountingScope(const CountingScope&) = delete;
+    CountingScope& operator=(const CountingScope&) = delete;
+    CountingScope(CountingScope&&) = delete;
+    CountingScope& operator=(CountingScope&&) = delete;
+};
+
+/// Adds allocs_per_iter and alloc_bytes_per_iter to @p state from the counter's totals.
+void reportAllocations(benchmark::State& state)
+{
+    const auto totals = BenchmarkUtils::AllocationCounter::instance().snapshot();
+    const auto iterations = static_cast<double>(state.iterations() > 0 ? state.iterations() : 1);
+    state.counters["allocs_per_iter"] = benchmark::Counter(static_cast<double>(totals.allocationCount) / iterations);
+    state.counters["alloc_bytes_per_iter"] = benchmark::Counter(static_cast<double>(totals.bytesAllocated) / iterations);
+}
+
+[[nodiscard]] void* countedAllocate(std::size_t bytes)
+{
+    // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory) - the allocator itself
+    void* block = std::malloc(bytes == 0 ? 1 : bytes);
+    if (block == nullptr)
+    {
+        throw std::bad_alloc();
+    }
+    if (t_CountAllocations)
+    {
+        BenchmarkUtils::AllocationCounter::instance().recordAllocation(bytes);
+    }
+    return block;
+}
+
+void countedFree(void* block) noexcept
+{
+    if (block == nullptr)
+    {
+        return;
+    }
+    if (t_CountAllocations)
+    {
+        BenchmarkUtils::AllocationCounter::instance().recordDeallocation(_msize(block));
+    }
+    std::free(block); // NOLINT(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory) - the allocator itself
+}
+
+} // namespace
+
+// The replaceable global forms, defined together; the runtime declares them with its own (reserved) parameter names.
+// NOLINTBEGIN(misc-new-delete-overloads,readability-inconsistent-declaration-parameter-name)
+void* operator new(std::size_t bytes)
+{
+    return countedAllocate(bytes);
+}
+void* operator new[](std::size_t bytes)
+{
+    return countedAllocate(bytes);
+}
+void operator delete(void* block) noexcept
+{
+    countedFree(block);
+}
+void operator delete[](void* block) noexcept
+{
+    countedFree(block);
+}
+void operator delete(void* block, std::size_t /*bytes*/) noexcept
+{
+    countedFree(block);
+}
+void operator delete[](void* block, std::size_t /*bytes*/) noexcept
+{
+    countedFree(block);
+}
+// NOLINTEND(misc-new-delete-overloads,readability-inconsistent-declaration-parameter-name)
 
 namespace
 {
@@ -35,7 +140,7 @@ namespace
 // struct, so not reusable directly from here).
 struct WideStringHash
 {
-    using is_transparent = void;
+    using is_transparent = void; // NOLINT(readability-identifier-naming) - the standard library's name
     [[nodiscard]] std::size_t operator()(std::wstring_view value) const noexcept
     {
         return std::hash<std::wstring_view>{}(value);
@@ -152,12 +257,16 @@ static void BM_PDHGPUProbe_ReadProcessGPUCounters(benchmark::State& state)
     auto warmup = probe.readProcessGPUCounters();
     benchmark::DoNotOptimize(warmup);
 
-    for (auto _ : state)
     {
-        auto counters = probe.readProcessGPUCounters();
-        benchmark::DoNotOptimize(counters.data());
-        benchmark::DoNotOptimize(counters.size());
+        const CountingScope counting;
+        for (auto _ : state)
+        {
+            auto counters = probe.readProcessGPUCounters();
+            benchmark::DoNotOptimize(counters.data());
+            benchmark::DoNotOptimize(counters.size());
+        }
     }
+    reportAllocations(state);
 
     const auto stats = probe.instanceCacheStats();
     const auto totalLookups = stats.hits + stats.misses;
@@ -177,5 +286,40 @@ static void BM_PDHGPUProbe_ReadProcessGPUCounters(benchmark::State& state)
     state.counters["gpu_process_entries"] = benchmark::Counter(static_cast<double>(counters.size()));
 }
 BENCHMARK(BM_PDHGPUProbe_ReadProcessGPUCounters);
+
+// One GPU sampler refresh as GPUModel::refreshAt() makes it (#5178): the adapters' counters, then
+// the per-process ones, back to back. On Windows that is DXGI's counters, NVML's where it has the
+// adapter, the D3DKMT adapter perf data and PDH's adapter and per-process figures -- the real ones
+// of this machine, so the figure depends on its adapters and on what is using them.
+static void BM_WindowsGPUProbe_Refresh(benchmark::State& state)
+{
+    Platform::WindowsGPUProbe probe;
+    const auto gpus = probe.enumerateGPUs();
+    if (gpus.empty())
+    {
+        state.SkipWithMessage("No GPU adapters on this machine");
+        return;
+    }
+
+    // The first refresh is PDH's warm-up collect; excluded from the timed loop.
+    auto warmupCounters = probe.readGPUCounters();
+    auto warmupProcesses = probe.readProcessGPUCounters();
+    benchmark::DoNotOptimize(warmupCounters);
+    benchmark::DoNotOptimize(warmupProcesses);
+
+    {
+        const CountingScope counting;
+        for (auto _ : state)
+        {
+            auto counters = probe.readGPUCounters();
+            auto processes = probe.readProcessGPUCounters();
+            benchmark::DoNotOptimize(counters.data());
+            benchmark::DoNotOptimize(processes.data());
+        }
+    }
+    reportAllocations(state);
+    state.counters["adapters"] = benchmark::Counter(static_cast<double>(gpus.size()));
+}
+BENCHMARK(BM_WindowsGPUProbe_Refresh)->Unit(benchmark::kMicrosecond);
 
 } // namespace

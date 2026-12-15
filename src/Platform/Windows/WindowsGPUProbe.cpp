@@ -5,6 +5,7 @@
 #include "DXGIGPUProbe.h"
 #include "DXGIGPUProbeMath.h"
 #include "DisplayDevicePower.h"
+#include "Domain/SamplingConfig.h"
 #include "NVMLGPUProbe.h"
 #include "PDHGPUProbe.h"
 #include "Platform/GPUTypes.h"
@@ -56,8 +57,7 @@ namespace
 WindowsGPUProbe::WindowsGPUProbe()
     : m_DXGIProbe(std::make_unique<DXGIGPUProbe>()),
       m_NVMLProbe(std::make_unique<NVMLGPUProbe>()),
-      m_PDHProbe(std::make_unique<PDHGPUProbe>(PDHGPUProbe::Role::Process)),
-      m_PDHAdapterProbe(std::make_unique<PDHGPUProbe>(PDHGPUProbe::Role::Adapter)),
+      m_PDHProbe(std::make_unique<PDHGPUProbe>()),
       m_ListDriverNodes(listPciDriverNodes),
       m_PerfFunctions(std::make_unique<D3DKMTAdapterFunctions>()),
       m_DevicePower(std::make_shared<DisplayDevicePower>()),
@@ -254,7 +254,7 @@ std::vector<GPUCounters> WindowsGPUProbe::readGPUCounters()
     // actually succeeded. Utilization is PDH's for every adapter, NVIDIA included, so it means what
     // Task Manager's and the per-process figures do; NVML's is taken (and its GPUs returned) only
     // when PDH can't supply one at all (#1264).
-    const bool pdhAvailable = m_PDHAdapterProbe && m_PDHAdapterProbe->isAvailable();
+    const bool pdhAvailable = m_PDHProbe && m_PDHProbe->isAvailable();
     std::unordered_set<std::string> nvmlSourcedIds;
     std::unordered_set<std::string> nvmlMemoryIds;
     if (m_NVMLProbe && m_NVMLProbe->isAvailable())
@@ -297,9 +297,9 @@ std::vector<GPUCounters> WindowsGPUProbe::readGPUCounters()
     }
 
     // And their memory in use, from the same collect: adapter-wide, not this process's (#1029).
-    if (m_PDHAdapterProbe && m_PDHAdapterProbe->isAvailable())
+    if (m_PDHProbe && m_PDHProbe->isAvailable())
     {
-        assignPDHMemoryToDXGICounters(counters, m_PDHAdapterProbe->adapterMemory(), m_DXGIIdToLuidId, m_DXGIIdIsIntegrated, nvmlMemoryIds);
+        assignPDHMemoryToDXGICounters(counters, m_PDHProbe->adapterMemory(), m_DXGIIdToLuidId, m_DXGIIdIsIntegrated, nvmlMemoryIds);
     }
 
     return counters;
@@ -341,14 +341,16 @@ void WindowsGPUProbe::mergePDHAdapterUtilization(std::vector<GPUCounters>& dxgiC
                                                  const std::unordered_set<std::string>& nvmlSourcedIds)
 {
     // Skip if no PDH. (nvmlSourcedIds is empty whenever PDH is available, #1264.)
-    if (!m_PDHAdapterProbe || !m_PDHAdapterProbe->isAvailable())
+    if (!m_PDHProbe || !m_PDHProbe->isAvailable())
     {
         return;
     }
 
-    // Collect on this sampler's own query every sample: PDH rates are computed between
-    // consecutive collects.
-    static_cast<void>(m_PDHAdapterProbe->readProcessGPUCounters());
+    // Collect every refresh: PDH rates are computed between consecutive collects. The one collect
+    // serves the per-process read that follows in the same refresh too (#5178), so its figures are
+    // kept for it.
+    m_PendingPDHProcessCounters = m_PDHProbe->readProcessGPUCounters();
+    m_PendingPDHCollectTime = std::chrono::steady_clock::now();
     if (allGPUsHaveNVMLUtilization(dxgiCounters, nvmlSourcedIds))
     {
         return;
@@ -358,13 +360,13 @@ void WindowsGPUProbe::mergePDHAdapterUtilization(std::vector<GPUCounters>& dxgiC
     // busiest engine (Task Manager's definition), keyed by "GPU_0x{HighPart}_0x{LowPart}" -- the
     // same format as GPUInfo::luidId from DXGI. Summing process totals instead counted parallel
     // engines as if they were serial (#1033).
-    if (!m_PDHAdapterProbe->adapterUtilizationCurrent())
+    if (!m_PDHProbe->adapterUtilizationCurrent())
     {
         return; // Warm-up or a failed collect: DXGI's counters stay unread, a gap, not 0% (#1245)
     }
     // A successful collect with no engine instances for an adapter means nothing ran on it: an
     // idle GPU reads 0%, not a permanent gap (#1166).
-    const auto utilizationByLuid = m_PDHAdapterProbe->adapterUtilization();
+    const auto utilizationByLuid = m_PDHProbe->adapterUtilization();
 
     // Assign per-GPU utilization by matching each DXGI counter's LUID-based id
     // to the corresponding PDH bucket. m_DXGIIdToLuidId is populated in
@@ -374,7 +376,21 @@ void WindowsGPUProbe::mergePDHAdapterUtilization(std::vector<GPUCounters>& dxgiC
                                        m_DXGIIdToLuidId,
                                        nvmlSourcedIds,
                                        /*absentMeansIdle=*/true,
-                                       m_PDHAdapterProbe->adapterUtilizationUnread());
+                                       m_PDHProbe->adapterUtilizationUnread());
+}
+
+std::vector<ProcessGPUCounters> WindowsGPUProbe::takePDHProcessCounters()
+{
+    std::optional<std::vector<ProcessGPUCounters>> pending = std::exchange(m_PendingPDHProcessCounters, std::nullopt);
+    // GPUModel reads the adapters' counters and then the per-process ones back to back, under one
+    // lock (#1417), so the pending collect is microseconds old. One older than the shortest refresh
+    // interval can't be this refresh's: it is left, and a collect made now.
+    if (pending.has_value() &&
+        std::chrono::steady_clock::now() - m_PendingPDHCollectTime < std::chrono::milliseconds{Domain::Sampling::REFRESH_INTERVAL_MIN_MS})
+    {
+        return std::move(*pending);
+    }
+    return m_PDHProbe->readProcessGPUCounters();
 }
 
 std::vector<ProcessGPUCounters> WindowsGPUProbe::readProcessGPUCounters()
@@ -386,7 +402,7 @@ std::vector<ProcessGPUCounters> WindowsGPUProbe::readProcessGPUCounters()
     // This is the same mechanism Task Manager uses - works cross-vendor
     if (m_PDHProbe && m_PDHProbe->isAvailable())
     {
-        auto pdhCounters = m_PDHProbe->readProcessGPUCounters();
+        auto pdhCounters = takePDHProcessCounters();
         // Only the listed adapters' samples count: PDH also has the Basic Render Driver's instances
         // (and an accelerator's DXCore couldn't enumerate), which are kept apart (#1826).
         m_OtherAdapterUsage = separateOtherAdapterUsage(pdhCounters, m_ListedAdapterLuids);
