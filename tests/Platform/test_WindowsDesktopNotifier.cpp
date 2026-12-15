@@ -166,6 +166,27 @@ TEST_F(WindowsDesktopNotifierTest, TheIconGoesWhenTheNotificationDoes)
     }
 }
 
+// #5140: another program closes the notifier's window. The next notification starts it again, not "the window is gone"
+// for the rest of the session.
+TEST_F(WindowsDesktopNotifierTest, AWindowClosedFromOutsideIsStartedAgain)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    ASSERT_TRUE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value());
+    HWND window = nullptr;
+    {
+        const std::scoped_lock lock(fake().mutex);
+        window = fake().calls.front().data.hWnd;
+    }
+    SendMessageW(window, WM_CLOSE, 0, 0); // as FindWindowEx(HWND_MESSAGE, ...) and WM_CLOSE from another program
+    EXPECT_FALSE(IsWindow(window));
+    EXPECT_EQ(messages().back(), NIM_DELETE);
+    const auto again = notifier.notify({.title = "CPU alert", .text = "y"});
+    ASSERT_TRUE(again.has_value()) << again.error();
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_DELETE, NIM_ADD, NIM_SETVERSION, NIM_MODIFY}));
+    EXPECT_STREQ(lastData().szInfo, L"y");
+    EXPECT_NE(lastData().hWnd, nullptr);
+}
+
 TEST_F(WindowsDesktopNotifierTest, TheIconGoesWithTheNotifier)
 {
     auto notifier = std::make_unique<WindowsDesktopNotifier>(FAKES);

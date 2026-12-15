@@ -3,6 +3,8 @@
 #include "Platform/ThreadName.h"
 #include "WinString.h"
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -382,9 +384,33 @@ std::expected<void, std::string> WindowsDesktopNotifier::startLocked()
     return {};
 }
 
+bool WindowsDesktopNotifier::windowAliveLocked() noexcept
+{
+    // A handle value can be reused once its window is gone, so the window must still be the icon thread's, and that
+    // thread must still run.
+    HANDLE thread = m_Thread.native_handle();
+    return m_Window != nullptr && WaitForSingleObject(thread, 0) == WAIT_TIMEOUT && IsWindow(m_Window) != FALSE &&
+           GetWindowThreadProcessId(m_Window, nullptr) == GetThreadId(thread);
+}
+
+void WindowsDesktopNotifier::forgetWindowLocked() noexcept
+{
+    // A window closed from outside posted its thread's quit message, so the thread ends and the join comes back.
+    if (m_Thread.joinable())
+    {
+        m_Thread.join();
+    }
+    m_Window = nullptr;
+}
+
 std::expected<void, std::string> WindowsDesktopNotifier::notify(const DesktopNotification& notification)
 {
     const std::scoped_lock lock(m_Mutex);
+    if (m_Window != nullptr && !windowAliveLocked())
+    {
+        spdlog::warn("Notifications: the notification's window was closed from outside; starting it again");
+        forgetWindowLocked();
+    }
     if (m_Window == nullptr)
     {
         if (auto started = startLocked(); !started.has_value())
