@@ -138,12 +138,15 @@ class AvailabilityCheck
         Check check;
         std::mutex mutex;
         std::condition_variable answered;
-        std::optional<std::expected<void, std::string>> answer; ///< Set once, under mutex
+        std::expected<void, std::string> answer; ///< Set once, under mutex, before done
+        bool done = false;
     };
 
   private:
     std::shared_ptr<State> m_State;
     std::once_flag m_Begun;
+    bool m_NoWorker = false; ///< begin() couldn't start a thread: result() runs the check, once (m_RanHere)
+    std::once_flag m_RanHere;
 };
 
 /// Whether a helper started from a token of @p elevationType is expected to run as that token's own

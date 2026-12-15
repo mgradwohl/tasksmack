@@ -20,7 +20,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -396,7 +395,21 @@ std::expected<void, std::string> availability()
 namespace
 {
 
-void runAvailabilityCheck(AvailabilityCheck::State& state)
+/// The answer for a check that threw. Never throws itself: with no memory for the text, it is an empty one.
+[[nodiscard]] std::unexpected<std::string> checkFailed(const char* what) noexcept
+{
+    try
+    {
+        return std::unexpected(std::format("couldn't check the helper: {}", what));
+    }
+    catch (...)
+    {
+        return std::unexpected(std::string{});
+    }
+}
+
+/// Runs on a detached thread, so nothing may escape it: any exception is an error answer (#5141).
+void runAvailabilityCheck(AvailabilityCheck::State& state) noexcept
 {
     std::expected<void, std::string> answer;
     try
@@ -405,11 +418,16 @@ void runAvailabilityCheck(AvailabilityCheck::State& state)
     }
     catch (const std::exception& error)
     {
-        answer = std::unexpected(std::format("couldn't check the helper: {}", error.what()));
+        answer = checkFailed(error.what());
+    }
+    catch (...)
+    {
+        answer = checkFailed("an unknown error");
     }
     {
         const std::scoped_lock lock(state.mutex);
         state.answer = std::move(answer);
+        state.done = true;
     }
     state.answered.notify_all();
 }
@@ -434,7 +452,9 @@ void AvailabilityCheck::begin()
                        }
                        catch (const std::system_error&)
                        {
-                           runAvailabilityCheck(*m_State); // no thread to be had: work it out here, once
+                           // No thread to be had: whoever asks for the answer works it out, not this caller, which is on
+                           // the way to the window.
+                           m_NoWorker = true;
                        }
                    });
 }
@@ -442,9 +462,13 @@ void AvailabilityCheck::begin()
 const std::expected<void, std::string>& AvailabilityCheck::result()
 {
     begin();
+    if (m_NoWorker) // written in begin()'s call_once, which every caller has passed
+    {
+        std::call_once(m_RanHere, [this] { runAvailabilityCheck(*m_State); });
+    }
     std::unique_lock lock(m_State->mutex);
-    m_State->answered.wait(lock, [this] { return m_State->answer.has_value(); });
-    return *m_State->answer; // set once and never changed again: the reference stays good
+    m_State->answered.wait(lock, [this] { return m_State->done; });
+    return m_State->answer; // set once and never changed again: the reference stays good
 }
 
 } // namespace Platform::Windows::HelperLauncher
