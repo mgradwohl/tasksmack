@@ -68,8 +68,8 @@ jobs:
             pre-commit.yml|Pre-commit
             arm64.yml|ARM64
           # Jobs that only some runs of one event execute (#2313): workflow file|display name|event|job id.
-          # CI's unity build runs only on the Sunday schedule, so the weekday nightly that follows a red
-          # Sunday skips it and passes; these are judged by the latest run that actually ran the job.
+          # CI's unity build runs nightly but never on a push (#5114), so a push run that follows a red
+          # nightly skips it and passes; these are judged by the latest run that actually ran the job.
           WATCHED_JOBS: |-
             ci.yml|CI|schedule|build-linux-unity
           TRIGGER_BRANCH: ${{ github.event.workflow_run.head_branch }}
