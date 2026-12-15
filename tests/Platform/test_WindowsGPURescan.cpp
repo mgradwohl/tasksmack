@@ -8,6 +8,7 @@
 
 #ifdef _WIN32
 
+#include "Domain/SamplingConfig.h"
 #include "Mocks/WindowsDXGIFake.h"
 #include "Mocks/WindowsNVMLFake.h"
 #include "Platform/GPUTypes.h"
@@ -25,6 +26,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -55,15 +57,15 @@ struct WindowsGPUProbeTestAccessor
     static void dropPDH(WindowsGPUProbe& probe)
     {
         probe.m_PDHProbe.reset();
-        probe.m_PDHAdapterProbe.reset();
     }
-    static void setProcessPDH(WindowsGPUProbe& probe, std::unique_ptr<PDHGPUProbe> pdh)
+    static void setPDH(WindowsGPUProbe& probe, std::unique_ptr<PDHGPUProbe> pdh)
     {
         probe.m_PDHProbe = std::move(pdh);
     }
-    static void setAdapterPDH(WindowsGPUProbe& probe, std::unique_ptr<PDHGPUProbe> pdh)
+    /// The clock the probe stamps and ages a pending PDH collect by (#5178), in place of steady_clock.
+    static void setClock(WindowsGPUProbe& probe, std::chrono::steady_clock::time_point (*now)())
     {
-        probe.m_PDHAdapterProbe = std::move(pdh);
+        probe.m_Now = now;
     }
     /// The PnP device nodes driver versions are read from (#1799), in place of this machine's.
     static void setDriverNodes(WindowsGPUProbe& probe, std::vector<WindowsGraphics::DriverNode> (*list)())
@@ -448,10 +450,11 @@ TEST_F(WindowsGPURescanTest, AnotherNVIDIACardUnderAReusedLuidRestartsNVML)
 
     // Replaced by another model, listed under the same LUID.
     constexpr std::uint32_t DEVICE_OTHER = 0x2782;
-    setAdapters(
-        {intelIGPU(),
-         makeAdapter(
-             L"NVIDIA GeForce RTX 4070 Ti", VENDOR_NVIDIA, DEVICE_OTHER, 0x200, PciLocation{.bus = 0x01, .device = 0x00, .function = 0})});
+    setAdapters({
+        intelIGPU(),
+        makeAdapter(
+            L"NVIDIA GeForce RTX 4070 Ti", VENDOR_NVIDIA, DEVICE_OTHER, 0x200, PciLocation{.bus = 0x01, .device = 0x00, .function = 0}),
+    });
     setNVMLDevice(0, "GPU-new", 0x01, 65);
     deviceData(0).name = "NVIDIA GeForce RTX 4070 Ti";
     deviceData(0).pciDeviceId = (DEVICE_OTHER << 16U) | VENDOR_NVIDIA;
@@ -632,11 +635,13 @@ FakeAdapter amdGPU()
 {
     FakeAdapter adapter =
         makeAdapter(L"AMD Radeon RX 7800 XT", 0x1002, 0x747E, 0x300, PciLocation{.bus = 0x03, .device = 0x00, .function = 0});
-    adapter.perf = FakeAdapterPerf{.temperatureDeciCelsius = 612,
-                                   .fanRpm = 1200,
-                                   .maxFanRpm = 3300,
-                                   .engineFrequencyHz = 2'124'000'000ULL,
-                                   .maxEngineFrequencyHz = 2'430'000'000ULL};
+    adapter.perf = FakeAdapterPerf{
+        .temperatureDeciCelsius = 612,
+        .fanRpm = 1200,
+        .maxFanRpm = 3300,
+        .engineFrequencyHz = 2'124'000'000ULL,
+        .maxEngineFrequencyHz = 2'430'000'000ULL,
+    };
     return adapter;
 }
 
@@ -803,21 +808,19 @@ struct FakePDHSample
     double value = 0.0;
 };
 
-/// The fake per-process PDH query: the "GPU Engine" and dedicated "GPU Process Memory" instances,
-/// each read through the counter handle the probe was given for it.
+/// The fake PDH query (#5178: one, for the adapter and per-process figures alike): the "GPU Engine",
+/// dedicated "GPU Process Memory" and shared "GPU Adapter Memory" instances, each read through the
+/// counter handle the probe was given for it.
 struct FakeProcessPDH
 {
     std::vector<FakePDHSample> engines;
     std::vector<FakePDHSample> dedicatedMemory;
+    std::vector<FakePDHSample> adapterSharedMemory; // #1799
     PDH_HCOUNTER engineCounter = nullptr;
     PDH_HCOUNTER dedicatedCounter = nullptr;
-    // The adapter query's (fakeAdapterPDHProbe(), #1799): its own "GPU Engine" instances and the
-    // "GPU Adapter Memory" shared-usage ones.
-    std::vector<FakePDHSample> adapterEngines;
-    std::vector<FakePDHSample> adapterSharedMemory;
-    PDH_HCOUNTER adapterEngineCounter = nullptr;
     PDH_HCOUNTER adapterSharedCounter = nullptr;
     std::uintptr_t nextHandle = 1;
+    int collects = 0; // PdhCollectQueryData calls
 };
 
 FakeProcessPDH& processPDH()
@@ -847,6 +850,7 @@ PDH_STATUS WINAPI fakePdhAddEnglishCounter(PDH_HQUERY /*query*/, LPCWSTR /*path*
 
 PDH_STATUS WINAPI fakePdhCollectQueryData(PDH_HQUERY /*query*/)
 {
+    ++processPDH().collects;
     return ERROR_SUCCESS;
 }
 
@@ -863,10 +867,6 @@ PDH_STATUS WINAPI fakePdhGetFormattedCounterArray(
     else if (counter == state.dedicatedCounter)
     {
         list = &state.dedicatedMemory;
-    }
-    else if (counter == state.adapterEngineCounter)
-    {
-        list = &state.adapterEngines;
     }
     else if (counter == state.adapterSharedCounter)
     {
@@ -901,11 +901,12 @@ PDH_STATUS WINAPI fakePdhGetFormattedCounterArray(
     return ERROR_SUCCESS;
 }
 
-/// A per-process PDH probe whose query is the fake above, already warmed up.
-std::unique_ptr<PDHGPUProbe> fakeProcessPDHProbe()
+/// A PDH probe whose query is the fake above, already warmed up: per-process and adapter utilization
+/// from FakeProcessPDH::engines, process memory from dedicatedMemory, adapter memory in use from
+/// adapterSharedMemory.
+std::unique_ptr<PDHGPUProbe> fakePDHProbe()
 {
     auto impl = std::make_unique<PDHGPUProbe::Impl>();
-    impl->role = PDHGPUProbe::Role::Process;
     impl->pdhOpenQuery = fakePdhOpenQuery;
     impl->pdhCloseQuery = fakePdhCloseQuery;
     impl->pdhAddEnglishCounter = fakePdhAddEnglishCounter;
@@ -918,26 +919,6 @@ std::unique_ptr<PDHGPUProbe> fakeProcessPDHProbe()
     impl->warmedUp = true;
     processPDH().engineCounter = impl->utilizationCounter;
     processPDH().dedicatedCounter = impl->dedicatedMemoryCounter;
-    return std::make_unique<PDHGPUProbe>(std::move(impl));
-}
-
-/// An adapter PDH probe (#1799) whose query is the fake above, already warmed up: adapter
-/// utilization from FakeProcessPDH::adapterEngines, memory in use from adapterSharedMemory.
-std::unique_ptr<PDHGPUProbe> fakeAdapterPDHProbe()
-{
-    auto impl = std::make_unique<PDHGPUProbe::Impl>();
-    impl->role = PDHGPUProbe::Role::Adapter;
-    impl->pdhOpenQuery = fakePdhOpenQuery;
-    impl->pdhCloseQuery = fakePdhCloseQuery;
-    impl->pdhAddEnglishCounter = fakePdhAddEnglishCounter;
-    impl->pdhCollectQueryData = fakePdhCollectQueryData;
-    impl->pdhGetFormattedCounterArray = fakePdhGetFormattedCounterArray;
-    // NOLINTNEXTLINE(performance-no-int-to-ptr) - a fake query handle the fakes never dereference
-    impl->query = reinterpret_cast<PDH_HQUERY>(static_cast<std::uintptr_t>(1));
-    impl->initialized = true;
-    impl->ensureCounters();
-    impl->warmedUp = true;
-    processPDH().adapterEngineCounter = impl->utilizationCounter;
     processPDH().adapterSharedCounter = impl->adapterSharedCounter;
     return std::make_unique<PDHGPUProbe>(std::move(impl));
 }
@@ -978,6 +959,13 @@ const ProcessGPUCounters* findProcess(const std::vector<ProcessGPUCounters>& cou
     return it == counters.end() ? nullptr : &*it;
 }
 
+/// The fake clock's time, which only a test moves.
+std::chrono::steady_clock::time_point& fakeNow()
+{
+    static std::chrono::steady_clock::time_point now;
+    return now;
+}
+
 class WindowsGPUProcessLuidFilterTest : public WindowsGPURescanTest
 {
   protected:
@@ -1001,11 +989,15 @@ class WindowsGPUProcessLuidFilterTest : public WindowsGPURescanTest
         };
     }
 
-    /// A WindowsGPUProbe with fake DXGI and NVML (as useFakes()) and the fake per-process PDH query.
+    /// A WindowsGPUProbe with fake DXGI and NVML (as useFakes()), the fake PDH query, and the fake clock,
+    /// stopped: whether a per-process read takes the adapter read's collect never depends on how long
+    /// the test takes (#5178).
     static void useFakesWithProcessPDH(WindowsGPUProbe& probe)
     {
         useFakes(probe);
-        WindowsGPUProbeTestAccessor::setProcessPDH(probe, fakeProcessPDHProbe());
+        WindowsGPUProbeTestAccessor::setPDH(probe, fakePDHProbe());
+        fakeNow() = std::chrono::steady_clock::time_point{std::chrono::hours{1}};
+        WindowsGPUProbeTestAccessor::setClock(probe, [] { return fakeNow(); });
     }
 };
 
@@ -1106,6 +1098,186 @@ TEST_F(WindowsGPUProcessLuidFilterTest, TheListedSetFollowsARescan)
     EXPECT_EQ(findProcess(counters, 13, LUID_NVIDIA), nullptr) << "Kept apart again once it is removed";
     EXPECT_EQ(counters.size(), 1U);
     EXPECT_EQ(probe.otherAdapterUsage().size(), 4U);
+}
+
+// =============================================================================
+// One PDH collect per GPU refresh (#5178)
+// =============================================================================
+
+/// The iGPU's utilization in @p counters, or nothing when it has none.
+std::optional<double> iGPUUtilization(const std::vector<GPUCounters>& counters, const std::string& id)
+{
+    const auto it = std::ranges::find(counters, id, &GPUCounters::gpuId);
+    if (it == counters.end() || !it->utilizationAvailable)
+    {
+        return std::nullopt;
+    }
+    return it->utilizationPercent;
+}
+
+// GPUModel reads the adapters' counters and then the per-process ones back to back (#1417). One PDH
+// collect serves both: the per-process figures are that collect's, not a second one's, and the next
+// refresh collects afresh.
+TEST_F(WindowsGPUProcessLuidFilterTest, OneRefreshCollectsPDHOnceForTheAdapterAndProcessFigures)
+{
+    setAdapters({intelIGPU()});
+    WindowsGPUProbe probe;
+    useFakesWithProcessPDH(probe);
+    const auto gpus = probe.enumerateGPUs();
+    ASSERT_EQ(gpus.size(), 1U);
+
+    const int collectsBefore = processPDH().collects;
+    const auto counters = probe.readGPUCounters();
+    EXPECT_EQ(processPDH().collects, collectsBefore + 1);
+    const std::optional<double> utilization = iGPUUtilization(counters, gpus[0].id);
+    ASSERT_TRUE(utilization.has_value());
+    // A plain value: bugprone-unchecked-optional-access doesn't model ASSERT_TRUE's early return.
+    EXPECT_DOUBLE_EQ(utilization.value_or(-1.0), 20.0);
+    // What PDH would read now differs, but the per-process read takes the collect just made.
+    processPDH().engines[0].value = 70.0;
+    const auto processes = probe.readProcessGPUCounters();
+    EXPECT_EQ(processPDH().collects, collectsBefore + 1) << "No second collect in the same refresh";
+    const ProcessGPUCounters* iGPU = findProcess(processes, 10, LUID_IGPU);
+    ASSERT_NE(iGPU, nullptr);
+    EXPECT_DOUBLE_EQ(iGPU->gpuUtilPercent, 20.0) << "The adapter read's collect, the same figures";
+    EXPECT_EQ(probe.otherAdapterUsage().size(), 4U) << "Its other adapters' samples are kept apart as before";
+
+    // The next refresh collects again and both reads see its figures.
+    const std::optional<double> nextUtilization = iGPUUtilization(probe.readGPUCounters(), gpus[0].id);
+    ASSERT_TRUE(nextUtilization.has_value());
+    EXPECT_DOUBLE_EQ(nextUtilization.value_or(-1.0), 70.0);
+    const auto next = probe.readProcessGPUCounters();
+    EXPECT_EQ(processPDH().collects, collectsBefore + 2);
+    iGPU = findProcess(next, 10, LUID_IGPU);
+    ASSERT_NE(iGPU, nullptr);
+    EXPECT_DOUBLE_EQ(iGPU->gpuUtilPercent, 70.0);
+}
+
+// A per-process read with no adapter read before it collects for itself, every time; a collect is
+// taken once only, so a second per-process read in a row doesn't return the first one's figures.
+TEST_F(WindowsGPUProcessLuidFilterTest, APerProcessReadWithoutAPendingCollectCollectsForItself)
+{
+    setAdapters({intelIGPU()});
+    WindowsGPUProbe probe;
+    useFakesWithProcessPDH(probe);
+    ASSERT_EQ(probe.enumerateGPUs().size(), 1U);
+
+    const int collectsBefore = processPDH().collects;
+    static_cast<void>(probe.readProcessGPUCounters());
+    static_cast<void>(probe.readProcessGPUCounters());
+    EXPECT_EQ(processPDH().collects, collectsBefore + 2) << "A lone read collects each time";
+
+    static_cast<void>(probe.readGPUCounters());
+    static_cast<void>(probe.readProcessGPUCounters()); // takes the adapter read's collect
+    processPDH().engines[0].value = 55.0;
+    const auto second = probe.readProcessGPUCounters();
+    EXPECT_EQ(processPDH().collects, collectsBefore + 4);
+    const ProcessGPUCounters* iGPU = findProcess(second, 10, LUID_IGPU);
+    ASSERT_NE(iGPU, nullptr);
+    EXPECT_DOUBLE_EQ(iGPU->gpuUtilPercent, 55.0) << "Its own collect, not the one already taken";
+}
+
+// A collect left by an adapter read the shortest refresh interval ago or longer belongs to an earlier
+// refresh: the per-process read collects afresh rather than return its figures. One just inside it is
+// still this refresh's.
+TEST_F(WindowsGPUProcessLuidFilterTest, AnOldPendingCollectIsNotTakenForALaterPerProcessRead)
+{
+    setAdapters({intelIGPU()});
+    WindowsGPUProbe probe;
+    useFakesWithProcessPDH(probe);
+    ASSERT_EQ(probe.enumerateGPUs().size(), 1U);
+
+    constexpr std::chrono::milliseconds SHORTEST_REFRESH{Domain::Sampling::REFRESH_INTERVAL_MIN_MS};
+    static_cast<void>(probe.readGPUCounters());
+    fakeNow() += SHORTEST_REFRESH - std::chrono::milliseconds{1};
+    const int collects = processPDH().collects;
+    static_cast<void>(probe.readProcessGPUCounters());
+    EXPECT_EQ(processPDH().collects, collects) << "Just inside the interval: the adapter read's collect";
+
+    static_cast<void>(probe.readGPUCounters());
+    const int collectsAfterAdapterRead = processPDH().collects;
+    fakeNow() += SHORTEST_REFRESH;
+    processPDH().engines[0].value = 33.0;
+    const auto processes = probe.readProcessGPUCounters();
+    EXPECT_EQ(processPDH().collects, collectsAfterAdapterRead + 1);
+    const ProcessGPUCounters* iGPU = findProcess(processes, 10, LUID_IGPU);
+    ASSERT_NE(iGPU, nullptr);
+    EXPECT_DOUBLE_EQ(iGPU->gpuUtilPercent, 33.0);
+}
+
+// DXGI's counters carry only each adapter's id and memory size, which don't change while the factory
+// is current: they come from the enumeration, not from walking the adapters every sample (#5178). A
+// full rescan that replaces the factory forgets them, and the next enumeration lists the new set.
+TEST_F(WindowsGPURescanTest, DXGICountersReuseTheEnumeratedAdaptersUntilARescanReplacesTheFactory)
+{
+    setAdapters({intelIGPU()});
+    DXGIGPUProbe probe;
+    DXGIGPUProbeTestAccessor::useFakes(probe);
+    const auto gpus = probe.enumerateGPUs();
+    ASSERT_EQ(gpus.size(), 1U);
+
+    const int walksBefore = dxgiState().adapterEnumerations;
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        const auto counters = probe.readGPUCounters();
+        ASSERT_EQ(counters.size(), 1U);
+        EXPECT_EQ(counters[0].gpuId, gpus[0].id);
+        EXPECT_EQ(counters[0].memoryTotalBytes,
+                  adapterMemoryTotalBytes(true, intelIGPU().desc.DedicatedVideoMemory, intelIGPU().desc.SharedSystemMemory));
+        EXPECT_FALSE(counters[0].utilizationAvailable) << "Still unread, for PDH to fill";
+        EXPECT_FALSE(counters[0].memoryAvailable);
+    }
+    EXPECT_EQ(dxgiState().adapterEnumerations, walksBefore) << "No adapter walk per sample";
+
+    setAdapters({intelIGPU(), nvidiaGPU(0x200, 0x01)});
+    ASSERT_TRUE(probe.rescanGPUs(GPURescan::Full));
+    EXPECT_EQ(probe.readGPUCounters().size(), 2U) << "The new factory's adapters, before any enumeration";
+    const auto rescanned = probe.enumerateGPUs();
+    ASSERT_EQ(rescanned.size(), 2U);
+    const int walksAfterRescan = dxgiState().adapterEnumerations;
+    const auto counters = probe.readGPUCounters();
+    ASSERT_EQ(counters.size(), 2U);
+    EXPECT_EQ(counters[0].gpuId, rescanned[0].id);
+    EXPECT_EQ(counters[1].gpuId, rescanned[1].id);
+    EXPECT_EQ(counters[1].memoryTotalBytes, nvidiaGPU(0x200, 0x01).desc.DedicatedVideoMemory);
+    EXPECT_EQ(dxgiState().adapterEnumerations, walksAfterRescan);
+}
+
+// A walk cut short by a transient failure -- an adapter slot with no adapter, or a GetDesc1 that
+// fails -- reports what it found that sample but isn't kept: the next sample walks again, and its
+// complete walk is the one kept, without waiting for the factory to change (#5178).
+TEST_F(WindowsGPURescanTest, AFailedAdapterWalkIsNotKeptAndTheNextSampleWalksAgain)
+{
+    setAdapters({intelIGPU(), nvidiaGPU(0x200, 0x01)});
+    dxgiState().nullAdapterAt = 1;
+    DXGIGPUProbe probe;
+    DXGIGPUProbeTestAccessor::useFakes(probe);
+    ASSERT_EQ(probe.enumerateGPUs().size(), 1U) << "The enumeration stopped at the empty slot";
+
+    // The slot answers again: the cut-short enumeration wasn't kept, so this sample walks.
+    dxgiState().nullAdapterAt.reset();
+    int walks = dxgiState().adapterEnumerations;
+    EXPECT_EQ(probe.readGPUCounters().size(), 2U);
+    EXPECT_GT(dxgiState().adapterEnumerations, walks);
+
+    // That complete walk is kept.
+    walks = dxgiState().adapterEnumerations;
+    EXPECT_EQ(probe.readGPUCounters().size(), 2U);
+    EXPECT_EQ(dxgiState().adapterEnumerations, walks) << "A complete walk is kept";
+
+    // A sample's own walk that fails isn't kept either: a full rescan forgets the list, the next
+    // sample's GetDesc1 fails for the first adapter, and the sample after that walks again.
+    setAdapters({intelIGPU(), nvidiaGPU(0x200, 0x01)});
+    ASSERT_TRUE(probe.rescanGPUs(GPURescan::Full));
+    dxgiState().failingDescriptions = 1;
+    EXPECT_EQ(probe.readGPUCounters().size(), 1U) << "The adapter it could describe, this sample";
+    walks = dxgiState().adapterEnumerations;
+    const auto counters = probe.readGPUCounters();
+    EXPECT_EQ(counters.size(), 2U) << "The next sample's walk fills the list";
+    EXPECT_GT(dxgiState().adapterEnumerations, walks);
+    walks = dxgiState().adapterEnumerations;
+    EXPECT_EQ(probe.readGPUCounters().size(), 2U);
+    EXPECT_EQ(dxgiState().adapterEnumerations, walks) << "And is kept";
 }
 
 // =============================================================================
@@ -1230,7 +1402,7 @@ TEST_F(WindowsGPUAcceleratorTest, AnAcceleratorsUtilizationAndMemoryComeFromPDHB
 {
     setAdapters({intelIGPU()});
     dxgiState().accelerators = {intelNPU(), computeAccelerator()};
-    processPDH().adapterEngines = {
+    processPDH().engines = {
         {.name = engineInstance(10, LUID_IGPU, L"3D"), .value = 20.0},
         {.name = engineInstance(10, LUID_NPU, L"Compute"), .value = 35.0},
     };
@@ -1240,7 +1412,6 @@ TEST_F(WindowsGPUAcceleratorTest, AnAcceleratorsUtilizationAndMemoryComeFromPDHB
     };
     WindowsGPUProbe probe;
     useAcceleratorFakes(probe);
-    WindowsGPUProbeTestAccessor::setAdapterPDH(probe, fakeAdapterPDHProbe());
     const auto adapters = probe.enumerateGPUs();
     ASSERT_EQ(adapters.size(), 3U);
 

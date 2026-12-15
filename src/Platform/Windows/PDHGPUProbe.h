@@ -37,26 +37,17 @@ struct AdapterMemoryUsage
 /// Uses persistent wildcard counters ("GPU Engine(*)"), which PDH re-expands on
 /// every collection, so new GPU-using processes are discovered automatically each
 /// sample without expensive instance re-enumeration.
+///
+/// One query holds every counter it reads -- "GPU Engine", "GPU Process Memory" and "GPU Adapter
+/// Memory" -- and each readProcessGPUCounters() collects it once and reads both the per-process
+/// figures and the adapter ones from that collect, the "GPU Engine" array formatted and walked once
+/// for both (#5178).
 class PDHGPUProbe
 {
   public:
     struct Impl;
 
-    /// Which figures this probe's query collects, so each query adds only the counters it uses
-    /// (#1175). Both add "GPU Engine(*)": PDH computes rates per query between its own collects,
-    /// and the process and system samplers run at different intervals, so neither query can
-    /// borrow the other's engine rates (#1034).
-    enum class Role : std::uint8_t
-    {
-        /// Per-process utilization and memory: "GPU Engine" and "GPU Process Memory".
-        Process,
-        /// Adapter utilization and memory in use: "GPU Engine" and "GPU Adapter Memory". Its
-        /// readProcessGPUCounters() returns no processes; it refreshes adapterUtilization() and
-        /// adapterMemory().
-        Adapter,
-    };
-
-    explicit PDHGPUProbe(Role role = Role::Process);
+    PDHGPUProbe();
     ~PDHGPUProbe();
 
     /// Test-only: construct around a pre-populated Impl (e.g. with an injected fake PDH
@@ -74,12 +65,12 @@ class PDHGPUProbe
     /// @brief Check if PDH GPU counters are available
     [[nodiscard]] bool isAvailable() const;
 
-    /// @brief Collect this probe's query and read per-process GPU utilization counters
-    /// @return Vector of per-process GPU counters with utilization percentages; always empty for
-    ///         Role::Adapter, which reads only the adapter figures
+    /// @brief Collect this probe's query once, and read the per-process GPU counters and the adapter
+    /// figures (adapterUtilization(), adapterMemory()) from that collect
+    /// @return Vector of per-process GPU counters with utilization percentages
     [[nodiscard]] std::vector<ProcessGPUCounters> readProcessGPUCounters();
 
-    /// Per-adapter GPU utilization (Role::Adapter only) from the most recent readProcessGPUCounters() call, keyed by
+    /// Per-adapter GPU utilization from the most recent readProcessGPUCounters() call, keyed by
     /// "GPU_<luid>" (DXGI's luidId format). For each engine the sum over processes, then the
     /// busiest engine, as Task Manager defines it (#1033). Empty -- unread -- after a warm-up collect
     /// (no rates yet) and after any failed collect, so neither publishes 0% or a stale reading (#1166).
@@ -92,7 +83,7 @@ class PDHGPUProbe
     /// readable value: unread (a gap), never idle, even when adapterUtilizationCurrent() (#1166).
     [[nodiscard]] std::unordered_set<std::string> adapterUtilizationUnread() const;
 
-    /// Adapter-wide GPU memory in use (Role::Adapter only) from the most recent readProcessGPUCounters() call, keyed by
+    /// Adapter-wide GPU memory in use from the most recent readProcessGPUCounters() call, keyed by
     /// "GPU_<luid>". Unlike DXGI's QueryVideoMemoryInfo, which reports only the calling process,
     /// this covers every process on the adapter (#1029). Empty after a failed collect (#1166).
     [[nodiscard]] std::unordered_map<std::string, AdapterMemoryUsage> adapterMemory() const;
@@ -122,10 +113,15 @@ class PDHGPUProbe
     [[nodiscard]] CacheStats instanceCacheStats() const;
 
   private:
-    /// Role::Adapter's reads after a collect: adapter memory in use (every collect, it is a
-    /// gauge) and adapter utilization (once warmed up). Neither builds per-process aggregates.
+    /// The reads after a collect: adapter memory in use (every collect, it is a gauge); the
+    /// "GPU Engine" and "GPU Process Memory" arrays into the Impl's samples (once warmed up); then
+    /// from those samples the adapter utilization and the per-process counters.
     void readAdapterMemory();
-    void readAdapterUtilization();
+    /// @return Whether the "GPU Engine" array was read (an empty one included)
+    bool readEngineSamples();
+    void readProcessMemorySamples();
+    void aggregateAdapterUtilization();
+    [[nodiscard]] std::vector<ProcessGPUCounters> aggregateProcesses();
 
     std::unique_ptr<Impl> m_Impl;
 };

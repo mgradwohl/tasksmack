@@ -6,6 +6,7 @@
 // against a warm cache" from "cache churn forcing repeated parses" as the actual cause.
 
 #include "Platform/Windows/PDHGPUProbe.h"
+#include "Platform/Windows/WindowsGPUProbe.h"
 
 #include <benchmark/benchmark.h>
 
@@ -35,7 +36,7 @@ namespace
 // struct, so not reusable directly from here).
 struct WideStringHash
 {
-    using is_transparent = void;
+    using is_transparent = void; // NOLINT(readability-identifier-naming) - the standard library's name
     [[nodiscard]] std::size_t operator()(std::wstring_view value) const noexcept
     {
         return std::hash<std::wstring_view>{}(value);
@@ -177,5 +178,36 @@ static void BM_PDHGPUProbe_ReadProcessGPUCounters(benchmark::State& state)
     state.counters["gpu_process_entries"] = benchmark::Counter(static_cast<double>(counters.size()));
 }
 BENCHMARK(BM_PDHGPUProbe_ReadProcessGPUCounters);
+
+// One GPU sampler refresh as GPUModel::refreshAt() makes it (#5178): the adapters' counters, then
+// the per-process ones, back to back. On Windows that is DXGI's counters, NVML's where it has the
+// adapter, the D3DKMT adapter perf data and PDH's adapter and per-process figures -- the real ones
+// of this machine, so the figure depends on its adapters and on what is using them.
+static void BM_WindowsGPUProbe_Refresh(benchmark::State& state)
+{
+    Platform::WindowsGPUProbe probe;
+    const auto gpus = probe.enumerateGPUs();
+    if (gpus.empty())
+    {
+        state.SkipWithMessage("No GPU adapters on this machine");
+        return;
+    }
+
+    // The first refresh is PDH's warm-up collect; excluded from the timed loop.
+    auto warmupCounters = probe.readGPUCounters();
+    auto warmupProcesses = probe.readProcessGPUCounters();
+    benchmark::DoNotOptimize(warmupCounters);
+    benchmark::DoNotOptimize(warmupProcesses);
+
+    for (auto _ : state)
+    {
+        auto counters = probe.readGPUCounters();
+        auto processes = probe.readProcessGPUCounters();
+        benchmark::DoNotOptimize(counters.data());
+        benchmark::DoNotOptimize(processes.data());
+    }
+    state.counters["adapters"] = benchmark::Counter(static_cast<double>(gpus.size()));
+}
+BENCHMARK(BM_WindowsGPUProbe_Refresh)->Unit(benchmark::kMicrosecond);
 
 } // namespace

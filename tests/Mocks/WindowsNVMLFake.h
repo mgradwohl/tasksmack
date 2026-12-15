@@ -477,6 +477,7 @@ inline void* fakeLoadLibrary()
     return fakeLibrary().present ? fakeModule() : nullptr;
 }
 
+// NOLINTNEXTLINE(misc-const-correctness) - the signature of NVMLLibraryFunctions::getProcAddress
 inline NVMLLibraryFunctions::Proc fakeGetProcAddress(void* module, const char* name)
 {
     fakeLibrary().lookups.emplace_back(name);
