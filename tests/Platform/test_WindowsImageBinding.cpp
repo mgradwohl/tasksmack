@@ -1115,7 +1115,7 @@ using NtCreateSectionFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, void*, PLARGE_INTEG
 using NtMapViewOfSectionFn = LONG(NTAPI*)(HANDLE, HANDLE, PVOID*, ULONG_PTR, SIZE_T, PLARGE_INTEGER, PSIZE_T, ULONG, ULONG, ULONG);
 using NtUnmapViewOfSectionFn = LONG(NTAPI*)(HANDLE, PVOID);
 
-/// An image section (cmd.exe's, or a copy's), mapped into this process as Windows maps a program
+/// An image section (of a copy of cmd.exe), mapped into this process as Windows maps a program
 /// (PAGE_EXECUTE_WRITECOPY), as a process that swaps a decoy in for its own image maps it. Nothing in it runs: no loader
 /// sees it, and no thread starts there. Unmapped when it goes.
 struct ProgramDecoy
@@ -1124,7 +1124,7 @@ struct ProgramDecoy
     void* view = nullptr;
     ULONG size = 0;
 
-    explicit ProgramDecoy(std::filesystem::path image = systemFile(L"cmd.exe")) : path(std::move(image)), size(fileSize(path))
+    explicit ProgramDecoy(std::filesystem::path image) : path(std::move(image)), size(fileSize(path))
     {
         const auto createSection = Windows::ntdllProc<NtCreateSectionFn>("NtCreateSection");
         const auto mapView = Windows::ntdllProc<NtMapViewOfSectionFn>("NtMapViewOfSection");
@@ -1245,6 +1245,20 @@ class WindowsImageBindingRealTest : public ::testing::Test
             std::filesystem::temp_directory_path() / std::format("tasksmack-image-binding-{}-{}.bin", GetCurrentProcessId(), info->name());
         std::ofstream(m_Scratch, std::ios::binary) << "abc";
         return lockedWith(m_Scratch, sddl) ? m_Scratch : std::filesystem::path{};
+    }
+
+    /// A copy of cmd.exe in the temp folder, or empty when it can't be made. Not the system's own file: in Windows
+    /// Sandbox that one is the host's (\Device\vmsmb), which the image check refuses to read before it asks Windows
+    /// anything (#5137).
+    [[nodiscard]] std::filesystem::path copyOfCmd()
+    {
+        const auto* const info = ::testing::UnitTest::GetInstance()->current_test_info();
+        m_Scratch =
+            std::filesystem::temp_directory_path() / std::format("tasksmack-image-binding-{}-{}.exe", GetCurrentProcessId(), info->name());
+        std::error_code ec;
+        const bool copied =
+            std::filesystem::copy_file(systemFile(L"cmd.exe"), m_Scratch, std::filesystem::copy_options::overwrite_existing, ec);
+        return copied ? m_Scratch : std::filesystem::path{};
     }
 
     /// Gives @p path @p sddl as its whole DACL (protected, so nothing is inherited).
@@ -1429,7 +1443,7 @@ TEST_F(WindowsImageBindingRealTest, AnImageAwayFromItsEntryPointIsBoundByWindows
 // size. It is an image mapping made to run, under that file's name, of that size; Windows' answer refuses it.
 TEST_F(WindowsImageBindingRealTest, ADecoyAtThePebsHintIsRefused)
 {
-    const ProgramDecoy decoy;
+    const ProgramDecoy decoy(copyOfCmd());
     ASSERT_NE(decoy.view, nullptr);
     StagedSelf::entryNotImage = true;
     StagedSelf::pebHint = decoy.base();
@@ -1447,7 +1461,7 @@ TEST_F(WindowsImageBindingRealTest, ADecoyAtThePebsHintIsRefused)
 // all the decoy's; Windows' answer refuses it before its memory is compared.
 TEST_F(WindowsImageBindingRealTest, ADecoyAtTheEntryPointIsRefused)
 {
-    const ProgramDecoy decoy;
+    const ProgramDecoy decoy(copyOfCmd());
     ASSERT_NE(decoy.view, nullptr);
     StagedSelf::pretendEntry = reinterpret_cast<void*>(decoy.base() + 0x1000); // NOLINT(performance-no-int-to-ptr) - inside the decoy
     StagedSelf::pretendSize = decoy.size;
@@ -1491,12 +1505,7 @@ TEST_F(WindowsImageBindingRealTest, AResourceMappedDecoyIsNeverTakenAsTheImage)
 // it, in a folder it can write, so neither path keeps the binding.
 TEST_F(WindowsImageBindingRealTest, ADecoyThisUserPutAtItsCreationNameIsRefused)
 {
-    const auto* const info = ::testing::UnitTest::GetInstance()->current_test_info();
-    m_Scratch =
-        std::filesystem::temp_directory_path() / std::format("tasksmack-image-binding-{}-{}.exe", GetCurrentProcessId(), info->name());
-    std::error_code ec;
-    ASSERT_TRUE(std::filesystem::copy_file(systemFile(L"cmd.exe"), m_Scratch, std::filesystem::copy_options::overwrite_existing, ec))
-        << ec.message();
+    ASSERT_FALSE(copyOfCmd().empty());
     constexpr std::string_view PLACED = ", and TaskSmack's account could have put the file at the name it was started from";
     {
         const ProgramDecoy decoy(m_Scratch);
