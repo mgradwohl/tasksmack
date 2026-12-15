@@ -425,10 +425,16 @@ TEST_F(KeyedLookupTest, AFullTableOfKeysInFlightTurnsANewKeyAway)
     setGate(false);
     KeyedLookup<std::string> lookup({.threadName = LOOKUP_THREAD_NAME, .maxEntries = 2}, &lookUp);
     (void) lookup.find("A");
+    bool entered = false;
     {
         std::unique_lock lock(calls().mutex); // "A" is taken off the queue into its (held) lookup
-        ASSERT_TRUE(calls().gateChanged.wait_for(lock, LOOKUP_WAIT, [] { return calls().entered == 1; }));
+        entered = calls().gateChanged.wait_for(lock, LOOKUP_WAIT, [] { return calls().entered == 1; });
     }
+    if (!entered)
+    {
+        setGate(true); // before the assertion returns: the lookup's destructor joins a worker the gate would hold
+    }
+    ASSERT_TRUE(entered) << "A's lookup never began";
     EXPECT_FALSE(lookup.find("B").has_value()) << "queued";
     EXPECT_FALSE(lookup.find("C").has_value()) << "turned away: A and B are both in flight";
     EXPECT_EQ(lookup.size(), 2U) << "A and B kept; C isn't held";
