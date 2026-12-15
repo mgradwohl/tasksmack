@@ -1,17 +1,24 @@
 /// @file test_ProcessActionsContract.cpp
 /// @brief Cross-platform contract tests for Platform::IProcessActions via Platform::makeProcessActions()
 
+#include "Platform/CpuAffinity.h"
 #include "Platform/Factory.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/IProcessProbe.h"
+#include "Platform/IoPriorityTypes.h"
 #include "Platform/ProcessTypes.h"
+#include "Platform/SchedPolicy.h"
+#include "Platform/WaitChain.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <expected>
 #include <limits>
+#include <stop_token>
 #include <string>
+#include <string_view>
 
 #ifdef _WIN32
 // clang-format off
@@ -224,6 +231,105 @@ TEST(ProcessActionsContractTest, ResumeReachesTheProcessWhenTheStartTimeMatches)
     const auto result = actions->resume({.pid = own.pid, .startTimeTicks = own.startTimeTicks});
 
     EXPECT_TRUE(result.success) << result.errorMessage;
+}
+
+/// Only what IProcessActions requires: every other action is left to the interface's defaults.
+class BareProcessActions final : public IProcessActions
+{
+  public:
+    [[nodiscard]] ProcessActionCapabilities actionCapabilities() const override
+    {
+        return {};
+    }
+    [[nodiscard]] ProcessActionResult terminate(const ProcessTarget& /*target*/) override
+    {
+        return ProcessActionResult::error("bare");
+    }
+    [[nodiscard]] ProcessActionResult kill(const ProcessTarget& /*target*/) override
+    {
+        return ProcessActionResult::error("bare");
+    }
+    [[nodiscard]] ProcessActionResult stop(const ProcessTarget& /*target*/) override
+    {
+        return ProcessActionResult::error("bare");
+    }
+    [[nodiscard]] ProcessActionResult resume(const ProcessTarget& /*target*/) override
+    {
+        return ProcessActionResult::error("bare");
+    }
+    [[nodiscard]] ProcessActionResult setPriority(const ProcessTarget& /*target*/, int32_t /*nice*/) override
+    {
+        return ProcessActionResult::error("bare");
+    }
+    [[nodiscard]] ProcessActionResult
+    setIoPriority(const ProcessTarget& /*target*/, IoPriorityClass /*ioClass*/, int32_t /*level*/) override
+    {
+        return ProcessActionResult::error("bare");
+    }
+    [[nodiscard]] IoPriorityReadResult getIoPriority(const ProcessTarget& /*target*/) override
+    {
+        return std::unexpected(std::string("bare"));
+    }
+};
+
+/// A refusal: not done, not cancelled, not something an administrator could do, and saying why.
+void expectRefused(const ProcessActionResult& result, std::string_view what)
+{
+    EXPECT_FALSE(result.success) << what;
+    EXPECT_FALSE(result.permissionDenied) << what << ": acting as an administrator wouldn't help";
+    EXPECT_FALSE(result.cancelled) << what;
+    EXPECT_TRUE(result.errorMessage.contains("available")) << what << ": " << result.errorMessage;
+}
+
+// What a platform doesn't implement, IProcessActions refuses as unsupported, matching the capability defaults that
+// keep the menus from offering it: nothing is acted on, and nothing is remembered.
+TEST(ProcessActionsContractTest, ThePlatformDefaultsRefuseWhatAPlatformDoesntImplement)
+{
+    BareProcessActions actions;
+    const ProcessTarget target{.pid = 4242, .startTimeTicks = 7};
+    const std::stop_source stop;
+
+    expectRefused(actions.launchSyscallTrace(target), "syscall trace");
+    expectRefused(actions.openFileLocation(target), "open file location");
+    expectRefused(actions.runProgram({}), "run program");
+    expectRefused(actions.setAffinity(target, CpuAffinity{}), "affinity");
+    expectRefused(actions.setSchedPolicy(target, SchedPolicy::Batch, 0, RealtimeThreads::Keep), "scheduling policy");
+    expectRefused(actions.sendSignal(target, ProcessSignal::Hangup), "signal");
+    expectRefused(actions.setEfficiencyMode(target, true), "efficiency mode");
+    expectRefused(actions.closeConnection(target, 99), "close connection");
+    expectRefused(actions.closeTcpConnection(target, {}), "close TCP connection");
+    expectRefused(actions.actOnThread(target, 1, 2, ThreadAction::Suspend), "thread action");
+    expectRefused(actions.runAuthorized({}, stop.get_token()), "run as administrator");
+
+    const auto hash = actions.imageSha256(target, stop.get_token());
+    ASSERT_FALSE(hash.has_value());
+    EXPECT_TRUE(hash.error().contains("isn't available")) << hash.error();
+
+    const ProcessDumpResult dump = actions.createDump(target, "dumps", stop.get_token());
+    ASSERT_FALSE(dump.has_value());
+    EXPECT_EQ(dump.error(), DUMP_UNSUPPORTED_MESSAGE);
+    const DumpSpace space = actions.dumpSpace(target, "dumps");
+    EXPECT_FALSE(space.freeBytes.has_value()) << "nothing read";
+    EXPECT_EQ(actions.dumpFolderAccess("dumps").access, DumpFolderAccess::NotChecked);
+    const FolderChoice folder = actions.chooseDumpFolder("dumps", nullptr);
+    ASSERT_FALSE(folder.has_value());
+    EXPECT_EQ(folder.error(), FOLDER_CHOICE_UNSUPPORTED_MESSAGE);
+
+    const WaitChainReadResult chains = actions.readWaitChains(target, stop.get_token());
+    EXPECT_EQ(chains.status, WaitChainReadStatus::Unsupported);
+    EXPECT_EQ(chains.detail, WAIT_CHAIN_UNSUPPORTED_MESSAGE);
+    EXPECT_TRUE(chains.threads.empty());
+
+    actions.rememberEfficiencyPriorityClass(target, 0x20);
+    actions.setEfficiencyPriorityClassToRestore(target, 0x20);
+    EXPECT_FALSE(actions.efficiencyPriorityClassToRestore(target).has_value()) << "nothing is remembered";
+    actions.forgetEfficiencyPriorityClass(target);
+    EXPECT_FALSE(actions.efficiencyNiceToRestore(target).has_value());
+
+    const CpuAffinityLayout layout = actions.affinityLayout();
+    EXPECT_TRUE(layout.groupSizes.empty());
+    EXPECT_TRUE(layout.online.empty());
+    EXPECT_TRUE(layout.efficiencyClassByCpu.empty());
 }
 
 } // namespace
