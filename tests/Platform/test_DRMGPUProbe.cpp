@@ -1831,6 +1831,28 @@ TEST(DRMGPUProbeQueryReplyTest, I915MemRegions_UsedOnlyWhenTheKernelAccountsForI
     EXPECT_FALSE(DRMGPUProbe::summarizeI915MemRegions(privileged.bytes(8)).has_value());
 }
 
+// A reply shorter than its own header, so without even a region count, is rejected rather than read: the trims above
+// only cut into the regions.
+TEST(DRMGPUProbeQueryReplyTest, MemRegions_AReplyShorterThanItsHeaderIsRejected)
+{
+    drm_xe_mem_region vram{};
+    vram.mem_class = DRM_XE_MEM_REGION_CLASS_VRAM;
+    vram.total_size = 8 * GIB;
+    vram.used = 1 * GIB;
+    const QueryReply xe(offsetof(drm_xe_query_mem_regions, mem_regions), std::vector{vram});
+    EXPECT_FALSE(DRMGPUProbe::summarizeXeMemRegions(xe.bytes().first(offsetof(drm_xe_query_mem_regions, mem_regions) - 1)).has_value());
+    EXPECT_FALSE(DRMGPUProbe::summarizeXeMemRegions({}).has_value()) << "an empty reply";
+
+    drm_i915_memory_region_info lmem{};
+    lmem.region.memory_class = I915_MEMORY_CLASS_DEVICE;
+    lmem.probed_size = 8 * GIB;
+    lmem.unallocated_size = 6 * GIB;
+    const std::size_t header = offsetof(drm_i915_query_memory_regions, regions);
+    const QueryReply i915(header, std::vector{lmem});
+    EXPECT_FALSE(DRMGPUProbe::summarizeI915MemRegions(i915.bytes().first(header - 1)).has_value());
+    EXPECT_FALSE(DRMGPUProbe::summarizeI915MemRegions({}).has_value()) << "an empty reply";
+}
+
 #endif // __has_include(<drm/xe_drm.h>) && __has_include(<drm/i915_drm.h>)
 
 // =============================================================================
