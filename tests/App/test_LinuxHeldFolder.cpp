@@ -136,6 +136,32 @@ TEST_F(LinuxHeldFolderTest, ListsOnlyPlainFilesSorted)
     EXPECT_TRUE(none->empty());
 }
 
+// The folders on the way, when they are there: a custom theme in themes/ (#4257), read, listed and made in, one and two
+// levels down, each folder entered through the one before it.
+TEST_F(LinuxHeldFolderTest, ReadsListsAndMakesInsideFoldersThatAreThere)
+{
+    ASSERT_TRUE(m_Held->createFolder("themes").has_value());
+    std::ofstream(in("themes/dark.toml")) << "name = \"dark\"\n";
+    const auto dark = m_Held->readFile("themes/dark.toml");
+    ASSERT_TRUE(dark.has_value()) << dark.error();
+    EXPECT_EQ(dark->value_or(""), "name = \"dark\"\n");
+
+    ASSERT_TRUE(m_Held->createFolder("themes/mine").has_value());
+    EXPECT_TRUE(std::filesystem::is_directory(in("themes/mine")));
+    std::ofstream(in("themes/mine/light.toml")) << "name = \"light\"\n";
+    const auto light = m_Held->readFile("themes/mine/light.toml");
+    ASSERT_TRUE(light.has_value()) << light.error();
+    EXPECT_EQ(light->value_or(""), "name = \"light\"\n");
+
+    const auto names = m_Held->listFiles("themes/mine");
+    ASSERT_TRUE(names.has_value()) << names.error();
+    EXPECT_EQ(*names, (std::vector<std::filesystem::path>{"light.toml"}));
+
+    const auto absent = m_Held->readFile("themes/mine/absent.toml");
+    ASSERT_TRUE(absent.has_value());
+    EXPECT_FALSE(absent->has_value()) << "in a folder that's there, a missing file is still just missing";
+}
+
 TEST_F(LinuxHeldFolderTest, CreateFolderIsIdempotentAndRefusesAFileOrLinkInTheWay)
 {
     ASSERT_TRUE(m_Held->createFolder("themes").has_value());
