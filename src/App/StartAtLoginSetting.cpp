@@ -24,6 +24,15 @@ namespace StartAtLogin = Domain::StartAtLogin;
 namespace
 {
 
+/// No answer on whose entry it is in time (#5136): nothing read or changed.
+[[nodiscard]] StartAtLogin::Status noAnswerStatus()
+{
+    StartAtLogin::Status unknown =
+        StartAtLogin::failed(std::format("{} Open Settings again to retry.", SessionAccountCheck::NO_ANSWER_REASON));
+    unknown.accountUnknown = true;
+    return unknown;
+}
+
 /// On the worker, before the entry is touched (#3671): the status to end with when this TaskSmack runs as another
 /// account than the session's signed-in user (@p account says), or the check gives no answer in time (#5136); else
 /// nullopt. Waits for the check's answer.
@@ -36,10 +45,7 @@ namespace
     std::optional<Platform::SessionAccount> session = account->wait();
     if (!session.has_value())
     {
-        StartAtLogin::Status unknown =
-            StartAtLogin::failed(std::format("{} Open Settings again to retry.", SessionAccountCheck::NO_ANSWER_REASON));
-        unknown.accountUnknown = true;
-        return unknown;
+        return noAnswerStatus();
     }
     if (!session->otherAccount)
     {
@@ -191,9 +197,9 @@ void StartAtLoginSetting::setEnabled(bool enabled)
     {
         return;
     }
-    if (m_StartupCheck.has_value())
+    if (m_StartupCheck.has_value() && startupCheckDue())
     {
-        // The startup check still to run follows what the user chose now, by this build, so it never writes back an
+        // The startup check about to run follows what the user chose now, by this build, so it never writes back an
         // entry they just turned off (#5136).
         m_StartupCheck->intended = enabled;
         m_StartupCheck->seenBy = m_StartupCheck->thisBuild;
@@ -208,6 +214,15 @@ void StartAtLoginSetting::setEnabled(bool enabled)
 
 void StartAtLoginSetting::start(std::optional<bool> enabled)
 {
+    if (enabled.has_value() && m_StartupCheck.has_value() && !startupCheckDue())
+    {
+        // Still no answer on whose entry it is, and the startup check waits for one: a change now could run before it,
+        // ahead of the uninstall mark (#5136 review). Refused as a change that waited would be, without the wait.
+        spdlog::warn("Start at sign-in: {}", SessionAccountCheck::NO_ANSWER_REASON);
+        m_Changing = false;
+        m_Status = noAnswerStatus();
+        return;
+    }
     m_Changing = enabled.has_value();
     m_StartupCheckRunning = false;
     if (enabled.has_value())

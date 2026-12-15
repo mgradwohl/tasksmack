@@ -481,8 +481,8 @@ TEST(StartAtLoginOtherAccountTest, AChangeMadeWhileTheStartupCheckWaitsRunsAfter
     StartAtLoginSetting setting(entry, check);
     setting.startupCheck(true, "0.0.1+older", buildIdentity()); // turned on by an older build: it would write it back
     setting.waitForTesting();
+    release.set_value(); // before any assertion, so a failed one doesn't leave the reader waiting
     ASSERT_TRUE(setting.status().accountUnknown);
-    release.set_value();
     while (!check->result().has_value())
     {
         std::this_thread::yield();
@@ -497,6 +497,42 @@ TEST(StartAtLoginOtherAccountTest, AChangeMadeWhileTheStartupCheckWaitsRunsAfter
     EXPECT_EQ(data.command, std::nullopt);
     EXPECT_EQ(setting.status().state, StartAtLoginState::Off);
     EXPECT_FALSE(setting.status().fromStartupCheck) << "the last status is the user's change";
+}
+
+// #5136 review: a change asked for while the startup check still waits for the account answer is refused at once, not
+// run ahead of it. Once the answer comes the startup check runs, takes the mark, and nothing was written meanwhile.
+TEST(StartAtLoginOtherAccountTest, AChangeAskedForBeforeTheAnswerIsRefusedAndTheStartupCheckStillRunsFirst)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    entry->with([](FakeStartAtLogin::Data& d) { d.uninstallMark = true; });
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+    setting.startupCheck(true, buildIdentity(), buildIdentity());
+    setting.waitForTesting();
+    setting.setEnabled(true); // the answer isn't in yet
+    const Domain::StartAtLogin::Status refused = setting.status();
+    release.set_value();
+    EXPECT_TRUE(refused.accountUnknown);
+    EXPECT_FALSE(setting.busy()) << "refused at once, not queued or run";
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    static_cast<void>(setting.poll()); // the answer is in: the startup check runs
+    setting.waitForTesting();
+    const FakeStartAtLogin::Data data = entry->with([](const FakeStartAtLogin::Data& d) { return d; });
+    EXPECT_EQ(data.markTakes, 1);
+    EXPECT_EQ(data.writes, 0) << "the refused change wrote nothing";
+    EXPECT_TRUE(setting.status().fromStartupCheck);
+    EXPECT_TRUE(setting.status().uninstalled);
 }
 
 // #5136 security re-review: a startup check that throws, once the late answer lets it run, ends there. It isn't run
@@ -517,8 +553,8 @@ TEST(StartAtLoginOtherAccountTest, AStartupCheckThatThrowsAfterTheLateAnswerEnds
     StartAtLoginSetting setting(entry, check);
     setting.startupCheck(true, buildIdentity(), buildIdentity());
     setting.waitForTesting();
+    release.set_value(); // before any assertion, so a failed one doesn't leave the reader waiting
     ASSERT_TRUE(setting.status().accountUnknown);
-    release.set_value();
     while (!check->result().has_value())
     {
         std::this_thread::yield();
