@@ -2,6 +2,7 @@
 
 #include "Platform/BrokerProtocol.h"
 #include "Platform/IPrivilegedBroker.h"
+#include "Platform/ThreadName.h"
 #include "Platform/Windows/BrokerHelper.h"
 #include "Platform/Windows/PipeBroker.h"
 #include "Platform/Windows/WinString.h"
@@ -448,7 +449,14 @@ void AvailabilityCheck::begin()
                        // exit doesn't wait for it. The thread shares the state, so it may outlive this object.
                        try
                        {
-                           std::thread([state = m_State] { runAvailabilityCheck(*state); }).detach();
+                           std::thread(
+                               [state = m_State]
+                               {
+                                   // Named here, not in runAvailabilityCheck(): run in place, it mustn't rename its caller.
+                                   static_cast<void>(setCurrentThreadName(HELPER_CHECK_THREAD_NAME));
+                                   runAvailabilityCheck(*state);
+                               })
+                               .detach();
                        }
                        catch (const std::system_error&)
                        {
