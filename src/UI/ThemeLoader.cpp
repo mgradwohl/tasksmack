@@ -782,18 +782,12 @@ template<typename OnFile> void forEachThemeFile(const std::filesystem::path& the
 
 auto ThemeLoader::discoverThemes(const std::filesystem::path& themesDir) -> std::vector<ThemeInfo>
 {
+    // The themes loadDirectory() loads, which is what the app lists: one path for both, so a test of either covers it.
     std::vector<ThemeInfo> themes;
-    forEachThemeFile(themesDir,
-                     [&themes](const std::filesystem::path& path)
-                     {
-                         if (auto info = loadThemeInfo(path))
-                         {
-                             themes.push_back(std::move(*info));
-                         }
-                     });
-
-    // Sort by name for consistent UI ordering
-    std::ranges::sort(themes, {}, &ThemeInfo::name);
+    for (LoadedTheme& theme : loadDirectory(themesDir))
+    {
+        themes.push_back(std::move(theme.info));
+    }
     return themes;
 }
 
@@ -803,22 +797,10 @@ auto ThemeLoader::loadDirectory(const std::filesystem::path& themesDir) -> std::
     forEachThemeFile(themesDir,
                      [&themes](const std::filesystem::path& path)
                      {
-                         // By the path itself, as loadThemeInfo() (#4315); read once and parsed once (#4429).
-                         const std::optional<std::string> text = Core::readWholeFile(path);
-                         if (!text.has_value())
+                         if (std::optional<LoadedTheme> theme = loadThemeFile(path))
                          {
-                             spdlog::error("Failed to read theme {}: it couldn't be opened", Core::pathToUtf8(path));
-                             return;
+                             themes.push_back(std::move(*theme));
                          }
-                         auto theme = loadFromString(*text, path);
-                         if (!theme.has_value())
-                         {
-                             spdlog::error("{}", theme.error());
-                             return;
-                         }
-                         // As loadTheme() logs a theme it reads from a file; the release smoke check looks for it.
-                         spdlog::info("Loaded theme: {} from {}", theme->scheme.name, Core::pathToUtf8(path));
-                         themes.push_back(std::move(*theme));
                      });
     ThemeCatalog::sortByName(themes, &LoadedTheme::info); // As discoverThemes() sorts, by name
     return themes;
@@ -901,31 +883,36 @@ auto ThemeLoader::loadThemeInfo(const std::filesystem::path& path) -> std::optio
     return loadThemeInfoFromString(*text, path);
 }
 
-auto ThemeLoader::loadTheme(const std::filesystem::path& path) -> std::optional<ColorScheme>
+auto ThemeLoader::loadThemeFile(const std::filesystem::path& path) -> std::optional<LoadedTheme>
 {
-    // By the path itself, as loadThemeInfo() (#4315).
+    // By the path itself (#4315): parse_file() opened the UTF-8 name, which for a lone surrogate names another file.
+    // Read once and parsed once (#4429).
     const std::optional<std::string> text = Core::readWholeFile(path);
     if (!text.has_value())
     {
         spdlog::error("Failed to read theme {}: it couldn't be opened", Core::pathToUtf8(path));
         return std::nullopt;
     }
-    try
+    auto theme = loadFromString(*text, path);
+    if (!theme.has_value())
     {
-        ColorScheme scheme = schemeFromTable(toml::parse(*text, Core::pathToUtf8(path)));
-        spdlog::info("Loaded theme: {} from {}", scheme.name, Core::pathToUtf8(path));
-        return scheme;
-    }
-    catch (const toml::parse_error& err)
-    {
-        spdlog::error("Failed to parse theme {}: {}", Core::pathToUtf8(path), err.description());
+        spdlog::error("{}", theme.error());
         return std::nullopt;
     }
-    catch (const std::exception& ex)
+    // The release smoke check looks for this line.
+    spdlog::info("Loaded theme: {} from {}", theme->scheme.name, Core::pathToUtf8(path));
+    return std::move(*theme);
+}
+
+auto ThemeLoader::loadTheme(const std::filesystem::path& path) -> std::optional<ColorScheme>
+{
+    // The file as loadDirectory() reads each one, so a test of this covers the app's path.
+    std::optional<LoadedTheme> theme = loadThemeFile(path);
+    if (!theme.has_value())
     {
-        spdlog::error("Failed to load theme {}: {}", Core::pathToUtf8(path), ex.what());
         return std::nullopt;
     }
+    return std::move(theme->scheme);
 }
 
 auto ThemeLoader::loadThemeFromString(std::string_view tomlText, std::string_view sourceName) -> std::optional<ColorScheme>

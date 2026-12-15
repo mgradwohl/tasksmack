@@ -899,13 +899,12 @@ FULL_PR = {
     "DEV_TOOLS_RESULT": "skipped",
     "DEV_TOOLS_WINDOWS_RESULT": "skipped",
     "EVENT_NAME": "pull_request",
-    "SCHEDULE": "",
     "REF": "refs/pull/1/merge",
     "LINUX_RESULT": "success",
     "WINDOWS_RESULT": "success",
     "LINUX_RELEASE_RESULT": "success",
     "WINDOWS_RELEASE_RESULT": "skipped",
-    "LINUX_UNITY_RESULT": "skipped",
+    "LINUX_UNITY_RESULT": "success",
     "DOCS_RESULT": "success",
     "LINUX_TIDY_MODE": "changed",
     "LINUX_TIDY_OUTCOME": "success",
@@ -917,6 +916,7 @@ SKIPPED_CPP = {
     "LINUX_RESULT": "skipped",
     "WINDOWS_RESULT": "skipped",
     "LINUX_RELEASE_RESULT": "skipped",
+    "LINUX_UNITY_RESULT": "skipped",
     "LINUX_TIDY_MODE": "",
     "LINUX_TIDY_OUTCOME": "",
     "STATIC_ANALYSIS_WINDOWS_RESULT": "skipped",
@@ -930,12 +930,15 @@ PUSH_MAIN = {
     **FULL_PR,
     "EVENT_NAME": "push",
     "REF": "refs/heads/main",
+    "LINUX_UNITY_RESULT": "skipped",
     "DOCS_SITE": "true",
     "LINUX_TIDY_MODE": "",
     "LINUX_TIDY_OUTCOME": "",
     "STATIC_ANALYSIS_WINDOWS_RESULT": "skipped",
     "ASAN_UBSAN_RESULT": "skipped",
 }
+
+MERGE_GROUP = {**FULL_PR, "EVENT_NAME": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-1-a", "DOCS_SITE": "true"}
 
 # (what the case covers, job results, whether CI Success passes)
 GATE_CASES = [
@@ -978,6 +981,12 @@ GATE_CASES = [
                                                   "AUTOMATION_RESULT": "success"}, False),
     ("both dev_tools_only and docs_only", {**DEV_TOOLS_PR, "DOCS_ONLY": "true"}, False),
     ("dev_tools_only missing", {**DEV_TOOLS_PR, "DEV_TOOLS_ONLY": ""}, False),
+    # #5114: the unity build runs on every event but a push, and skips only where Linux release may
+    ("unity build failed on a pull request", {**FULL_PR, "LINUX_UNITY_RESULT": "failure"}, False),
+    ("unity build cancelled on a pull request", {**FULL_PR, "LINUX_UNITY_RESULT": "cancelled"}, False),
+    ("unity build skipped on a C++ pull request", {**FULL_PR, "LINUX_UNITY_RESULT": "skipped"}, False),
+    ("merge group", MERGE_GROUP, True),
+    ("unity build skipped in a merge group", {**MERGE_GROUP, "LINUX_UNITY_RESULT": "skipped"}, False),
 ]
 
 
