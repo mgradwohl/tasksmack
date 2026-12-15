@@ -20,6 +20,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -86,6 +87,59 @@ class HeldOpenFiles final : public Platform::IProcessOpenFilesReader
   private:
     std::mutex m_Mutex;
     std::condition_variable m_Changed;
+    int m_Reads = 0;
+    bool m_Released = false;
+};
+
+/// Answers each process with one open file named for it (the second one deleted since it was opened), and holds every
+/// read after the first @p answerFirst until release(): a search part-way through its processes.
+class PartlyHeldOpenFiles final : public Platform::IProcessOpenFilesReader
+{
+  public:
+    explicit PartlyHeldOpenFiles(int answerFirst) : m_AnswerFirst(answerFirst)
+    {}
+
+    [[nodiscard]] bool hasOpenFiles() const override
+    {
+        return true;
+    }
+
+    [[nodiscard]] Platform::OpenFilesReadResult readOpenFiles(const Platform::ProcessTarget& target) override
+    {
+        {
+            std::unique_lock lock(m_Mutex);
+            ++m_Reads;
+            m_Changed.notify_all();
+            static_cast<void>(m_Changed.wait_for(lock, 10s, [this] { return m_Released || m_Reads <= m_AnswerFirst; }));
+        }
+        Platform::OpenFilesReadResult result;
+        result.status = Platform::OpenFilesReadStatus::Ok;
+        Platform::OpenFile open;
+        open.kind = Platform::OpenFileKind::File;
+        open.path = "/home/me/report-" + std::to_string(target.pid) + ".ods";
+        open.deleted = target.pid == 101;
+        result.files.push_back(std::move(open));
+        return result;
+    }
+
+    /// Waits until @p count reads have begun.
+    bool waitForReads(int count)
+    {
+        std::unique_lock lock(m_Mutex);
+        return m_Changed.wait_for(lock, 10s, [this, count] { return m_Reads >= count; });
+    }
+
+    void release()
+    {
+        const std::scoped_lock lock(m_Mutex);
+        m_Released = true;
+        m_Changed.notify_all();
+    }
+
+  private:
+    std::mutex m_Mutex;
+    std::condition_variable m_Changed;
+    int m_AnswerFirst = 0;
     int m_Reads = 0;
     bool m_Released = false;
 };
@@ -199,6 +253,36 @@ TEST_F(FindHandlesDialogRenderTest, StopEndsASearchBeforeItsOtherProcessesAreRea
     EXPECT_TRUE(text.contains("1 processes searched")) << text;
     EXPECT_FALSE(text.contains("Stop")) << "Find is offered again: " << text;
     EXPECT_EQ(held.reads(), 1) << "the second process isn't read after Stop";
+    EXPECT_FALSE(m_Dialog->searching());
+}
+
+// A long search shows what it has found as it goes: after every PUBLISH_EVERY_PROCESSES processes the status line
+// and the matches move on while the rest are still being read, and a file deleted since it was opened says so.
+TEST_F(FindHandlesDialogRenderTest, ALongSearchShowsItsMatchesAsItGoes)
+{
+    constexpr int PROCESSES = static_cast<int>(Domain::HandleSearch::PUBLISH_EVERY_PROCESSES) + 4;
+    m_Processes.clear();
+    for (int i = 0; i < PROCESSES; ++i)
+    {
+        m_Processes.push_back({.target = {.pid = 100 + i, .startTimeTicks = 1}, .name = "app" + std::to_string(i)});
+    }
+    constexpr int ANSWERED = static_cast<int>(Domain::HandleSearch::PUBLISH_EVERY_PROCESSES);
+    auto reader = std::make_unique<PartlyHeldOpenFiles>(ANSWERED);
+    PartlyHeldOpenFiles& held = *reader;
+    m_Dialog->setReaders(std::move(reader), nullptr, {.openFiles = true, .modules = false, .authorize = false});
+
+    search("report");
+    ASSERT_TRUE(held.waitForReads(ANSWERED + 1)) << "the search never got past the first publication";
+    const std::string partway = frameUntil(std::format("{} of {} processes", ANSWERED, PROCESSES));
+    EXPECT_TRUE(partway.contains(std::format("Searching... {} of {} processes", ANSWERED, PROCESSES))) << partway;
+    EXPECT_TRUE(partway.contains("/home/me/report-100.ods")) << "the matches so far are shown: " << partway;
+    EXPECT_TRUE(partway.contains(" (deleted)")) << partway;
+    EXPECT_FALSE(partway.contains(std::format("report-{}.ods", 100 + ANSWERED))) << "not read yet: " << partway;
+    EXPECT_TRUE(m_Dialog->searching());
+
+    held.release();
+    const std::string done = frameUntil(std::format("{} processes searched", PROCESSES));
+    EXPECT_TRUE(done.contains(std::format("report-{}.ods", 100 + PROCESSES - 1))) << done;
     EXPECT_FALSE(m_Dialog->searching());
 }
 
