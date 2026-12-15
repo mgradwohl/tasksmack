@@ -392,6 +392,73 @@ TEST(NetlinkSocketStatsScriptedTest, AnUnpaddedLastAttributeNeverReadsTheBytesAf
     }
 }
 
+/// A socket's message whose first attribute claims @p badLength, followed by a whole INET_DIAG_INFO with counters a
+/// walk past the bad one would take.
+[[nodiscard]] TestSupport::Datagram badAttributePayload(std::uint32_t inode, unsigned short badLength)
+{
+    inet_diag_msg message{};
+    message.idiag_inode = inode;
+    tcp_info info{};
+    info.tcpi_bytes_received = 777;
+    info.tcpi_bytes_acked = 777;
+    rtattr bad{};
+    bad.rta_len = badLength;
+    bad.rta_type = 0;
+    rtattr good{};
+    good.rta_len = static_cast<unsigned short>(RTA_LENGTH(sizeof(info)));
+    good.rta_type = INET_DIAG_INFO;
+    const std::size_t badAt = sizeof(message);
+    const std::size_t goodAt = badAt + RTA_SPACE(0);
+    TestSupport::Datagram payload(goodAt + RTA_SPACE(sizeof(info)));
+    std::memcpy(payload.data(), &message, sizeof(message));
+    std::memcpy(&payload[badAt], &bad, sizeof(bad));
+    std::memcpy(&payload[goodAt], &good, sizeof(good));
+    std::memcpy(&payload[goodAt + RTA_LENGTH(0)], &info, sizeof(info));
+    return payload;
+}
+
+// #4387: an attribute whose length is shorter than its own header, or longer than what's left of the message, is
+// malformed, so nothing after it in that message is trusted: its socket gets no counters from the attribute that
+// follows. The other sockets in the reply are read as usual.
+TEST(NetlinkSocketStatsScriptedTest, AnAttributeWithABadLengthEndsItsSocketsWalk)
+{
+    using namespace std::chrono_literals;
+    ScriptedStats scripted(0ms);
+    scripted.transport->onRequest = [](const ScriptedNetlinkTransport::Request& request)
+    {
+        if (request.family != AF_INET)
+        {
+            return completeDump(request, {});
+        }
+        TestSupport::Datagram datagram;
+        TestSupport::appendMessage(
+            datagram, SOCK_DIAG_BY_FAMILY, request.sequence, ScriptedNetlinkTransport::PORT_ID, badAttributePayload(21, 2));
+        TestSupport::appendMessage(
+            datagram, SOCK_DIAG_BY_FAMILY, request.sequence, ScriptedNetlinkTransport::PORT_ID, badAttributePayload(22, 0xFFF0));
+        const std::vector<FakeSocket> fine{{.inode = 23, .bytesReceived = 50, .bytesSent = 60}};
+        const TestSupport::Datagram rest = socketsDatagram(fine, request.sequence, ScriptedNetlinkTransport::PORT_ID);
+        datagram.insert(datagram.end(), rest.begin(), rest.end());
+        return ScriptedNetlinkTransport::Reply{datagram, doneDatagram(request.sequence, ScriptedNetlinkTransport::PORT_ID)};
+    };
+    const auto sockets = scripted.stats->queryAllSockets(nullptr);
+    bool sawFine = false;
+    for (const SocketStats& socket : sockets)
+    {
+        if (socket.inode == 21 || socket.inode == 22)
+        {
+            EXPECT_EQ(socket.bytesReceived, 0U) << "socket " << socket.inode << " read past its bad attribute";
+            EXPECT_EQ(socket.bytesSent, 0U) << "socket " << socket.inode << " read past its bad attribute";
+        }
+        if (socket.inode == 23)
+        {
+            sawFine = true;
+            EXPECT_EQ(socket.bytesReceived, 50U);
+            EXPECT_EQ(socket.bytesSent, 60U);
+        }
+    }
+    EXPECT_TRUE(sawFine) << "the well-formed socket after them is still read";
+}
+
 TEST(NetlinkSocketStatsScriptedTest, QueriesTcpOverBothFamiliesAndNeverUdp)
 {
     // #1101: a UDP sock_diag dump carries no byte counters, so the UDP dumps were pure overhead.
