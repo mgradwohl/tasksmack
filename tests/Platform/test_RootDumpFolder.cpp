@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -150,6 +151,37 @@ TEST_F(RootDumpFolderTest, ARootDumpFolderOnANetworkFilesystemIsRefusedEvenWhenI
     // On a trusted filesystem this check doesn't refuse it (the real mount's own flags may still: a nosuid /tmp does).
     const auto trusted = rootDumpRefusal(m_Parent, rootOnly, [](const std::string&) { return false; });
     EXPECT_FALSE(trusted.has_value() && trusted->contains("network or user filesystem")) << trusted.value_or("");
+}
+
+// A folder given with a trailing slash is the same folder to the mount check: it asks about the path without it, so a
+// mount at that folder is found and the folder is refused.
+TEST_F(RootDumpFolderTest, AFolderWithATrailingSlashIsCheckedAsTheFolderItself)
+{
+    const auto rootOnly = [](const char* /*path*/, struct stat* info)
+    {
+        *info = {};
+        info->st_mode = S_IFDIR | S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
+        info->st_uid = 0;
+        return 0;
+    };
+    const std::string folder = m_Parent.string();
+    std::vector<std::string> asked;
+    const auto refusal = rootDumpRefusal(std::filesystem::path(folder + "//"),
+                                         rootOnly,
+                                         [&asked, &folder](const std::string& path)
+                                         {
+                                             asked.push_back(path);
+                                             return path == folder;
+                                         });
+    ASSERT_FALSE(asked.empty());
+    EXPECT_EQ(asked.front(), folder) << "asked about the folder itself, without the slash";
+    for (const std::string& path : asked)
+    {
+        EXPECT_FALSE(path.size() > 1 && path.ends_with('/')) << path;
+    }
+    ASSERT_TRUE(refusal.has_value()) << "a mount at the folder itself is found";
+    const std::string text = refusal.value_or("");
+    EXPECT_TRUE(text.contains("network or user filesystem")) << text;
 }
 
 /// As root only (CI's root pass, root_test_filter): rootDumpRefusal(), the real check, refuses a home under a folder
