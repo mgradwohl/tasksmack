@@ -198,7 +198,8 @@ Merge it before the patch's candidate (docs/dev/release-process.md, "Versions").
 function gh {
     $exe = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $exe) { throw 'gh (GitHub CLI) is required.' }
-    & $exe @args
+    # Text piped in goes on to gh, for --body-file - or --input -.
+    if ($MyInvocation.ExpectingInput) { $input | & $exe @args } else { & $exe @args }
 }
 
 function Invoke-Gh {
