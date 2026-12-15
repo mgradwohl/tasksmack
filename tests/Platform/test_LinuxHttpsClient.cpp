@@ -160,9 +160,12 @@ TEST(LinuxHttpsClientTest, ARequestThatCantConnectSaysWhyAndTheFactoryFollowsThe
     HttpsRequest request = linuxValidRequest();
     request.host = "127.0.0.1"; // port 443, where a test machine runs no server
     request.accept.clear();
+    // Two headers of its own (#3094's x-apikey), so the list libcurl is handed is built past its Accept line too.
+    request.headers = {{"x-apikey", "not-a-key"}, {"X-Test", "1"}};
     const auto response = made->get(request, std::stop_source{}.get_token());
     ASSERT_FALSE(response.has_value());
     EXPECT_TRUE(response.error().starts_with("libcurl: ")) << response.error();
+    EXPECT_FALSE(response.error().contains("not-a-key")) << "a header's value is never said: " << response.error();
 }
 
 // --- followRedirects(): get()'s redirect chain, through a fake transfer (#3374) ---
