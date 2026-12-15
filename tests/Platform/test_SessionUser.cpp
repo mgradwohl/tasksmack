@@ -264,6 +264,37 @@ TEST(SessionUserTest, TheSystemSourcesReadThisUsersEntryAndVariables)
 }
 
 } // namespace
+// A variable a root session didn't replace is the process's own, for the programs it starts as the user; one it
+// replaced is the user's value, or none when the user's session had none (#4259), never the process's. SUDO_UID and
+// PKEXEC_UID come only from the trusted reading.
+TEST(SessionUserTest, TheUserSideOfAVariableIsTheProcesssUnlessARootSessionReplacedIt)
+{
+    constexpr std::string_view NAME = "TASKSMACK_SESSION_USER_SIDE_TEST";
+    const ::TestSupport::ScopedEnv variable(std::string(NAME), "the process's");
+    ASSERT_TRUE(variable.applied());
+    EXPECT_EQ(userSideVariable(NAME), std::optional<std::string>("the process's")) << "not replaced";
+    EXPECT_EQ(trustedUserSideVariable(NAME), std::optional<std::string>("the process's"));
+
+    userSideValues()[std::string(NAME)] = "the user's";
+    EXPECT_EQ(userSideVariable(NAME), std::optional<std::string>("the user's"));
+    EXPECT_EQ(trustedUserSideVariable(NAME), std::optional<std::string>("the user's"));
+    userSideValues()[std::string(NAME)] = std::nullopt;
+    EXPECT_FALSE(userSideVariable(NAME).has_value()) << "the user's session had none: none, not the process's";
+    userSideValues().erase(userSideValues().find(NAME));
+    EXPECT_EQ(userSideVariable(NAME), std::optional<std::string>("the process's"));
+
+    // A user-side value planted for either is ignored: only the trusted reading names the invoker.
+    for (const std::string_view invoker : {"SUDO_UID", "PKEXEC_UID"})
+    {
+        const std::optional<std::string> trusted = trustedProcessVariable(invoker);
+        const std::string planted = trusted == std::optional<std::string>("4242") ? "4243" : "4242"; // never the real one
+        userSideValues()[std::string(invoker)] = planted;
+        EXPECT_EQ(trustedUserSideVariable(invoker), trusted) << invoker;
+        EXPECT_NE(trustedUserSideVariable(invoker), std::optional<std::string>(planted)) << invoker;
+        userSideValues().erase(userSideValues().find(invoker));
+    }
+}
+
 TEST(SessionUserTest, AnotherUsersEnvironmentIsDecidedWithNoLookup)
 {
     using Platform::SessionUser::environmentMayBeAnotherUsers;
