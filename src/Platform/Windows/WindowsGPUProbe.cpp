@@ -350,7 +350,7 @@ void WindowsGPUProbe::mergePDHAdapterUtilization(std::vector<GPUCounters>& dxgiC
     // serves the per-process read that follows in the same refresh too (#5178), so its figures are
     // kept for it.
     m_PendingPDHProcessCounters = m_PDHProbe->readProcessGPUCounters();
-    m_PendingPDHCollectTime = std::chrono::steady_clock::now();
+    m_PendingPDHCollectTime = m_Now();
     if (allGPUsHaveNVMLUtilization(dxgiCounters, nvmlSourcedIds))
     {
         return;
@@ -385,8 +385,7 @@ std::vector<ProcessGPUCounters> WindowsGPUProbe::takePDHProcessCounters()
     // GPUModel reads the adapters' counters and then the per-process ones back to back, under one
     // lock (#1417), so the pending collect is microseconds old. One older than the shortest refresh
     // interval can't be this refresh's: it is left, and a collect made now.
-    if (pending.has_value() &&
-        std::chrono::steady_clock::now() - m_PendingPDHCollectTime < std::chrono::milliseconds{Domain::Sampling::REFRESH_INTERVAL_MIN_MS})
+    if (pending.has_value() && m_Now() - m_PendingPDHCollectTime < std::chrono::milliseconds{Domain::Sampling::REFRESH_INTERVAL_MIN_MS})
     {
         return std::move(*pending);
     }

@@ -8,6 +8,7 @@
 
 #ifdef _WIN32
 
+#include "Domain/SamplingConfig.h"
 #include "Mocks/WindowsDXGIFake.h"
 #include "Mocks/WindowsNVMLFake.h"
 #include "Platform/GPUTypes.h"
@@ -61,11 +62,10 @@ struct WindowsGPUProbeTestAccessor
     {
         probe.m_PDHProbe = std::move(pdh);
     }
-    /// Makes the PDH collect readGPUCounters() left for the next readProcessGPUCounters() @p age older,
-    /// as if that read came later than the same refresh's (#5178).
-    static void agePendingPDHCollect(WindowsGPUProbe& probe, std::chrono::milliseconds age)
+    /// The clock the probe stamps and ages a pending PDH collect by (#5178), in place of steady_clock.
+    static void setClock(WindowsGPUProbe& probe, std::chrono::steady_clock::time_point (*now)())
     {
-        probe.m_PendingPDHCollectTime -= age;
+        probe.m_Now = now;
     }
     /// The PnP device nodes driver versions are read from (#1799), in place of this machine's.
     static void setDriverNodes(WindowsGPUProbe& probe, std::vector<WindowsGraphics::DriverNode> (*list)())
@@ -959,6 +959,13 @@ const ProcessGPUCounters* findProcess(const std::vector<ProcessGPUCounters>& cou
     return it == counters.end() ? nullptr : &*it;
 }
 
+/// The fake clock's time, which only a test moves.
+std::chrono::steady_clock::time_point& fakeNow()
+{
+    static std::chrono::steady_clock::time_point now;
+    return now;
+}
+
 class WindowsGPUProcessLuidFilterTest : public WindowsGPURescanTest
 {
   protected:
@@ -982,11 +989,15 @@ class WindowsGPUProcessLuidFilterTest : public WindowsGPURescanTest
         };
     }
 
-    /// A WindowsGPUProbe with fake DXGI and NVML (as useFakes()) and the fake per-process PDH query.
+    /// A WindowsGPUProbe with fake DXGI and NVML (as useFakes()), the fake PDH query, and the fake clock,
+    /// stopped: whether a per-process read takes the adapter read's collect never depends on how long
+    /// the test takes (#5178).
     static void useFakesWithProcessPDH(WindowsGPUProbe& probe)
     {
         useFakes(probe);
         WindowsGPUProbeTestAccessor::setPDH(probe, fakePDHProbe());
+        fakeNow() = std::chrono::steady_clock::time_point{std::chrono::hours{1}};
+        WindowsGPUProbeTestAccessor::setClock(probe, [] { return fakeNow(); });
     }
 };
 
@@ -1118,7 +1129,10 @@ TEST_F(WindowsGPUProcessLuidFilterTest, OneRefreshCollectsPDHOnceForTheAdapterAn
     const int collectsBefore = processPDH().collects;
     const auto counters = probe.readGPUCounters();
     EXPECT_EQ(processPDH().collects, collectsBefore + 1);
-    EXPECT_EQ(iGPUUtilization(counters, gpus[0].id), 20.0);
+    const std::optional<double> utilization = iGPUUtilization(counters, gpus[0].id);
+    ASSERT_TRUE(utilization.has_value());
+    // A plain value: bugprone-unchecked-optional-access doesn't model ASSERT_TRUE's early return.
+    EXPECT_DOUBLE_EQ(utilization.value_or(-1.0), 20.0);
     // What PDH would read now differs, but the per-process read takes the collect just made.
     processPDH().engines[0].value = 70.0;
     const auto processes = probe.readProcessGPUCounters();
@@ -1129,7 +1143,9 @@ TEST_F(WindowsGPUProcessLuidFilterTest, OneRefreshCollectsPDHOnceForTheAdapterAn
     EXPECT_EQ(probe.otherAdapterUsage().size(), 4U) << "Its other adapters' samples are kept apart as before";
 
     // The next refresh collects again and both reads see its figures.
-    EXPECT_EQ(iGPUUtilization(probe.readGPUCounters(), gpus[0].id), 70.0);
+    const std::optional<double> nextUtilization = iGPUUtilization(probe.readGPUCounters(), gpus[0].id);
+    ASSERT_TRUE(nextUtilization.has_value());
+    EXPECT_DOUBLE_EQ(nextUtilization.value_or(-1.0), 70.0);
     const auto next = probe.readProcessGPUCounters();
     EXPECT_EQ(processPDH().collects, collectsBefore + 2);
     iGPU = findProcess(next, 10, LUID_IGPU);
@@ -1161,8 +1177,9 @@ TEST_F(WindowsGPUProcessLuidFilterTest, APerProcessReadWithoutAPendingCollectCol
     EXPECT_DOUBLE_EQ(iGPU->gpuUtilPercent, 55.0) << "Its own collect, not the one already taken";
 }
 
-// A collect left by an adapter read longer ago than the shortest refresh interval belongs to an
-// earlier refresh: the per-process read collects afresh rather than return its figures.
+// A collect left by an adapter read the shortest refresh interval ago or longer belongs to an earlier
+// refresh: the per-process read collects afresh rather than return its figures. One just inside it is
+// still this refresh's.
 TEST_F(WindowsGPUProcessLuidFilterTest, AnOldPendingCollectIsNotTakenForALaterPerProcessRead)
 {
     setAdapters({intelIGPU()});
@@ -1170,9 +1187,16 @@ TEST_F(WindowsGPUProcessLuidFilterTest, AnOldPendingCollectIsNotTakenForALaterPe
     useFakesWithProcessPDH(probe);
     ASSERT_EQ(probe.enumerateGPUs().size(), 1U);
 
+    constexpr std::chrono::milliseconds SHORTEST_REFRESH{Domain::Sampling::REFRESH_INTERVAL_MIN_MS};
+    static_cast<void>(probe.readGPUCounters());
+    fakeNow() += SHORTEST_REFRESH - std::chrono::milliseconds{1};
+    const int collects = processPDH().collects;
+    static_cast<void>(probe.readProcessGPUCounters());
+    EXPECT_EQ(processPDH().collects, collects) << "Just inside the interval: the adapter read's collect";
+
     static_cast<void>(probe.readGPUCounters());
     const int collectsAfterAdapterRead = processPDH().collects;
-    WindowsGPUProbeTestAccessor::agePendingPDHCollect(probe, std::chrono::seconds{1});
+    fakeNow() += SHORTEST_REFRESH;
     processPDH().engines[0].value = 33.0;
     const auto processes = probe.readProcessGPUCounters();
     EXPECT_EQ(processPDH().collects, collectsAfterAdapterRead + 1);

@@ -121,6 +121,12 @@ class WindowsGPUProbe : public IGPUProbe
     /// (a lone call), collects for itself.
     std::optional<std::vector<ProcessGPUCounters>> m_PendingPDHProcessCounters;
     std::chrono::steady_clock::time_point m_PendingPDHCollectTime;
+    /// The clock the pending collect is stamped and aged by: steady_clock in production, a fake in tests,
+    /// so whether a per-process read takes the collect never depends on how fast the test machine runs.
+    std::chrono::steady_clock::time_point (*m_Now)() = []
+    {
+        return std::chrono::steady_clock::now();
+    };
 
     // Map DXGI GPU index to NVML GPU index (for merging data)
     std::unordered_map<uint32_t, uint32_t> m_DXGIToNVMLMap;
