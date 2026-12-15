@@ -176,9 +176,10 @@ struct MeminfoLine
 
 #if defined(__linux__) && __has_include(<unistd.h>)
 
-/// The online nodes' numbers under @p nodeRoot, ascending; empty when it can't be listed (a kernel
-/// without CONFIG_NUMA has no node root).
-[[nodiscard]] inline std::vector<int> listNodeIds(const std::filesystem::path& nodeRoot)
+/// The online nodes' numbers under @p nodeRoot, ascending; empty when there is no node root (a kernel without
+/// CONFIG_NUMA). None when the root couldn't be opened or the listing failed part-way: what it got is incomplete, and
+/// isn't passed off as the whole layout (as LinuxSystemProbe::readZram() treats /sys/block, #4996).
+[[nodiscard]] inline std::optional<std::vector<int>> listNodeIds(const std::filesystem::path& nodeRoot)
 {
     std::vector<int> ids;
     std::error_code ec;
@@ -190,6 +191,10 @@ struct MeminfoLine
         {
             ids.push_back(*id);
         }
+    }
+    if (ec && ec != std::errc::no_such_file_or_directory)
+    {
+        return std::nullopt;
     }
     std::ranges::sort(ids);
     return ids;
