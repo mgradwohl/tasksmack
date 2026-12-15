@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -62,30 +63,68 @@ namespace
     return ERROR_SUCCESS;
 }
 
-/// One collection of the thermal zone counter. Temperature is an instantaneous value, so one sample is enough.
+/// The real query: a PDH query open from sample to sample, its counter added once (#5182).
+class PdhZoneQuery final : public ZoneQuery
+{
+  public:
+    [[nodiscard]] PDH_STATUS open()
+    {
+        return PdhOpenQueryW(nullptr, 0, m_Query.put());
+    }
+
+    [[nodiscard]] std::uint32_t addCounter() override
+    {
+        const std::wstring path(COUNTER_PATH);
+        return static_cast<std::uint32_t>(PdhAddEnglishCounterW(m_Query.get(), path.c_str(), 0, &m_Counter));
+    }
+
+    [[nodiscard]] std::uint32_t collect() override
+    {
+        const PDH_STATUS status = PdhCollectQueryData(m_Query.get());
+        // PDH's connection, and the perf providers it loaded, outlive the query (#1898).
+        Windows::keepComForPerfProviders();
+        return static_cast<std::uint32_t>(status);
+    }
+
+    [[nodiscard]] std::uint32_t readZones(std::vector<ZoneSample>& zones) override
+    {
+        return static_cast<std::uint32_t>(readCounterArray(m_Counter, zones));
+    }
+
+    void removeCounter() override
+    {
+        if (m_Counter != nullptr)
+        {
+            static_cast<void>(PdhRemoveCounter(m_Counter));
+            m_Counter = nullptr;
+        }
+    }
+
+  private:
+    Windows::UniquePdhQuery m_Query; // closed with the query; the counter goes with it
+    PDH_HCOUNTER m_Counter = nullptr;
+};
+
+/// One collection of the thermal zone counter, through a query opened and closed within the call: what
+/// Functions::readZones is, for the live test.
 [[nodiscard]] std::uint32_t readZones(std::vector<ZoneSample>& zones)
 {
-    Windows::UniquePdhQuery query; // closed however this returns; the counter goes with it
-    PDH_STATUS status = PdhOpenQueryW(nullptr, 0, query.put());
-    if (status != ERROR_SUCCESS)
+    PdhZoneQuery query;
+    if (const PDH_STATUS status = query.open(); status != ERROR_SUCCESS)
     {
         return static_cast<std::uint32_t>(status);
     }
-    const std::wstring path(COUNTER_PATH);
-    PDH_HCOUNTER counter = nullptr;
-    status = PdhAddEnglishCounterW(query.get(), path.c_str(), 0, &counter);
-    if (status == ERROR_SUCCESS)
+    std::uint32_t status = query.addCounter();
+    if (status == 0)
     {
-        status = PdhCollectQueryData(query.get());
+        status = query.collect();
     }
-    if (status == ERROR_SUCCESS)
+    if (status == 0)
     {
-        status = readCounterArray(counter, zones);
+        status = query.readZones(zones);
     }
-    query.reset();
-    // PDH's connection, and the perf providers it loaded, outlive the query (#1898).
     Windows::keepComForPerfProviders();
-    return static_cast<std::uint32_t>(status);
+    return status;
 }
 
 } // namespace
@@ -93,6 +132,22 @@ namespace
 Functions systemFunctions()
 {
     return {.readZones = &readZones};
+}
+
+QueryFunctions systemQueryFunctions()
+{
+    return {
+        .open = [](std::uint32_t& status) -> std::unique_ptr<ZoneQuery>
+        {
+            auto query = std::make_unique<PdhZoneQuery>();
+            status = static_cast<std::uint32_t>(query->open());
+            if (status != 0)
+            {
+                return nullptr;
+            }
+            return query;
+        },
+    };
 }
 
 } // namespace Platform::WindowsThermalZones

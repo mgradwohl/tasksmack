@@ -5,6 +5,7 @@
 /// DMA Protection and the speculation-control decoding (WindowsPlatformSecurity.h). Standard library only,
 /// so it runs everywhere.
 
+#include "Domain/SamplingConfig.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/Windows/WindowsBootPerformance.h"
 #include "Platform/Windows/WindowsPlatformSecurity.h"
@@ -14,11 +15,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -238,6 +241,179 @@ TEST(WindowsThermalZonesTest, NoZonesIsListedAndAFailureIsNot)
     EXPECT_TRUE(failed.devices.empty());
 }
 
+// ----- The reader that keeps the query open (#5182) -----
+
+/// What the fake PDH query saw, shared with the test: the calls, the next statuses, and the clock.
+struct FakeQueryLog
+{
+    int opened = 0;
+    int closed = 0;
+    int counterAdds = 0;
+    int counterRemoves = 0;
+    int collects = 0;
+    std::uint32_t addStatus = 0;
+    std::uint32_t collectStatus = 0;
+    std::vector<WindowsThermalZones::ZoneSample> zones;
+    std::chrono::steady_clock::time_point now;
+};
+
+class FakeZoneQuery final : public WindowsThermalZones::ZoneQuery
+{
+  public:
+    explicit FakeZoneQuery(FakeQueryLog& log) : m_Log(log)
+    {
+        ++m_Log.opened;
+    }
+    ~FakeZoneQuery() override
+    {
+        ++m_Log.closed;
+    }
+    FakeZoneQuery(const FakeZoneQuery&) = delete;
+    FakeZoneQuery& operator=(const FakeZoneQuery&) = delete;
+    FakeZoneQuery(FakeZoneQuery&&) = delete;
+    FakeZoneQuery& operator=(FakeZoneQuery&&) = delete;
+
+    std::uint32_t addCounter() override
+    {
+        ++m_Log.counterAdds;
+        return m_Log.addStatus;
+    }
+    std::uint32_t collect() override
+    {
+        ++m_Log.collects;
+        return m_Log.collectStatus;
+    }
+    std::uint32_t readZones(std::vector<WindowsThermalZones::ZoneSample>& zones) override
+    {
+        zones.insert(zones.end(), m_Log.zones.begin(), m_Log.zones.end());
+        return 0;
+    }
+    void removeCounter() override
+    {
+        ++m_Log.counterRemoves;
+    }
+
+  private:
+    FakeQueryLog& m_Log;
+};
+
+[[nodiscard]] WindowsThermalZones::QueryFunctions fakeQueryFunctions(FakeQueryLog& log)
+{
+    return {
+        .open = [&log](std::uint32_t&) -> std::unique_ptr<WindowsThermalZones::ZoneQuery> { return std::make_unique<FakeZoneQuery>(log); },
+        .now = [&log] { return log.now; },
+    };
+}
+
+TEST(WindowsThermalZoneReaderTest, TheQueryIsOpenedAndTheCounterAddedOnceThenCollectedEverySample)
+{
+    FakeQueryLog log;
+    log.zones = {{.instance = "\\_TZ.TZ00", .kelvin = 300.0}};
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    for (int sample = 0; sample < 4; ++sample)
+    {
+        SensorsInfo info;
+        WindowsThermalZones::readSensors(info, reader);
+        ASSERT_EQ(info.devices.size(), 1U);
+        EXPECT_DOUBLE_EQ(info.devices[0].readings[0].value, 300.0 - WindowsThermalZones::KELVIN_AT_ZERO_CELSIUS);
+        log.now += std::chrono::seconds(1);
+    }
+    EXPECT_EQ(log.opened, 1);
+    EXPECT_EQ(log.counterAdds, 1);
+    EXPECT_EQ(log.collects, 4);
+    EXPECT_EQ(log.closed, 0);
+}
+
+TEST(WindowsThermalZoneReaderTest, TheCounterIsAddedAgainAfterACollectFailure)
+{
+    constexpr std::uint32_t PDH_ACCESS_DENIED = 0xC0000BDBU;
+    FakeQueryLog log;
+    log.zones = {{.instance = "\\_TZ.TZ00", .kelvin = 300.0}};
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo first;
+    WindowsThermalZones::readSensors(first, reader);
+    EXPECT_TRUE(first.listed);
+
+    log.collectStatus = PDH_ACCESS_DENIED;
+    SensorsInfo failed;
+    WindowsThermalZones::readSensors(failed, reader);
+    EXPECT_FALSE(failed.listed);
+    EXPECT_EQ(log.counterRemoves, 1);
+
+    log.collectStatus = 0;
+    SensorsInfo again;
+    WindowsThermalZones::readSensors(again, reader);
+    EXPECT_TRUE(again.listed);
+    ASSERT_EQ(again.devices.size(), 1U);
+    EXPECT_EQ(log.counterAdds, 2);
+    EXPECT_EQ(log.opened, 1); // the query itself stays open
+}
+
+TEST(WindowsThermalZoneReaderTest, NoZonesWaitsTheRescanIntervalThenPicksUpNewZones)
+{
+    FakeQueryLog log;
+    log.collectStatus = WindowsThermalZones::PDH_NO_DATA_CODE;
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo none;
+    WindowsThermalZones::readSensors(none, reader);
+    EXPECT_TRUE(none.listed);
+    EXPECT_TRUE(none.devices.empty());
+    EXPECT_EQ(log.collects, 1);
+
+    // Zones appear, but the next check isn't due: the samples inside the interval don't touch PDH.
+    log.collectStatus = 0;
+    log.zones = {{.instance = "\\_TZ.TZ00", .kelvin = 310.0}};
+    const auto interval = std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS);
+    log.now += interval - std::chrono::seconds(1);
+    SensorsInfo waiting;
+    WindowsThermalZones::readSensors(waiting, reader);
+    EXPECT_TRUE(waiting.listed);
+    EXPECT_TRUE(waiting.devices.empty());
+    EXPECT_EQ(log.collects, 1);
+
+    log.now += std::chrono::seconds(1);
+    SensorsInfo found;
+    WindowsThermalZones::readSensors(found, reader);
+    EXPECT_EQ(log.collects, 2);
+    ASSERT_EQ(found.devices.size(), 1U);
+    EXPECT_EQ(found.devices[0].readings[0].label, "TZ00");
+
+    // With zones present every sample reads again.
+    log.now += std::chrono::seconds(1);
+    SensorsInfo next;
+    WindowsThermalZones::readSensors(next, reader);
+    EXPECT_EQ(log.collects, 3);
+}
+
+TEST(WindowsThermalZoneReaderTest, ACounterThatCannotBeAddedBecauseThereAreNoZonesIsRetriedAfterTheInterval)
+{
+    FakeQueryLog log;
+    log.addStatus = WindowsThermalZones::PDH_CSTATUS_NO_OBJECT_CODE;
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo none;
+    WindowsThermalZones::readSensors(none, reader);
+    EXPECT_TRUE(none.listed);
+    log.now += std::chrono::seconds(1);
+    WindowsThermalZones::readSensors(none, reader);
+    EXPECT_EQ(log.counterAdds, 1);
+    log.now += std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS);
+    WindowsThermalZones::readSensors(none, reader);
+    EXPECT_EQ(log.counterAdds, 2);
+}
+
+TEST(WindowsThermalZoneReaderTest, TheQueryIsClosedWhenTheReaderIsDestroyed)
+{
+    FakeQueryLog log;
+    {
+        WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+        SensorsInfo info;
+        WindowsThermalZones::readSensors(info, reader);
+        EXPECT_EQ(log.opened, 1);
+        EXPECT_EQ(log.closed, 0);
+    }
+    EXPECT_EQ(log.closed, 1);
+}
+
 // ========== Security (#1514) ==========
 
 struct FakeSecurity
@@ -289,7 +465,7 @@ void answer(FakeSecurity& fake, std::uint32_t infoClass, std::vector<std::byte> 
     return {
         .secureBootEnabledValue = [] { return fakeState().secureBoot; },
         .bootedWithUefi = [] { return fakeState().uefi; },
-        .tpmDeviceInfo = []() -> std::optional<WindowsPlatformSecurity::TpmDeviceInfo>
+        .tpmDeviceInfo = [] -> std::optional<WindowsPlatformSecurity::TpmDeviceInfo>
         {
             if (!fakeState().tbsResult.has_value())
             {

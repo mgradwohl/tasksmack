@@ -5,6 +5,7 @@
 #include "Platform/Windows/WindowsDevices.h"
 #include "Platform/Windows/WindowsDrivers.h"
 #include "Platform/Windows/WindowsGraphics.h"
+#include "Platform/Windows/WindowsThermalZones.h"
 
 // clang-format off
 #ifndef WIN32_LEAN_AND_MEAN
@@ -99,7 +100,9 @@ class WindowsSystemInfoProbe final : public ISystemInfoProbe
 
   private:
     SystemInfoFunctions m_Fns;
-    WindowsDrivers::SignatureCache m_SignatureCache;          ///< Driver images' signatures by path and file time (#1661)
+    WindowsDrivers::SignatureCache m_SignatureCache; ///< Driver images' signatures by path and file time (#1661)
+    WindowsThermalZones::ZoneReader m_ThermalZones{
+        WindowsThermalZones::systemQueryFunctions()};         ///< The zones' PDH query, open between reads (#5182)
     WindowsDeviceSensors::DeviceSensorReader m_DeviceSensors; ///< The disks and batteries, open between reads (#4893)
 };
 
