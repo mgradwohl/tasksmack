@@ -326,6 +326,27 @@ TEST_F(SettingsDialogRenderTest, AConfigProblemIsSaidAboveEditConfigFile)
     EXPECT_LT(problem, button) << "said above the button that opens the file";
 }
 
+// #5124: each theme file that couldn't be loaded is said in the Advanced section, above Open Themes Folder; nothing
+// without one.
+TEST_F(SettingsDialogRenderTest, ThemeFilesThatCouldntBeLoadedAreSaidAboveOpenThemesFolder)
+{
+    static_cast<void>(openAndSettle());
+    std::string text = runFrameText();
+    EXPECT_FALSE(text.contains("couldn't be loaded")) << text;
+
+    m_State.themeProblems = {"mine.toml couldn't be loaded: line 12: expected a value",
+                             "other.toml couldn't be loaded: the file couldn't be opened"};
+    text = runFrameText();
+    const std::size_t first = text.find("mine.toml couldn't be loaded: line 12: expected a value");
+    const std::size_t second = text.find("other.toml couldn't be loaded: the file couldn't be opened");
+    const std::size_t button = text.find("Open Themes Folder");
+    ASSERT_NE(first, std::string::npos) << text;
+    ASSERT_NE(second, std::string::npos) << text;
+    ASSERT_NE(button, std::string::npos) << text;
+    EXPECT_LT(first, second) << "in the order the files were read";
+    EXPECT_LT(second, button) << "said above the button that opens the folder";
+}
+
 // #3376 review: a hand-edited scale with no preset (interface_scale = 180) reads Custom (180%), not Auto, and under WSL
 // gets no Auto note, since the setting is in force.
 TEST_F(SettingsDialogRenderTest, AHandEditedScaleReadsCustomAndGetsNoAutoNote)

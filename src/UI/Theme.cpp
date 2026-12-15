@@ -70,7 +70,12 @@ void Theme::loadThemes(const std::filesystem::path& themesDir)
 {
     spdlog::info("Loading themes from: {}", Core::pathToUtf8(themesDir));
 
-    std::vector<LoadedTheme> loaded = ThemeLoader::loadDirectory(themesDir);
+    ThemeDirectoryLoad load = ThemeLoader::loadDirectoryWithProblems(themesDir);
+    for (const ThemeLoadProblem& problem : load.problems)
+    {
+        m_LoadProblems.push_back(ThemeLoader::problemText(problem)); // said in Settings (#5124)
+    }
+    std::vector<LoadedTheme> loaded = std::move(load.themes);
 
     if (loaded.empty())
     {
@@ -95,14 +100,15 @@ void Theme::loadThemes(const std::vector<ThemeSource>& sources, const std::files
     std::vector<LoadedTheme> loaded;
     for (const ThemeSource& source : sources)
     {
-        auto theme = ThemeLoader::loadFromString(source.text, source.path);
+        auto theme = ThemeLoader::parseTheme(source.text, source.path);
         if (theme.has_value())
         {
             loaded.push_back(std::move(*theme));
         }
         else
         {
-            spdlog::error("{}", theme.error());
+            spdlog::error("{}", ThemeLoader::problemLogText(theme.error()));
+            m_LoadProblems.push_back(ThemeLoader::problemText(theme.error())); // said in Settings (#5124)
         }
     }
     // Sorted by name, as ThemeLoader::loadDirectory() sorts what it finds.

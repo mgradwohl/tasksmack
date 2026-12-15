@@ -444,6 +444,7 @@ void SettingsLayer::requestOpen()
 {
     m_State.openRequested = true;
     SettingsDialog::load(m_State, UserConfig::get().settings(), std::ranges::to<std::vector>(UI::Theme::get().discoveredThemes()));
+    m_State.themeProblems = UI::Theme::get().loadProblems(); // read once, at startup (#5124)
     // Start at sign-in (#3093 part 2): the checkbox starts on the last status, and the entry is read again
     // on the worker, in case it changed outside TaskSmack.
     m_State.startAtLogin = m_State.startAtLoginStatus.enabled();

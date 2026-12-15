@@ -119,6 +119,9 @@ struct State
     /// Set by SettingsLayer from UserConfig::fileProblem() (#4318): why config.toml couldn't be used, said in the
     /// warning colour above Edit Config File, which opens it to fix; empty for none.
     std::string configProblem;
+    /// Set by SettingsLayer on open from UI::Theme::loadProblems() (#5124): each theme file that couldn't be loaded,
+    /// and why, said in the warning colour above Open Themes Folder, which opens the folder to fix it.
+    std::vector<std::string> themeProblems;
 
     // Previews for stored values that aren't among the options ("Custom (750 ms)"), built on open.
     std::string customThemePreview;

@@ -793,17 +793,79 @@ auto ThemeLoader::discoverThemes(const std::filesystem::path& themesDir) -> std:
 
 auto ThemeLoader::loadDirectory(const std::filesystem::path& themesDir) -> std::vector<LoadedTheme>
 {
-    std::vector<LoadedTheme> themes;
+    return loadDirectoryWithProblems(themesDir).themes;
+}
+
+namespace
+{
+
+/// The theme file at @p path, read by its own path (#4315: parse_file() opened the UTF-8 name, which for a lone
+/// surrogate names another file) and parsed once (#4429); nothing logged.
+[[nodiscard]] std::expected<LoadedTheme, ThemeLoadProblem> readTheme(const std::filesystem::path& path)
+{
+    const std::optional<std::string> text = Core::readWholeFile(path);
+    if (!text.has_value())
+    {
+        return std::unexpected(
+            ThemeLoadProblem{.path = path, .kind = ThemeLoadProblem::Kind::Unreadable, .reason = "the file couldn't be opened"});
+    }
+    return ThemeLoader::parseTheme(*text, path);
+}
+
+/// What loadThemeFile() logs for @p theme: the problem, or the line the release smoke check looks for.
+void logThemeRead(const std::expected<LoadedTheme, ThemeLoadProblem>& theme, const std::filesystem::path& path)
+{
+    if (!theme.has_value())
+    {
+        spdlog::error("{}", ThemeLoader::problemLogText(theme.error()));
+        return;
+    }
+    // The release smoke check looks for this line.
+    spdlog::info("Loaded theme: {} from {}", theme->scheme.name, Core::pathToUtf8(path));
+}
+
+} // namespace
+
+auto ThemeLoader::loadDirectoryWithProblems(const std::filesystem::path& themesDir) -> ThemeDirectoryLoad
+{
+    ThemeDirectoryLoad load;
     forEachThemeFile(themesDir,
-                     [&themes](const std::filesystem::path& path)
+                     [&load](const std::filesystem::path& path)
                      {
-                         if (std::optional<LoadedTheme> theme = loadThemeFile(path))
+                         auto theme = readTheme(path);
+                         logThemeRead(theme, path);
+                         if (theme.has_value())
                          {
-                             themes.push_back(std::move(*theme));
+                             load.themes.push_back(std::move(*theme));
+                         }
+                         else
+                         {
+                             load.problems.push_back(std::move(theme.error()));
                          }
                      });
-    ThemeCatalog::sortByName(themes, &LoadedTheme::info); // As discoverThemes() sorts, by name
-    return themes;
+    ThemeCatalog::sortByName(load.themes, &LoadedTheme::info); // As discoverThemes() sorts, by name
+    return load;
+}
+
+auto ThemeLoader::problemLogText(const ThemeLoadProblem& problem) -> std::string
+{
+    const std::string path = Core::pathToUtf8(problem.path);
+    switch (problem.kind)
+    {
+    case ThemeLoadProblem::Kind::Unreadable:
+        return std::format("Failed to read theme {}: it couldn't be opened", path);
+    case ThemeLoadProblem::Kind::Unparsable:
+        return std::format("Failed to parse theme {}: {}", path, problem.reason);
+    case ThemeLoadProblem::Kind::Invalid:
+        break;
+    }
+    return std::format("Failed to load theme {}: {}", path, problem.reason);
+}
+
+auto ThemeLoader::problemText(const ThemeLoadProblem& problem) -> std::string
+{
+    // The file's name, as valid UTF-8 (#4327): the folder is the one Open Themes Folder opens.
+    return std::format("{} couldn't be loaded: {}", Domain::sanitizedUtf8(Core::pathToUtf8(problem.path.filename())), problem.reason);
 }
 
 auto ThemeLoader::userThemesSkippedMessage(const std::filesystem::path& userThemesDir, const std::error_code& error) -> std::string
@@ -852,22 +914,30 @@ auto ThemeLoader::loadThemeInfoFromString(std::string_view tomlText, const std::
     }
 }
 
-auto ThemeLoader::loadFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, std::string>
+auto ThemeLoader::parseTheme(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, ThemeLoadProblem>
 {
-    const std::string source = Core::pathToUtf8(path);
     try
     {
-        const toml::table tbl = toml::parse(tomlText, source);
+        const toml::table tbl = toml::parse(tomlText, Core::pathToUtf8(path));
         return LoadedTheme{.info = themeInfoOf(tbl, path), .scheme = schemeFromTable(tbl)};
     }
     catch (const toml::parse_error& err)
     {
-        return std::unexpected(std::format("Failed to parse theme {}: {}", source, err.description()));
+        return std::unexpected(ThemeLoadProblem{
+            .path = path,
+            .kind = ThemeLoadProblem::Kind::Unparsable,
+            .reason = std::format("line {}: {}", err.source().begin.line, err.description()),
+        });
     }
     catch (const std::exception& ex)
     {
-        return std::unexpected(std::format("Failed to load theme {}: {}", source, ex.what()));
+        return std::unexpected(ThemeLoadProblem{.path = path, .kind = ThemeLoadProblem::Kind::Invalid, .reason = ex.what()});
     }
+}
+
+auto ThemeLoader::loadFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, std::string>
+{
+    return parseTheme(tomlText, path).transform_error([](const ThemeLoadProblem& problem) { return problemLogText(problem); });
 }
 
 auto ThemeLoader::loadThemeInfo(const std::filesystem::path& path) -> std::optional<ThemeInfo>
@@ -885,22 +955,12 @@ auto ThemeLoader::loadThemeInfo(const std::filesystem::path& path) -> std::optio
 
 auto ThemeLoader::loadThemeFile(const std::filesystem::path& path) -> std::optional<LoadedTheme>
 {
-    // By the path itself (#4315): parse_file() opened the UTF-8 name, which for a lone surrogate names another file.
-    // Read once and parsed once (#4429).
-    const std::optional<std::string> text = Core::readWholeFile(path);
-    if (!text.has_value())
-    {
-        spdlog::error("Failed to read theme {}: it couldn't be opened", Core::pathToUtf8(path));
-        return std::nullopt;
-    }
-    auto theme = loadFromString(*text, path);
+    auto theme = readTheme(path);
+    logThemeRead(theme, path);
     if (!theme.has_value())
     {
-        spdlog::error("{}", theme.error());
         return std::nullopt;
     }
-    // The release smoke check looks for this line.
-    spdlog::info("Loaded theme: {} from {}", theme->scheme.name, Core::pathToUtf8(path));
     return std::move(*theme);
 }
 

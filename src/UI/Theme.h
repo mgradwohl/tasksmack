@@ -298,6 +298,13 @@ class Theme
         return std::views::transform(m_Themes, &LoadedTheme::info);
     }
 
+    /// Each theme file loadThemes() couldn't load, and why, as Settings says it (#5124): "mytheme.toml couldn't be
+    /// loaded: line 12: expected a value". In the order the files were read; empty when every one loaded.
+    [[nodiscard]] auto loadProblems() const -> const std::vector<std::string>&
+    {
+        return m_LoadProblems;
+    }
+
     /// Get current theme ID (filename without extension)
     [[nodiscard]] auto currentThemeId() const -> const std::string&;
 
@@ -529,7 +536,8 @@ class Theme
     /// is loaded, by id (#1127); keeps what is loaded when it is empty.
     void adoptThemes(std::vector<LoadedTheme> loaded, const std::filesystem::path& themesDir);
 
-    std::vector<LoadedTheme> m_Themes; // Sorted by name; each theme's metadata with its colours (#4429)
+    std::vector<LoadedTheme> m_Themes;       // Sorted by name; each theme's metadata with its colours (#4429)
+    std::vector<std::string> m_LoadProblems; // loadProblems(): every directory loadThemes() read (#5124)
     std::size_t m_CurrentThemeIndex = 0;
     std::optional<std::size_t> m_PendingThemeIndex; // Deferred theme change (applied next frame)
     // Set when a font-size or display-scale change needs the style rebuilt; flushed at the next

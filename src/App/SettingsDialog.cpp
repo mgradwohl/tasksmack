@@ -732,6 +732,13 @@ Action render(State& state)
             ImGui::TextWrapped("%s %s", ICON_FA_TRIANGLE_EXCLAMATION, state.configProblem.c_str());
             ImGui::PopStyleColor();
         }
+        // Theme files that couldn't be loaded (#5124), which the theme list leaves out: said above Open Themes Folder.
+        for (const std::string& problem : state.themeProblems)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme.scheme().textWarning);
+            ImGui::TextWrapped("%s %s", ICON_FA_TRIANGLE_EXCLAMATION, problem.c_str());
+            ImGui::PopStyleColor();
+        }
 
         // Button row for config file and themes folder
         // Push text color to ensure visibility on button backgrounds
