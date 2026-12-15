@@ -148,6 +148,11 @@ struct WindowsProcessProbeFunctions
         /// The machine a process runs as (Windows::processMachine(): ProcessMachineTypeInfo, else
         /// IsWow64Process2), read once per process for its architecture (#2394). Nullable: not read.
         std::uint16_t (*processMachine)(HANDLE) = nullptr;
+        /// GetExitCodeProcess: whether the process a kept handle holds has exited (#5179). Nullable: a kept handle is
+        /// then not checked, and its entry goes when the snapshot stops listing the process.
+        BOOL(WINAPI* getExitCodeProcess)(HANDLE, LPDWORD) = nullptr;
+        /// CloseHandle for the process handles the probe opens and keeps (#5179): kernel32's, or a test's counting one.
+        Windows::InjectedHandleCloser::CloseHandleFn closeHandle = &::CloseHandle;
     } process;
 
     /// The app a process belongs to (#3457, WindowsAppIdentity.h), for Group: App. Each is nullable: that
@@ -231,12 +236,11 @@ void hungWindowProcesses(std::span<const Windows::TopLevelWindow> windows, std::
 /// Windows implementation of IProcessProbe.
 /// Uses a single bulk NtQuerySystemInformation(SystemProcessInformation) snapshot per sample
 /// (PIDs, names, CPU times, memory, I/O, handle/thread counts, thread states), plus TTL-cached
-/// per-process details (owner, command line, classification, priority) refreshed via short-lived
-/// handles. What can't change while a process runs (its architecture, image path and publisher) is
-/// read once per {pid, start time}. The image's Authenticode signature (#3070) is checked on the probe's
-/// own worker (WindowsSignatureWorker.h), never in a sample: a process is listed at once, its signature
-/// not checked yet until the worker answers on a later sample.
-/// Per-process power (#2587) is the CPU packages' energy from the EMI energy meters
+/// per-process details (owner, command line, classification, priority) refreshed through one handle
+/// per process, opened and confirmed once and kept while the snapshot lists it (#5179). What can't change while a process runs (its
+/// architecture, image path and publisher) is read once per {pid, start time}. The image's Authenticode signature (#3070) is checked on the
+/// probe's own worker (WindowsSignatureWorker.h), never in a sample: a process is listed at once, its signature not checked yet until the
+/// worker answers on a later sample. Per-process power (#2587) is the CPU packages' energy from the EMI energy meters
 /// (WindowsEnergyMeter.h), read raw each sample by readPackageEnergy() and shared out by CPU time
 /// in Domain, as Linux's RAPL counter is. The meters are enumerated and opened once, on the
 /// ts-emi-open worker started at construction (SetupAPI can stall on a slow ACPI call, so never on
@@ -397,6 +401,16 @@ class WindowsProcessProbe : public IProcessProbe
         std::chrono::steady_clock::time_point nextLightRefresh;
         std::chrono::steady_clock::time_point nextHeavyRefresh;
         std::uint64_t generation = 0;
+        // The process's handle (#5179): opened with PROCESS_QUERY_LIMITED_INFORMATION and confirmed by its start time
+        // (#4183) once, then kept for every later light and heavy read while the snapshot lists the process. Closed
+        // when the entry is erased (the process left the snapshot) or the probe is destroyed. Swapped once for a
+        // PROCESS_QUERY_INFORMATION handle where the limited one can't answer GetGuiResources.
+        Windows::InjectableHandle handle;
+        bool handleIsFuller = false;    // handle was opened with PROCESS_QUERY_INFORMATION, for GetGuiResources (#5179)
+        bool limitedRefusesGdi = false; // GetGuiResources refused the PROCESS_QUERY_LIMITED_INFORMATION handle (#5179)
+        bool exited = false;            // The kept handle saw the process exit: nothing more is read of it (#5179)
+        // When a refused PROCESS_QUERY_INFORMATION open (for GetGuiResources) may be tried again (#5179)
+        std::chrono::steady_clock::time_point nextFullerOpen;
     };
 
     /// Fill @p counters' signature from @p cache, asking the signature worker for it while it isn't in yet

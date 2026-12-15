@@ -155,7 +155,11 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     bool failProcessTimes = false;
     bool failQueryInfoOpen = false; ///< Only the PROCESS_QUERY_INFORMATION open is refused
     int openProcessCalls = 0;
-    HANDLE queryInfoHandle = nullptr; // The last PROCESS_QUERY_INFORMATION open
+    int processTimesCalls = 0;              ///< The identity checks made (#4183)
+    std::vector<HANDLE> processHandlesHeld; ///< Process handles the fake OpenProcess handed out, not closed yet (#5179)
+    int processHandlesClosed = 0;           ///< Of those, the ones the probe closed
+    std::optional<DWORD> exitCode;          ///< What GetExitCodeProcess answers; unset: STILL_ACTIVE (#5179)
+    HANDLE queryInfoHandle = nullptr;       // The last PROCESS_QUERY_INFORMATION open
     DWORD priorityClass = HIGH_PRIORITY_CLASS;
     std::wstring imagePath = L"C:\\fake\\app.exe";
     bool failImagePath = false;
@@ -174,6 +178,7 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     LONG ioPriorityStatus = 0;
     bool failGdiOnLimitedHandle = false;
     bool failGdi = false;
+    int gdiReads = 0; ///< GetGuiResources(GR_GDIOBJECTS) calls, on any handle
     DWORD gdiObjects = 7;
     DWORD userObjects = 2;
     bool failAffinityMask = false;
@@ -457,20 +462,42 @@ BOOL WINAPI fakeLookupAccountNameW(
 HANDLE WINAPI fakeOpenProcess(DWORD access, BOOL /*inherit*/, DWORD /*pid*/)
 {
     ++fake().openProcessCalls;
-    if (fake().failOpenProcess || (fake().failQueryInfoOpen && access == PROCESS_QUERY_INFORMATION))
+    // The PROCESS_QUERY_INFORMATION open is confirmed as the first is (#4183, #5179), which adds
+    // PROCESS_QUERY_LIMITED_INFORMATION to it.
+    const bool queryInfo = (access & PROCESS_QUERY_INFORMATION) != 0;
+    if (fake().failOpenProcess || (fake().failQueryInfoOpen && queryInfo))
     {
         return nullptr;
     }
     HANDLE handle = newHandle();
-    if (access == PROCESS_QUERY_INFORMATION)
+    fake().processHandlesHeld.push_back(handle);
+    if (queryInfo)
     {
         fake().queryInfoHandle = handle;
     }
     return handle;
 }
 
+/// The probe's CloseHandle for the process handles it keeps (#5179): counts those the fake OpenProcess handed out.
+BOOL WINAPI fakeCloseHandle(HANDLE handle)
+{
+    if (const auto held = std::ranges::find(fake().processHandlesHeld, handle); held != fake().processHandlesHeld.end())
+    {
+        fake().processHandlesHeld.erase(held);
+        ++fake().processHandlesClosed;
+    }
+    return CloseHandle(handle);
+}
+
+BOOL WINAPI fakeGetExitCodeProcess(HANDLE /*process*/, LPDWORD exitCode)
+{
+    *exitCode = fake().exitCode.value_or(STILL_ACTIVE);
+    return TRUE;
+}
+
 BOOL WINAPI fakeGetProcessTimes(HANDLE /*process*/, LPFILETIME creation, LPFILETIME /*exit*/, LPFILETIME /*kernel*/, LPFILETIME /*user*/)
 {
+    ++fake().processTimesCalls;
     if (fake().failProcessTimes)
     {
         SetLastError(ERROR_ACCESS_DENIED);
@@ -606,6 +633,10 @@ BOOL WINAPI fakeGetProcessInformation(HANDLE /*process*/, PROCESS_INFORMATION_CL
 
 DWORD WINAPI fakeGetGuiResources(HANDLE process, DWORD flags)
 {
+    if (flags == GR_GDIOBJECTS)
+    {
+        ++fake().gdiReads;
+    }
     if (fake().failGdi || (fake().failGdiOnLimitedHandle && process != fake().queryInfoHandle))
     {
         SetLastError(ERROR_ACCESS_DENIED);
@@ -836,6 +867,8 @@ WindowsProcessProbeFunctions fakeFunctions()
                 .getProcessIdOfThread = &fakeGetProcessIdOfThread,
                 .getThreadGroupAffinity = &fakeGetThreadGroupAffinity,
                 .processMachine = &fakeProcessMachine,
+                .getExitCodeProcess = &fakeGetExitCodeProcess,
+                .closeHandle = &fakeCloseHandle,
             },
     };
 }
@@ -906,6 +939,12 @@ class WindowsProcessProbeSeamTest : public ::testing::Test
     void SetUp() override
     {
         fake() = FakeWin{};
+    }
+
+    // Every probe a test made is gone by now: so is every process handle it kept (#5179).
+    void TearDown() override
+    {
+        EXPECT_TRUE(fake().processHandlesHeld.empty()) << fake().processHandlesHeld.size() << " process handles left open";
     }
 
     /// One enumerate() of a fresh probe, returning the fake process's counters.
@@ -1417,11 +1456,11 @@ TEST_F(WindowsProcessProbeSeamTest, TheIoPriorityIsReadOnTheLightCadenceAndAFail
     EXPECT_EQ(ioPriorityReads(), 1);
     EXPECT_EQ(fake().openProcessCalls, 1);
 
-    // Past it: read again, on the light details' handle.
+    // Past it: read again, on the handle the light details keep (#5179).
     fake().now += std::chrono::hours(1);
     EXPECT_EQ(find(probe.enumerate()).ioPriority, hintPriority(IoPriorityHint::Low));
     EXPECT_EQ(ioPriorityReads(), 2);
-    EXPECT_EQ(fake().openProcessCalls, 2);
+    EXPECT_EQ(fake().openProcessCalls, 1);
 
     // A read refused later is unknown, not the hint read before.
     fake().ioPriorityStatus = STATUS_ACCESS_DENIED_NT;
@@ -1457,6 +1496,7 @@ TEST_F(WindowsProcessProbeSeamTest, ARefusedGdiReadIsRetriedWithQueryInformation
     // The retry's own open refused: no count, and the type is unknown too.
     fake().failGdi = false;
     fake().failQueryInfoOpen = true;
+    fake().queryInfoHandle = nullptr; // Closed with the last probe: the next limited open may get its value
     const ProcessCounters unopenable = sampleOne();
     EXPECT_FALSE(unopenable.gdiObjectCount.has_value());
     EXPECT_TRUE(unopenable.processType.empty());
@@ -1503,7 +1543,203 @@ TEST_F(WindowsProcessProbeSeamTest, TheSameProcessIsReadAgainOnceItsTtlsRunOut)
     // An hour on is past the light and heavy TTLs whatever this machine's RAM tier makes them.
     fake().now += std::chrono::hours(1);
     EXPECT_EQ(find(probe.enumerate()).user, "bob");
+    EXPECT_EQ(fake().openProcessCalls, 1) << "read again through the handle kept from the first open (#5179)";
+}
+
+// --- The kept process handle (#5179) -----------------------------------------------------------
+
+/// The default fake process, under another PID.
+FakeProcess processWithPid(DWORD pid)
+{
+    FakeProcess process;
+    process.pid = pid;
+    return process;
+}
+
+// Opened and confirmed once; every later light and heavy refresh reads through the same handle.
+TEST_F(WindowsProcessProbeSeamTest, LaterRefreshesReadThroughTheKeptHandleWithoutOpeningOrCheckingAgain)
+{
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    EXPECT_EQ(fake().openProcessCalls, 1);
+    EXPECT_EQ(fake().processTimesCalls, 1);
+    ASSERT_EQ(fake().processHandlesHeld.size(), 1U);
+    HANDLE kept = fake().processHandlesHeld.front();
+
+    fake().user = L"bob";
+    fake().gdiObjects = 11;
+    for (int sample = 0; sample < 5; ++sample)
+    {
+        fake().now += std::chrono::hours(1); // Past every TTL: light and heavy details both read
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_EQ(process.user, "bob");
+        EXPECT_EQ(process.gdiObjectCount, 11);
+    }
+    EXPECT_EQ(fake().openProcessCalls, 1) << "no open after the first";
+    EXPECT_EQ(fake().processTimesCalls, 1) << "no identity check after the first";
+    ASSERT_EQ(fake().processHandlesHeld.size(), 1U);
+    EXPECT_EQ(fake().processHandlesHeld.front(), kept);
+    EXPECT_EQ(fake().processHandlesClosed, 0);
+}
+
+// A process that exits while its handle is kept: the handle is closed at once, nothing is opened again for it, and
+// its row keeps what was read before (the snapshot doesn't list an exited process; this is a Windows that does).
+// Once the snapshot drops it, its entry goes: the same {pid, start time} listed again would be a new entry.
+TEST_F(WindowsProcessProbeSeamTest, AnExitedProcesssKeptHandleIsClosedAndItsEntryPruned)
+{
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+
+    fake().exitCode = 0;
+    fake().user = L"bob";
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        fake().now += std::chrono::hours(1);
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_EQ(process.user, "alice") << "what was read before it exited";
+        EXPECT_EQ(process.command, "app.exe --flag");
+    }
+    EXPECT_TRUE(fake().processHandlesHeld.empty()) << "closed when the exit was seen";
+    EXPECT_EQ(fake().processHandlesClosed, 1);
+    EXPECT_EQ(fake().openProcessCalls, 1) << "never opened again";
+
+    const FakeProcess exited = fake().processes.front();
+    fake().processes = {processWithPid(PID + 1)};
+    (void) probe.enumerate(); // Not listed: its entry is erased
+    fake().processes = {exited};
+    fake().exitCode.reset();
+    fake().now += std::chrono::hours(1);
+    EXPECT_EQ(find(probe.enumerate()).user, "bob") << "a new entry, opened and read afresh";
+    EXPECT_EQ(fake().openProcessCalls, 3); // PID + 1's, then this one's
+}
+
+// A PID reused by a new process is a new {pid, start time}: opened and confirmed on its own, and the old process's
+// kept handle is closed once the snapshot no longer lists it.
+TEST_F(WindowsProcessProbeSeamTest, AReusedPidGetsItsOwnOpenAndTheOldProcesssHandleIsClosed)
+{
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    ASSERT_EQ(fake().processHandlesHeld.size(), 1U);
+    HANDLE oldHandle = fake().processHandlesHeld.front();
+
+    fake().user = L"bob";
+    fake().processes.front().createTime += 1; // The PID now belongs to a new process
+    EXPECT_EQ(find(probe.enumerate()).user, "bob");
     EXPECT_EQ(fake().openProcessCalls, 2);
+    EXPECT_EQ(fake().processTimesCalls, 2) << "the new process is confirmed by its own start time";
+    ASSERT_EQ(fake().processHandlesHeld.size(), 1U);
+    EXPECT_NE(fake().processHandlesHeld.front(), oldHandle);
+    EXPECT_EQ(fake().processHandlesClosed, 1);
+}
+
+TEST_F(WindowsProcessProbeSeamTest, EveryKeptHandleIsClosedWithTheProbe)
+{
+    fake().processes = {processWithPid(PID), processWithPid(PID + 1), processWithPid(PID + 2)};
+    {
+        WindowsProcessProbe probe(fakeFunctions());
+        (void) probe.enumerate();
+        EXPECT_EQ(fake().processHandlesHeld.size(), 3U);
+        EXPECT_EQ(fake().processHandlesClosed, 0);
+    }
+    EXPECT_TRUE(fake().processHandlesHeld.empty());
+    EXPECT_EQ(fake().processHandlesClosed, 3);
+}
+
+// Where the limited handle can't answer GetGuiResources, the PROCESS_QUERY_INFORMATION handle is opened once,
+// confirmed like the first (#4183), and kept in the limited one's place: one handle per process, no open per sample.
+TEST_F(WindowsProcessProbeSeamTest, TheGdiFallbacksHandleIsOpenedOnceConfirmedAndKept)
+{
+    fake().failGdiOnLimitedHandle = true;
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_EQ(find(probe.enumerate()).gdiObjectCount, 7);
+    EXPECT_EQ(fake().openProcessCalls, 2);
+    EXPECT_EQ(fake().processTimesCalls, 2) << "the fuller open is confirmed too";
+    ASSERT_EQ(fake().processHandlesHeld.size(), 1U) << "the limited handle is closed for the fuller one";
+    EXPECT_EQ(fake().processHandlesHeld.front(), fake().queryInfoHandle);
+
+    fake().gdiObjects = 9;
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        fake().now += std::chrono::hours(1);
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_EQ(process.gdiObjectCount, 9);
+        EXPECT_EQ(process.processType, "App");
+    }
+    EXPECT_EQ(fake().openProcessCalls, 2);
+    EXPECT_EQ(fake().gdiReads, 2 + 3) << "the limited handle isn't asked again";
+}
+
+// A refused PROCESS_QUERY_INFORMATION open is remembered: neither it nor the limited handle's GDI read is tried again
+// every sample, only after OPEN_REFUSED_RETRY_SECONDS, as a refused first open is (#3704).
+TEST_F(WindowsProcessProbeSeamTest, ARefusedGdiFallbackOpenIsRememberedAndTriedAgainAfterTheRetryWindow)
+{
+    fake().failGdiOnLimitedHandle = true;
+    fake().failQueryInfoOpen = true;
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_FALSE(find(probe.enumerate()).gdiObjectCount.has_value());
+    EXPECT_EQ(fake().openProcessCalls, 2);
+    EXPECT_EQ(fake().gdiReads, 1);
+
+    for (int second = 1; second < Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS; ++second)
+    {
+        fake().now += std::chrono::seconds(1);
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_FALSE(process.gdiObjectCount.has_value());
+        EXPECT_EQ(process.user, "alice") << "the rest is still read";
+    }
+    EXPECT_EQ(fake().openProcessCalls, 2) << "the refusal isn't asked again every sample";
+    EXPECT_EQ(fake().gdiReads, 1);
+
+    fake().failQueryInfoOpen = false; // The reason has passed
+    fake().now += std::chrono::seconds(1);
+    EXPECT_EQ(find(probe.enumerate()).gdiObjectCount, 7);
+    EXPECT_EQ(fake().openProcessCalls, 3);
+    EXPECT_EQ(fake().gdiReads, 3) << "the limited handle asked again, then the fuller one";
+    EXPECT_EQ(fake().processHandlesHeld.size(), 1U);
+}
+
+// An elevated process listed by a TaskSmack that isn't: its limited handle opens but the fuller open is always
+// refused. A limited GDI read that failed once (before the process set up its GUI) is asked again once the retry
+// window has passed, and from then on it answers on the limited handle with no fuller open tried.
+TEST_F(WindowsProcessProbeSeamTest, ALimitedGdiReadThatStartsWorkingIsPickedUpAfterTheRetryWindow)
+{
+    fake().failGdiOnLimitedHandle = true;
+    fake().failQueryInfoOpen = true;
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_FALSE(find(probe.enumerate()).gdiObjectCount.has_value());
+    EXPECT_EQ(fake().openProcessCalls, 2);
+
+    fake().failGdiOnLimitedHandle = false; // Its GUI is set up now
+    fake().now += std::chrono::seconds(Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS);
+    const ProcessCounters process = find(probe.enumerate());
+    EXPECT_EQ(process.gdiObjectCount, 7);
+    EXPECT_EQ(process.processType, "App");
+    EXPECT_EQ(fake().openProcessCalls, 2) << "the limited handle answered: no fuller open";
+
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        fake().now += std::chrono::hours(1);
+        EXPECT_EQ(find(probe.enumerate()).gdiObjectCount, 7);
+    }
+    EXPECT_EQ(fake().openProcessCalls, 2);
+}
+
+// The fuller open is confirmed by the process's start time as the first is (#4183): a process that isn't the row's
+// is refused, its handle closed, and the row keeps its limited handle.
+TEST_F(WindowsProcessProbeSeamTest, AGdiFallbackOpenOfAnotherProcessIsRefused)
+{
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_EQ(find(probe.enumerate()).gdiObjectCount, 7);
+    ASSERT_EQ(fake().processHandlesHeld.size(), 1U);
+    HANDLE limited = fake().processHandlesHeld.front();
+
+    fake().failGdiOnLimitedHandle = true;
+    fake().openedCreateTime = fake().processes.front().createTime + 1;
+    fake().now += std::chrono::hours(1);
+    EXPECT_FALSE(find(probe.enumerate()).gdiObjectCount.has_value());
+    EXPECT_EQ(fake().openProcessCalls, 2);
+    ASSERT_EQ(fake().processHandlesHeld.size(), 1U) << "the other process's handle is closed";
+    EXPECT_EQ(fake().processHandlesHeld.front(), limited);
 }
 
 // #3704: a refusal is remembered for OPEN_REFUSED_RETRY_SECONDS, past every light and heavy TTL, not one light TTL.
@@ -1553,14 +1789,6 @@ TEST_F(WindowsProcessProbeSeamTest, AReusedPidOfAProcessThatRefusedOpenProcessIs
 }
 
 // --- Account names (#2982) ---------------------------------------------------------------------
-
-/// The default fake process, under another PID.
-FakeProcess processWithPid(DWORD pid)
-{
-    FakeProcess process;
-    process.pid = pid;
-    return process;
-}
 
 TEST_F(WindowsProcessProbeSeamTest, ProcessesOfOneAccountAskForItsNameOnce)
 {
