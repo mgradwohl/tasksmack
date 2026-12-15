@@ -634,7 +634,7 @@ def latest_runs(gh: GitHub, watched: Sequence[tuple[str, str]], branch: str, now
     """Each watched workflow's latest finished push run and latest finished schedule run on @p branch, as
     main-health.yml's judge_branch judges a branch (#2131): the two apart, since some jobs only run nightly and
     a later push run would hide a red one. A cancelled or skipped run says nothing, and a manual dispatch isn't
-    judged. (Its per-job rule for CI's Sunday unity build, WATCHED_JOBS, isn't repeated: the red-main issue
+    judged. (Its per-job rule for CI's unity build, WATCHED_JOBS, isn't repeated: the red-main issue
     carries that.)
 
     One listing per event covers every workflow, where one call per workflow and event took fourteen. A
