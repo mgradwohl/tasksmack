@@ -265,6 +265,21 @@ TEST_F(ShellLayerRenderTest, TheStatusBarsSettingsButtonRaisesOpenSettingsWithNa
     EXPECT_EQ(count(Core::EventType::OpenSettings), 1);
 }
 
+// #5170: with native decorations the status bar's Alerts button raises OpenAlerts, as F3 and the title bar's button do,
+// whether or not any alert has started.
+TEST_F(ShellLayerRenderTest, TheStatusBarsAlertsButtonRaisesOpenAlertsWithNativeDecorations)
+{
+    makeShell(false);
+    frame();
+
+    const ImGuiWindow* status = ImGui::FindWindowByName("##StatusBar");
+    ASSERT_NE(status, nullptr);
+    ImGui::ActivateItemByID(ImHashStr(StatusBarView::ALERTS_LABEL, 0, status->ID));
+    frame();
+    frame();
+    EXPECT_EQ(count(Core::EventType::OpenAlerts), 1);
+}
+
 // #3221: the status bar's Help button raises Help, as F1 does.
 TEST_F(ShellLayerRenderTest, TheStatusBarsHelpButtonRaisesOpenHelp)
 {

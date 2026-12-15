@@ -253,6 +253,12 @@ void ShellLayer::onAttach()
     // Not while any test hook is set (#1559, #1569): the modal would cover the unattended capture,
     // and dismissing it needs input.
     m_PendingPrivilegeNotice = UserConfig::get().settings().showPrivilegeNotice && !SelectOverride::testHookActive();
+
+    // TASKSMACK_OPEN=alerts (#5170): the Alerts dialog at startup, as Help, About and Settings open theirs.
+    if (SelectOverride::startupDialog() == SelectOverride::StartupDialog::Alerts)
+    {
+        AlertsDialog::requestOpen(m_AlertsDialog, UserConfig::get().settings());
+    }
 }
 
 bool ShellLayer::isAdministratorSession(const Platform::ProcessCapabilities& capabilities)

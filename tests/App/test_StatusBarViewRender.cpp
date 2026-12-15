@@ -184,7 +184,8 @@ TEST_F(StatusBarViewRenderTest, TheFrameRateReadoutShowsWhileRenderMetricsIsOn)
     EXPECT_TRUE(text.contains("60.0 FPS (16.67 ms)")) << text;
 }
 
-TEST_F(StatusBarViewRenderTest, SettingsAndHelpAreThereOnlyWithoutTheCustomTitleBar)
+// #5170: Alerts too, since without the title bar's button it is the way to the alerts' settings before any has started.
+TEST_F(StatusBarViewRenderTest, SettingsAlertsAndHelpAreThereOnlyWithoutTheCustomTitleBar)
 {
     // With the custom title bar its own buttons are the ones; a press here finds nothing.
     static_cast<void>(frame());
@@ -197,6 +198,9 @@ TEST_F(StatusBarViewRenderTest, SettingsAndHelpAreThereOnlyWithoutTheCustomTitle
     press(StatusBarView::SETTINGS_LABEL);
     static_cast<void>(frame());
     EXPECT_EQ(m_LastAction, StatusBarAction::Settings);
+    press(StatusBarView::ALERTS_LABEL);
+    static_cast<void>(frame());
+    EXPECT_EQ(m_LastAction, StatusBarAction::Alerts);
     press(StatusBarView::HELP_LABEL);
     static_cast<void>(frame());
     EXPECT_EQ(m_LastAction, StatusBarAction::Help);
@@ -236,6 +240,7 @@ TEST_F(StatusBarViewRenderTest, EachIconAndButtonExplainsItselfOnHover)
     EXPECT_TRUE(seen.contains("Standard: some details of other users' processes, or actions on them, are unavailable")) << seen;
     EXPECT_TRUE(seen.contains("Per-process network counters are blocked on this system")) << seen;
     EXPECT_TRUE(seen.contains("Settings (F2)")) << seen;
+    EXPECT_TRUE(seen.contains("Alerts (F3)")) << seen;
     EXPECT_TRUE(seen.contains("Help: keyboard shortcuts, columns and tabs (F1)")) << seen;
 }
 

@@ -5,37 +5,23 @@
 
 #include "App/AboutDialog.h"
 #include "App/AboutLayer.h"
-#include "App/ElevationNoticeLayer.h"
-#include "App/HelpLayer.h"
-#include "App/Panels/ProcessDetailsPanel.h"
-#include "App/ProcessColumnConfig.h"
 #include "App/SettingsDialog.h"
 #include "App/SettingsLayer.h"
 #include "App/ShellLayer.h"
 #include "App/TitleBarButtons.h"
-#include "App/TitleBarGeometry.h"
 #include "App/TitleBarLayer.h"
 #include "App/UserConfig.h"
-#include "App/WindowInteraction.h"
 #include "Core/AnimationRequest.h"
 #include "Core/Application.h"
 #include "Core/ApplicationEvents.h"
-#include "Core/ConfigDirOverride.h"
 #include "Core/Event.h"
-#include "Core/HeadlessVideoDriverTestUtils.h"
 #include "Core/Layer.h"
 #include "Core/Utf8Path.h"
-#include "Core/VideoBackend.h"
 #include "Core/Window.h"
-#include "Core/WindowConstants.h"
-#include "Core/WindowGeometry.h"
-#include "Domain/SamplingConfig.h"
-#include "ScratchConfigDir.h"
 #include "UI/DpiScale.h"
 #include "UI/FontPointSize.h"
 #include "UI/IconTextureCache.h"
 #include "UI/IconsFontAwesome6.h"
-#include "UI/RenderMetrics.h"
 #include "UI/Theme.h"
 #include "UI/UILayer.h"
 #include "UiLayersOnDisplayFixture.h"
@@ -51,28 +37,17 @@
 #include <imgui_internal.h> // FindWindowByName(), ImHashStr(), ActivateItemByID(): the bar and its buttons
 #include <toml++/toml.hpp>
 
-#include <algorithm>
 #include <array>
-#include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
-#include <format>
-#include <fstream>
-#include <ios>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <thread>
-#include <tuple>
 #include <utility>
-#include <vector>
 
 #ifdef _WIN32
 // clang-format off
@@ -98,6 +73,7 @@ namespace
 struct Observed
 {
     int settings = 0;
+    int alerts = 0; ///< The warning triangle (#5170)
     int help = 0;
     int about = 0;
     bool maximizedAfterMaximize = false;
@@ -154,6 +130,10 @@ class TitleBarDriverLayer : public Core::Layer
             hitTest(window);
 #endif
             press(App::TitleBarButtons::SETTINGS_LABEL);
+            next(Phase::Alerts, STEP);
+            break;
+        case Phase::Alerts:
+            press(App::TitleBarButtons::ALERTS_LABEL); // #5170
             next(Phase::Help, STEP);
             break;
         case Phase::Help:
@@ -211,6 +191,12 @@ class TitleBarDriverLayer : public Core::Layer
                 ++m_Observed.settings;
                 return false;
             });
+        dispatcher.dispatch<Core::OpenAlertsEvent>(
+            [this](Core::OpenAlertsEvent&)
+            {
+                ++m_Observed.alerts;
+                return false;
+            });
         dispatcher.dispatch<Core::OpenHelpEvent>(
             [this](Core::OpenHelpEvent&)
             {
@@ -259,6 +245,7 @@ class TitleBarDriverLayer : public Core::Layer
     enum class Phase : std::uint8_t
     {
         Settings,
+        Alerts,
         Help,
         About,
         Maximize,
@@ -308,6 +295,7 @@ TEST_F(UiLayersOnDisplayTest, TitleBarButtonsDoWhatTheySay)
 
     EXPECT_FALSE(observed.timedOut) << "Close didn't stop the app";
     EXPECT_EQ(observed.settings, 1);
+    EXPECT_EQ(observed.alerts, 1);
     EXPECT_EQ(observed.help, 1);
     EXPECT_EQ(observed.about, 1);
     // On native Wayland, Maximize asks the compositor, which may decline (sway, a tiling compositor, does).

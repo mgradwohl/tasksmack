@@ -465,6 +465,7 @@ TEST(SelectOverrideTest, ParsesTheStartupDialog)
     EXPECT_EQ(parseStartupDialog("About").dialog, StartupDialog::About);
     EXPECT_EQ(parseStartupDialog("settings").dialog, StartupDialog::Settings);
     EXPECT_EQ(parseStartupDialog(" SETTINGS\t").dialog, StartupDialog::Settings);
+    EXPECT_EQ(parseStartupDialog("Alerts").dialog, StartupDialog::Alerts); // #5170
     EXPECT_TRUE(parseStartupDialog("help").warning.empty());
     EXPECT_TRUE(parseStartupDialog("Settings").warning.empty());
 
@@ -531,6 +532,7 @@ TEST(SelectOverrideTest, NamesOfTabsSectionsAndDialogsParseInAnyCaseAndWriteBack
     EXPECT_EQ(parseSection("MODULES"), DetailsSection::Modules);
     EXPECT_EQ(parseDialog("About"), StartupDialog::About);
     EXPECT_EQ(parseDialog("Settings"), StartupDialog::Settings);
+    EXPECT_EQ(parseDialog("ALERTS"), StartupDialog::Alerts);
     EXPECT_FALSE(parseSection("files").has_value());
     EXPECT_FALSE(parseSection("open files").has_value());
     EXPECT_FALSE(parseSection("").has_value());

@@ -3,40 +3,17 @@
 /// resize, the hit test, the window menu (#3161) and the shell's window commands. Split from test_UiLayersOnDisplay.cpp by feature (#3850);
 /// the shared checks and fixture are in UiLayersOnDisplayFixture.h.
 
-#include "App/AboutDialog.h"
-#include "App/AboutLayer.h"
-#include "App/ElevationNoticeLayer.h"
-#include "App/HelpLayer.h"
-#include "App/Panels/ProcessDetailsPanel.h"
-#include "App/ProcessColumnConfig.h"
-#include "App/SettingsDialog.h"
-#include "App/SettingsLayer.h"
 #include "App/ShellLayer.h"
-#include "App/TitleBarButtons.h"
 #include "App/TitleBarGeometry.h"
 #include "App/TitleBarLayer.h"
-#include "App/UserConfig.h"
-#include "App/WindowInteraction.h"
 #include "Core/AnimationRequest.h"
 #include "Core/Application.h"
-#include "Core/ApplicationEvents.h"
-#include "Core/ConfigDirOverride.h"
-#include "Core/Event.h"
 #include "Core/HeadlessVideoDriverTestUtils.h"
 #include "Core/Layer.h"
-#include "Core/Utf8Path.h"
 #include "Core/VideoBackend.h"
 #include "Core/Window.h"
 #include "Core/WindowConstants.h"
-#include "Core/WindowGeometry.h"
-#include "Domain/SamplingConfig.h"
-#include "ScratchConfigDir.h"
-#include "UI/DpiScale.h"
-#include "UI/FontPointSize.h"
-#include "UI/IconTextureCache.h"
 #include "UI/IconsFontAwesome6.h"
-#include "UI/RenderMetrics.h"
-#include "UI/Theme.h"
 #include "UI/UILayer.h"
 #include "UiLayersOnDisplayFixture.h"
 
@@ -53,23 +30,15 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <ios>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -84,7 +53,6 @@
 // clang-format on
 
 #include <cstring> // sendDisplayState()
-#include <span>    // sendDisplayState()
 #else
 #include <unistd.h> // getpid(): the hidden-shell test selects this process (#3156)
 #endif
@@ -522,19 +490,21 @@ class EdgeResizeDriverLayer : public Core::Layer
     static constexpr int RESIZE_BY = 60;
     // The pointer moves right and down by RESIZE_BY on every edge and corner: the left and top edges
     // shrink the window, the right and bottom ones grow it, and an edge ignores the movement across it.
-    static constexpr std::array<Case, 11> CASES{{
-        {.name = "left edge", .edge = App::ResizeEdge::Left, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
-        {.name = "right edge", .edge = App::ResizeEdge::Right, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
-        {.name = "top edge", .edge = App::ResizeEdge::Top, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
-        {.name = "bottom edge", .edge = App::ResizeEdge::Bottom, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
-        {.name = "top-left corner", .edge = App::ResizeEdge::TopLeft, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
-        {.name = "top-right corner", .edge = App::ResizeEdge::TopRight, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
-        {.name = "bottom-left corner", .edge = App::ResizeEdge::BottomLeft, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
-        {.name = "bottom-right corner", .edge = App::ResizeEdge::BottomRight, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
-        {.name = "left edge past the minimum", .edge = App::ResizeEdge::Left, .pastMinimum = true, .offset = {}},
-        {.name = "top edge past the minimum", .edge = App::ResizeEdge::Top, .pastMinimum = true, .offset = {}},
-        {.name = "bottom-right corner past the minimum", .edge = App::ResizeEdge::BottomRight, .pastMinimum = true, .offset = {}},
-    }};
+    static constexpr std::array<Case, 11> CASES{
+        {
+            {.name = "left edge", .edge = App::ResizeEdge::Left, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
+            {.name = "right edge", .edge = App::ResizeEdge::Right, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
+            {.name = "top edge", .edge = App::ResizeEdge::Top, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
+            {.name = "bottom edge", .edge = App::ResizeEdge::Bottom, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
+            {.name = "top-left corner", .edge = App::ResizeEdge::TopLeft, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
+            {.name = "top-right corner", .edge = App::ResizeEdge::TopRight, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
+            {.name = "bottom-left corner", .edge = App::ResizeEdge::BottomLeft, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
+            {.name = "bottom-right corner", .edge = App::ResizeEdge::BottomRight, .pastMinimum = false, .offset = {RESIZE_BY, RESIZE_BY}},
+            {.name = "left edge past the minimum", .edge = App::ResizeEdge::Left, .pastMinimum = true, .offset = {}},
+            {.name = "top edge past the minimum", .edge = App::ResizeEdge::Top, .pastMinimum = true, .offset = {}},
+            {.name = "bottom-right corner past the minimum", .edge = App::ResizeEdge::BottomRight, .pastMinimum = true, .offset = {}},
+        },
+    };
 
   public:
     static constexpr int CASE_COUNT = static_cast<int>(CASES.size());
@@ -1037,12 +1007,17 @@ class HitTestDriverLayer : public Core::Layer
         m_Observed.title = check("the empty title bar", w * 0.5F, barMiddleY, drag);
         check("the gap before the window controls", input.buttons.minimize.minX - 1.0F, barMiddleY, drag);
         const auto& b = input.buttons;
-        const std::array<std::pair<const char*, const App::ButtonBounds*>, 6> buttons{{{"About", &b.about},
-                                                                                       {"Help", &b.help},
-                                                                                       {"Settings", &b.settings},
-                                                                                       {"Minimize", &b.minimize},
-                                                                                       {"Maximize", &b.maximize},
-                                                                                       {"Close", &b.close}}};
+        const std::array<std::pair<const char*, const App::ButtonBounds*>, 7> buttons{
+            {
+                {"About", &b.about},
+                {"Help", &b.help},
+                {"Alerts", &b.alerts},
+                {"Settings", &b.settings},
+                {"Minimize", &b.minimize},
+                {"Maximize", &b.maximize},
+                {"Close", &b.close},
+            },
+        };
         for (const auto& [name, bounds] : buttons)
         {
             check(name, (bounds->minX + bounds->maxX) * 0.5F, (bounds->minY + bounds->maxY) * 0.5F, SDL_HITTEST_NORMAL);
@@ -1202,7 +1177,7 @@ TEST_F(UiLayersOnDisplayTest, TheHitTestCallbackAnswersForTheRealWindow)
     {
         ADD_FAILURE() << failure;
     }
-    EXPECT_GE(observed.checks, 17); // the bar, the gap, 6 buttons, 7 edges and corners, the close corner, the content
+    EXPECT_GE(observed.checks, 18); // the bar, the gap, 7 buttons, 7 edges and corners, the close corner, the content
     EXPECT_EQ(observed.title, observed.systemDrag ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL);
     EXPECT_EQ(observed.rightEdge, observed.systemResize ? SDL_HITTEST_RESIZE_RIGHT : SDL_HITTEST_NORMAL);
 #ifdef _WIN32
@@ -1459,7 +1434,7 @@ struct ShellCommandObserved
     bool maximizedAtOnce = false;     ///< SC_MAXIMIZE maximized the normal window client-side at once:
     bool zoomedByWindows = true;      ///< not an OS maximize (IsZoomed()) the window would have to adopt (#1208)
     App::WindowRect maximized{};      ///< The rectangle SC_MAXIMIZE gave it
-    std::pair<int, int> usable{};     ///< The usable bounds of its display
+    std::pair<int, int> usable;       ///< The usable bounds of its display
     bool stayedMaximized = false;     ///< Still maximized client-side once the events were handled
     bool minimizedByShell = false;    ///< SC_MINIMIZE, with no Win+Down, minimized the maximized window...
     bool backMaximized = false;       ///< ...and the taskbar's SC_RESTORE brought it back maximized, not restored

@@ -1080,7 +1080,7 @@ To reset all layout and theme settings, delete the `config.toml` file in the use
 
 ### Alerts
 
-The **Alerts** dialog (the warning triangle in the title bar, **F3**, or the status bar's alerts button) sets what TaskSmack watches for, and lists this session's alerts below that.
+The **Alerts** dialog (the warning triangle in the title bar, **F3**, or the status bar's alerts button) sets what TaskSmack watches for, and lists this session's alerts below that. With the native window decorations (native Wayland only) there is no custom title bar: the status bar then has the warning triangle beside its gear (Settings) and **?** (Help) buttons, there whether or not an alert has started.
 
 The alerts are off until you turn them on. There is one each for the CPU, memory, the CPU's temperature and any one process's CPU. Each has a limit and how long the value must stay at or over it, such as 90% for 60 s; the limit is 1 to 100% (30 to 120 °C for the temperature) and the time 1 second to 1 hour. **Show a desktop notification when one starts** (on by default) tells you through your desktop, also while TaskSmack is minimized; several that start together share one notification. On Windows, TaskSmack's icon is in the notification area while the notification shows, and clicking either brings TaskSmack to the front. While **Do not disturb** is on, Windows doesn't show the notification, then or later; the status bar still shows the alert. On Linux, a TaskSmack run as Administrator can't show them: it has no access to your desktop session. **Save** writes them to `config.toml` and closes the dialog; **Cancel** (or Escape) closes it without changing anything. Settings' **Reset to defaults** leaves the alerts as they are.
 
