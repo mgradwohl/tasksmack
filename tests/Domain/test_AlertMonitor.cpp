@@ -94,6 +94,19 @@ TEST_F(AlertMonitorTest, EveryAlertIsOffByDefault)
     EXPECT_EQ(m_Monitor.publicationVersion(), 0U);
 }
 
+// Moved here from Settings' tests with the clamp itself (#5170): what the Alerts dialog saves is inside the ranges.
+TEST(AlertSettingsTest, ANumberOutOfRangeIsBroughtInside)
+{
+    AlertSettings typed;
+    typed[AlertKind::Cpu] = {.enabled = true, .threshold = 0, .holdSeconds = 0};
+    typed[AlertKind::CpuTemperature] = {.enabled = true, .threshold = 500, .holdSeconds = 100000};
+    const AlertSettings saved = clampedAlertSettings(typed);
+    EXPECT_EQ(saved[AlertKind::Cpu], (AlertSetting{.enabled = true, .threshold = 1, .holdSeconds = 1}));
+    EXPECT_EQ(saved[AlertKind::CpuTemperature], (AlertSetting{.enabled = true, .threshold = 120, .holdSeconds = 3600}));
+    EXPECT_EQ(saved[AlertKind::Memory], typed[AlertKind::Memory]);
+    static_assert(clampedAlertSettings(AlertSettings{}) == AlertSettings{}, "the defaults are in range");
+}
+
 TEST_F(AlertMonitorTest, ARecordHoldsWhatTheAlertWasSetToAndWhenItLasted)
 {
     turnOn(AlertKind::Cpu, 90, 10);
@@ -276,6 +289,7 @@ TEST_F(AlertMonitorTest, AnAlertThatEndsMakesRoomForOneThatStartsWithIt)
 {
     turnOn(AlertKind::ProcessCpu, 50, 1);
     std::vector<ProcessSnapshot> rows;
+    rows.reserve(AlertMonitor::MAX_RECORDS);
     for (std::size_t index = 0; index < AlertMonitor::MAX_RECORDS; ++index)
     {
         rows.push_back(process(static_cast<std::int32_t>(100 + index), 1, "busy", 60.0));

@@ -58,6 +58,8 @@ TEST(ApplicationEventsTest, EachEventNamesItself)
     EXPECT_STREQ(HistoryDurationChangedEvent(600).getName(), "HistoryDurationChanged");
     EXPECT_STREQ(UdpEventTraceChangedEvent(true).getName(), "UdpEventTraceChanged");
     EXPECT_STREQ(OpenSettingsEvent().getName(), "OpenSettings");
+    EXPECT_STREQ(OpenAlertsEvent().getName(), "OpenAlerts"); // #5170
+    EXPECT_EQ(OpenAlertsEvent::getStaticType(), EventType::OpenAlerts);
     EXPECT_STREQ(OpenAboutEvent().getName(), "OpenAbout");
     EXPECT_STREQ(OpenHelpEvent().getName(), "OpenHelp");
     EXPECT_STREQ(OpenElevationNoticeEvent().getName(), "OpenElevationNotice");

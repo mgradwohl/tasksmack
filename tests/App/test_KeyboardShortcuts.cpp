@@ -23,6 +23,7 @@ TEST(KeyboardShortcutsTest, EachFunctionKeyMapsToItsAction)
     const InputState idle{};
     EXPECT_EQ(actionFor(FunctionKey::F1, idle), ShortcutAction::ShowHelp);
     EXPECT_EQ(actionFor(FunctionKey::F2, idle), ShortcutAction::OpenSettings);
+    EXPECT_EQ(actionFor(FunctionKey::F3, idle), ShortcutAction::OpenAlerts); // #5170
     EXPECT_EQ(actionFor(FunctionKey::F5, idle), ShortcutAction::ToggleTreeView);
     EXPECT_EQ(actionFor(FunctionKey::F9, idle), ShortcutAction::KillSelected);
     EXPECT_EQ(actionFor(FunctionKey::F6, idle), ShortcutAction::SortMenu);
@@ -142,6 +143,7 @@ TEST(KeyboardShortcutsTest, OnlyF5AndF9DependOnTheTab)
         SCOPED_TRACE(std::string(mainTabName(tab)));
         EXPECT_EQ(tabShortcutTarget(ShortcutAction::ShowHelp, tab), ShortcutTarget::None);
         EXPECT_EQ(tabShortcutTarget(ShortcutAction::OpenSettings, tab), ShortcutTarget::None);
+        EXPECT_EQ(tabShortcutTarget(ShortcutAction::OpenAlerts, tab), ShortcutTarget::None);
         EXPECT_EQ(tabShortcutTarget(ShortcutAction::Quit, tab), ShortcutTarget::None);
         EXPECT_EQ(tabShortcutTarget(ShortcutAction::None, tab), ShortcutTarget::None);
     }

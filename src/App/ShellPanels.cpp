@@ -337,8 +337,8 @@ void ShellPanels::connectModels()
 void ShellPanels::update(float deltaTime)
 {
 
-    // Settings' alerts (#3078) reach the monitor when they change, and only then: giving them takes the lock the
-    // samplers judge under.
+    // The alerts as the Alerts dialog saved them (#3078, #5170) reach the monitor when they change, and only then:
+    // giving them takes the lock the samplers judge under.
     if (const Domain::AlertSettings& alerts = UserConfig::get().settings().alerts; alerts != m_Impl->m_AlertSettings)
     {
         m_Impl->m_AlertSettings = alerts;

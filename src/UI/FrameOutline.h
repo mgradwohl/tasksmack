@@ -71,6 +71,25 @@ inline bool outlinedCheckbox(const char* label, bool* value)
     return ImGui::Checkbox(label, value);
 }
 
+/// outlinedCheckbox() with its label wrapped at @p wrapWidth from where the box starts, for a label too long for a narrow
+/// window (#5170): ImGui draws a checkbox's own label on one line, clipped at the window's edge. The box has the ID @p id
+/// ("##name") and the text follows it, wrapped; a click on the text toggles it, as on a checkbox's own label.
+inline bool outlinedWrappedCheckbox(const char* id, const char* label, bool* value, float wrapWidth)
+{
+    const float startX = ImGui::GetCursorPosX();
+    bool changed = outlinedCheckbox(id, value);
+    ImGui::SameLine(0.0F, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::PushTextWrapPos(startX + wrapWidth);
+    ImGui::TextUnformatted(label);
+    ImGui::PopTextWrapPos();
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+    {
+        *value = !*value;
+        changed = true;
+    }
+    return changed;
+}
+
 /// ImGui::BeginCombo() with the preview box outlined. Call endOutlinedCombo(), not EndCombo(), when it
 /// returns true. The outline stays pushed while the drop-down is open, so the pushes and pops pair up
 /// outside the drop-down's window rather than straddling it; the drop-down's edge takes the outline

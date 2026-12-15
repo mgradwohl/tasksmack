@@ -80,12 +80,13 @@ enum class DetailsSection : std::uint8_t
 };
 
 /// The dialog to open at startup (#172): "help" the Help window, "about" the About dialog, "settings" the
-/// Settings dialog (#2827).
+/// Settings dialog (#2827), "alerts" the Alerts dialog (#5170).
 enum class StartupDialog : std::uint8_t
 {
     Help,
     About,
     Settings, ///< Opened as the title bar's gear and F2 open it
+    Alerts,   ///< Opened as the title bar's warning triangle and F3 open it (#5170)
 };
 
 /// A sub-tab of the machine (hostname) tab, in the order SystemMetricsPanel draws them: what
@@ -129,11 +130,12 @@ inline constexpr std::array<std::pair<std::string_view, DetailsSection>, 6> SECT
         {"services", DetailsSection::Services},
     },
 };
-inline constexpr std::array<std::pair<std::string_view, StartupDialog>, 3> DIALOG_NAMES{
+inline constexpr std::array<std::pair<std::string_view, StartupDialog>, 4> DIALOG_NAMES{
     {
         {"help", StartupDialog::Help},
         {"about", StartupDialog::About},
         {"settings", StartupDialog::Settings},
+        {"alerts", StartupDialog::Alerts},
     },
 };
 
@@ -627,7 +629,7 @@ class PendingMachineTab
 };
 
 /// The dialog to open at startup (#172): "help" the Help window, "about" the About dialog, "settings" the
-/// Settings dialog (StartupDialog).
+/// Settings dialog, "alerts" the Alerts dialog (StartupDialog).
 inline constexpr std::string_view OPEN_ENV_VAR = "TASKSMACK_OPEN";
 static_assert(Core::isKnownEnvHook(OPEN_ENV_VAR)); // listed in KNOWN_ENV_HOOKS (#2170)
 
@@ -638,7 +640,7 @@ struct StartupDialogChoice
     std::string warning;                 ///< set when a nonblank value names no dialog
 };
 
-/// Parses a TASKSMACK_OPEN value (nullptr when unset): "help", "about" or "settings", in any case.
+/// Parses a TASKSMACK_OPEN value (nullptr when unset): "help", "about", "settings" or "alerts", in any case.
 [[nodiscard]] inline StartupDialogChoice parseStartupDialog(const char* value)
 {
     StartupDialogChoice choice;

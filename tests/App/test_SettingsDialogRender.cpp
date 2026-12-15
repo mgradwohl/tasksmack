@@ -7,7 +7,6 @@
 #include "App/SettingsDialog.h"
 #include "App/SettingsLayerDetail.h"
 #include "App/UserConfig.h"
-#include "Domain/AlertMonitor.h"
 #include "Domain/StartAtLogin.h"
 #include "UI/DialogMetrics.h"
 #include "UI/Theme.h"
@@ -16,6 +15,7 @@
 #include <imgui.h>
 #include <imgui_internal.h> // GetTopMostPopupModal(), ImHashStr(), ActivateItemByID(): the modal and its controls
 
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -486,88 +486,20 @@ TEST_F(SettingsDialogRenderTest, AboutIsReportedAndClosesSettings)
     EXPECT_FALSE(settle().open);
 }
 
-// #3078: each alert's checkbox edits the state, under its kind's ID; loaded from the settings, and Reset puts them off.
-TEST_F(SettingsDialogRenderTest, TheAlertsAreLoadedEditedAndReset)
+// #5170: the alerts moved to their own dialog: Settings neither draws nor holds them, so its Save and Reset to defaults
+// can't change them.
+template<typename T>
+concept HoldsAlerts = requires(T state) { state.alerts; } || requires(T state) { state.alertNotifications; };
+static_assert(!HoldsAlerts<SettingsDialog::State>);
+
+TEST_F(SettingsDialogRenderTest, TheAlertsAreNotInSettings)
 {
-    using Domain::AlertKind;
-    UserSettings stored;
-    stored.alerts[AlertKind::Memory] = {.enabled = true, .threshold = 70, .holdSeconds = 15};
-    stored.alertNotifications = false;
-    SettingsDialog::load(m_State, stored, themes());
-    EXPECT_EQ(m_State.alerts, stored.alerts);
     ASSERT_TRUE(openAndSettle().open);
-    const ImGuiWindow* window = body();
-    ASSERT_NE(window, nullptr);
-    const int kind = static_cast<int>(AlertKind::ProcessCpu);
-    const ImGuiID row = ImHashData(&kind, sizeof(kind), window->ID);
-    ImGui::ActivateItemByID(ImHashStr("One process's CPU", 0, row));
-    static_cast<void>(runFrame());
-    EXPECT_TRUE(m_State.alerts[AlertKind::ProcessCpu].enabled);
-    EXPECT_FALSE(m_State.alerts[AlertKind::Cpu].enabled);
-    EXPECT_FALSE(m_State.alertNotifications);
-    pressInBody(SettingsDialog::ALERT_NOTIFY_LABEL); // on both platforms (#5109)
-    static_cast<void>(runFrame());
-    EXPECT_TRUE(m_State.alertNotifications);
-
     const std::string text = runFrameText();
-    EXPECT_TRUE(text.contains("at or over")) << text;
-    EXPECT_TRUE(text.contains(SettingsDialog::ALERTS_NOTE)) << text;
-
-    SettingsDialog::resetToDefaults(m_State);
-    EXPECT_EQ(m_State.alerts, Domain::AlertSettings{});
-    EXPECT_TRUE(m_State.alertNotifications);
+    EXPECT_FALSE(text.contains("at or over")) << text;
+    EXPECT_FALSE(text.contains("desktop notification")) << text;
+    EXPECT_FALSE(text.contains("Alerts")) << text;
 }
-
-// Review of #5108: with text doubled in a 480x320 window the whole rule didn't fit on a line, and the body doesn't
-// scroll sideways, so the seconds were out of reach.
-TEST_F(SettingsDialogRenderTest, EveryAlertFieldIsInsideASmallWindowWithLargeText)
-{
-    for (Domain::AlertSetting& alert : m_State.alerts.byKind)
-    {
-        alert.enabled = true;
-    }
-    for (const bool small : {false, true})
-    {
-        SCOPED_TRACE(small);
-        if (small)
-        {
-            ImGui::GetIO().DisplaySize = ImVec2(480.0F, 320.0F);
-            ImGui::GetStyle().FontScaleMain = 2.0F;
-        }
-        ASSERT_TRUE(openAndSettle().open);
-        for (int kind = 0; kind < static_cast<int>(Domain::ALERT_KIND_COUNT); ++kind)
-        {
-            for (const char* field : {SettingsDialog::ALERT_THRESHOLD_ID, SettingsDialog::ALERT_SECONDS_ID})
-            {
-                const ImGuiWindow* window = body();
-                ASSERT_NE(window, nullptr);
-                const ImGuiID id = ImHashStr(field, 0, ImHashData(&kind, sizeof(kind), window->ID));
-                ImGui::ActivateItemByID(id);
-                static_cast<void>(runFrame());
-                static_cast<void>(runFrame());
-                ASSERT_EQ(GImGui->NavId, id) << field << " of kind " << kind << " wasn't drawn";
-                ImGuiWindow* drawn = ImGui::FindWindowByID(window->ID);
-                ASSERT_NE(drawn, nullptr);
-                const ImRect bounds = ImGui::WindowRectRelToAbs(drawn, drawn->NavRectRel[ImGuiNavLayer_Main]);
-                EXPECT_GE(bounds.Min.x, drawn->InnerRect.Min.x) << field << " of kind " << kind;
-                EXPECT_LE(bounds.Max.x, drawn->InnerRect.Max.x) << field << " of kind " << kind;
-            }
-        }
-    }
-}
-
-TEST(SettingsDialogStateTest, AnAlertsNumbersAreBroughtInsideWhatIsOffered)
-{
-    using Domain::AlertKind;
-    Domain::AlertSettings typed;
-    typed[AlertKind::Cpu] = {.enabled = true, .threshold = 0, .holdSeconds = 0};
-    typed[AlertKind::CpuTemperature] = {.enabled = true, .threshold = 500, .holdSeconds = 100000};
-    const Domain::AlertSettings saved = SettingsDialog::clampedAlerts(typed);
-    EXPECT_EQ(saved[AlertKind::Cpu], (Domain::AlertSetting{.enabled = true, .threshold = 1, .holdSeconds = 1}));
-    EXPECT_EQ(saved[AlertKind::CpuTemperature], (Domain::AlertSetting{.enabled = true, .threshold = 120, .holdSeconds = 3600}));
-    EXPECT_EQ(saved[AlertKind::Memory], typed[AlertKind::Memory]);
-}
-
 TEST_F(SettingsDialogRenderTest, TheLimitedDataNoticeCheckboxEditsTheState)
 {
     ASSERT_TRUE(m_State.showPrivilegeNotice);
@@ -700,8 +632,11 @@ TEST_F(SettingsDialogRenderTest, ADisabledCheckNowSaysWhy)
             return false;
         }
         const float x = window->DC.CursorStartPos.x + ImGui::GetFontSize();
-        for (float y = window->InnerRect.Min.y; y < window->InnerRect.Max.y; y += ImGui::GetFontSize() * 0.5F)
+        const float step = ImGui::GetFontSize() * 0.5F;
+        const int steps = static_cast<int>(std::ceil((window->InnerRect.Max.y - window->InnerRect.Min.y) / step));
+        for (int index = 0; index < steps; ++index)
         {
+            const float y = window->InnerRect.Min.y + (static_cast<float>(index) * step);
             ImGui::GetIO().AddMousePosEvent(x, y);
             static_cast<void>(runFrame());
             static_cast<void>(runFrame());

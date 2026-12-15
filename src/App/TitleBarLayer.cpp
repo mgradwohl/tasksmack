@@ -1090,6 +1090,12 @@ void TitleBarLayer::renderTitleBar()
         Core::Application::get().raiseEvent(event);
         break;
     }
+    case TitleBarView::Action::Alerts:
+    {
+        Core::OpenAlertsEvent event; // #5170
+        Core::Application::get().raiseEvent(event);
+        break;
+    }
     case TitleBarView::Action::Help:
     {
         Core::OpenHelpEvent event;

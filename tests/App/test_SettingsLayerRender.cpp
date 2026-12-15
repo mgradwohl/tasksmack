@@ -16,12 +16,14 @@
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
 #include "Core/Utf8Path.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/StartAtLogin.h"
 #include "Mocks/FakeStartAtLogin.h"
 #include "Mocks/FakeTaskManagerReplacement.h"
 #include "Platform/BrokerProtocol.h"
 #include "Platform/SessionAccount.h"
 #include "Platform/TaskManagerReplacement.h"
+#include "UI/FontPointSize.h"
 #include "UI/Theme.h"
 
 #include <gtest/gtest.h>
@@ -533,6 +535,30 @@ TEST_F(SettingsLayerRenderTest, ResetThenSavePutsBackHighlightingTheUpdateCheckA
     EXPECT_TRUE(settings.virusTotalApiKey.empty());
 }
 
+// #5170: the alerts are the Alerts dialog's. Settings' Save, after Reset to defaults too, leaves them as they are in
+// memory, even when they changed after Settings opened, and the file it writes keeps them.
+TEST_F(SettingsLayerRenderTest, SaveAndResetLeaveTheAlertsAsTheAlertsDialogSavedThem)
+{
+    UserSettings& settings = UserConfig::get().settings();
+    settings.alerts[Domain::AlertKind::Cpu] = {.enabled = true, .threshold = 80, .holdSeconds = 30};
+    settings.alertNotifications = false;
+    ASSERT_TRUE(openDialog());
+    Domain::AlertSettings saved = settings.alerts; // as if the Alerts dialog saved again while Settings was loaded
+    saved[Domain::AlertKind::Memory] = {.enabled = true, .threshold = 70, .holdSeconds = 15};
+    settings.alerts = saved;
+    pressFooter(SettingsDialog::RESET_LABEL);
+    pressSave();
+    EXPECT_FALSE(settle());
+    EXPECT_EQ(settings.alerts, saved);
+    EXPECT_FALSE(settings.alertNotifications);
+
+    UserConfig::get().flushPendingSave();
+    UserConfig::get().settings() = UserSettings{};
+    UserConfig::get().load();
+    EXPECT_EQ(UserConfig::get().settings().alerts, saved);
+    EXPECT_FALSE(UserConfig::get().settings().alertNotifications);
+}
+
 // #3376, #3374: an Interface scale picked in the combo is saved and handed to the theme at once.
 TEST_F(SettingsLayerRenderTest, APickedInterfaceScaleIsSavedAndReachesTheTheme)
 {
@@ -632,8 +658,8 @@ TEST_F(SettingsLayerRenderTest, ReplaceTaskManagerActsAtOnceThroughItsController
     EXPECT_EQ(fake->changes.front().first, Platform::Broker::TaskManagerChange::Set);
     EXPECT_FALSE(fake->changes.front().second);
     EXPECT_EQ(layer().dialogState().taskManagerRequest, TaskManagerRequest::None) << "handed on";
-    ASSERT_TRUE(controller->view().info.has_value());
-    EXPECT_EQ(controller->view().info->status.state, Platform::TaskManagerReplacement::State::ThisCopy);
+    EXPECT_EQ(controller->view().info.transform([](const auto& info) { return info.status.state; }),
+              std::optional{Platform::TaskManagerReplacement::State::ThisCopy});
     EXPECT_TRUE(settle()) << "still open: the change needs no Save";
 
     layer().setTaskManagerReplacement(nullptr);

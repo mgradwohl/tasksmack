@@ -1,7 +1,7 @@
 #pragma once
 
 // The status bar along the bottom of the window (#1547): the access chip and the blocked-network icon,
-// the process count and update interval, Settings and Help when native decorations replace the
+// the process count and update interval, Settings, Alerts and Help when native decorations replace the
 // custom title bar (#745), and the frame-rate readout while Render Metrics is on. ShellLayer gathers
 // the inputs and carries out the returned action, so the bar can be rendered headless in the tests.
 
@@ -14,9 +14,10 @@
 namespace App::StatusBarView
 {
 
-/// The Settings and Help buttons' labels (the glyph, and an ID of its own), named once: their widths
+/// The Settings, Alerts (#5170) and Help buttons' labels (the glyph, and an ID of its own), named once: their widths
 /// are measured before they are drawn, so the text beside them can make room (#1200).
 inline constexpr const char* SETTINGS_LABEL = ICON_FA_GEAR "##StatusBarSettings";
+inline constexpr const char* ALERTS_LABEL = ICON_FA_TRIANGLE_EXCLAMATION "##StatusBarAlerts";
 inline constexpr const char* HELP_LABEL = ICON_FA_CIRCLE_QUESTION "##StatusBarHelp";
 
 /// The access chip (#2728): what the session is, Standard or Administrator.
@@ -59,7 +60,7 @@ struct Input
     bool alertActive = false;
     std::string_view processText;  ///< "N processes", with its glyph; empty to leave it out
     std::string_view intervalText; ///< "Updates every 1 s", with its glyph; empty to leave it out
-    bool showControls = false;     ///< Settings and Help, when the custom title bar isn't there
+    bool showControls = false;     ///< Settings, Alerts and Help, when the custom title bar isn't there
     std::optional<float> fps;      ///< The frame-rate readout, while Render Metrics is on
     float frameTimeSeconds = 0.0F; ///< Shown beside it, in milliseconds
     /// The update notice's label (#3093), ending in UPDATE_NOTICE_ID; null for none. Clicking it is
@@ -76,7 +77,7 @@ enum class Action : std::uint8_t
     None,
     Settings,
     Help,
-    Alerts,        ///< The alerts' button (#3078): list this session's
+    Alerts,        ///< The alerts' button (#3078), or the Alerts control (#5170): the Alerts dialog
     Access,        ///< The Standard chip: offer Administrator (the startup notice again)
     OpenUpdate,    ///< The update notice (#3093): open its release page
     DismissUpdate, ///< The notice's X: don't offer that version again

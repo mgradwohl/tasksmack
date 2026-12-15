@@ -72,6 +72,17 @@ TEST(DemoOverrideParseTest, UnsetAndBlankGiveNoScriptAndNoWarning)
     }
 }
 
+// #5170: open=alerts names the Alerts dialog, as TASKSMACK_OPEN=alerts does.
+TEST(DemoOverrideParseTest, OpenAlertsNamesTheAlertsDialog)
+{
+    const auto result = App::DemoOverride::parse("2:open=Alerts");
+    ASSERT_TRUE(result.steps.has_value()) << result.warning;
+    EXPECT_TRUE(result.warning.empty()) << result.warning;
+    const std::vector<Step> steps = result.steps.value_or(std::vector<Step>{});
+    EXPECT_EQ(steps, std::vector<Step>{step(2000, OpenAction{.dialog = StartupDialog::Alerts})});
+    EXPECT_EQ(describe(steps), "2:open=alerts");
+}
+
 TEST(DemoOverrideParseTest, ParsesEveryActionAndKeepsTheStepsInOrder)
 {
     const auto result = App::DemoOverride::parse("1:tab=processes,3:select=name:explorer.exe,3:select=pid:42,5:details=network,6:open=help,"

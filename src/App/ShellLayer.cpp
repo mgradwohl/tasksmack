@@ -253,6 +253,12 @@ void ShellLayer::onAttach()
     // Not while any test hook is set (#1559, #1569): the modal would cover the unattended capture,
     // and dismissing it needs input.
     m_PendingPrivilegeNotice = UserConfig::get().settings().showPrivilegeNotice && !SelectOverride::testHookActive();
+
+    // TASKSMACK_OPEN=alerts (#5170): the Alerts dialog at startup, as Help, About and Settings open theirs.
+    if (SelectOverride::startupDialog() == SelectOverride::StartupDialog::Alerts)
+    {
+        AlertsDialog::requestOpen(m_AlertsDialog, UserConfig::get().settings());
+    }
 }
 
 bool ShellLayer::isAdministratorSession(const Platform::ProcessCapabilities& capabilities)
@@ -510,7 +516,15 @@ void ShellLayer::onEvent(Core::Event& event)
             m_RefreshIntervalMs = e.getIntervalMs();
             return false;
         });
-    // TASKSMACK_DEMO's close=dialog (#2827) closes the alerts' list as Close does.
+    // The Alerts dialog (#5170), from F3, the title bar's warning button and the status bar's alerts button: it opens on the
+    // stored settings, read from memory.
+    dispatcher.dispatch<Core::OpenAlertsEvent>(
+        [this](Core::OpenAlertsEvent& /*e*/)
+        {
+            AlertsDialog::requestOpen(m_AlertsDialog, UserConfig::get().settings());
+            return false;
+        });
+    // TASKSMACK_DEMO's close=dialog (#2827) closes the Alerts dialog as Cancel does.
     dispatcher.dispatch<Core::CloseDialogEvent>(
         [this](Core::CloseDialogEvent& /*e*/)
         {
@@ -701,7 +715,7 @@ void ShellLayer::onRender()
     // being pushed (and therefore rendered) before ShellLayer -- see main.cpp's pushLayer order.
     UI::RenderMetrics::get().beginFrame(ImGui::GetFrameCount());
 
-    // The function keys, read once. F1, F2 and F10 act now; F5 and F9 depend on the tab on show, so
+    // The function keys, read once. F1, F2, F3 and F10 act now; F5 and F9 depend on the tab on show, so
     // they wait for the tab bar to take this frame's tab click (#170).
     const KeyboardShortcuts::ShortcutAction shortcut = KeyboardInput::pollFunctionKeys();
     handleGlobalShortcut(shortcut);
@@ -841,6 +855,12 @@ void ShellLayer::handleGlobalShortcut(KeyboardShortcuts::ShortcutAction action)
     case ShortcutAction::OpenSettings:
     {
         Core::OpenSettingsEvent event;
+        m_Host->raiseEvent(event);
+        break;
+    }
+    case ShortcutAction::OpenAlerts:
+    {
+        Core::OpenAlertsEvent event; // #5170
         m_Host->raiseEvent(event);
         break;
     }
@@ -1167,7 +1187,8 @@ void ShellLayer::renderStatusBar()
     }
     else if (action == StatusBarView::Action::Alerts)
     {
-        m_AlertsDialog.openRequested = true;
+        Core::OpenAlertsEvent event; // the same dialog as F3 and the title bar's button (#5170)
+        m_Host->raiseEvent(event);
     }
     else if (action == StatusBarView::Action::Access)
     {
@@ -1175,7 +1196,18 @@ void ShellLayer::renderStatusBar()
         Core::OpenElevationNoticeEvent event(capabilities.missingPrivileges);
         m_Host->raiseEvent(event);
     }
-    AlertsDialog::render(m_AlertsDialog, *alerts);
+    if (AlertsDialog::render(m_AlertsDialog, *alerts) == AlertsDialog::Action::Save)
+    {
+        // Only the alerts' fields are written, so nothing Settings saved is undone (#5170). ShellPanels hands them to the
+        // monitor on its next update; the file is written on the settings worker (#2916). Every Save writes it, edits or
+        // not, as Settings' does: a write that failed before is tried again, though the live settings already match.
+        auto& config = UserConfig::get();
+        if (AlertsDialog::apply(m_AlertsDialog, config.settings()))
+        {
+            spdlog::info("Alerts: settings changed");
+        }
+        config.saveInBackground();
+    }
 }
 
 void ShellLayer::renderUpdateWithheld(float titleBarHeight)
