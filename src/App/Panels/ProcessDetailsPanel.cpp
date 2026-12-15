@@ -386,9 +386,7 @@ namespace
     SectionCopyText::appendLine(text, {"NAME", "DISPLAY NAME", "STATE"});
     while (!names.empty())
     {
-        const std::size_t end = names.find(Domain::ProcessServices::SEPARATOR);
-        const std::string_view name = names.substr(0, end);
-        names = (end == std::string_view::npos) ? std::string_view{} : names.substr(end + Domain::ProcessServices::SEPARATOR.size());
+        const std::string_view name = Domain::ProcessServices::takeName(names);
         const Platform::ServiceInfo* const service = (list != nullptr) ? Domain::findService(*list, name) : nullptr;
         SectionCopyText::appendLine(text,
                                     {
@@ -431,9 +429,7 @@ void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& p
     std::string_view rest = proc.services;
     while (!rest.empty())
     {
-        const std::size_t comma = rest.find(", ");
-        const std::string_view name = rest.substr(0, comma); // a view of proc.services: no string per service per frame (#4382)
-        rest = (comma == std::string_view::npos) ? std::string_view{} : rest.substr(comma + 2);
+        const std::string_view name = Domain::ProcessServices::takeName(rest); // a view: no string per service per frame (#4382)
         ImGui::PushID(name.data(), name.data() + name.size());
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(name.data(), name.data() + name.size());

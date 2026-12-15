@@ -82,6 +82,17 @@ hostedServiceNames(std::string_view serviceUnit, const ServicePublication* publi
     return joined;
 }
 
+/// Takes the first name off @p rest, the text joinNames() made, and returns it: a view into the same text, with no
+/// copy. @p rest is left empty after the last name. The one way that text is split again, so the Services rows and
+/// their Copy text can't split it differently.
+[[nodiscard]] inline std::string_view takeName(std::string_view& rest)
+{
+    const std::size_t end = rest.find(SEPARATOR);
+    const std::string_view name = rest.substr(0, end);
+    rest = (end == std::string_view::npos) ? std::string_view{} : rest.substr(end + SEPARATOR.size());
+    return name;
+}
+
 /// Fills every snapshot's serviceNames and services (their joined text). @p snapshots, @p counters (the probe's, for the
 /// Linux unit) and @p firstSeen (when the model first listed each process) are parallel. @p publication
 /// is the current service list, or null for none (isCurrent()).
