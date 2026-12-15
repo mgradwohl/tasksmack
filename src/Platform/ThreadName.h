@@ -57,6 +57,8 @@ inline constexpr std::string_view IO_PRIORITY_READ_THREAD_NAME = "ts-ioprio-read
 inline constexpr std::string_view ENVIRONMENT_READ_THREAD_NAME = "ts-env-read";
 /// The thread that types and names a Windows process's File handles for one read (#183).
 inline constexpr std::string_view OPEN_FILES_NAMER_THREAD_NAME = "ts-files-name";
+/// The helper availability check's thread (#4185, #5141): detached, so exit never waits for a slow folder walk.
+inline constexpr std::string_view HELPER_CHECK_THREAD_NAME = "ts-helper-check";
 /// The worker that runs one Find handles search over every process at a time (#3067), on request.
 inline constexpr std::string_view FIND_HANDLES_THREAD_NAME = "ts-find-handles";
 /// The worker that reads the System Information page's static facts (#1399), once or on Refresh.
