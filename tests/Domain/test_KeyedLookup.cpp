@@ -418,6 +418,37 @@ TEST_F(KeyedLookupTest, AFullTableForgetsWhatWasAnsweredAndAsksAgain)
     EXPECT_EQ(lookupsOf("A"), 2);
 }
 
+// A table full of keys still waiting for their answers keeps them all: a new key is turned away, not let in by
+// forgetting one in flight, and is asked again once there's room.
+TEST_F(KeyedLookupTest, AFullTableOfKeysInFlightTurnsANewKeyAway)
+{
+    setGate(false);
+    KeyedLookup<std::string> lookup({.threadName = LOOKUP_THREAD_NAME, .maxEntries = 2}, &lookUp);
+    (void) lookup.find("A");
+    bool entered = false;
+    {
+        std::unique_lock lock(calls().mutex); // "A" is taken off the queue into its (held) lookup
+        entered = calls().gateChanged.wait_for(lock, LOOKUP_WAIT, [] { return calls().entered == 1; });
+    }
+    if (!entered)
+    {
+        setGate(true); // before the assertion returns: the lookup's destructor joins a worker the gate would hold
+    }
+    ASSERT_TRUE(entered) << "A's lookup never began";
+    EXPECT_FALSE(lookup.find("B").has_value()) << "queued";
+    EXPECT_FALSE(lookup.find("C").has_value()) << "turned away: A and B are both in flight";
+    EXPECT_EQ(lookup.size(), 2U) << "A and B kept; C isn't held";
+    setGate(true);
+    ASSERT_TRUE(lookup.waitUntilIdle(LOOKUP_WAIT));
+    EXPECT_EQ(lookup.find("A"), std::optional<std::string>("name of A"));
+    EXPECT_EQ(lookup.find("B"), std::optional<std::string>("name of B"));
+    EXPECT_EQ(lookupsOf("C"), 0) << "a key turned away isn't looked up";
+    EXPECT_FALSE(lookup.find("C").has_value()) << "asked again: the answers taken make room";
+    ASSERT_TRUE(lookup.waitUntilIdle(LOOKUP_WAIT));
+    EXPECT_EQ(lookup.find("C"), std::optional<std::string>("name of C"));
+    EXPECT_EQ(lookupsOf("C"), 1);
+}
+
 // Anything but a std::exception out of a lookup ends the worker, not the process, and nobody goes on waiting for it:
 // what was answered stays, and every other key, asked before or after, answers none at once.
 TEST_F(KeyedLookupTest, ALookupThatEndsTheWorkerLeavesNoKeyWaiting)
