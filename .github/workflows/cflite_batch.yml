@@ -48,7 +48,10 @@ jobs:
     # for the target alone (ClusterFuzzLite's corpus isn't per sanitizer), so a second sanitizer's leg in the same run
     # would collide with it. PR fuzzing runs UBSan over the corpus this grows.
     steps:
+      # Step timeouts (#5077), so a lookup that never ends is stopped before it uses up the hour's API calls: building
+      # takes about 3 min, and fuzzing its budget plus the corpus downloads and uploads (budget step).
       - name: Build fuzzers
+        timeout-minutes: 10
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: c++
@@ -73,10 +76,14 @@ jobs:
           fi
           [ "$targets" -gt 0 ] || { echo "::error::no fuzz_* targets in build-out"; exit 1; }
           echo "seconds=$seconds" >> "$GITHUB_OUTPUT"
+          # The fuzzing step's timeout: the budget, plus 15 min for the corpus downloads and uploads (the weekly 900 s
+          # run took 19 min in all). Worked out here, as an expression can't do arithmetic.
+          echo "minutes=$(( (seconds + 59) / 60 + 15 ))" >> "$GITHUB_OUTPUT"
           # The per-target figure the #2348-style release record quotes.
           echo "$CAMPAIGN campaign: $targets targets, $seconds s in all, about $((seconds / targets)) s each" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run batch fuzzing
+        timeout-minutes: ${{ fromJSON(steps.budget.outputs.minutes) }}
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

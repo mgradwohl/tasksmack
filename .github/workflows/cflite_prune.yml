@@ -15,14 +15,18 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     # AddressSanitizer only: pruning rewrites the one corpus every sanitizer shares (#4343, see cflite_batch.yml).
+    # Step timeouts (#5077): building takes about 3 min and pruning under 2, plus a minute or two for each corpus that
+    # isn't saved yet, so a lookup that never ends is stopped before it uses up the hour's API calls.
     steps:
       - name: Build fuzzers
+        timeout-minutes: 8
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: c++
           sanitizer: address
 
       - name: Prune corpus
+        timeout-minutes: 8
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
