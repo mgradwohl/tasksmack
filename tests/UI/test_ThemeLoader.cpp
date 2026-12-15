@@ -520,6 +520,9 @@ TEST_F(ThemeLoaderDiscoveryTest, LoadDirectoryWithProblemsSaysWhichFilesWereLeft
     EXPECT_TRUE(logged.contains(Core::pathToUtf8(m_TempDir / "broken.toml"))) << "the log names the whole path: " << logged;
 
     EXPECT_EQ(ThemeLoader::loadDirectory(m_TempDir).size(), 1U) << "loadDirectory() loads the same themes";
+    EXPECT_FALSE(load.folderProblem.has_value()) << "the folder was listed";
+    EXPECT_FALSE(ThemeLoader::loadDirectoryWithProblems(m_TempDir / "not-there").folderProblem.has_value())
+        << "a folder that isn't there is normal and stays quiet";
 }
 
 // #5124: a file that can't be opened is said as one, in Settings' words and the log's.
@@ -770,6 +773,11 @@ TEST_F(ThemeLoaderDiscoveryTest, DiscoverThemes_UnreadableDirectoryIsEmpty)
     std::vector<ThemeInfo> themes;
     EXPECT_NO_THROW(themes = ThemeLoader::discoverThemes(m_TempDir));
     EXPECT_TRUE(themes.empty());
+
+    // #5124: and said, since the folder is there: Settings would otherwise stay silent with every theme missing.
+    const ThemeDirectoryLoad load = ThemeLoader::loadDirectoryWithProblems(m_TempDir);
+    ASSERT_TRUE(load.folderProblem.has_value()) << "a folder that's there but can't be listed is a problem";
+    EXPECT_TRUE(ThemeLoader::folderProblemText(*load.folderProblem).starts_with("Your themes folder couldn't be read: "));
 
     std::filesystem::permissions(m_TempDir, std::filesystem::perms::owner_all); // let TearDown remove it
 }

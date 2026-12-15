@@ -749,20 +749,23 @@ namespace
 
 /// Calls @p onFile with each .toml file in @p themesDir. A directory that can't be read, or listed to the end, is
 /// skipped with a warning instead of throwing out of UILayer::onAttach (#1127): error_code overloads throughout.
-template<typename OnFile> void forEachThemeFile(const std::filesystem::path& themesDir, const OnFile& onFile)
+/// Calls @p onFile for each theme file in @p themesDir. Returns why a folder that's there couldn't be listed, or listed
+/// to its end (#5124); a folder that isn't there is only logged, as an optional one is normal.
+template<typename OnFile>
+[[nodiscard]] auto forEachThemeFile(const std::filesystem::path& themesDir, const OnFile& onFile) -> std::optional<std::string>
 {
     std::error_code ec;
     if (!std::filesystem::is_directory(themesDir, ec))
     {
         spdlog::warn("Themes directory does not exist or can't be read: {}", Core::pathToUtf8(themesDir));
-        return;
+        return std::nullopt;
     }
 
     std::filesystem::directory_iterator it(themesDir, ec);
     if (ec)
     {
         spdlog::warn("Can't list themes directory {}: {}", Core::pathToUtf8(themesDir), Core::errorCodeText(ec));
-        return;
+        return Core::errorCodeText(ec);
     }
     for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec))
     {
@@ -775,7 +778,9 @@ template<typename OnFile> void forEachThemeFile(const std::filesystem::path& the
     if (ec)
     {
         spdlog::warn("Stopped listing themes directory {}: {}", Core::pathToUtf8(themesDir), Core::errorCodeText(ec));
+        return Core::errorCodeText(ec);
     }
+    return std::nullopt;
 }
 
 } // namespace
@@ -829,20 +834,20 @@ void logThemeRead(const std::expected<LoadedTheme, ThemeLoadProblem>& theme, con
 auto ThemeLoader::loadDirectoryWithProblems(const std::filesystem::path& themesDir) -> ThemeDirectoryLoad
 {
     ThemeDirectoryLoad load;
-    forEachThemeFile(themesDir,
-                     [&load](const std::filesystem::path& path)
-                     {
-                         auto theme = readTheme(path);
-                         logThemeRead(theme, path);
-                         if (theme.has_value())
-                         {
-                             load.themes.push_back(std::move(*theme));
-                         }
-                         else
-                         {
-                             load.problems.push_back(std::move(theme.error()));
-                         }
-                     });
+    load.folderProblem = forEachThemeFile(themesDir,
+                                          [&load](const std::filesystem::path& path)
+                                          {
+                                              auto theme = readTheme(path);
+                                              logThemeRead(theme, path);
+                                              if (theme.has_value())
+                                              {
+                                                  load.themes.push_back(std::move(*theme));
+                                              }
+                                              else
+                                              {
+                                                  load.problems.push_back(std::move(theme.error()));
+                                              }
+                                          });
     ThemeCatalog::sortByName(load.themes, &LoadedTheme::info); // As discoverThemes() sorts, by name
     return load;
 }
@@ -866,6 +871,11 @@ auto ThemeLoader::problemText(const ThemeLoadProblem& problem) -> std::string
 {
     // The file's name, as valid UTF-8 (#4327): the folder is the one Open Themes Folder opens.
     return std::format("{} couldn't be loaded: {}", Domain::sanitizedUtf8(Core::pathToUtf8(problem.path.filename())), problem.reason);
+}
+
+auto ThemeLoader::folderProblemText(std::string_view reason) -> std::string
+{
+    return std::format("Your themes folder couldn't be read: {}", reason);
 }
 
 auto ThemeLoader::userThemesSkippedMessage(const std::filesystem::path& userThemesDir, const std::error_code& error) -> std::string

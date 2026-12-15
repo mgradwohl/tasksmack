@@ -299,13 +299,17 @@ class Theme
     }
 
     /// Each theme file in @p themesDir that loadThemes() couldn't load, and why, as Settings says it (#5124):
-    /// "mytheme.toml couldn't be loaded: line 12: expected a value", or the folder's own (noteFolderProblem()). In the
-    /// order the files were read; empty when every one loaded. Loading a folder again replaces what its last load
+    /// "mytheme.toml couldn't be loaded: line 12: expected a value", or the folder's own, and any noteLoadProblem()
+    /// added. In the order found; empty when every one loaded. Loading a folder again replaces what its last load
     /// found, so a file is never listed twice.
     [[nodiscard]] auto loadProblems(const std::filesystem::path& themesDir) const -> std::vector<std::string>;
 
-    /// @p text, why the folder @p themesDir couldn't be read at all, said in place of its files' problems (#5124).
-    void noteFolderProblem(const std::filesystem::path& themesDir, std::string text);
+    /// Forgets what earlier loads of @p themesDir found, for a load that may not call loadThemes() (#5124).
+    void clearLoadProblems(const std::filesystem::path& themesDir);
+
+    /// Adds @p text to @p themesDir's problems: one found outside loadThemes(), such as a folder that couldn't be read
+    /// or a handed-over file that couldn't be (#5124).
+    void noteLoadProblem(const std::filesystem::path& themesDir, std::string text);
 
     /// Get current theme ID (filename without extension)
     [[nodiscard]] auto currentThemeId() const -> const std::string&;

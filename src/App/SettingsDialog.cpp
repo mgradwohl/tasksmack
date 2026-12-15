@@ -743,7 +743,9 @@ Action render(State& state)
         }
         if (!state.themeProblems.empty())
         {
-            ImGui::TextColored(theme.scheme().textMuted, "%s", THEME_PROBLEMS_RESTART_NOTE);
+            ImGui::PushStyleColor(ImGuiCol_Text, theme.scheme().textMuted);
+            ImGui::TextWrapped("%s", THEME_PROBLEMS_RESTART_NOTE); // wrapped, as the warnings above it are
+            ImGui::PopStyleColor();
         }
 
         // Button row for config file and themes folder

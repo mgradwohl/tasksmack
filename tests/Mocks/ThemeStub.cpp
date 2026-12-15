@@ -65,7 +65,10 @@ auto Theme::loadProblems(const std::filesystem::path& /*themesDir*/) const -> st
     return {};
 }
 
-void Theme::noteFolderProblem(const std::filesystem::path& /*themesDir*/, std::string /*text*/)
+void Theme::clearLoadProblems(const std::filesystem::path& /*themesDir*/)
+{}
+
+void Theme::noteLoadProblem(const std::filesystem::path& /*themesDir*/, std::string /*text*/)
 {}
 
 auto Theme::currentThemeId() const -> const std::string&

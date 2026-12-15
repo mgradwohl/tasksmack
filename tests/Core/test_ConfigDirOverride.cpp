@@ -486,6 +486,15 @@ TEST_F(ReadHandedOverFilesTest, AFileThatCantBeReadIsSkippedAndLoggedAndTheRestA
     EXPECT_TRUE(logged.contains(Core::pathToUtf8(handedDir() / themes / "linked.toml"))) << logged;
     EXPECT_TRUE(logged.contains("it is hard-linked")) << logged;
     EXPECT_FALSE(logged.contains("gone.toml")) << "a file gone since the listing isn't worth a warning: " << logged;
+
+    // #5124: and said to the caller too, so Settings can say it; the one gone isn't a skip.
+    const auto withSkips = readHandedOverFilesWithSkips(themes, ".toml");
+    ASSERT_TRUE(withSkips.has_value());
+    ASSERT_TRUE(withSkips->has_value()) << withSkips->error();
+    ASSERT_EQ((*withSkips)->files.size(), 1U);
+    ASSERT_EQ((*withSkips)->skipped.size(), 1U);
+    EXPECT_EQ((*withSkips)->skipped[0].path, handedDir() / themes / "linked.toml");
+    EXPECT_EQ((*withSkips)->skipped[0].reason, "it is hard-linked");
 }
 
 #ifdef _WIN32

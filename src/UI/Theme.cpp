@@ -72,7 +72,11 @@ void Theme::loadThemes(const std::filesystem::path& themesDir)
     spdlog::info("Loading themes from: {}", Core::pathToUtf8(themesDir));
 
     ThemeDirectoryLoad load = ThemeLoader::loadDirectoryWithProblems(themesDir);
-    std::erase_if(m_LoadProblems, [&themesDir](const LoadProblem& problem) { return problem.themesDir == themesDir; });
+    clearLoadProblems(themesDir);
+    if (load.folderProblem.has_value())
+    {
+        noteLoadProblem(themesDir, ThemeLoader::folderProblemText(*load.folderProblem)); // #5124
+    }
     for (const ThemeLoadProblem& problem : load.problems)
     {
         m_LoadProblems.push_back({.themesDir = themesDir, .text = ThemeLoader::problemText(problem)}); // said in Settings (#5124)
@@ -100,7 +104,7 @@ void Theme::loadThemes(const std::vector<ThemeSource>& sources, const std::files
 {
     spdlog::info("Loading themes from: {}", Core::pathToUtf8(themesDir));
     std::vector<LoadedTheme> loaded;
-    std::erase_if(m_LoadProblems, [&themesDir](const LoadProblem& problem) { return problem.themesDir == themesDir; });
+    clearLoadProblems(themesDir);
     for (const ThemeSource& source : sources)
     {
         auto theme = ThemeLoader::parseTheme(source.text, source.path);
@@ -155,9 +159,13 @@ auto Theme::loadProblems(const std::filesystem::path& themesDir) const -> std::v
            std::views::transform(&LoadProblem::text) | std::ranges::to<std::vector>();
 }
 
-void Theme::noteFolderProblem(const std::filesystem::path& themesDir, std::string text)
+void Theme::clearLoadProblems(const std::filesystem::path& themesDir)
 {
     std::erase_if(m_LoadProblems, [&themesDir](const LoadProblem& problem) { return problem.themesDir == themesDir; });
+}
+
+void Theme::noteLoadProblem(const std::filesystem::path& themesDir, std::string text)
+{
     m_LoadProblems.push_back({.themesDir = themesDir, .text = std::move(text)});
 }
 

@@ -37,6 +37,9 @@ struct ThemeDirectoryLoad
 {
     std::vector<LoadedTheme> themes;
     std::vector<ThemeLoadProblem> problems;
+    /// Why the folder, which is there, couldn't be listed, or listed to its end (#5124): its files may be missing
+    /// from the two above. Empty when it was listed, or isn't there at all.
+    std::optional<std::string> folderProblem;
 };
 
 /**
@@ -76,6 +79,9 @@ class ThemeLoader
 
     /// @p problem as Settings says it, naming the file alone: "mytheme.toml couldn't be loaded: line 12: ..." (#5124).
     static auto problemText(const ThemeLoadProblem& problem) -> std::string;
+
+    /// A themes folder that couldn't be read, as Settings says it (#5124): "Your themes folder couldn't be read: ...".
+    static auto folderProblemText(std::string_view reason) -> std::string;
 
     /**
      * @brief Load a theme's metadata and colours from TOML text, with one parse and no file I/O (#4429)
