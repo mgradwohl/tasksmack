@@ -182,15 +182,24 @@ void StartupActionsView::run(StartupActionRequest request)
     // The worker owns copies of everything it uses; nothing here is shared with it but its result. An
     // action that throws is a failed result, built on the worker (BackgroundTask, #1685, #1706).
     // A per-user entry, or one whose switch is a per-user file, waits for the account check first (#3671, #3682):
-    // another account's is never changed, even when asked for before the answer came.
+    // another account's is never changed, even when asked for before the answer came, nor is one when no answer
+    // comes in time (#5136).
     if (auto failed = m_Worker.start(
             [actions = m_Actions, account = m_Account, caps = m_Capabilities, request = std::move(request)]
             {
-                if (AutoDetail::switchIsAccounts(request.entry, caps) && account != nullptr && account->wait().otherAccount)
+                if (AutoDetail::switchIsAccounts(request.entry, caps) && account != nullptr)
                 {
-                    return Platform::StartupActionResult::failed(std::string(request.entry.scope == Platform::StartupScope::User
-                                                                                 ? AutoDetail::OTHER_ACCOUNT_REASON
-                                                                                 : AutoDetail::OTHER_ACCOUNT_SWITCH_REASON));
+                    const std::optional<Platform::SessionAccount> session = account->wait();
+                    if (!session.has_value())
+                    {
+                        return Platform::StartupActionResult::failed(std::format("{} Try again.", SessionAccountCheck::NO_ANSWER_REASON));
+                    }
+                    if (session->otherAccount)
+                    {
+                        return Platform::StartupActionResult::failed(std::string(request.entry.scope == Platform::StartupScope::User
+                                                                                     ? AutoDetail::OTHER_ACCOUNT_REASON
+                                                                                     : AutoDetail::OTHER_ACCOUNT_SWITCH_REASON));
+                    }
                 }
                 return actions->setEnabled(request.entry, request.enable);
             }))

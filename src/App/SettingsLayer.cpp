@@ -199,7 +199,12 @@ void SettingsLayer::rememberStartAtLoginStatus(const Domain::StartAtLogin::Statu
     {
         return;
     }
-    const bool startupCheck = std::exchange(m_StartupCheckPending, false);
+    if (status.accountUnknown)
+    {
+        return; // nothing was looked at (#5136): a startup check is still to come, so nothing is decided from this
+    }
+    // Only the startup check's own status answers it: not a read or a change that ran while it waited (#5136).
+    const bool startupCheck = status.fromStartupCheck && std::exchange(m_StartupCheckPending, false);
     if (startupCheck)
     {
         takeStartupUninstalled(status.uninstalled);

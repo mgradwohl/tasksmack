@@ -8,6 +8,7 @@
 #include "App/SessionAccountCheck.h"
 #include "Platform/IStartupActions.h"
 #include "Platform/IStartupProbe.h"
+#include "Platform/SessionAccount.h"
 #include "UI/IconsFontAwesome6.h"
 
 #include <gtest/gtest.h>
@@ -16,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -332,6 +334,34 @@ TEST(StartupActionsViewTest, AnotherAccountsPerUserEntriesAreNeverChanged)
     ASSERT_TRUE(waitFinished(view));
     EXPECT_EQ(fake->enables.load(), 1);
     EXPECT_TRUE(view.lastResult().ok);
+}
+
+// #5136: with no answer in time, a per-user entry isn't changed, and the message says to try again. An all-users
+// entry doesn't wait for it.
+TEST(StartupActionsViewTest, WithNoAnswerInTimeAPerUserEntryIsNotChanged)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto fake = std::make_shared<FakeStartupActions>(ADMIN);
+    StartupActionsView view(fake,
+                            std::make_shared<SessionAccountCheck>(
+                                [released]
+                                {
+                                    released.wait();
+                                    return Platform::SessionAccount{};
+                                },
+                                std::chrono::milliseconds{20}));
+    view.request({.enable = true, .entry = entry("OneDrive", StartupLocation::RunUser, false)});
+    const bool refused = waitFinished(view);
+    EXPECT_EQ(fake->enables.load(), 0);
+    EXPECT_FALSE(view.lastResult().ok);
+    EXPECT_TRUE(view.lastResult().text.contains(SessionAccountCheck::NO_ANSWER_REASON)) << view.lastResult().text;
+    view.request({.enable = true, .entry = entry("Helper", StartupLocation::RunMachine, false)});
+    const bool changed = waitFinished(view);
+    release.set_value(); // before any assertion that returns: the check's worker waits for it
+    EXPECT_TRUE(refused);
+    EXPECT_TRUE(changed);
+    EXPECT_EQ(fake->enables.load(), 1);
 }
 
 TEST(StartupActionsViewTest, TheSignedInUsersTaskSmackChangesItsOwnEntries)

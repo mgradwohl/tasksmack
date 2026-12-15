@@ -11,6 +11,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -30,6 +31,7 @@ class FakeStartAtLogin final : public Platform::IStartAtLogin
         std::optional<std::string> command;                                     ///< The entry's text; nullopt: none
         std::string executable = R"(C:\Program Files\TaskSmack\TaskSmack.exe)"; ///< This copy's path
         std::string readError;                                                  ///< Non-empty: read() fails with it
+        bool readThrows = false;                                                ///< read() throws, as a job can
         std::string writeError;                                                 ///< Non-empty: write() fails with it
         std::string removeError;                                                ///< Non-empty: remove() fails with it
         std::optional<std::shared_future<void>> hold;                           ///< Set: every call waits for it first
@@ -54,6 +56,10 @@ class FakeStartAtLogin final : public Platform::IStartAtLogin
         waitForHold();
         const std::scoped_lock lock(m_Mutex);
         ++m_Data.reads;
+        if (m_Data.readThrows)
+        {
+            throw std::runtime_error("the fake entry's read threw");
+        }
         if (!m_Data.readError.empty())
         {
             return std::unexpected(m_Data.readError);
