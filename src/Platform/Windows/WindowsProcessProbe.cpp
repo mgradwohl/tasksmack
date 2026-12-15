@@ -1374,6 +1374,7 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         // The publisher is file I/O on a new image (tens of milliseconds while it is first scanned): the
         // signature worker reads it with the check, and updateSignature() takes both (#3703).
         const ProcessImage& image = readProcessImage(m_Fns.process, hProcess.get(), cache.image, m_Signatures == nullptr || !canCache);
+        cache.pathUnread = !image.read; // Unread is tried again on the next heavy read, which clears this
         imagePathUtf8 = image.path;
         counters.publisher = image.publisher;
         if (canCache)
@@ -1568,13 +1569,13 @@ void WindowsProcessProbe::updateSignature(DetailCacheEntry& cache, ProcessCounte
     {
         return;
     }
-    if (!cache.signature.has_value() && cache.image.path.empty() && (cache.openRefused || cache.image.read))
+    if (!cache.signature.has_value() && cache.image.path.empty() && (cache.openRefused || cache.pathUnread))
     {
-        // Windows won't name its executable (#5169): most services, which run as other accounts, when TaskSmack isn't
-        // elevated, and system processes with no file. There is no file to check, so it says so, rather than "not
-        // checked yet" for good. Only with no path: a process whose path was read and whose open is refused later
-        // keeps waiting for its check. One check shared by every such process, made once. Not kept in the cache: a
-        // later open that succeeds asks for the real one.
+        // Windows won't name its executable (#5169): the open is refused (most services, which run as other accounts,
+        // when TaskSmack isn't elevated), or it opens and the path query fails (system processes with no file). There is no file to check,
+        // so it says so, rather than "not checked yet" for good. Only with no path: a process whose path was read and whose open is refused
+        // later keeps waiting for its check. One check shared by every such process, made once. Not kept in the cache: a later open that
+        // succeeds asks for the real one.
         static const SharedSignatureCheck PATH_REFUSED(
             SignatureCheck{.signature = ImageSignature::Unknown, .note = SIGNATURE_PATH_REFUSED_NOTE, .signer = {}});
         counters.signature = PATH_REFUSED;

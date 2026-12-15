@@ -362,6 +362,7 @@ class WindowsProcessProbe : public IProcessProbe
         bool architectureRead = false;                 // Whether architecture above was read (with the first handle opened)
         bool signatureRequested = false;               // Whether the worker was asked to check the image (#3070)
         bool openRefused = false;                      // The last open was refused, so its image path is unknown (#5169)
+        bool pathUnread = false;                       // The last heavy read opened it but Windows wouldn't name its image (#5169)
         std::optional<std::int32_t> gdiObjectCount;    // GetGuiResources (light TTL, #1156)
         std::optional<IoPriority> ioPriority;          // The I/O priority hint (light TTL, #3563)
         // SignatureWorker::keyFor() of the image and process, made when the check is asked for and passed to every

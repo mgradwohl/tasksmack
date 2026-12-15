@@ -2578,15 +2578,38 @@ TEST_F(WindowsProcessProbeSeamTest, AnImageThatCantBeBoundShowsUnknownAndNoPubli
     fakeBindings().refuse = false;
 }
 
+// A process that opens but whose path query fails (a system process with no file) is never sent for a check, and says
+// why, as a refused open does (#5169); a later read that names it gets the real check.
 TEST_F(WindowsProcessProbeSeamTest, AnUnreadableImagePathIsNeverSentForASignatureCheck)
 {
+    {
+        const std::scoped_lock lock(fakeSignatures().mutex);
+        fakeSignatures().checks = 0;
+    }
     fake().failImagePath = true;
     WindowsProcessProbeFunctions functions = fakeFunctions();
     functions.signature = fakeSignatureFunctions();
     WindowsProcessProbe probe(functions);
     (void) probe.enumerate();
     fake().now += std::chrono::hours(1);
-    EXPECT_EQ(find(probe.enumerate()).signature.get().signature, ImageSignature::NotChecked);
+    const ProcessCounters unread = find(probe.enumerate());
+    EXPECT_EQ(unread.signature.get().signature, ImageSignature::Unknown);
+    EXPECT_EQ(unread.signature.get().note, SIGNATURE_PATH_REFUSED_NOTE);
+    {
+        const std::scoped_lock lock(fakeSignatures().mutex);
+        EXPECT_EQ(fakeSignatures().checks, 0) << "nothing to check, and nothing asked for";
+    }
+
+    fake().failImagePath = false;
+    fake().now += std::chrono::hours(1); // The next heavy read tries the path again
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    ProcessCounters process = find(probe.enumerate());
+    while (process.signature.get().signature != ImageSignature::Embedded && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        process = find(probe.enumerate());
+    }
+    EXPECT_EQ(process.signature.get().signature, ImageSignature::Embedded) << "named now: its real check comes";
 }
 
 // --- The app a process belongs to (#3457) ---------------------------------------------------------
