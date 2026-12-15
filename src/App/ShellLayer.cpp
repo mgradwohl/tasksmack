@@ -1199,13 +1199,14 @@ void ShellLayer::renderStatusBar()
     if (AlertsDialog::render(m_AlertsDialog, *alerts) == AlertsDialog::Action::Save)
     {
         // Only the alerts' fields are written, so nothing Settings saved is undone (#5170). ShellPanels hands them to the
-        // monitor on its next update; the file is written on the settings worker (#2916).
+        // monitor on its next update; the file is written on the settings worker (#2916). Every Save writes it, edits or
+        // not, as Settings' does: a write that failed before is tried again, though the live settings already match.
         auto& config = UserConfig::get();
         if (AlertsDialog::apply(m_AlertsDialog, config.settings()))
         {
             spdlog::info("Alerts: settings changed");
-            config.saveInBackground();
         }
+        config.saveInBackground();
     }
 }
 

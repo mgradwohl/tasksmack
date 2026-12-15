@@ -824,6 +824,29 @@ TEST_F(ShellLayerDetachTest, TheAlertsDialogSavesTheAlertsAndNothingElse)
     EXPECT_EQ(UserConfig::get().settings().refreshIntervalMs, 250);
 }
 
+// #5170 review: Save with no edits still writes config.toml, as Settings' Save does, so a write that failed before
+// is tried again even though the live settings already hold what was saved.
+TEST_F(ShellLayerDetachTest, TheAlertsDialogsSaveWritesTheFileWithNoEdits)
+{
+    UserConfig::get().settings().alerts = Domain::AlertSettings{};
+    makeShell(false);
+    frame();
+    std::error_code ec;
+    ASSERT_FALSE(std::filesystem::exists(m_ConfigPath, ec)) << "no file before the Save";
+
+    Core::OpenAlertsEvent open;
+    m_Shell->onEvent(open);
+    frame();
+    frame();
+    ASSERT_NE(alertsDialog(), nullptr);
+    ImGui::ActivateItemByID(ImHashStr("##filled", 0, ImHashStr(AlertsDialog::SAVE_LABEL, 0, alertsDialog()->ID)));
+    frame();
+    frame();
+    EXPECT_EQ(alertsDialog(), nullptr);
+    UserConfig::get().flushPendingSave();
+    EXPECT_TRUE(std::filesystem::exists(m_ConfigPath, ec)) << "Save wrote the file";
+}
+
 // #5170: Cancel, and TASKSMACK_DEMO's close=dialog, close it saving nothing.
 TEST_F(ShellLayerDetachTest, TheAlertsDialogsCancelSavesNothing)
 {

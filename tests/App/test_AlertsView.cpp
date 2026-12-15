@@ -269,7 +269,7 @@ TEST_F(AlertsDialogRenderTest, SaveReportsTheEditsAndApplyWritesOnlyTheAlerts)
     static_cast<void>(open());
     ASSERT_TRUE(isOpen());
     pressInBody("One process's CPU", static_cast<int>(AlertKind::ProcessCpu));
-    pressInBody(AlertsDialog::NOTIFY_LABEL);
+    pressInBody(AlertsDialog::NOTIFY_ID);
     EXPECT_TRUE(m_State.alerts[AlertKind::ProcessCpu].enabled);
     EXPECT_FALSE(m_State.alerts[AlertKind::Cpu].enabled);
     EXPECT_FALSE(m_State.notifications);
@@ -385,6 +385,19 @@ TEST_F(AlertsDialogRenderTest, EveryAlertFieldIsInsideASmallWindowWithLargeText)
                 EXPECT_LE(bounds.Max.x, drawn->InnerRect.Max.x) << field << " of kind " << kind;
             }
         }
+        // The notification switch is in reach, and its label wraps rather than running past the body's edge (#5170):
+        // nothing in the body reaches further right than its inside.
+        const ImGuiWindow* window = body();
+        ASSERT_NE(window, nullptr);
+        const ImGuiID notify = bodyItem(AlertsDialog::NOTIFY_ID);
+        ImGui::ActivateItemByID(notify);
+        static_cast<void>(frame());
+        static_cast<void>(frame());
+        ASSERT_EQ(GImGui->NavId, notify) << "the notification switch wasn't drawn";
+        const ImGuiWindow* drawn = ImGui::FindWindowByID(window->ID);
+        ASSERT_NE(drawn, nullptr);
+        EXPECT_LE(drawn->DC.CursorMaxPos.x, drawn->InnerRect.Max.x);
+        EXPECT_TRUE(frame().contains("Show a desktop")) << "the label is drawn";
     }
 }
 } // namespace

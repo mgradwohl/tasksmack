@@ -130,7 +130,7 @@ void renderSettings(State& state, float maxRowWidth)
             alerts = Domain::clampedAlertSettings(alerts);
         }
     }
-    UI::Widgets::outlinedCheckbox(NOTIFY_LABEL, &state.notifications);
+    UI::Widgets::outlinedWrappedCheckbox(NOTIFY_ID, NOTIFY_LABEL, &state.notifications, maxRowWidth);
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + maxRowWidth);
     ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", NOTE);
     ImGui::PopTextWrapPos();

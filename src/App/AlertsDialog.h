@@ -24,6 +24,7 @@ inline constexpr const char* SAVE_LABEL = ICON_FA_FLOPPY_DISK "  Save"; // as Se
 // The two number fields of each alert, under its kind's ID.
 inline constexpr const char* THRESHOLD_ID = "##threshold";
 inline constexpr const char* SECONDS_ID = "##seconds";
+inline constexpr const char* NOTIFY_ID = "##notify"; // its checkbox; the label beside it wraps
 inline constexpr const char* NOTIFY_LABEL = "Show a desktop notification when one starts";
 inline constexpr const char* NOTE = "An alert shows in the status bar while it lasts.";
 /// What the list says with nothing in it.
