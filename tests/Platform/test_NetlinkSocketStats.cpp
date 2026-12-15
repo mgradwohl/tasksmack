@@ -417,9 +417,29 @@ TEST(NetlinkSocketStatsScriptedTest, AnUnpaddedLastAttributeNeverReadsTheBytesAf
     return payload;
 }
 
+/// A socket's message whose one INET_DIAG_INFO attribute claims more bytes than the message holds; the tcp_info it
+/// carries is whole, so a walk that trusted the length would take its counters.
+[[nodiscard]] TestSupport::Datagram overlongInfoPayload(std::uint32_t inode)
+{
+    inet_diag_msg message{};
+    message.idiag_inode = inode;
+    tcp_info info{};
+    info.tcpi_bytes_received = 888;
+    info.tcpi_bytes_acked = 888;
+    rtattr overlong{};
+    overlong.rta_len = static_cast<unsigned short>(RTA_LENGTH(sizeof(info)) + 64);
+    overlong.rta_type = INET_DIAG_INFO;
+    const std::size_t infoAt = sizeof(message);
+    TestSupport::Datagram payload(infoAt + RTA_SPACE(sizeof(info)));
+    std::memcpy(payload.data(), &message, sizeof(message));
+    std::memcpy(&payload[infoAt], &overlong, sizeof(overlong));
+    std::memcpy(&payload[infoAt + RTA_LENGTH(0)], &info, sizeof(info));
+    return payload;
+}
+
 // #4387: an attribute whose length is shorter than its own header, or longer than what's left of the message, is
-// malformed, so nothing after it in that message is trusted: its socket gets no counters from the attribute that
-// follows. The other sockets in the reply are read as usual.
+// malformed, so nothing in it or after it in that message is trusted: its socket takes no counters from it or from the
+// attribute that follows. The other sockets in the reply are read as usual.
 TEST(NetlinkSocketStatsScriptedTest, AnAttributeWithABadLengthEndsItsSocketsWalk)
 {
     using namespace std::chrono_literals;
@@ -434,7 +454,7 @@ TEST(NetlinkSocketStatsScriptedTest, AnAttributeWithABadLengthEndsItsSocketsWalk
         TestSupport::appendMessage(
             datagram, SOCK_DIAG_BY_FAMILY, request.sequence, ScriptedNetlinkTransport::PORT_ID, badAttributePayload(21, 2));
         TestSupport::appendMessage(
-            datagram, SOCK_DIAG_BY_FAMILY, request.sequence, ScriptedNetlinkTransport::PORT_ID, badAttributePayload(22, 0xFFF0));
+            datagram, SOCK_DIAG_BY_FAMILY, request.sequence, ScriptedNetlinkTransport::PORT_ID, overlongInfoPayload(22));
         const std::vector<FakeSocket> fine{{.inode = 23, .bytesReceived = 50, .bytesSent = 60}};
         const TestSupport::Datagram rest = socketsDatagram(fine, request.sequence, ScriptedNetlinkTransport::PORT_ID);
         datagram.insert(datagram.end(), rest.begin(), rest.end());
