@@ -1502,8 +1502,12 @@ void Window::restore()
         {
             if ((SDL_GetWindowFlags(m_Handle) & SDL_WINDOW_MAXIMIZED) != 0)
             {
-                // Maximized through the SDL fallback in maximize(), or by the window manager (#1250)
+                // Maximized through the SDL fallback in maximize(), or by the window manager (#1250). Waited
+                // for before the rectangle below is asked for: a window manager that answers the restore late
+                // (WSLg's Weston XWM) ignores a size asked of a window it still holds maximized, and leaves
+                // it the display's size once it lets go (#5151).
                 SDL_RestoreWindow(m_Handle);
+                syncRestore();
             }
             // The monitor the rectangle was saved on may have been unplugged while maximized (#3336):
             // fit it to the displays connected now, onto the window's current display if it is on none.
