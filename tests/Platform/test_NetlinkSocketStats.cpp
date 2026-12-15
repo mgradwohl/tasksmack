@@ -461,6 +461,7 @@ TEST(NetlinkSocketStatsScriptedTest, AnAttributeWithABadLengthEndsItsSocketsWalk
         return ScriptedNetlinkTransport::Reply{datagram, doneDatagram(request.sequence, ScriptedNetlinkTransport::PORT_ID)};
     };
     const auto sockets = scripted.stats->queryAllSockets(nullptr);
+    ASSERT_EQ(inodesOf(sockets), (std::vector<std::uint64_t>{21, 22, 23})) << "a malformed attribute keeps its socket";
     bool sawFine = false;
     for (const SocketStats& socket : sockets)
     {
