@@ -139,7 +139,7 @@ Action render(const Input& input)
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered())
             {
-                ImGui::SetTooltip("This session's alerts");
+                ImGui::SetTooltip("This session's alerts (F3)");
             }
             ImGui::SameLine();
         }

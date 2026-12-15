@@ -1,10 +1,12 @@
 /// @file test_ShellLayerRender.cpp
 /// @brief The shell's frame, headless with a fake host (#1547): the main window, its tab bar and the
 /// status bar drawn over the (unattached) panels; the main window below the custom title bar only when
-/// there is one; F1, F2 and F10 raising Help, Settings and a close request; the status bar's Settings
+/// there is one; F1, F2, F3 and F10 raising Help, Settings, Alerts and a close request; the Alerts dialog's Save and
+/// Cancel (#5170); the status bar's Settings
 /// button with native decorations; and the window's minimum size handed to the host from the panels'
 /// measurements.
 
+#include "App/AlertsDialog.h"
 #include "App/BackgroundOpen.h"
 #include "App/MainTabId.h"
 #include "App/PanelPlatformTypes.h"
@@ -46,6 +48,7 @@
 #include <random>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -233,7 +236,7 @@ TEST_F(ShellLayerRenderTest, TheMainWindowStartsBelowTheCustomTitleBar)
     EXPECT_FLOAT_EQ(main->Pos.y, TITLE_BAR_HEIGHT);
 }
 
-TEST_F(ShellLayerRenderTest, TheGlobalFunctionKeysRaiseHelpSettingsAndAClose)
+TEST_F(ShellLayerRenderTest, TheGlobalFunctionKeysRaiseHelpSettingsAlertsAndAClose)
 {
     makeShell(false);
     frame();
@@ -242,6 +245,8 @@ TEST_F(ShellLayerRenderTest, TheGlobalFunctionKeysRaiseHelpSettingsAndAClose)
     EXPECT_EQ(count(Core::EventType::OpenHelp), 1);
     pressKey(ImGuiKey_F2);
     EXPECT_EQ(count(Core::EventType::OpenSettings), 1);
+    pressKey(ImGuiKey_F3); // #5170
+    EXPECT_EQ(count(Core::EventType::OpenAlerts), 1);
     EXPECT_EQ(m_Log.closeRequests, 0);
     pressKey(ImGuiKey_F10);
     EXPECT_EQ(m_Log.closeRequests, 1); // a request, vetoable, not a close
@@ -291,6 +296,7 @@ TEST_F(ShellLayerRenderTest, TheTabShortcutsGoToThePanelShowingThem)
     pressKey(ImGuiKey_F9);
     EXPECT_EQ(count(Core::EventType::OpenHelp), 0);
     EXPECT_EQ(count(Core::EventType::OpenSettings), 0);
+    EXPECT_EQ(count(Core::EventType::OpenAlerts), 0);
     EXPECT_EQ(m_Log.closeRequests, 0);
 }
 
@@ -739,6 +745,107 @@ TEST_F(ShellLayerDetachTest, AReattachedShellWatchesTheSelectionAndTakesTheNewMo
         EXPECT_EQ(panels.processDetails().lastSampleVersion(), 1U);
         panels.processes().onDetach();
     }
+}
+
+/// The Alerts dialog's modal while it is open, else null (#5170).
+[[nodiscard]] const ImGuiWindow* alertsDialog()
+{
+    const ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+    return (modal != nullptr && std::string_view{modal->Name}.contains("AlertsDialog")) ? modal : nullptr;
+}
+
+/// The Alerts dialog's scrolling body, where its settings are.
+[[nodiscard]] const ImGuiWindow* alertsBody()
+{
+    const ImGuiWindow* modal = alertsDialog();
+    for (const ImGuiWindow* window : GImGui->Windows)
+    {
+        if (modal != nullptr && window->ParentWindow == modal && std::string_view{window->Name}.contains("##AlertsBody"))
+        {
+            return window;
+        }
+    }
+    return nullptr;
+}
+
+// #5170: Core::OpenAlertsEvent (F3, the title bar's warning button, the status bar's alerts button) opens the Alerts
+// dialog on the stored settings; Save writes the edited alerts into the settings and config.toml, leaving the rest.
+TEST_F(ShellLayerDetachTest, TheAlertsDialogSavesTheAlertsAndNothingElse)
+{
+    UserSettings& settings = UserConfig::get().settings();
+    settings.alerts = Domain::AlertSettings{};
+    settings.alertNotifications = true;
+    settings.refreshIntervalMs = 250;
+    makeShell(false);
+    frame();
+    EXPECT_EQ(alertsDialog(), nullptr);
+
+    Core::OpenAlertsEvent open;
+    m_Shell->onEvent(open);
+    EXPECT_FALSE(open.isHandled()) << "left for any other layer";
+    frame();
+    frame();
+    ASSERT_NE(alertsDialog(), nullptr);
+    const ImGuiWindow* body = alertsBody();
+    ASSERT_NE(body, nullptr);
+    const int memory = static_cast<int>(Domain::AlertKind::Memory);
+    ImGui::ActivateItemByID(ImHashStr("Memory", 0, ImHashData(&memory, sizeof(memory), body->ID)));
+    frame();
+    frame();
+    ImGui::ActivateItemByID(ImHashStr("##filled", 0, ImHashStr(AlertsDialog::SAVE_LABEL, 0, alertsDialog()->ID)));
+    frame();
+    frame();
+    EXPECT_EQ(alertsDialog(), nullptr);
+    EXPECT_TRUE(settings.alerts[Domain::AlertKind::Memory].enabled);
+    EXPECT_FALSE(settings.alerts[Domain::AlertKind::Cpu].enabled);
+    EXPECT_TRUE(settings.alertNotifications);
+    EXPECT_EQ(settings.refreshIntervalMs, 250);
+
+    UserConfig::get().flushPendingSave(); // written on the settings worker (#2916)
+    const Domain::AlertSettings saved = settings.alerts;
+    UserConfig::get().settings() = UserSettings{};
+    UserConfig::get().load();
+    EXPECT_EQ(UserConfig::get().settings().alerts, saved);
+    EXPECT_EQ(UserConfig::get().settings().refreshIntervalMs, 250);
+}
+
+// #5170: Cancel, and TASKSMACK_DEMO's close=dialog, close it saving nothing.
+TEST_F(ShellLayerDetachTest, TheAlertsDialogsCancelSavesNothing)
+{
+    UserConfig::get().settings().alerts = Domain::AlertSettings{};
+    makeShell(false);
+    frame();
+    for (const bool closeEvent : {false, true})
+    {
+        SCOPED_TRACE(closeEvent);
+        Core::OpenAlertsEvent open;
+        m_Shell->onEvent(open);
+        frame();
+        frame();
+        ASSERT_NE(alertsDialog(), nullptr);
+        const ImGuiWindow* body = alertsBody();
+        ASSERT_NE(body, nullptr);
+        const int cpu = static_cast<int>(Domain::AlertKind::Cpu);
+        ImGui::ActivateItemByID(ImHashStr("CPU", 0, ImHashData(&cpu, sizeof(cpu), body->ID)));
+        frame();
+        frame();
+        if (closeEvent)
+        {
+            Core::CloseDialogEvent close;
+            m_Shell->onEvent(close);
+        }
+        else
+        {
+            ImGui::ActivateItemByID(ImHashStr(AlertsDialog::CANCEL_LABEL, 0, alertsDialog()->ID));
+        }
+        frame();
+        frame();
+        EXPECT_EQ(alertsDialog(), nullptr);
+        EXPECT_EQ(UserConfig::get().settings().alerts, Domain::AlertSettings{});
+    }
+    UserConfig::get().flushPendingSave();
+    std::error_code ec;
+    EXPECT_FALSE(std::filesystem::exists(m_ConfigPath, ec)) << "nothing was saved";
 }
 
 /// Counts what it is asked to show.

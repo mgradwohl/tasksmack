@@ -17,6 +17,8 @@ inline constexpr const char* ABOUT_LABEL = ICON_FA_CIRCLE_INFO "##About";
 inline constexpr const char* HELP_LABEL = ICON_FA_CIRCLE_QUESTION "##Help";
 /// The gear: opens Settings (Core::OpenSettingsEvent), as F2 does.
 inline constexpr const char* SETTINGS_LABEL = ICON_FA_GEAR "##Settings";
+/// The warning triangle (#5170): opens the Alerts dialog (Core::OpenAlertsEvent), as F3 does.
+inline constexpr const char* ALERTS_LABEL = ICON_FA_TRIANGLE_EXCLAMATION "##Alerts";
 /// The circled up-arrow (#3373): active while a newer release is out, when it opens that release's page
 /// (Core::OpenUpdatePageEvent), as the status bar's notice does; inactive otherwise.
 inline constexpr const char* UPDATE_LABEL = ICON_FA_CIRCLE_ARROW_UP "##Update";
@@ -26,6 +28,7 @@ inline constexpr const char* UPDATE_LABEL = ICON_FA_CIRCLE_ARROW_UP "##Update";
 inline constexpr const char* ABOUT_TOOLTIP = "About TaskSmack";
 inline constexpr const char* HELP_TOOLTIP = "Help (F1)";
 inline constexpr const char* SETTINGS_TOOLTIP = "Settings (F2)";
+inline constexpr const char* ALERTS_TOOLTIP = "Alerts (F3)";
 
 // The update button's tooltips (#3373), but for the active one's, Domain::UpdateCheck::noticeText():
 // "TaskSmack v0.11.0 is available".

@@ -189,7 +189,7 @@ class ShellLayer : public Core::Layer
     /// Every registered tab's id and visible text, for TASKSMACK_TAB and the demo's tab= to resolve against.
     [[nodiscard]] std::vector<SelectOverride::TabInfo> tabInfos() const;
     /// The htop-style function keys (#170) that do not depend on the tab: F1 Help (with the shortcut
-    /// list, #172), F2 Settings, F10 Quit (the normal close request). At the start of onRender().
+    /// list, #172), F2 Settings, F3 Alerts (#5170), F10 Quit (the normal close request). At the start of onRender().
     void handleGlobalShortcut(KeyboardShortcuts::ShortcutAction action);
     /// F5 (tree view) and F9 (Kill, confirm dialog only), to the tab drawn this frame: called after
     /// renderTabBar() and before the tabs draw, whose render takes the request this frame.
@@ -268,7 +268,8 @@ class ShellLayer : public Core::Layer
     std::uint64_t m_ConfigProblemVersion = 0;
     std::string m_ConfigProblem;
 
-    // The alerts (#3078): their list, and the status bar button's label, made again when the list changes.
+    // The alerts (#3078): their dialog (settings and list, #5170), and the status bar button's label, made again when the
+    // list changes.
     AlertsDialog::State m_AlertsDialog;
     std::string m_AlertsLabel;
     std::uint64_t m_AlertsLabelVersion = 0;

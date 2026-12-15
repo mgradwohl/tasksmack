@@ -11,6 +11,7 @@
 #include "Domain/PublicationSlot.h"
 #include "Domain/ThreadSafety.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -89,6 +90,21 @@ struct AlertSettings
     }
     [[nodiscard]] bool operator==(const AlertSettings&) const = default;
 };
+
+/// @p settings with each threshold and duration inside what can be set, as the Alerts dialog brings in a number typed
+/// out of range and saves them (#3078, #5170).
+[[nodiscard]] constexpr AlertSettings clampedAlertSettings(AlertSettings settings)
+{
+    for (std::size_t index = 0; index < ALERT_KIND_COUNT; ++index)
+    {
+        const auto kind = static_cast<AlertKind>(index);
+        const AlertThresholdRange range = alertThresholdRange(kind);
+        AlertSetting& alert = settings.byKind.at(index);
+        alert.threshold = std::clamp(alert.threshold, range.min, range.max);
+        alert.holdSeconds = std::clamp(alert.holdSeconds, ALERT_HOLD_SECONDS_MIN, ALERT_HOLD_SECONDS_MAX);
+    }
+    return settings;
+}
 
 /// One alert that started this session.
 struct AlertRecord

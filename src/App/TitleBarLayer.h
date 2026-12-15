@@ -30,8 +30,8 @@ namespace App
 /// This layer handles:
 /// - App icon display
 /// - "TaskSmack" title in Sixtyfour pixel font
-/// - Update (circled arrow, #3373; where the update check is offered), About (i), Help (?) and
-///   Settings (gear) buttons (emit events)
+/// - Update (circled arrow, #3373; where the update check is offered), About (i), Help (?), Alerts
+///   (warning triangle, #5170) and Settings (gear) buttons (emit events)
 /// - Window controls: minimize, maximize/restore, close
 /// - SDL hit test registration: the OS or compositor runs the title-bar drag and the border resize
 ///   where it can (hitTest()), and the layer runs them itself elsewhere

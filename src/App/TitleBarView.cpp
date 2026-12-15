@@ -285,15 +285,25 @@ Output render(const Input& input)
         output.action = Action::Minimize;
     }
 
-    // The app buttons, after the separator gap the layout leaves: Settings, then Help (the "?",
-    // #172), then About (the "i", #1600). Their tooltips are shown after the chrome icon font is
-    // popped: that font has no letters (#1200).
+    // The app buttons, after the separator gap the layout leaves: Settings, then Alerts (the warning
+    // triangle, #5170), then Help (the "?", #172), then About (the "i", #1600). Their tooltips are
+    // shown after the chrome icon font is popped: that font has no letters (#1200).
     ImGui::SetCursorPos(ImVec2(output.layout.settings.minX, 0));
     if (ImGui::Button(TitleBarButtons::SETTINGS_LABEL, buttonSize))
     {
         output.action = Action::Settings;
     }
     const char* tooltip = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) ? TitleBarButtons::SETTINGS_TOOLTIP : nullptr;
+
+    ImGui::SetCursorPos(ImVec2(output.layout.alerts.minX, 0));
+    if (ImGui::Button(TitleBarButtons::ALERTS_LABEL, buttonSize))
+    {
+        output.action = Action::Alerts;
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+    {
+        tooltip = TitleBarButtons::ALERTS_TOOLTIP;
+    }
 
     ImGui::SetCursorPos(ImVec2(output.layout.help.minX, 0));
     if (ImGui::Button(TitleBarButtons::HELP_LABEL, buttonSize))

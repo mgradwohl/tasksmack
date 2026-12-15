@@ -194,6 +194,7 @@ TEST_F(TitleBarViewRenderTest, TheButtonsSitWhereTheLayoutSays)
     EXPECT_FLOAT_EQ(output.layout.close.minX, expected.close.minX);
     EXPECT_FLOAT_EQ(output.layout.close.maxX, WIDTH); // Close is flush with the right edge
     EXPECT_FLOAT_EQ(output.layout.help.minX, expected.help.minX);
+    EXPECT_FLOAT_EQ(output.layout.alerts.minX, expected.alerts.minX); // #5170
     EXPECT_LT(output.layout.about.maxX, output.layout.minimize.minX); // the app buttons stand apart
     EXPECT_GT(output.contentWidth, 0.0F);
     EXPECT_LT(output.contentWidth, WIDTH);
@@ -212,6 +213,8 @@ TEST_F(TitleBarViewRenderTest, EachButtonReportsItsAction)
     EXPECT_EQ(frame().action, TitleBarAction::Close);
     press(TitleBarButtons::SETTINGS_LABEL);
     EXPECT_EQ(frame().action, TitleBarAction::Settings);
+    press(TitleBarButtons::ALERTS_LABEL); // #5170
+    EXPECT_EQ(frame().action, TitleBarAction::Alerts);
     press(TitleBarButtons::HELP_LABEL);
     EXPECT_EQ(frame().action, TitleBarAction::Help);
     press(TitleBarButtons::ABOUT_LABEL);
@@ -352,6 +355,7 @@ TEST_F(TitleBarViewRenderTest, TheAppButtonsSayWhatTheyDoOnHover)
 {
     const TitleBarView::Output output = frame();
     EXPECT_TRUE(hoverAndRead(output.layout.settings).contains(TitleBarButtons::SETTINGS_TOOLTIP));
+    EXPECT_TRUE(hoverAndRead(output.layout.alerts).contains(TitleBarButtons::ALERTS_TOOLTIP));
     EXPECT_TRUE(hoverAndRead(output.layout.help).contains(TitleBarButtons::HELP_TOOLTIP));
     EXPECT_TRUE(hoverAndRead(output.layout.about).contains(TitleBarButtons::ABOUT_TOOLTIP));
 }

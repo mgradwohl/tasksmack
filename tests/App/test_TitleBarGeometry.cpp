@@ -870,7 +870,7 @@ constexpr int AT_H = 800;
 /// The title bar at a 1.0 display scale: 24pt at 96 DPI (UILayer); it scales with the display.
 constexpr float BAR_REFERENCE_PX = 32.0F;
 
-/// The bar's geometry at @p scale, laid out as TitleBarView::render() lays it out: the six buttons from
+/// The bar's geometry at @p scale, laid out as TitleBarView::render() lays it out: the seven buttons from
 /// the right edge, the icon inset at the left.
 [[nodiscard]] WindowHitTestInput hitTestInputAt(float scale, bool systemDrag, bool systemResize, bool isMaximized = false)
 {
@@ -878,18 +878,20 @@ constexpr float BAR_REFERENCE_PX = 32.0F;
     const float iconSize = computeTitleBarIconSize(barHeight, barHeight * TITLE_BAR_ICON_INSET_RATIO);
     const float iconX = barHeight * TITLE_BAR_EDGE_MARGIN_RATIO;
     const float iconY = (barHeight - iconSize) * 0.5F;
-    return {.windowWidth = AT_W,
-            .windowHeight = AT_H,
-            .titleBarHeightPx = barHeight,
-            .resizeBorderPx = computeResizeBorderThickness(scale),
-            .buttons = computeTitleBarButtonLayout(static_cast<float>(AT_W),
-                                                   computeTitleBarButtonWidth(barHeight, TITLE_BAR_BUTTON_ASPECT),
-                                                   barHeight,
-                                                   barHeight * TITLE_BAR_SEPARATOR_GAP_RATIO),
-            .icon = {.minX = iconX, .maxX = iconX + iconSize, .minY = iconY, .maxY = iconY + iconSize},
-            .isMaximized = isMaximized,
-            .systemDrag = systemDrag,
-            .systemResize = systemResize};
+    return {
+        .windowWidth = AT_W,
+        .windowHeight = AT_H,
+        .titleBarHeightPx = barHeight,
+        .resizeBorderPx = computeResizeBorderThickness(scale),
+        .buttons = computeTitleBarButtonLayout(static_cast<float>(AT_W),
+                                               computeTitleBarButtonWidth(barHeight, TITLE_BAR_BUTTON_ASPECT),
+                                               barHeight,
+                                               barHeight * TITLE_BAR_SEPARATOR_GAP_RATIO),
+        .icon = {.minX = iconX, .maxX = iconX + iconSize, .minY = iconY, .maxY = iconY + iconSize},
+        .isMaximized = isMaximized,
+        .systemDrag = systemDrag,
+        .systemResize = systemResize,
+    };
 }
 
 constexpr std::array<float, 2> HIT_TEST_SCALES{1.0F, 2.0F};
@@ -922,7 +924,7 @@ TEST(ComputeWindowHitTestAtTest, EveryButtonAndTheIconAnswerNormal)
         SCOPED_TRACE(scale);
         const WindowHitTestInput input = hitTestInputAt(scale, /*systemDrag=*/true, /*systemResize=*/true);
         const auto& b = input.buttons;
-        for (const ButtonBounds& bounds : {b.about, b.help, b.settings, b.minimize, b.maximize, b.close})
+        for (const ButtonBounds& bounds : {b.about, b.help, b.alerts, b.settings, b.minimize, b.maximize, b.close})
         {
             EXPECT_EQ(computeWindowHitTestAt((bounds.minX + bounds.maxX) * 0.5F, (bounds.minY + bounds.maxY) * 0.5F, input),
                       SDL_HITTEST_NORMAL);
@@ -1036,8 +1038,18 @@ TEST(ComputeWindowHitTestAtTest, WindowsPolicy_TheTitleBarDragsAndTheBordersStay
         constexpr float BOTTOM = static_cast<float>(AT_H) - 1.0F;
         constexpr float MID_X = static_cast<float>(AT_W) * 0.5F;
         constexpr float MID_Y = static_cast<float>(AT_H) * 0.5F;
-        for (const auto [x, y] : std::array<std::pair<float, float>, 7>{
-                 {{0.0F, MID_Y}, {RIGHT, MID_Y}, {MID_X, 0.0F}, {MID_X, BOTTOM}, {0.0F, 0.0F}, {0.0F, BOTTOM}, {RIGHT, BOTTOM}}})
+        constexpr std::array<std::pair<float, float>, 7> EDGES{
+            {
+                {0.0F, MID_Y},
+                {RIGHT, MID_Y},
+                {MID_X, 0.0F},
+                {MID_X, BOTTOM},
+                {0.0F, 0.0F},
+                {0.0F, BOTTOM},
+                {RIGHT, BOTTOM},
+            },
+        };
+        for (const auto [x, y] : EDGES)
         {
             EXPECT_EQ(computeWindowHitTestAt(x, y, input), SDL_HITTEST_NORMAL) << "at (" << x << ", " << y << ")";
         }
@@ -1277,7 +1289,7 @@ constexpr float LAYOUT_GAP = 12.0F;
     return (bounds.minX + bounds.maxX) * 0.5F;
 }
 
-TEST(ComputeTitleBarButtonLayoutTest, LaysOutAboutHelpSettingsThenTheWindowControls)
+TEST(ComputeTitleBarButtonLayoutTest, LaysOutAboutHelpAlertsSettingsThenTheWindowControls)
 {
     const TitleBarButtonLayout layout = sampleLayout();
     // Close touches the right edge; each button abuts the next, except for the gap before Settings.
@@ -1285,11 +1297,13 @@ TEST(ComputeTitleBarButtonLayoutTest, LaysOutAboutHelpSettingsThenTheWindowContr
     EXPECT_FLOAT_EQ(layout.maximize.maxX, layout.close.minX);
     EXPECT_FLOAT_EQ(layout.minimize.maxX, layout.maximize.minX);
     EXPECT_FLOAT_EQ(layout.settings.maxX, layout.minimize.minX - LAYOUT_GAP);
-    EXPECT_FLOAT_EQ(layout.help.maxX, layout.settings.minX);
+    EXPECT_FLOAT_EQ(layout.alerts.maxX, layout.settings.minX); // the warning triangle beside the gear (#5170)
+    EXPECT_FLOAT_EQ(layout.help.maxX, layout.alerts.minX);
     EXPECT_FLOAT_EQ(layout.about.maxX, layout.help.minX); // "i" right beside "?"
     EXPECT_FLOAT_EQ(layout.about.minX, LAYOUT_RIGHT - (LAYOUT_BUTTON_W * static_cast<float>(TITLE_BAR_BUTTON_COUNT)) - LAYOUT_GAP);
 
-    for (const ButtonBounds& bounds : {layout.about, layout.help, layout.settings, layout.minimize, layout.maximize, layout.close})
+    for (const ButtonBounds& bounds :
+         {layout.about, layout.help, layout.alerts, layout.settings, layout.minimize, layout.maximize, layout.close})
     {
         EXPECT_FLOAT_EQ(bounds.maxX - bounds.minX, LAYOUT_BUTTON_W);
         EXPECT_FLOAT_EQ(bounds.minY, 0.0F);
@@ -1308,7 +1322,8 @@ TEST(ComputeTitleBarButtonLayoutTest, TheContentWidthCountsEveryButtonItLaysOut)
 TEST(ComputeTitleBarButtonLayoutTest, EveryButtonIsExcludedFromTheDragArea)
 {
     const TitleBarButtonLayout layout = sampleLayout();
-    for (const ButtonBounds& bounds : {layout.about, layout.help, layout.settings, layout.minimize, layout.maximize, layout.close})
+    for (const ButtonBounds& bounds :
+         {layout.about, layout.help, layout.alerts, layout.settings, layout.minimize, layout.maximize, layout.close})
     {
         EXPECT_TRUE(computeIsPointOnTitleBarButton(centreX(bounds), LAYOUT_BAR_H * 0.5F, layout));
     }
@@ -1374,9 +1389,10 @@ TEST(ComputeTitleBarButtonLayoutTest, TheUpdateButtonSitsJustLeftOfAboutAndMoves
     EXPECT_FLOAT_EQ(layout.update.minY, 0.0F);
     EXPECT_FLOAT_EQ(layout.update.maxY, LAYOUT_BAR_H);
     EXPECT_FLOAT_EQ(layout.update.minX, LAYOUT_RIGHT - (LAYOUT_BUTTON_W * static_cast<float>(TITLE_BAR_BUTTON_COUNT + 1)) - LAYOUT_GAP);
-    // The other six stay where they were.
+    // The other seven stay where they were.
     EXPECT_FLOAT_EQ(layout.about.minX, without.about.minX);
     EXPECT_FLOAT_EQ(layout.help.minX, without.help.minX);
+    EXPECT_FLOAT_EQ(layout.alerts.minX, without.alerts.minX);
     EXPECT_FLOAT_EQ(layout.settings.minX, without.settings.minX);
     EXPECT_FLOAT_EQ(layout.minimize.minX, without.minimize.minX);
     EXPECT_FLOAT_EQ(layout.maximize.minX, without.maximize.minX);
@@ -1580,20 +1596,20 @@ TEST(TitleBarGeometryTest, ResizeBorderIsNeverThinnerThanTheReference)
 
 // ========== Minimum window size (#970) ==========
 
-// The bar's content: margin, icon, gap, wordmark, gap again, six buttons and the separator.
+// The bar's content: margin, icon, gap, wordmark, gap again, seven buttons and the separator.
 TEST(TitleBarGeometryTest, TitleBarContentWidthSumsWhatTheBarDraws)
 {
     // The 175% bar measured in the report: 56px tall, so margin 11.2, icon 52.64, gap 16.24,
     // buttons 64.4 each, separator 21.84 -- with a 370px wordmark.
     const float width = computeTitleBarContentWidth(11.2F, 52.64F, 16.24F, 370.0F, 64.4F, 21.84F);
-    // Six buttons since #1600: About, Help, Settings, Minimize, Maximize, Close.
-    EXPECT_NEAR(width, 11.2F + 52.64F + 16.24F + 370.0F + 16.24F + (64.4F * 6.0F) + 21.84F, 0.01F);
+    // Seven buttons since #5170: About, Help, Alerts, Settings, Minimize, Maximize, Close.
+    EXPECT_NEAR(width, 11.2F + 52.64F + 16.24F + 370.0F + 16.24F + (64.4F * 7.0F) + 21.84F, 0.01F);
 }
 
 TEST(TitleBarGeometryTest, TitleBarContentWidthIgnoresUnusableInputs)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();
-    EXPECT_FLOAT_EQ(computeTitleBarContentWidth(nan, -5.0F, nan, 0.0F, 10.0F, nan), 60.0F);
+    EXPECT_FLOAT_EQ(computeTitleBarContentWidth(nan, -5.0F, nan, 0.0F, 10.0F, nan), 70.0F); // the seven buttons alone
 }
 
 // At a 1.0 display scale with nothing measured yet, the minimum is the base minimum it always was.
@@ -1675,7 +1691,12 @@ TEST(TitleBarGeometryTest, MainTabBarWidthIsItsTabsGapsAndInsets)
 {
     const std::array<float, 3> labels{100.0F, 50.0F, 80.0F};
     const MainTabBarStyle style{
-        .framePaddingXPx = 16.0F, .tabSpacingPx = 4.0F, .minTabWidthPx = 1.0F, .maxTabWidthPx = 260.0F, .insetPx = 12.0F};
+        .framePaddingXPx = 16.0F,
+        .tabSpacingPx = 4.0F,
+        .minTabWidthPx = 1.0F,
+        .maxTabWidthPx = 260.0F,
+        .insetPx = 12.0F,
+    };
     // Tabs: 133 + 83 + 113 = 329; two gaps: 8; insets: 24.
     EXPECT_FLOAT_EQ(computeMainTabBarWidth(labels, style), 361.0F);
 }
@@ -1685,7 +1706,12 @@ TEST(TitleBarGeometryTest, MainTabBarWidthHoldsEachTabToImGuisLimits)
 {
     const std::array<float, 2> labels{2.0F, 1000.0F};
     const MainTabBarStyle style{
-        .framePaddingXPx = 4.0F, .tabSpacingPx = 0.0F, .minTabWidthPx = 30.0F, .maxTabWidthPx = 200.0F, .insetPx = 0.0F};
+        .framePaddingXPx = 4.0F,
+        .tabSpacingPx = 0.0F,
+        .minTabWidthPx = 30.0F,
+        .maxTabWidthPx = 200.0F,
+        .insetPx = 0.0F,
+    };
     EXPECT_FLOAT_EQ(computeMainTabBarWidth(labels, style), 230.0F);
     // No cap given: the long tab keeps its whole label.
     MainTabBarStyle uncapped = style;
@@ -1697,7 +1723,12 @@ TEST(TitleBarGeometryTest, MainTabBarWidthIgnoresUnusableInputs)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const MainTabBarStyle style{
-        .framePaddingXPx = nan, .tabSpacingPx = -3.0F, .minTabWidthPx = nan, .maxTabWidthPx = -1.0F, .insetPx = nan};
+        .framePaddingXPx = nan,
+        .tabSpacingPx = -3.0F,
+        .minTabWidthPx = nan,
+        .maxTabWidthPx = -1.0F,
+        .insetPx = nan,
+    };
     const std::array<float, 2> labels{nan, 10.0F};
     EXPECT_FLOAT_EQ(computeMainTabBarWidth(labels, style), 1.0F + 11.0F);
     // No tabs, no bar.
@@ -1710,7 +1741,12 @@ TEST(TitleBarGeometryTest, MinimumWidthCoversTheMainTabBar)
 {
     const std::array<float, 6> labels{180.0F, 90.0F, 140.0F, 85.0F, 75.0F, 70.0F};
     const MainTabBarStyle style{
-        .framePaddingXPx = 28.0F, .tabSpacingPx = 7.0F, .minTabWidthPx = 1.0F, .maxTabWidthPx = 560.0F, .insetPx = 21.0F};
+        .framePaddingXPx = 28.0F,
+        .tabSpacingPx = 7.0F,
+        .minTabWidthPx = 1.0F,
+        .maxTabWidthPx = 560.0F,
+        .insetPx = 21.0F,
+    };
     const float tabBar = computeMainTabBarWidth(labels, style);
     const float panels = computeContentMinimumWidth(500.0F, 100.0F, 16.0F, 60.0F);
     ASSERT_GT(tabBar, panels);

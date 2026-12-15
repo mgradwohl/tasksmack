@@ -190,6 +190,15 @@ class OpenSettingsEvent : public Event
     EVENT_CLASS_TYPE(OpenSettings)
 };
 
+/// Alerts dialog request event (#5170) - emitted by F3, the title bar's warning button and the status bar's alerts button
+class OpenAlertsEvent : public Event
+{
+  public:
+    OpenAlertsEvent() = default;
+
+    EVENT_CLASS_TYPE(OpenAlerts)
+};
+
 /// About dialog request event - emitted from Help's "About TaskSmack..." link and from Settings
 class OpenAboutEvent : public Event
 {
@@ -208,9 +217,9 @@ class OpenHelpEvent : public Event
     EVENT_CLASS_TYPE(OpenHelp)
 };
 
-/// Close request for the Help window, the About dialog and the Settings dialog, whichever is open
-/// (TASKSMACK_DEMO's close=dialog, #2827): each layer closes its own as its close button would (Settings as
-/// Cancel does, saving nothing) and lets the event on.
+/// Close request for the Help window, the About dialog, the Settings dialog and the Alerts dialog, whichever is open
+/// (TASKSMACK_DEMO's close=dialog, #2827): each layer closes its own as its close button would (Settings and
+/// Alerts as Cancel does, saving nothing) and lets the event on.
 class CloseDialogEvent : public Event
 {
   public:

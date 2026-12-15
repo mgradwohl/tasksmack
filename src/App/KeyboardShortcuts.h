@@ -23,6 +23,7 @@ enum class FunctionKey : std::uint8_t
 {
     F1,
     F2,
+    F3,
     F5,
     F6,
     F7,
@@ -37,6 +38,7 @@ enum class ShortcutAction : std::uint8_t
     None,
     ShowHelp,       ///< F1: the Help window, which lists these shortcuts (#172); About is reached from it
     OpenSettings,   ///< F2: the Settings dialog
+    OpenAlerts,     ///< F3: the Alerts dialog (#5170): the alerts' settings and this session's list
     ToggleTreeView, ///< F5: Processes list <-> tree (Processes tab only)
     SortMenu,       ///< F6: the Processes table's "Sort by" menu (Processes tab only, #3097)
     RaisePriority,  ///< F7: the selected process one priority step higher (Processes tab only, #3097)
@@ -56,10 +58,16 @@ struct FunctionKeyBinding
 
 /// The function-key map, in key order. The single source for the shell's dispatch and for the
 /// shortcut list in the Help window.
-inline constexpr std::array<FunctionKeyBinding, 8> FUNCTION_KEY_BINDINGS{
+inline constexpr std::array<FunctionKeyBinding, 9> FUNCTION_KEY_BINDINGS{
     {
         {.key = FunctionKey::F1, .action = ShortcutAction::ShowHelp, .keyLabel = "F1", .description = "Help: shortcuts, columns and tabs"},
         {.key = FunctionKey::F2, .action = ShortcutAction::OpenSettings, .keyLabel = "F2", .description = "Settings"},
+        {
+            .key = FunctionKey::F3,
+            .action = ShortcutAction::OpenAlerts,
+            .keyLabel = "F3",
+            .description = "Alerts: what to watch, and this session's list",
+        },
         {.key = FunctionKey::F5, .action = ShortcutAction::ToggleTreeView, .keyLabel = "F5", .description = "List / tree view"},
         {
             .key = FunctionKey::F6,
@@ -161,10 +169,11 @@ struct ShortcutHelpEntry
 
 /// Every keyboard shortcut, for the Help window (#172): the function keys above, then the Processes
 /// table's navigation (ProcessTableNavigation.h), Process Details' keys and the older chords.
-inline constexpr std::array<ShortcutHelpEntry, 24> SHORTCUT_HELP{
+inline constexpr std::array<ShortcutHelpEntry, 25> SHORTCUT_HELP{
     {
         {.keys = "F1", .description = "Help: shortcuts, columns and tabs", .area = ShortcutArea::Global},
         {.keys = "F2", .description = "Settings", .area = ShortcutArea::Global},
+        {.keys = "F3", .description = "Alerts: what to watch, and this session's list", .area = ShortcutArea::Global},
         {.keys = "F5", .description = "List / tree view", .area = ShortcutArea::Processes},
         {.keys = "F6", .description = "Sort by: pick the sort column (again: reverse it)", .area = ShortcutArea::Processes},
         {
