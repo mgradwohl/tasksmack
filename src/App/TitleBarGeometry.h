@@ -14,6 +14,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 
 namespace App
 {
@@ -599,6 +600,22 @@ struct WindowRect
     int width = 0;
     int height = 0;
 };
+
+/// The size to give the window before a resize step moves it, or nullopt when the step only grows it
+/// (#5151). Moved first at its old size, a window shrinking from its left or top edge reaches past its
+/// right or bottom one for a moment; a window manager that keeps windows on the display (GNOME's)
+/// pulls it back there, and the edge across from the pointer then creeps the other way. Shrunk first
+/// to the smaller of the two sizes on each side, it stays inside its old and new rectangles throughout.
+[[nodiscard]] constexpr auto sizeBeforeResizeMove(const std::pair<int, int> current, const std::pair<int, int> next) noexcept
+    -> std::optional<std::pair<int, int>>
+{
+    const std::pair<int, int> shrunk{std::min(current.first, next.first), std::min(current.second, next.second)};
+    if (shrunk == current)
+    {
+        return std::nullopt;
+    }
+    return shrunk;
+}
 
 /// Pure geometry function: given the active resize edge and the mouse delta
 /// from drag start, compute the clamped window rect. No member state — pure

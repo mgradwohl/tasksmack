@@ -316,6 +316,107 @@ TEST(ResizeTrackerTest, TheLeftEdgeMovesEverySampleButHoldsTheSizeBackWithinTheI
     EXPECT_TRUE(resize.step(60, 400, MIN_W, MIN_H, 10.0 + (2.5 * LATER)).size.has_value());
 }
 
+// #5151: on Linux, a move that shrinks the window waits for its size, so a window manager that keeps
+// windows on the display never sees the old size at the new place and pulls the window back.
+TEST(ResizeTrackerTest, WithMoveWithShrinkALeftEdgeThatShrinksMovesOnlyWithTheSize)
+{
+    ResizeTracker resize;
+    resize.begin(ResizeEdge::Left, 100, 400, START, 10.0, true);
+
+    // Inside the interval: neither the move nor the size yet; both are held.
+    const ResizeTracker::Step held = resize.step(130, 400, MIN_W, MIN_H, 10.01);
+    EXPECT_FALSE(held.moveTo.has_value());
+    EXPECT_FALSE(held.size.has_value());
+    EXPECT_EQ(resize.pendingMove(), std::optional(std::pair(130, 100)));
+    EXPECT_EQ(resize.pendingSize(), std::optional(std::pair(770, 600)));
+    EXPECT_EQ(resize.pendingSizeFirst(), std::optional(std::pair(770, 600))); // for a release now
+
+    // The commit carries both, the latest of each.
+    const ResizeTracker::Step committed = resize.step(140, 400, MIN_W, MIN_H, 10.0 + LATER);
+    EXPECT_EQ(committed.moveTo, std::optional(std::pair(140, 100)));
+    EXPECT_EQ(committed.size, std::optional(std::pair(760, 600)));
+    EXPECT_EQ(committed.sizeFirst, std::optional(std::pair(760, 600))); // shrunk, then moved
+    EXPECT_FALSE(resize.pendingMove().has_value());
+    EXPECT_FALSE(resize.pendingSize().has_value());
+}
+
+TEST(ResizeTrackerTest, WithMoveWithShrinkALeftEdgeThatGrowsStillMovesEverySample)
+{
+    ResizeTracker resize;
+    resize.begin(ResizeEdge::Left, 100, 400, START, 10.0, true);
+
+    // Growing: moved first, the window covers no more than its new rectangle on the way.
+    const ResizeTracker::Step first = resize.step(80, 400, MIN_W, MIN_H, 10.01);
+    EXPECT_EQ(first.moveTo, std::optional(std::pair(80, 100)));
+    EXPECT_FALSE(first.size.has_value());
+    EXPECT_FALSE(resize.pendingMove().has_value());
+}
+
+TEST(ResizeTrackerTest, WithMoveWithShrinkAShrinkTurnedIntoAGrowMovesAtOnce)
+{
+    ResizeTracker resize;
+    resize.begin(ResizeEdge::Left, 100, 400, START, 10.0, true);
+
+    static_cast<void>(resize.step(130, 400, MIN_W, MIN_H, 10.01)); // held
+    const ResizeTracker::Step back = resize.step(90, 400, MIN_W, MIN_H, 10.02);
+    EXPECT_EQ(back.moveTo, std::optional(std::pair(90, 100)));
+    EXPECT_FALSE(back.size.has_value());
+    EXPECT_FALSE(resize.pendingMove().has_value());
+    EXPECT_EQ(resize.pendingSize(), std::optional(std::pair(810, 600)));
+}
+
+TEST(ResizeTrackerTest, WithMoveWithShrinkTheTopEdgeHoldsItsMoveToo)
+{
+    ResizeTracker resize;
+    resize.begin(ResizeEdge::Top, 400, 100, START, 10.0, true);
+
+    const ResizeTracker::Step held = resize.step(400, 150, MIN_W, MIN_H, 10.01);
+    EXPECT_FALSE(held.moveTo.has_value());
+    EXPECT_EQ(resize.pendingMove(), std::optional(std::pair(100, 150)));
+
+    // A release ends the drag where the pointer is, and nothing stays held.
+    const std::optional<WindowRect> end = resize.finish(400, 160, MIN_W, MIN_H);
+    ASSERT_TRUE(end.has_value());
+    EXPECT_EQ(end->y, 160);
+    EXPECT_EQ(end->height, 540);
+    EXPECT_FALSE(resize.pendingMove().has_value());
+    EXPECT_FALSE(resize.pendingSize().has_value());
+}
+
+// #5151 review: the size before the move comes from the last commit, not the window's reported size, and
+// never without a held move, so Windows (no moveWithShrink) keeps moving and sizing as it did.
+TEST(ResizeTrackerTest, WithoutMoveWithShrinkACommitNeverShrinksFirst)
+{
+    ResizeTracker resize;
+    resize.begin(ResizeEdge::Left, 100, 400, START, 10.0);
+
+    const ResizeTracker::Step committed = resize.step(140, 400, MIN_W, MIN_H, 10.0 + LATER);
+    EXPECT_EQ(committed.moveTo, std::optional(std::pair(140, 100)));
+    EXPECT_EQ(committed.size, std::optional(std::pair(760, 600)));
+    EXPECT_FALSE(committed.sizeFirst.has_value());
+    EXPECT_FALSE(resize.pendingSizeFirst().has_value());
+}
+
+TEST(ResizeTrackerTest, WithMoveWithShrinkTheSizeFirstComesFromTheLastCommit)
+{
+    ResizeTracker resize;
+    resize.begin(ResizeEdge::BottomLeft, 100, 700, START, 10.0, true);
+
+    // Grown first: committed 840 x 640 and moved at once.
+    const ResizeTracker::Step grown = resize.step(60, 740, MIN_W, MIN_H, 10.0 + LATER);
+    EXPECT_EQ(grown.moveTo, std::optional(std::pair(60, 100)));
+    EXPECT_EQ(grown.size, std::optional(std::pair(840, 640)));
+    EXPECT_FALSE(grown.sizeFirst.has_value());
+
+    // Then narrower but taller: the width is taken in from the committed 840 before the move, the
+    // height only after it.
+    static_cast<void>(resize.step(80, 760, MIN_W, MIN_H, 10.0 + (1.2 * LATER))); // held
+    const ResizeTracker::Step next = resize.step(80, 760, MIN_W, MIN_H, 10.0 + (2.5 * LATER));
+    EXPECT_EQ(next.moveTo, std::optional(std::pair(80, 100)));
+    EXPECT_EQ(next.size, std::optional(std::pair(820, 660)));
+    EXPECT_EQ(next.sizeFirst, std::optional(std::pair(820, 640)));
+}
+
 TEST(ResizeTrackerTest, AHeldSizeIsDroppedWhenThePointerReturnsToTheCommittedSize)
 {
     ResizeTracker resize;
