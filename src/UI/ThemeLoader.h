@@ -53,6 +53,13 @@ class ThemeLoader
     static auto loadFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, std::string>;
 
     /**
+     * @brief Load one theme file as loadDirectory() loads each: read by its own path, parsed once, logged
+     * @param path The theme file
+     * @return Its metadata and colours, or nullopt (logged) if it can't be read or parsed
+     */
+    static auto loadThemeFile(const std::filesystem::path& path) -> std::optional<LoadedTheme>;
+
+    /**
      * @brief Load a theme from a TOML file
      * @param path Path to the theme TOML file
      * @return ColorScheme if successful, nullopt on error
