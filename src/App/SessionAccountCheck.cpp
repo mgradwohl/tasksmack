@@ -38,6 +38,9 @@ SessionAccountCheck::SessionAccountCheck(ReadFn read, std::chrono::milliseconds 
     if (m_Worker->submit(Read{}) != Domain::SubmitResult::Queued)
     {
         spdlog::warn("Session account: the read couldn't be started; treating this TaskSmack as the signed-in user");
+        // The answer for good: an idle worker would leave every wait() without one.
+        m_Known = Platform::SessionAccount{};
+        m_Worker.reset();
     }
 }
 
@@ -82,13 +85,18 @@ std::optional<Platform::SessionAccount> SessionAccountCheck::result() const
     return std::nullopt;
 }
 
-Platform::SessionAccount SessionAccountCheck::wait()
+std::optional<Platform::SessionAccount> SessionAccountCheck::wait()
 {
-    if (m_Worker != nullptr && !m_Worker->waitUntilIdle(m_WaitLimit))
+    if (m_Worker != nullptr)
     {
-        spdlog::warn("Session account: no answer yet; treating this TaskSmack as the signed-in user");
+        static_cast<void>(m_Worker->waitUntilIdle(m_WaitLimit)); // result() says whether the answer came
     }
-    return result().value_or(Platform::SessionAccount{});
+    std::optional<Platform::SessionAccount> answer = result();
+    if (!answer.has_value())
+    {
+        spdlog::warn("Session account: no answer in time; the change that waited for it is refused");
+    }
+    return answer;
 }
 
 } // namespace App

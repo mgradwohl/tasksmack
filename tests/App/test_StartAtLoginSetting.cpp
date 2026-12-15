@@ -8,13 +8,16 @@
 #include "App/StartAtLoginSetting.h"
 #include "Domain/StartAtLogin.h"
 #include "Mocks/FakeStartAtLogin.h"
+#include "Platform/SessionAccount.h"
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <future>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -407,6 +410,166 @@ TEST(StartAtLoginOtherAccountTest, AnotherAccountsEntryIsNeverReadOrWritten)
     EXPECT_EQ(data.removes, 0);
     EXPECT_EQ(data.markTakes, 0);
     EXPECT_TRUE(data.uninstallMark);
+}
+
+// #5136: with no answer in time, whose entry it is can't be told: nothing is read or written, the line says how to
+// try again, and the startup check isn't lost: it runs once the answer is there, and takes the uninstaller's mark then.
+TEST(StartAtLoginOtherAccountTest, WithNoAnswerInTimeNothingIsChangedUntilItIsTriedAgain)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    entry->with([](FakeStartAtLogin::Data& data) { data.uninstallMark = true; });
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+
+    setting.startupCheck(true, "0.0.1+older", buildIdentity());
+    setting.waitForTesting();
+    EXPECT_EQ(setting.status().state, StartAtLoginState::Failed);
+    EXPECT_TRUE(setting.status().accountUnknown) << "not an answer on whether TaskSmack was uninstalled";
+    setting.setEnabled(true);
+    setting.waitForTesting();
+    EXPECT_EQ(setting.status().state, StartAtLoginState::Failed);
+    EXPECT_FALSE(setting.status().known()) << "the checkbox is disabled until Settings is opened again";
+    EXPECT_TRUE(setting.status().error.contains(SessionAccountCheck::NO_ANSWER_REASON)) << setting.status().error;
+    EXPECT_TRUE(setting.status().error.contains("Open Settings again")) << setting.status().error;
+    const FakeStartAtLogin::Data data = entry->with([](const FakeStartAtLogin::Data& d) { return d; });
+    EXPECT_EQ(data.reads + data.writes + data.removes + data.markTakes, 0);
+    EXPECT_TRUE(data.uninstallMark);
+
+    release.set_value();
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    static_cast<void>(setting.poll()); // the next frame
+    setting.waitForTesting();
+    EXPECT_TRUE(setting.status().known());
+    EXPECT_TRUE(setting.status().uninstalled);
+    EXPECT_FALSE(setting.status().accountUnknown);
+    EXPECT_EQ(entry->with([](const FakeStartAtLogin::Data& d) { return d.markTakes; }), 1);
+    EXPECT_TRUE(setting.status().fromStartupCheck);
+    setting.refresh(); // a plain read now: the startup check ran
+    setting.waitForTesting();
+    EXPECT_EQ(entry->with([](const FakeStartAtLogin::Data& d) { return d.markTakes; }), 1);
+    setting.setEnabled(true);
+    setting.waitForTesting();
+    EXPECT_EQ(setting.status().state, StartAtLoginState::On);
+}
+
+// #5136 security review: while the startup check waits for the answer, the user turns the setting off. Once the
+// answer is there the startup check runs first, takes the mark, and follows the user's choice: it writes nothing
+// back. Then their change runs, and only the startup check's status answers whether TaskSmack was uninstalled.
+TEST(StartAtLoginOtherAccountTest, AChangeMadeWhileTheStartupCheckWaitsRunsAfterItAndIsntUndone)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+    setting.startupCheck(true, "0.0.1+older", buildIdentity()); // turned on by an older build: it would write it back
+    setting.waitForTesting();
+    release.set_value(); // before any assertion, so a failed one doesn't leave the reader waiting
+    ASSERT_TRUE(setting.status().accountUnknown);
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    setting.setEnabled(false); // waits for the startup check
+    EXPECT_TRUE(setting.busy());
+    static_cast<void>(setting.poll());
+    setting.waitForTesting();
+    const FakeStartAtLogin::Data data = entry->with([](const FakeStartAtLogin::Data& d) { return d; });
+    EXPECT_EQ(data.markTakes, 1);
+    EXPECT_EQ(data.writes, 0) << "the user turned it off: nothing written back";
+    EXPECT_EQ(data.command, std::nullopt);
+    EXPECT_EQ(setting.status().state, StartAtLoginState::Off);
+    EXPECT_FALSE(setting.status().fromStartupCheck) << "the last status is the user's change";
+}
+
+// #5136 review: a change asked for while the startup check still waits for the account answer is refused at once, not
+// run ahead of it. Once the answer comes the startup check runs, takes the mark, and nothing was written meanwhile.
+TEST(StartAtLoginOtherAccountTest, AChangeAskedForBeforeTheAnswerIsRefusedAndTheStartupCheckStillRunsFirst)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    entry->with([](FakeStartAtLogin::Data& d) { d.uninstallMark = true; });
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+    setting.startupCheck(true, buildIdentity(), buildIdentity());
+    setting.waitForTesting();
+    setting.setEnabled(true); // the answer isn't in yet
+    const Domain::StartAtLogin::Status refused = setting.status();
+    release.set_value();
+    EXPECT_TRUE(refused.accountUnknown);
+    EXPECT_FALSE(setting.busy()) << "refused at once, not queued or run";
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    static_cast<void>(setting.poll()); // the answer is in: the startup check runs
+    setting.waitForTesting();
+    const FakeStartAtLogin::Data data = entry->with([](const FakeStartAtLogin::Data& d) { return d; });
+    EXPECT_EQ(data.markTakes, 1);
+    EXPECT_EQ(data.writes, 0) << "the refused change wrote nothing";
+    EXPECT_TRUE(setting.status().fromStartupCheck);
+    EXPECT_TRUE(setting.status().uninstalled);
+}
+
+// #5136 security re-review: a startup check that throws, once the late answer lets it run, ends there. It isn't run
+// again each frame, and its failed status is still the startup check's answer, so Settings stops waiting for it.
+TEST(StartAtLoginOtherAccountTest, AStartupCheckThatThrowsAfterTheLateAnswerEndsThere)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    entry->with([](FakeStartAtLogin::Data& d) { d.readThrows = true; });
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+    setting.startupCheck(true, buildIdentity(), buildIdentity());
+    setting.waitForTesting();
+    release.set_value(); // before any assertion, so a failed one doesn't leave the reader waiting
+    ASSERT_TRUE(setting.status().accountUnknown);
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    static_cast<void>(setting.poll()); // the answer is in: the startup check runs again, and throws
+    setting.waitForTesting();
+    EXPECT_EQ(setting.status().state, StartAtLoginState::Failed);
+    EXPECT_TRUE(setting.status().fromStartupCheck) << "its failure is the startup check's answer";
+    EXPECT_FALSE(setting.busy());
+    for (int frame = 0; frame < 5; ++frame)
+    {
+        static_cast<void>(setting.poll());
+    }
+    setting.waitForTesting();
+    EXPECT_EQ(entry->with([](const FakeStartAtLogin::Data& d) { return d.reads; }), 1) << "not run again each frame";
 }
 
 // The same account (or one the check couldn't tell, which it answers as the same): the entry is the user's.
