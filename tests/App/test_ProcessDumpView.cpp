@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <future>
 #include <optional>
 #include <random>
@@ -716,6 +717,30 @@ TEST(ProcessDumpViewTest, AnUnelevatedHandOffKeepsItsTextAndMakesNoDumpAfterAFol
     EXPECT_EQ(mock.createDumpCount(), 0);
 }
 #endif
+
+// A blocked hand-off's text follows the folder's own warning, as its own paragraph, rather than replacing it: both
+// say something the user needs before going on.
+TEST(ProcessDumpViewTest, ABlockedHandOffsTextFollowsTheFoldersWarning)
+{
+    TestMocks::MockProcessActions mock;
+    Platform::ProcessActionCapabilities caps = dumpCapable(true);
+    caps.canChooseDumpFolder = true;
+    mock.setCapabilities(caps);
+    mock.setDumpSpace({.freeBytes = 500 * GIB, .processBytes = 3 * GIB});
+    mock.setDumpFolderCheck({.access = Platform::DumpFolderAccess::ReadableByUser, .problem = {}});
+    ProcessDumpView view([](const std::filesystem::path&) {});
+    view.setHandoffBlocked(true);
+    view.request(TARGET, "lsass.exe", someFolder(), &mock);
+    ASSERT_TRUE(view.takeConfirmCheck(&mock, true));
+    EXPECT_FALSE(view.needsFolder()) << "a folder was given";
+#ifdef _WIN32
+    const std::string_view blocked = DumpDetail::HANDOFF_NO_DEFAULT_FOLDER_TEXT;
+#else
+    const std::string_view blocked = DumpDetail::NO_DEFAULT_FOLDER_TEXT;
+#endif
+    const std::string& question = view.confirmQuestion();
+    EXPECT_TRUE(question.contains(std::format("{}\n\n{}", DumpDetail::FOLDER_READABLE_TEXT, blocked))) << question;
+}
 
 // The warnings say the dump file itself is admin-only, and that the hint is about the folder (#4188).
 TEST(ProcessDumpViewTest, TheFolderHintSaysTheFileItselfIsAdministratorsOnly)
