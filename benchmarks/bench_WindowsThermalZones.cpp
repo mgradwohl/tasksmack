@@ -38,7 +38,6 @@ void bmHeldQuery(benchmark::State& state)
 {
     Zones::ZoneReader reader(Zones::systemQueryFunctions());
     std::vector<Zones::ZoneSample> zones;
-    zones.clear();
     static_cast<void>(reader.read(zones)); // opens the query and adds the counter, as the first sample does
     for (auto _ : state)
     {

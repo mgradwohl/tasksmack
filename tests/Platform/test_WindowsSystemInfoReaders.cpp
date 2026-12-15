@@ -253,6 +253,9 @@ struct FakeQueryLog
     int collects = 0;
     std::uint32_t addStatus = 0;
     std::uint32_t collectStatus = 0;
+    std::uint32_t readStatus = 0;
+    bool openFails = false;
+    int afterPdh = 0;
     std::vector<WindowsThermalZones::ZoneSample> zones;
     std::chrono::steady_clock::time_point now;
 };
@@ -286,7 +289,7 @@ class FakeZoneQuery final : public WindowsThermalZones::ZoneQuery
     std::uint32_t readZones(std::vector<WindowsThermalZones::ZoneSample>& zones) override
     {
         zones.insert(zones.end(), m_Log.zones.begin(), m_Log.zones.end());
-        return 0;
+        return m_Log.readStatus;
     }
     void removeCounter() override
     {
@@ -300,8 +303,17 @@ class FakeZoneQuery final : public WindowsThermalZones::ZoneQuery
 [[nodiscard]] WindowsThermalZones::QueryFunctions fakeQueryFunctions(FakeQueryLog& log)
 {
     return {
-        .open = [&log](std::uint32_t&) -> std::unique_ptr<WindowsThermalZones::ZoneQuery> { return std::make_unique<FakeZoneQuery>(log); },
+        .open = [&log](std::uint32_t& status) -> std::unique_ptr<WindowsThermalZones::ZoneQuery>
+        {
+            if (log.openFails)
+            {
+                status = 0xC0000BDBU;
+                return nullptr;
+            }
+            return std::make_unique<FakeZoneQuery>(log);
+        },
         .now = [&log] { return log.now; },
+        .afterPdh = [&log] { ++log.afterPdh; },
     };
 }
 
@@ -399,6 +411,63 @@ TEST(WindowsThermalZoneReaderTest, ACounterThatCannotBeAddedBecauseThereAreNoZon
     log.now += std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS);
     WindowsThermalZones::readSensors(none, reader);
     EXPECT_EQ(log.counterAdds, 2);
+}
+
+TEST(WindowsThermalZoneReaderTest, ACounterThatCollectedButCouldNotBeReadIsAddedAgain)
+{
+    constexpr std::uint32_t PDH_ACCESS_DENIED = 0xC0000BDBU;
+    FakeQueryLog log;
+    log.zones = {{.instance = "\\_TZ.TZ00", .kelvin = 300.0}};
+    log.readStatus = PDH_ACCESS_DENIED;
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo failed;
+    WindowsThermalZones::readSensors(failed, reader);
+    EXPECT_FALSE(failed.listed);
+    EXPECT_EQ(log.collects, 1);
+    EXPECT_EQ(log.counterRemoves, 1);
+
+    log.readStatus = 0;
+    SensorsInfo again;
+    WindowsThermalZones::readSensors(again, reader);
+    EXPECT_TRUE(again.listed);
+    EXPECT_EQ(log.counterAdds, 2);
+    EXPECT_EQ(log.opened, 1);
+}
+
+TEST(WindowsThermalZoneReaderTest, AQueryThatCannotBeOpenedIsAFailureAndIsOpenedAgainNextSample)
+{
+    FakeQueryLog log;
+    log.openFails = true;
+    log.zones = {{.instance = "\\_TZ.TZ00", .kelvin = 300.0}};
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo failed;
+    WindowsThermalZones::readSensors(failed, reader);
+    EXPECT_TRUE(failed.available);
+    EXPECT_FALSE(failed.listed);
+    EXPECT_EQ(log.opened, 0);
+
+    log.openFails = false;
+    SensorsInfo opened;
+    WindowsThermalZones::readSensors(opened, reader);
+    EXPECT_TRUE(opened.listed);
+    EXPECT_EQ(log.opened, 1);
+    EXPECT_EQ(log.counterAdds, 1);
+}
+
+TEST(WindowsThermalZoneReaderTest, ComIsKeptAfterEveryReadThatWentToPdhButNotTheCachedNoZonesAnswer)
+{
+    FakeQueryLog log;
+    log.addStatus = WindowsThermalZones::PDH_CSTATUS_NO_OBJECT_CODE; // a failed add has still used PDH (#1898)
+    WindowsThermalZones::ZoneReader reader(fakeQueryFunctions(log));
+    SensorsInfo info;
+    WindowsThermalZones::readSensors(info, reader);
+    EXPECT_EQ(log.afterPdh, 1);
+    log.now += std::chrono::seconds(1);
+    WindowsThermalZones::readSensors(info, reader); // cached: no PDH
+    EXPECT_EQ(log.afterPdh, 1);
+    log.now += std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS);
+    WindowsThermalZones::readSensors(info, reader);
+    EXPECT_EQ(log.afterPdh, 2);
 }
 
 TEST(WindowsThermalZoneReaderTest, TheQueryIsClosedWhenTheReaderIsDestroyed)

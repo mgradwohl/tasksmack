@@ -6,8 +6,8 @@
 // exposes: fans, voltages and most motherboard temperatures need the board vendor's driver, and the
 // section says so. Read once per refresh; min/max and charts need a sampled model.
 // The PDH calls go through an injectable table; WindowsThermalZones.cpp supplies the real one, tests
-// substitute fakes. The reader keeps its query open from sample to sample (#5182). The rest is standard library only, so its tests run on
-// every platform.
+// substitute fakes. The reader keeps its query open from sample to sample (#5182). The rest is standard
+// library only, so its tests run on every platform.
 
 #include "Domain/SamplingConfig.h"
 #include "Platform/ISystemInfoProbe.h"
@@ -81,6 +81,9 @@ struct QueryFunctions
     {
         return std::chrono::steady_clock::now();
     };
+    /// Called once after each read that went to PDH, whatever came of it (not after the cached no-zones answer); the
+    /// real one keeps COM for the perf providers PDH may have loaded (#1898).
+    std::function<void()> afterPdh = [] {};
 };
 
 /// The real table, over PDH (WindowsThermalZones.cpp; Windows only).
@@ -115,6 +118,7 @@ class ZoneReader
             return m_NoZones->status;
         }
         const std::uint32_t status = collectOnce(zones);
+        m_Fns.afterPdh();
         if (status == 0)
         {
             m_NoZones.reset();

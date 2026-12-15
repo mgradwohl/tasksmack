@@ -80,10 +80,7 @@ class PdhZoneQuery final : public ZoneQuery
 
     [[nodiscard]] std::uint32_t collect() override
     {
-        const PDH_STATUS status = PdhCollectQueryData(m_Query.get());
-        // PDH's connection, and the perf providers it loaded, outlive the query (#1898).
-        Windows::keepComForPerfProviders();
-        return static_cast<std::uint32_t>(status);
+        return static_cast<std::uint32_t>(PdhCollectQueryData(m_Query.get()));
     }
 
     [[nodiscard]] std::uint32_t readZones(std::vector<ZoneSample>& zones) override
@@ -123,6 +120,7 @@ class PdhZoneQuery final : public ZoneQuery
     {
         status = query.readZones(zones);
     }
+    // PDH's connection, and the perf providers it loaded, outlive the query (#1898).
     Windows::keepComForPerfProviders();
     return status;
 }
@@ -147,6 +145,8 @@ QueryFunctions systemQueryFunctions()
             }
             return query;
         },
+        // PDH's connection, and the perf providers it loaded, outlive the query (#1898).
+        .afterPdh = [] { Windows::keepComForPerfProviders(); },
     };
 }
 
