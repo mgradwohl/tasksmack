@@ -274,8 +274,12 @@ main() {
         [[ "${value}" =~ ^[0-9]+$ ]] || die 2 "not a whole number: ${value}"
     done
     ERRFILE="$(mktemp)"
-    # Bash runs it on SIGINT and SIGTERM too, so a stopped gate takes its labels off (tested).
     trap cleanup EXIT
+    # Stopped by a signal, the gate exits through the EXIT trap too, so the labels it put on come off, and its exit
+    # code says which signal (128 + its number).
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     if [[ -z "${repo}" ]]; then
         repo="$(gh_retry repo view --json nameWithOwner --jq .nameWithOwner)"
     fi
