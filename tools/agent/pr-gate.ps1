@@ -33,6 +33,8 @@
 #      request's own changes (every file and blob from its merge base) are the same at both: only main came in.
 #      With neither, the gate dispatches a run (heavy-checks.yml, scope benchmark) on the branch, once per head
 #      (recorded in the state folder), and waits for it; benchmarks that fail are a real failure.
+# While it waits for that run, and only then, the pull request carries `held by gate`, so the release dashboard can
+# say why one that looks ready is still open (#4545). A label GitHub won't change is ignored.
 # Then it puts `merging` on the pull request, runs `gh pr merge --auto --squash --match-head-commit <the head it
 # checked>`, waits up to 10 minutes for the merge, and takes `merging` off again. A push after the checks passed
 # makes GitHub refuse the merge. It never uses --admin, never pushes, and never updates the branch.
@@ -73,6 +75,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $script:LockMinutes = 10
+$script:HeldLabel = 'held by gate'
 
 # What stops the gate, with the exit code to give. Thrown so the cleanup in the caller's finally always runs.
 class GateExit : System.Exception {
@@ -325,11 +328,30 @@ function Lock-PidFile {
     $script:PidFile = $PidFile
 }
 
-# On any exit: take `merging` off if this gate put it on, and remove the PID file while it's still this gate's.
+# Puts `held by gate` on the pull request, once, and takes it off again. The label only informs, so one try and no
+# failure stops the gate. It stays on until the wait is over or the head moves: changing it starts the
+# label-triggered checks, and a gate that took it off for those would switch it on and off.
+function Set-Hold {
+    if ($script:HoldTried) { return }
+    $script:HoldTried = $true
+    $reply = Invoke-Gh @('pr', 'edit', $script:Pr, '--repo', $script:RepoName, '--add-label', $script:HeldLabel)
+    if ($reply.Code -eq 0) { $script:Held = $true } else { Write-GateLog "couldn't add '$script:HeldLabel'; going on" }
+}
+function Clear-Hold {
+    $script:HoldTried = $false
+    if (-not $script:Held) { return }
+    $reply = Invoke-Gh @('pr', 'edit', $script:Pr, '--repo', $script:RepoName, '--remove-label', $script:HeldLabel)
+    # Still held after a failure, so the exit tries again.
+    if ($reply.Code -eq 0) { $script:Held = $false } else { Write-GateLog "couldn't take '$script:HeldLabel' off" }
+}
+
+# On any exit: take `merging` and `held by gate` off if this gate put them on, and remove the PID file
+# while it's still this gate's.
 function Invoke-Cleanup {
     if ($script:Locked) {
         try { [void](Invoke-Gh @('pr', 'edit', $script:Pr, '--repo', $script:RepoName, '--remove-label', 'merging')) } catch { Write-Verbose "label removal failed: $_" }
     }
+    try { Clear-Hold } catch { Write-Verbose "label removal failed: $_" }
     if ($script:PidStream) {
         # The lock is let go, then the file removed. A gate that took it in between holds it unshared, so the
         # removal fails and its file stays: harmless either way.
@@ -344,6 +366,8 @@ function Invoke-PrGate {
     $script:PidFile = ''
     $script:PidStream = $null
     $script:Locked = $false
+    $script:Held = $false
+    $script:HoldTried = $false
     $script:LastError = ''
     $script:RepoName = ''
     $script:Gh = if ($env:GH) { $env:GH } else { 'gh' }
@@ -387,7 +411,7 @@ function Invoke-PrGate {
         Lock-PidFile (Join-Path $state "gate-$key.pid")
 
         # 1. What the gate refuses outright.
-        $info = ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'view', $pr, '--repo', $repo, '--json', 'state,isDraft,headRefName,headRefOid,baseRefName,changedFiles,author'))
+        $info = ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'view', $pr, '--repo', $repo, '--json', 'state,isDraft,headRefName,headRefOid,baseRefName,changedFiles,author,labels'))
         $headSha = [string]$info.headRefOid
         $headRef = [string]$info.headRefName
         $baseRef = [string]$info.baseRefName
@@ -400,6 +424,9 @@ function Invoke-PrGate {
             $me = [string](ConvertFrom-GhJson (Invoke-GhRetry @('api', 'user'))).login
             if ($author -ne $me) { Stop-Gate 2 "#$pr was opened by $author, not ${me}: merging it needs the maintainer's go-ahead (-AnyAuthor)" }
         }
+        # Left on by a gate that was killed. This one puts it back if it has to wait too.
+        $script:Held = @(if ($info.PSObject.Properties['labels']) { $info.labels | Where-Object { $_ } | ForEach-Object { [string]$_.name } }) -ccontains $script:HeldLabel
+        Clear-Hold
         Write-GateLog "head $(Get-ShortSha $headSha) ($headRef -> $baseRef)"
 
         # The checks the base branch's ruleset requires: each must be among the head's checks.
@@ -427,6 +454,7 @@ function Invoke-PrGate {
             $nowHead = [string]$now.headRefOid
             if ($nowHead -ne $headSha) {
                 Write-GateLog "the head moved to $(Get-ShortSha $nowHead); gating that"
+                Clear-Hold
                 $headSha = $nowHead
                 $greenPolls = 0
             }
@@ -461,13 +489,17 @@ function Invoke-PrGate {
             }
             $newest = @($newest)
             $pending = 0
+            $otherPending = 0
             $failed = [System.Collections.Generic.List[object]]::new()
             $names = [System.Collections.Generic.List[string]]::new()
             foreach ($row in $newest) {
                 $names.Add([string]$row.name)
                 switch ([string]$row.bucket) {
                     { $_ -in 'pass', 'skipping' } { }
-                    'pending' { $pending++ }
+                    'pending' {
+                        $pending++
+                        if ([string]$row.name -cnotin 'benchmark-regression', 'benchmark-second-runner') { $otherPending++ }
+                    }
                     default {
                         $workflow = [string]$row.workflow
                         $failed.Add([pscustomobject]@{ Label = "$(if ($workflow) { "$workflow / " })$($row.name)"; Url = [string]$row.link })
@@ -478,6 +510,8 @@ function Invoke-PrGate {
 
             if ($newest.Count -eq 0 -or $pending -gt 0) {
                 $greenPolls = 0
+                # Heavy Checks' benchmarks, already running when the gate started, are all that's left.
+                if ($pending -gt 0 -and $otherPending -eq 0) { Set-Hold }
             }
             elseif ($failed.Count -gt 0) {
                 $greenPolls = 0
@@ -570,6 +604,7 @@ function Invoke-PrGate {
                     $mergeHead = [string]$mergeInfo.headRefOid
                     if ($mergeHead -ne $headSha) {
                         Write-GateLog "the head moved to $(Get-ShortSha $mergeHead); gating that"
+                        Clear-Hold
                         $headSha = $mergeHead
                         $greenPolls = 0
                     }
@@ -581,12 +616,15 @@ function Invoke-PrGate {
                     }
                     elseif ((Get-HeavyChecks -Pr $pr -Repo $repo -Base $baseRef -HeadRef $headRef -HeadSha $headSha -Record $heavyRecord) -ne 'pass') {
                         # A performance pull request's Heavy Checks run is still to come or still running.
+                        Set-Hold
                     }
                     elseif ($NoMerge) {
+                        Clear-Hold
                         Write-GateLog 'ready (-NoMerge: not queued)'
                         return 0
                     }
                     else {
+                        Clear-Hold
                         $holders = @(@(ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'list', '--repo', $repo, '--state', 'open', '--label', 'merging', '--json', 'number'))) |
                                 Where-Object { $_ } | ForEach-Object { [string]$_.number } | Where-Object { $_ -ne $pr })
                         if ($holders.Count -eq 0) { break }

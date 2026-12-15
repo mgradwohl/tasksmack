@@ -33,6 +33,8 @@
 #      request's own changes (every file and blob from its merge base) are the same at both: only main came in.
 #      With neither, the gate dispatches a run (heavy-checks.yml, scope benchmark) on the branch, once per head
 #      (recorded in the state folder), and waits for it; benchmarks that fail are a real failure.
+# While it waits for that run, and only then, the pull request carries `held by gate`, so the release dashboard can
+# say why one that looks ready is still open (#4545). A label GitHub won't change is ignored.
 # Then it puts `merging` on the pull request, runs `gh pr merge --auto --squash --match-head-commit <the head it
 # checked>`, waits up to 10 minutes for the merge, and takes `merging` off again. A push after the checks passed
 # makes GitHub refuse the merge. It never uses --admin, never pushes, and never updates the branch.
@@ -63,6 +65,7 @@ readonly SEP=$'\x1f'
 readonly LOCK_MINUTES=10
 readonly CHECKS_TRIES=4 # polls in a row gh pr checks may fail to answer before the gate stops with exit 7
 readonly HEAVY_WORKFLOW="heavy-checks.yml"
+readonly HELD_LABEL="held by gate"
 readonly COMPARE_FILE_LIMIT=300 # GitHub's compare API lists at most this many files: at the limit, nothing carries over
 
 usage() {
@@ -78,12 +81,36 @@ die() {
 
 log() { echo "pr-gate #${PR}: $*"; }
 
-# On any exit: take `merging` off if this gate put it on, and remove the PID file while it's still this gate's.
+# Puts `held by gate` on the pull request, once, and takes it off again. The label only informs, so one try and no
+# failure stops the gate. It stays on until the wait is over or the head moves: changing it starts the
+# label-triggered checks, and a gate that took it off for those would switch it on and off.
+hold() {
+    [[ -z "${HOLD_TRIED:-}" ]] || return 0
+    HOLD_TRIED=1
+    if "${GH}" pr edit "${PR}" --repo "${REPO}" --add-label "${HELD_LABEL}" >/dev/null 2>&1; then
+        HELD=1
+    else
+        log "couldn't add '${HELD_LABEL}'; going on"
+    fi
+}
+release_hold() {
+    HOLD_TRIED=""
+    [[ -n "${HELD:-}" ]] || return 0
+    if "${GH}" pr edit "${PR}" --repo "${REPO}" --remove-label "${HELD_LABEL}" >/dev/null 2>&1; then
+        HELD=""
+    else
+        log "couldn't take '${HELD_LABEL}' off" # still HELD, so the exit tries again
+    fi
+}
+
+# On any exit: take `merging` and `held by gate` off if this gate put them on, and remove the PID file
+# while it's still this gate's.
 # shellcheck disable=SC2329 # run by the EXIT trap
 cleanup() {
     if [[ -n "${LOCKED:-}" ]]; then
         "${GH}" pr edit "${PR}" --repo "${REPO}" --remove-label merging >/dev/null 2>&1 || true
     fi
+    release_hold
     [[ -n "${PIDFILE:-}" && "$(cat "${PIDFILE}" 2>/dev/null)" == "$$" ]] && rm -f "${PIDFILE}"
     [[ -n "${ERRFILE:-}" ]] && rm -f "${ERRFILE}"
     return 0
@@ -263,10 +290,10 @@ main() {
     take_pidfile "${state}/gate-${key}.pid"
 
     # 1. What the gate refuses outright.
-    local info state_pr draft head_ref head_sha base changed author
-    info="$(gh_retry pr view "${PR}" --repo "${repo}" --json state,isDraft,headRefName,headRefOid,baseRefName,changedFiles,author \
-        --jq '[.state, .isDraft, .headRefName, .headRefOid, .baseRefName, .changedFiles, .author.login] | map(tostring) | join("\u001f")')"
-    IFS="${SEP}" read -r state_pr draft head_ref head_sha base changed author <<<"${info}"
+    local info state_pr draft head_ref head_sha base changed author held
+    info="$(gh_retry pr view "${PR}" --repo "${repo}" --json state,isDraft,headRefName,headRefOid,baseRefName,changedFiles,author,labels \
+        --jq '[.state, .isDraft, .headRefName, .headRefOid, .baseRefName, .changedFiles, .author.login, any(.labels[]?; .name == "held by gate")] | map(tostring) | join("\u001f")')"
+    IFS="${SEP}" read -r state_pr draft head_ref head_sha base changed author held <<<"${info}"
     [[ "${state_pr}" == "OPEN" ]] || die 2 "#${PR} is ${state_pr}, not open"
     [[ "${draft}" == "false" ]] || die 2 "#${PR} is a draft"
     [[ "${head_ref}" != "main" && "${head_ref}" != release/* ]] || die 2 "#${PR}'s head is ${head_ref}: never gate main or a release branch itself"
@@ -275,6 +302,11 @@ main() {
         local me
         me="$(gh_retry api user --jq .login)"
         [[ "${author}" == "${me}" ]] || die 2 "#${PR} was opened by ${author}, not ${me}: merging it needs the maintainer's go-ahead (--any-author)"
+    fi
+    # Left on by a gate that was killed. This one puts it back if it has to wait too.
+    if [[ "${held}" == "true" ]]; then
+        HELD=1
+        release_hold
     fi
     log "head ${head_sha:0:8} (${head_ref} -> ${base})"
 
@@ -304,6 +336,7 @@ main() {
         [[ "${now_state}" != "CLOSED" ]] || die 2 "#${PR} was closed before it merged"
         if [[ "${now_head}" != "${head_sha}" ]]; then
             log "the head moved to ${now_head:0:8}; gating that"
+            release_hold
             head_sha="${now_head}"
             green_polls=0
         fi
@@ -326,13 +359,16 @@ main() {
             check_failures=0
         fi
         rm -f "${checks_err}"
-        local pending=0 failed=() names=() bucket workflow name link
+        local pending=0 other_pending=0 failed=() names=() bucket workflow name link
         while IFS="${SEP}" read -r bucket workflow name link; do
             [[ -n "${bucket}" ]] || continue
             names+=("${name}")
             case "${bucket}" in
                 pass | skipping) ;;
-                pending) pending=$((pending + 1)) ;;
+                pending)
+                    pending=$((pending + 1))
+                    [[ "${name}" == benchmark-regression || "${name}" == benchmark-second-runner ]] || other_pending=$((other_pending + 1))
+                    ;;
                 *) failed+=("${workflow:+${workflow} / }${name}${SEP}${link}") ;;
             esac
         done <<<"${checks}"
@@ -343,6 +379,8 @@ main() {
 
         if [[ -z "${checks}" || "${pending}" -gt 0 ]]; then
             green_polls=0
+            # Heavy Checks' benchmarks, already running when the gate started, are all that's left.
+            [[ "${pending}" -eq 0 || "${other_pending}" -gt 0 ]] || hold
         elif [[ "${#failed[@]}" -gt 0 ]]; then
             green_polls=0
             # Every failure is classified before anything is rerun: one real failure stops the gate. An aggregate
@@ -433,6 +471,7 @@ main() {
                 IFS="${SEP}" read -r mergeable merge_head <<<"${merge_info}"
                 if [[ "${merge_head}" != "${head_sha}" ]]; then
                     log "the head moved to ${merge_head:0:8}; gating that"
+                    release_hold
                     head_sha="${merge_head}"
                     green_polls=0
                 elif [[ "${mergeable}" == "CONFLICTING" ]]; then
@@ -443,8 +482,9 @@ main() {
                     # Every set -e check applies here, outside any condition, so a read that fails stops the gate.
                     HEAD_SHA="${head_sha}"
                     heavy_checks
+                    [[ "${HEAVY}" != "pass" ]] || release_hold
                     if [[ "${HEAVY}" != "pass" ]]; then
-                        : # a performance pull request's Heavy Checks run is still to come or still running
+                        hold # a performance pull request's Heavy Checks run is still to come or still running
                     elif ! "${merge}"; then
                         log "ready (--no-merge: not queued)"
                         return 0

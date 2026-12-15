@@ -107,6 +107,7 @@ when the checks it can make pass. Run it on every pull request a lane opened, on
    - **Dispatched:** with neither, the gate runs `heavy-checks.yml` with scope `benchmark` on the branch and
      waits. It records the head in the state folder (`heavy-<repo>-<PR>`), so the next tick's gate waits for
      that run instead of starting another.
+   - **Shown:** while it waits, the pull request carries `held by gate` ([labels.md](labels.md)).
    - **Failed:** benchmarks that fail stop the gate with exit 1, like a real check failure.
 
    A pull request without the label skips this step.

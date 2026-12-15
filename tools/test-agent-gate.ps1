@@ -598,6 +598,81 @@ Start-Sleep -Seconds 60
         Assert-True ((Get-CallCount 'workflow run') -eq 1) "dispatched $(Get-CallCount 'workflow run') times"
         Assert-True (Test-Called 'pr merge') 'no merge'
     }
+    function Get-LabelCalls {
+        (@(Get-Calls | Where-Object { $_ -match '^pr (edit|merge) ' } | ForEach-Object { $_ -match '--(?:add|remove)-label .+$' ? $Matches[0] : 'merge' }) -join ' | ')
+    }
+    $merging = '--add-label merging | merge | --remove-label merging'
+    $hold = '--add-label held by gate | --remove-label held by gate'
+    Invoke-Test 'held by gate: on once, until the wait for Heavy Checks ends' {
+        $running = Get-HeavyRun $HEAD 501 -Status 'in_progress'
+        $rules = Get-PerfRules -Runs @(@($running), @($running), @(Get-HeavyRun $HEAD 501))
+        # The label starts checks of its own, which is no reason to take it off again.
+        $green = Get-Checks @(, @('pass', 'build'))
+        $rules = Set-Rule $rules @('pr checks') @($green, $green, (Get-Checks @(@('pass', 'build'), @('pending', 'revert-guard'))), $green)
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-True ((Get-LabelCalls) -eq "$hold | $merging") "label calls: $(Get-LabelCalls)"
+    }
+    Invoke-Test 'held by gate: off when the benchmarks fail' {
+        $runs = @(@(Get-HeavyRun $HEAD 501 -Status 'in_progress'), @(Get-HeavyRun $HEAD 501))
+        $r = Invoke-Gate (Get-PerfRules -Runs $runs -Jobs @{ 501 = @{ 'benchmark-regression' = 'failure' } }) '4900'
+        Assert-Code $r 1
+        Assert-True ((Get-LabelCalls) -eq $hold) "label calls: $(Get-LabelCalls)"
+    }
+    Invoke-Test "held by gate: benchmarks already running when it starts, once they're all that's left" {
+        $answers = @(
+            (Get-Checks @(@('pending', 'build'), @('pending', 'benchmark-regression')))
+            (Get-Checks @(@('pass', 'build'), @('pending', 'benchmark-regression')))
+            (Get-Checks @(@('pass', 'build'), @('pass', 'benchmark-regression')))
+        )
+        $rules = Set-Rule (Get-PerfRules -Runs @(, @(Get-HeavyRun $HEAD 501))) @('pr checks') $answers
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-True ((Get-LabelCalls) -eq "$hold | $merging") "label calls: $(Get-LabelCalls)"
+        $calls = Get-Calls
+        $on = [array]::FindIndex($calls, [Predicate[string]] { param($c) $c.Contains('--add-label held by gate') })
+        Assert-True (@($calls[0..$on] | Where-Object { $_.Contains('pr checks') }).Count -eq 2) "held while CI's own checks ran"
+    }
+    Invoke-Test 'held by gate: off when the head moves' {
+        $rules = Get-PerfRules -Runs @(@(Get-HeavyRun $HEAD 501 -Status 'in_progress'), @(Get-HeavyRun $OTHER 502))
+        # The gate's first look, then one per poll and one more when green: the head moves after the hold.
+        $rules = Set-Rule $rules @('pr view') @((Get-PrView), (Get-PrView), (Get-PrView), (Get-PrView), (Get-PrView @{ headRefOid = $OTHER }))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'the head moved to'
+        Assert-True ((Get-LabelCalls) -eq "$hold | $merging") "label calls: $(Get-LabelCalls)"
+    }
+    Invoke-Test "held by gate: one that won't come off is tried again at the end" {
+        $answers = @((New-Answer -Err "HTTP 502`n" -Code 1), (New-Answer))
+        $rules = @(@{ match = @('--remove-label held by gate'); answers = $answers }) + @(Get-PerfRules -Runs @(@(Get-HeavyRun $HEAD 501 -Status 'in_progress'), @(Get-HeavyRun $HEAD 501)))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out "couldn't take 'held by gate' off"
+        Assert-True ((Get-LabelCalls) -eq "$hold | $merging | --remove-label held by gate") "label calls: $(Get-LabelCalls)"
+    }
+    Invoke-Test "held by gate: off before the wait for another's merging lock" {
+        $rules = Get-PerfRules -Runs @(@(Get-HeavyRun $HEAD 501 -Status 'in_progress'), @(Get-HeavyRun $HEAD 501))
+        $rules = Set-Rule $rules @('pr list', 'merging') @((Get-Json @(, @{ number = 4901 })), (Get-Json @()))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 0
+        $calls = Get-Calls
+        $off = [array]::FindIndex($calls, [Predicate[string]] { param($c) $c.Contains('--remove-label held by gate') })
+        $list = [array]::FindIndex($calls, [Predicate[string]] { param($c) $c.Contains('pr list') })
+        Assert-True ($off -ge 0 -and $off -lt $list) "off=$off list=$list"
+    }
+    Invoke-Test 'held by gate: one a killed gate left is taken off' {
+        $view = Get-PrView @{ labels = @(@{ name = 'bug' }, @{ name = 'held by gate' }) }
+        $r = Invoke-Gate (Get-GateRules @(Get-Checks @(, @('pass', 'build'))) -View $view) '4900'
+        Assert-Code $r 0
+        Assert-True ((Get-LabelCalls) -eq "--remove-label held by gate | $merging") "label calls: $(Get-LabelCalls)"
+    }
+    Invoke-Test "held by gate: a label GitHub refuses doesn't stop the gate" {
+        $refused = @{ match = @('pr edit', 'held by gate'); answers = @(New-Answer -Err "'held by gate' not found`n" -Code 1) }
+        $r = Invoke-Gate (@($refused) + @(Get-PerfRules -Runs @(@(Get-HeavyRun $HEAD 501 -Status 'in_progress'), @(Get-HeavyRun $HEAD 501)))) '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out "couldn't add 'held by gate'"
+        Assert-True (Test-Called 'pr merge') 'no merge'
+    }
     Invoke-Test 'performance: no run dispatches one benchmark run on the branch and waits' {
         $runs = @(@(), @(), @(Get-HeavyRun $HEAD 501 -Status 'queued'), @(Get-HeavyRun $HEAD 501))
         $r = Invoke-Gate (Get-PerfRules -Runs $runs) '4900'
