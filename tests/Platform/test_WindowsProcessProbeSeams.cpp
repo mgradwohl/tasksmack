@@ -2381,6 +2381,43 @@ TEST_F(WindowsProcessProbeSeamTest, TheSignatureIsCheckedOffTheSampleAndTakenOnA
     EXPECT_EQ(fakeSignatures().checks, 1);
 }
 
+// #5169: a process Windows won't open (another account's service, to a TaskSmack that isn't elevated) has no image path,
+// so no check can come. It says so, every sample, rather than stay "not checked yet" for good; and once it can be
+// opened, its real check comes.
+TEST_F(WindowsProcessProbeSeamTest, AProcessWhoseExecutableWindowsWontNameSaysSoAndIsCheckedOnceItCanBe)
+{
+    {
+        const std::scoped_lock lock(fakeSignatures().mutex);
+        fakeSignatures().checks = 0;
+    }
+    WindowsProcessProbeFunctions functions = refusedFunctions();
+    functions.signature = fakeSignatureFunctions();
+    WindowsProcessProbe probe(functions);
+    for (int sample = 0; sample < 3; ++sample)
+    {
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_EQ(process.signature.get().signature, ImageSignature::Unknown) << "sample " << sample;
+        EXPECT_EQ(process.signature.get().note, SIGNATURE_PATH_REFUSED_NOTE);
+        EXPECT_EQ(signatureLabel(process.signature.get()), "Not checked");
+    }
+    {
+        const std::scoped_lock lock(fakeSignatures().mutex);
+        EXPECT_EQ(fakeSignatures().checks, 0) << "nothing to check, and nothing asked for";
+    }
+
+    fake().failOpenProcess = false;
+    fake().now += std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    ProcessCounters process = find(probe.enumerate());
+    while (process.signature.get().signature != ImageSignature::Embedded && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        process = find(probe.enumerate());
+    }
+    EXPECT_EQ(process.signature.get().signature, ImageSignature::Embedded) << "opened now: its real check comes";
+    EXPECT_EQ(process.signature.get().signer, "Contoso Ltd");
+}
+
 // #3703: with a signature worker the sampler never reads the publisher; it comes with the image's check.
 TEST_F(WindowsProcessProbeSeamTest, ThePublisherComesFromTheSignatureWorkerNotTheSample)
 {

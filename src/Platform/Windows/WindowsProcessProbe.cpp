@@ -1333,9 +1333,13 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
             cache.nextLightRefresh = std::max(cache.nextLightRefresh, retry);
             cache.nextHeavyRefresh = std::max(cache.nextHeavyRefresh, retry);
         }
+        // Says why it has no signature (#5169), System Idle Process (never opened) too, unless its path is known.
+        cache.openRefused = true;
+        updateSignature(cache, counters);
         fallBackToName();
         return false;
     }
+    cache.openRefused = false;
 
     if (!cache.architectureRead && m_Fns.process.processMachine != nullptr)
     {
@@ -1560,7 +1564,23 @@ void WindowsProcessProbe::inferOwner(const Windows::ProcessSnapshotEntry& entry,
 
 void WindowsProcessProbe::updateSignature(DetailCacheEntry& cache, ProcessCounters& counters)
 {
-    if (m_Signatures == nullptr || !cache.image.read || cache.image.path.empty())
+    if (m_Signatures == nullptr)
+    {
+        return;
+    }
+    if (!cache.signature.has_value() && cache.image.path.empty() && (cache.openRefused || cache.image.read))
+    {
+        // Windows won't name its executable (#5169): most services, which run as other accounts, when TaskSmack isn't
+        // elevated, and system processes with no file. There is no file to check, so it says so, rather than "not
+        // checked yet" for good. Only with no path: a process whose path was read and whose open is refused later
+        // keeps waiting for its check. One check shared by every such process, made once. Not kept in the cache: a
+        // later open that succeeds asks for the real one.
+        static const SharedSignatureCheck PATH_REFUSED(
+            SignatureCheck{.signature = ImageSignature::Unknown, .note = SIGNATURE_PATH_REFUSED_NOTE, .signer = {}});
+        counters.signature = PATH_REFUSED;
+        return;
+    }
+    if (!cache.image.read || cache.image.path.empty())
     {
         return;
     }

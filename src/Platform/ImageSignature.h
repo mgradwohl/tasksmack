@@ -70,10 +70,18 @@ class SharedSignatureCheck
 };
 
 /// What a signature not checked yet says (the Signature cell's dash, Process Details' row): the check runs in
-/// the background, one file at a time, and never comes for a process whose executable path can't be read.
-inline constexpr const char* SIGNATURE_NOT_CHECKED_NOTE =
-    "Not checked yet: signatures are checked in the background, one file at a time. A protected process's "
-    "executable can't be read, so its signature is never checked.";
+/// the background, one file at a time. One Windows won't name the executable of is Unknown instead, with
+/// SIGNATURE_PATH_REFUSED_NOTE (#5169), so this never promises a check that won't come.
+inline constexpr const char* SIGNATURE_NOT_CHECKED_NOTE = "Not checked yet: signatures are checked in the background, one file at a time.";
+
+/// The note of an Unknown check for a process whose executable Windows won't name to TaskSmack (#5169): most
+/// services, which run as other accounts, when TaskSmack isn't elevated; and a system process with no executable
+/// file at all (System Idle Process, System, Registry), however TaskSmack runs. Follows "The signature couldn't
+/// be checked: " (signatureTooltip()).
+inline constexpr const char* SIGNATURE_PATH_REFUSED_NOTE =
+    "Windows doesn't show TaskSmack this process's executable, so there is no file to check. Another account's "
+    "process, such as a service, is shown only to an administrator; a system process such as System or Registry "
+    "has no executable file";
 
 /// Whether @p signature is a trusted one, embedded or through a catalog.
 [[nodiscard]] constexpr bool isVerifiedSignature(ImageSignature signature) noexcept

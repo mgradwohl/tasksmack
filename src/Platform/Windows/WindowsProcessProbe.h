@@ -361,6 +361,7 @@ class WindowsProcessProbe : public IProcessProbe
         std::optional<SharedSignatureCheck> signature; // shared with the counters each sample hands out (#3244)
         bool architectureRead = false;                 // Whether architecture above was read (with the first handle opened)
         bool signatureRequested = false;               // Whether the worker was asked to check the image (#3070)
+        bool openRefused = false;                      // The last open was refused, so its image path is unknown (#5169)
         std::optional<std::int32_t> gdiObjectCount;    // GetGuiResources (light TTL, #1156)
         std::optional<IoPriority> ioPriority;          // The I/O priority hint (light TTL, #3563)
         // SignatureWorker::keyFor() of the image and process, made when the check is asked for and passed to every
@@ -399,7 +400,8 @@ class WindowsProcessProbe : public IProcessProbe
 
     /// Fill @p counters' signature from @p cache, asking the signature worker for it while it isn't in yet
     /// (#3070): once the image path is read, the first call requests the check, later ones take the answer
-    /// when the worker has it. No-op without a worker, or before the path is known.
+    /// when the worker has it. No-op without a worker, or before the path is known; a process whose open or path
+    /// Windows refused is Unknown, with SIGNATURE_PATH_REFUSED_NOTE (#5169), never left "not checked yet".
     void updateSignature(DetailCacheEntry& cache, ProcessCounters& counters);
 
     /// Fill @p counters' app from @p cache (#3457), reading the package with @p hProcess the first time one
