@@ -251,10 +251,9 @@ bool StartAtLoginSetting::poll()
         m_Status = std::move(*status);
     }
     // The startup check first, once it can know whose entry it is, then a change asked for meanwhile (#5136).
-    if (!m_Worker.busy() && startupCheckDue())
+    if (std::optional<StartupCheck> again = m_StartupCheck; again.has_value() && !m_Worker.busy() && startupCheckDue())
     {
-        StartupCheck again = *m_StartupCheck;
-        startupCheck(again.intended, std::move(again.seenBy), std::move(again.thisBuild));
+        startupCheck(again->intended, std::move(again->seenBy), std::move(again->thisBuild));
     }
     if (!m_Worker.busy() && m_Pending.has_value())
     {
