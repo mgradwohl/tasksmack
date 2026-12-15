@@ -150,7 +150,8 @@ void StartAtLoginSetting::refresh()
 
 void StartAtLoginSetting::startupCheck(bool intended, std::string seenBy, std::string thisBuild)
 {
-    if (!offered() || busy())
+    // Not after a change that waits to start: the startup check goes first, and the change follows it (#5136).
+    if (!offered() || m_Worker.busy())
     {
         return;
     }
@@ -161,11 +162,18 @@ void StartAtLoginSetting::startupCheck(bool intended, std::string seenBy, std::s
             [entry = m_Entry, account = m_Account, intended, seenBy = std::move(seenBy), thisBuild = std::move(thisBuild)]
             {
                 // Another account's entry, or no telling whose: no mark taken, nothing written back (#3671, #5136).
+                StartAtLogin::Status status;
                 if (std::optional<StartAtLogin::Status> refused = refusedStatus(account.get()); refused.has_value())
                 {
-                    return std::move(*refused);
+                    status = std::move(*refused);
                 }
-                return checkAtStartup(*entry, intended, seenBy, thisBuild);
+                else
+                {
+                    status = checkAtStartup(*entry, intended, seenBy, thisBuild);
+                }
+                // Refused for no answer, it isn't over: it runs again (poll()).
+                status.fromStartupCheck = !status.accountUnknown;
+                return status;
             });
         notStarted.has_value())
     {
@@ -181,7 +189,14 @@ void StartAtLoginSetting::setEnabled(bool enabled)
     {
         return;
     }
-    if (m_Worker.busy())
+    if (m_StartupCheck.has_value())
+    {
+        // The startup check still to run follows what the user chose now, by this build, so it never writes back an
+        // entry they just turned off (#5136).
+        m_StartupCheck->intended = enabled;
+        m_StartupCheck->seenBy = m_StartupCheck->thisBuild;
+    }
+    if (m_Worker.busy() || startupCheckDue())
     {
         m_Pending = enabled; // the last one asked for wins
         return;
@@ -214,6 +229,11 @@ void StartAtLoginSetting::start(std::optional<bool> enabled)
     // NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
 }
 
+bool StartAtLoginSetting::startupCheckDue() const
+{
+    return m_StartupCheck.has_value() && m_Account != nullptr && m_Account->result().has_value();
+}
+
 bool StartAtLoginSetting::poll()
 {
     bool changed = false;
@@ -223,20 +243,22 @@ bool StartAtLoginSetting::poll()
         {
             spdlog::warn("Start at sign-in: {}", status->error);
         }
-        if (!status->accountUnknown)
+        if (status->fromStartupCheck)
         {
-            m_StartupCheck.reset(); // ended, or nothing more to learn from it
+            m_StartupCheck.reset(); // it ended: a change or a read that ran meanwhile doesn't end it
         }
         changed = (*status != m_Status);
         m_Status = std::move(*status);
     }
+    // The startup check first, once it can know whose entry it is, then a change asked for meanwhile (#5136).
+    if (!m_Worker.busy() && startupCheckDue())
+    {
+        StartupCheck again = *m_StartupCheck;
+        startupCheck(again.intended, std::move(again.seenBy), std::move(again.thisBuild));
+    }
     if (!m_Worker.busy() && m_Pending.has_value())
     {
         start(std::exchange(m_Pending, std::nullopt));
-    }
-    if (!m_Worker.busy() && m_StartupCheck.has_value() && m_Account != nullptr && m_Account->result().has_value())
-    {
-        refresh(); // the answer came late: the startup check now knows whose entry it is
     }
     return changed;
 }

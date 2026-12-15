@@ -85,7 +85,8 @@ class StartAtLoginSetting
     /// reads the entry, and writes it back for this copy, then reads it again, when
     /// Domain::StartAtLogin::startupAction() says Restore for @p intended (the user turned it on), the mark,
     /// @p seenBy (the build that last saw it on) and @p thisBuild. The status says whether the mark was there
-    /// (Status::uninstalled). Ignored while busy() or when not offered.
+    /// (Status::uninstalled). Ignored while a read or change runs, or when not offered; a change waiting to start runs
+    /// after it.
     void startupCheck(bool intended, std::string seenBy, std::string thisBuild);
 
     /// On: writes the entry to start this copy minimized; Off: deletes it. Either way the entry is read
@@ -110,6 +111,8 @@ class StartAtLoginSetting
     };
 
     void start(std::optional<bool> enabled);
+    /// A startup check refused for want of an answer on whose entry it is can run now: the answer has come.
+    [[nodiscard]] bool startupCheckDue() const;
 
     std::shared_ptr<Platform::IStartAtLogin> m_Entry;
     std::shared_ptr<SessionAccountCheck> m_Account; ///< Null: the signed-in user's TaskSmack

@@ -454,12 +454,49 @@ TEST(StartAtLoginOtherAccountTest, WithNoAnswerInTimeNothingIsChangedUntilItIsTr
     EXPECT_TRUE(setting.status().uninstalled);
     EXPECT_FALSE(setting.status().accountUnknown);
     EXPECT_EQ(entry->with([](const FakeStartAtLogin::Data& d) { return d.markTakes; }), 1);
+    EXPECT_TRUE(setting.status().fromStartupCheck);
     setting.refresh(); // a plain read now: the startup check ran
     setting.waitForTesting();
     EXPECT_EQ(entry->with([](const FakeStartAtLogin::Data& d) { return d.markTakes; }), 1);
     setting.setEnabled(true);
     setting.waitForTesting();
     EXPECT_EQ(setting.status().state, StartAtLoginState::On);
+}
+
+// #5136 security review: while the startup check waits for the answer, the user turns the setting off. Once the
+// answer is there the startup check runs first, takes the mark, and follows the user's choice: it writes nothing
+// back. Then their change runs, and only the startup check's status answers whether TaskSmack was uninstalled.
+TEST(StartAtLoginOtherAccountTest, AChangeMadeWhileTheStartupCheckWaitsRunsAfterItAndIsntUndone)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+    setting.startupCheck(true, "0.0.1+older", buildIdentity()); // turned on by an older build: it would write it back
+    setting.waitForTesting();
+    ASSERT_TRUE(setting.status().accountUnknown);
+    release.set_value();
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    setting.setEnabled(false); // waits for the startup check
+    EXPECT_TRUE(setting.busy());
+    static_cast<void>(setting.poll());
+    setting.waitForTesting();
+    const FakeStartAtLogin::Data data = entry->with([](const FakeStartAtLogin::Data& d) { return d; });
+    EXPECT_EQ(data.markTakes, 1);
+    EXPECT_EQ(data.writes, 0) << "the user turned it off: nothing written back";
+    EXPECT_EQ(data.command, std::nullopt);
+    EXPECT_EQ(setting.status().state, StartAtLoginState::Off);
+    EXPECT_FALSE(setting.status().fromStartupCheck) << "the last status is the user's change";
 }
 
 // The same account (or one the check couldn't tell, which it answers as the same): the entry is the user's.

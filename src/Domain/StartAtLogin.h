@@ -134,6 +134,9 @@ struct Status
     /// Failed because whose entry it is couldn't be told in time (#5136): nothing was read, changed or taken, so a
     /// startup check that ends like this says nothing about an uninstall, and runs again.
     bool accountUnknown = false;
+    /// The startup check's own status (#3276), whether it found the mark or not: only this one answers whether TaskSmack
+    /// was uninstalled, not a read or a change that ran while the check waited (#5136).
+    bool fromStartupCheck = false;
 
     /// Whether the entry was read: Off, On or another copy's. Only then can the checkbox change it.
     [[nodiscard]] bool known() const noexcept
