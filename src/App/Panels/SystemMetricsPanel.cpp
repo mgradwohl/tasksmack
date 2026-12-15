@@ -113,7 +113,6 @@ constexpr const char* CPU_USER_LABEL = "User";
 constexpr const char* CPU_SYSTEM_LABEL = "System";
 constexpr const char* CPU_IOWAIT_LABEL = "I/O Wait";
 constexpr const char* CPU_IDLE_LABEL = "Idle";
-constexpr const char* CPU_TEMPERATURE_LABEL = "Temperature"; // The CPU package's (#4876)
 constexpr const char* POWER_LABEL = "Power";
 constexpr const char* BATTERY_LABEL = "Battery";
 // A series on a chart's right-hand axis ends in " →", pointing at it (setupSecondaryRateAxis(), #1206); in
@@ -145,7 +144,11 @@ void showCpuBreakdownTooltip(const UI::ColorScheme& scheme,
     // The CPU's temperature at the same moment (#4876), where a sensor reads it.
     if (temperatureC.has_value())
     {
-        rows.push_back({.label = CPU_TEMPERATURE_LABEL, .color = scheme.gpuTemperature, .value = UI::Format::formatCelsius(*temperatureC)});
+        rows.push_back({
+            .label = SensorOverlay::temperatureLabel(),
+            .color = scheme.gpuTemperature,
+            .value = UI::Format::formatCelsius(*temperatureC),
+        });
     }
     UI::Widgets::renderHistoryTooltip(ageSeconds, rows);
 }
@@ -1185,15 +1188,10 @@ void SystemMetricsPanel::renderOverview()
 
     if (cpuTemperature != nullptr)
     {
-        const double celsius = cpuTemperature->reading.value;
-        cpuBars.push_back({
-            .valueText = UI::Format::formatCelsius(celsius),
-            .label = SensorOverlay::temperatureLabel(),
-            .tooltipText = {},
-            .value01 = UI::Format::percent01(celsius / SensorOverlay::TEMPERATURE_SCALE_C * 100.0),
-            .color = theme.scheme().gpuTemperature,
-            .marker = seriesStyle(SeriesRole::Secondary, 3).marker,
-        });
+        cpuBars.push_back(SensorOverlay::temperatureBar(*cpuTemperature,
+                                                        SensorOverlay::temperatureLabel(),
+                                                        theme.scheme().gpuTemperature,
+                                                        seriesStyle(SeriesRole::Secondary, 3).marker));
     }
 
     if (cpuCardVisible)

@@ -28,7 +28,6 @@
 #include "Platform/StorageTypes.h"
 #include "Platform/SystemTypes.h"
 #include "Platform/ThreadName.h"
-#include "UI/Theme.h"
 
 #include <gtest/gtest.h>
 #include <imgui.h>
@@ -1457,7 +1456,8 @@ TEST_F(SystemMetricsPanelRenderTest, SensorsAreDrawnWithTheirComponents)
     ASSERT_TRUE(selectTab("Network and I/O"));
     static_cast<void>(renderAndCapture(*panel));
     text = renderAndCapture(*panel);
-    EXPECT_TRUE(text.contains("Temperature 42\u00B0C")) << text;            // the one disk's, on its chart's heading
+    // The one disk's, a bar beside Read and Write with its reading in the chart's value strip (#5171), not the heading
+    EXPECT_TRUE(text.contains("Temperature : 42\u00B0C")) << text;
     EXPECT_TRUE(text.contains("sda (drivetemp): temp1 35\u00B0C")) << text; // a disk with no chart isn't lost
 
     // The sampler gone (the System Information tab detached): nothing of its sensors is drawn.

@@ -3,12 +3,21 @@
 // A sensor drawn on its component's chart (#4876): a CPU core's temperature on its CPU Cores card, the CPU
 // package's on the Overview's CPU chart, a disk's on its card. A temperature reads as a percentage of
 // TEMPERATURE_SCALE_C, as the GPU tab draws its temperature, so on a percent axis 52 °C is the 52 % line.
+//
+// Every chart that draws a temperature line draws it one way (#5171): the line, a now bar beside the chart's other
+// bars (temperatureBar(): the reading in °C, filled as a share of TEMPERATURE_SCALE_C, in the line's colour and
+// marker), and one label for the line's tooltip row, the bar and the value strip: temperatureLabel() where the line
+// shares a percent axis, "Temperature" where it has an axis of its own (a disk card's), and "Temperature →" where that
+// axis is labelled on the right (the one-disk chart's, by #1206's arrow). The current reading shows where the
+// chart's other current values do: the value strip, or the cell's title line in a grid cell, which has no room for a
+// longer strip.
 
 #include "App/Panels/SensorText.h"
 #include "Domain/SensorHomes.h"
 #include "Domain/SensorTracker.h"
 #include "UI/ChartWidgets.h"
 #include "UI/Format.h"
+#include "UI/NowBar.h"
 
 #include <imgui.h>
 #include <implot.h>
@@ -22,6 +31,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace App::SensorOverlay
 {
@@ -96,6 +106,24 @@ inline void setupTemperatureAxis(const ImVec4& color, bool withTicks)
 {
     const std::optional<std::size_t> index = UI::Widgets::hoveredIndexFromPlotX(data.x, mouseX);
     return (index.has_value() && *index < data.y.size()) ? static_cast<double>(data.y[*index]) : std::numeric_limits<double>::quiet_NaN();
+}
+
+/// @p sensor's now bar (#5171): its reading in °C, filled as a share of TEMPERATURE_SCALE_C (as its line is drawn),
+/// in @p color with the line's @p marker; hatched, with N/A, when it has no reading. @p label must outlive the bar.
+[[nodiscard]] inline UI::Widgets::NowBar
+temperatureBar(const Domain::HomedSensor& sensor, std::string_view label, const ImVec4& color, ImPlotMarker marker)
+{
+    const double celsius = sensor.reading.value;
+    const bool available = std::isfinite(celsius);
+    return UI::Widgets::NowBar{
+        .valueText = UI::Format::formatCelsius(celsius),
+        .label = label,
+        .tooltipText = {},
+        .value01 = available ? UI::Format::percent01(celsius / TEMPERATURE_SCALE_C * 100.0) : 0.0,
+        .color = color,
+        .marker = marker,
+        .available = available,
+    };
 }
 
 /// @p sensor's current temperature ("52°C"), or NaN-as-"N/A" when it has none.

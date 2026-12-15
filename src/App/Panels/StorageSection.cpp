@@ -53,6 +53,7 @@ using UI::Widgets::initializeOrSmooth;
 using UI::Widgets::makeTimeAxisConfig;
 using UI::Widgets::normalizeToUnitInterval;
 using UI::Widgets::NowBar;
+using UI::Widgets::NowBarList;
 using UI::Widgets::NowBarValues;
 using UI::Widgets::plotSeries;
 using UI::Widgets::renderChartGrid;
@@ -72,13 +73,15 @@ struct DiskCellFrame
     double currentWrite = std::numeric_limits<double>::quiet_NaN();
 };
 
-constexpr size_t STORAGE_NOW_BAR_COLUMNS = 2; // Read, Write
+constexpr size_t STORAGE_NOW_BAR_COLUMNS = 2;                  // Read, Write
+constexpr size_t STORAGE_NOW_BAR_COLUMNS_WITH_TEMPERATURE = 3; // and the disk's temperature (#5171)
 
 // One label per series, shared by its value-strip entry, tooltip row and NowBar (#1008).
 constexpr const char* READ_LABEL = "Read";
 constexpr const char* WRITE_LABEL = "Write";
 // A disk's temperature (#4876): on a card's bare right-hand axis, and on the one-disk chart's labelled one, whose
-// series' labels end in " →" pointing at it (setupSecondaryRateAxis(), #1206).
+// series' labels end in " →" pointing at it (setupSecondaryRateAxis(), #1206). Each chart's label is its line's, its
+// tooltip row's, its bar's and its value strip's (#5171).
 constexpr const char* DISK_TEMPERATURE_LABEL = "Temperature";
 constexpr const char* DISK_TEMPERATURE_Y2_LABEL = "Temperature \u2192";
 
@@ -277,7 +280,8 @@ void renderDiskCell(const std::string& deviceName,
                     const UI::Widgets::CellStyleMetrics& styleMetrics,
                     std::uint64_t dataGeneration,
                     const Domain::HomedSensor* temperature,
-                    std::span<const Domain::HomedSensor> sensors)
+                    std::span<const Domain::HomedSensor> sensors,
+                    std::size_t barColumns)
 {
     // The cell has no legend, so its value strip is the chart's key: each bar carries its series'
     // marker, so Read (the filled primary) and Write (a secondary's marker) differ by more than colour.
@@ -304,10 +308,17 @@ void renderDiskCell(const std::string& deviceName,
             .marker = marker,
         };
     };
-    const std::array diskBars{
-        makeBar(READ_LABEL, currentRead, theme.scheme().chartIo, seriesStyle(SeriesRole::Primary).marker),
-        makeBar(WRITE_LABEL, currentWrite, theme.scheme().chartIoWrite, seriesStyle(SeriesRole::Secondary, 0).marker),
-    };
+    NowBarList diskBars;
+    diskBars.push_back(makeBar(READ_LABEL, currentRead, theme.scheme().chartIo, seriesStyle(SeriesRole::Primary).marker));
+    diskBars.push_back(makeBar(WRITE_LABEL, currentWrite, theme.scheme().chartIoWrite, seriesStyle(SeriesRole::Secondary, 0).marker));
+    constexpr std::size_t RATE_BARS = 2; // Read and Write: the cell's value strip
+    if (temperature != nullptr)
+    {
+        // Its temperature's bar (#5171), as every chart with a temperature line has: the key to the line on the
+        // cell's bare right-hand axis. Its reading is on the cell's title line, beside the disk's name.
+        diskBars.push_back(SensorOverlay::temperatureBar(
+            *temperature, DISK_TEMPERATURE_LABEL, theme.scheme().gpuTemperature, seriesStyle(SeriesRole::Secondary, 1).marker));
+    }
 
     const float cellContentTop = ImGui::GetCursorPosY();
     // The disk's name centred at the top of its card, as CPU Cores centres each core's (#1588), then its
@@ -330,7 +341,8 @@ void renderDiskCell(const std::string& deviceName,
     // wrapped -- the overhead below is measured once and the grid budgets one strip line per cell, and
     // the longer "not reported this sample" tooltip text would not fit a minimum-width cell. Hovering
     // a bar still shows it. The cell is its own child window, so the layout id is the disk's own.
-    UI::Widgets::renderNowBarValueStrip(diskBars, {}, UI::Widgets::ValueStripLayout::CompactCentered, "##DiskValueStrip");
+    UI::Widgets::renderNowBarValueStrip(
+        std::span<const NowBar>(diskBars).first(RATE_BARS), {}, UI::Widgets::ValueStripLayout::CompactCentered, "##DiskValueStrip");
     float measuredOverhead = 0.0F;
     if (const auto cached = overheadCache.get(styleMetrics))
     {
@@ -414,10 +426,19 @@ void renderDiskCell(const std::string& deviceName,
     // keeps per-disk RenderMetrics entries from collapsing into one (#823 review), without
     // reintroducing the per-frame heap allocation a formatted id had.
     renderHistoryWithNowBars(
-        deviceName.c_str(), plotHeight, diskPlotFn, diskBars, {.minBarColumns = STORAGE_NOW_BAR_COLUMNS, .values = NowBarValues::None});
+        deviceName.c_str(), plotHeight, diskPlotFn, diskBars, {.minBarColumns = barColumns, .values = NowBarValues::None});
 }
 
 } // namespace
+
+std::size_t diskChartBarColumns(const RenderContext& ctx)
+{
+    // No publication: the section draws only its "unavailable" band, so there is no chart for the Network chart to
+    // leave a column for, whatever the sensors read.
+    return (ctx.publication != nullptr && !usesDiskGrid(ctx.publication) && singleDiskTemperature(ctx) != nullptr)
+             ? STORAGE_NOW_BAR_COLUMNS_WITH_TEMPERATURE
+             : STORAGE_NOW_BAR_COLUMNS;
+}
 
 float diskGridMinimumHeight(const Domain::StoragePublication* publication, float availableWidth)
 {
@@ -625,6 +646,10 @@ void renderStorageSection(RenderContext& ctx)
         // Every cell is drawn to the largest disk's bound, so cells side by side compare at a glance
         // and an idle disk's noise is not scaled up to fill its cell (#1299).
         const double sharedDiskAxisUpper = sharedAxisUpperBound(diskUpperBounds, UI::Widgets::RATE_AXIS_MIN_SPAN_BYTES_PER_SEC);
+        // A temperature column in every cell when any disk reports one (#5171), so the cells' plots line up.
+        const bool anyDiskTemperature =
+            std::ranges::any_of(perDisk, [&ctx](const auto& disk) { return diskTemperature(ctx.sensorHomes, disk.deviceName) != nullptr; });
+        const std::size_t cellBarColumns = anyDiskTemperature ? STORAGE_NOW_BAR_COLUMNS_WITH_TEMPERATURE : STORAGE_NOW_BAR_COLUMNS;
 
         renderChartGrid(
             "PerDiskGrid",
@@ -650,7 +675,8 @@ void renderStorageSection(RenderContext& ctx)
                                    ? ChartSourceGenerations::combined(ctx.chartDataGeneration, ctx.sensorDataGeneration)
                                    : ctx.chartDataGeneration,
                                cellTemperature,
-                               diskSensors(ctx.sensorHomes, perDisk[diskIdx].deviceName));
+                               diskSensors(ctx.sensorHomes, perDisk[diskIdx].deviceName),
+                               cellBarColumns);
             },
             // Disks can be unplugged mid-session, shifting later indices in perDisk -- key each
             // cell's ImGui/ImPlot state by the stable device name instead of position (#823 review).
@@ -759,22 +785,21 @@ void renderStorageSection(RenderContext& ctx)
         // NowBar column, so the two charts' plots and bars line up. Its contents are submitted whether
         // or not it is visible; ImGui skips them when it isn't.
         (void) UI::Widgets::beginChartCard("##DiskIoHistoryCard", plotHeight);
-        // The disk's temperature now on the heading's line (#4876): a third bar would leave this chart's bars out of
-        // line with the Network Throughput chart's above.
-        // A drive with more than one sensor lists them all ("Composite 42°C · Sensor 1 45°C · Sensor 2 39°C").
+        // The disk's temperature is a bar beside Read and Write, and its reading is in the value strip (#5171); the
+        // Network Throughput chart above reserves the same columns (diskChartBarColumns()), so their bars line up. A
+        // drive with more than one sensor lists them all on the heading's line ("Composite 42°C · Sensor 1 45°C").
         const std::span<const Domain::HomedSensor> allSensors = singleDiskSensors(ctx);
-        std::string temperatureNow;
-        if (allSensors.size() > 1)
+        const std::string otherSensors = allSensors.size() > 1 ? SensorOverlay::summaryLine(allSensors) : std::string();
+        (void) UI::Widgets::sectionHeader(ICON_FA_HARD_DRIVE, "Disk I/O History", otherSensors, alignedDisk);
+        NowBarList diskBars;
+        diskBars.push_back(readBar);
+        diskBars.push_back(writeBar);
+        if (temperature != nullptr)
         {
-            temperatureNow = SensorOverlay::summaryLine(allSensors);
+            diskBars.push_back(SensorOverlay::temperatureBar(
+                *temperature, DISK_TEMPERATURE_Y2_LABEL, theme.scheme().gpuTemperature, seriesStyle(SeriesRole::Secondary, 1).marker));
         }
-        else if (temperature != nullptr)
-        {
-            temperatureNow = std::format("{} {}", DISK_TEMPERATURE_LABEL, SensorOverlay::currentCelsius(temperature));
-        }
-        (void) UI::Widgets::sectionHeader(ICON_FA_HARD_DRIVE, "Disk I/O History", temperatureNow, alignedDisk);
-        renderHistoryWithNowBars(
-            "SystemDiskHistoryLayout", plotHeight, diskPlot, {readBar, writeBar}, {.minBarColumns = STORAGE_NOW_BAR_COLUMNS});
+        renderHistoryWithNowBars("SystemDiskHistoryLayout", plotHeight, diskPlot, diskBars, {.minBarColumns = diskChartBarColumns(ctx)});
         UI::Widgets::endChartCard("##DiskIoHistoryCard", plotHeight);
         if (ctx.fill != nullptr)
         {

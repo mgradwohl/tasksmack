@@ -5,6 +5,7 @@
 #include "UI/FillPlotLayout.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -98,6 +99,10 @@ struct RenderContext
 /// Render the Disk I/O section with history chart and now bars.
 /// @param ctx Render context containing model and smoothed values
 void renderStorageSection(RenderContext& ctx);
+
+/// The now-bar columns the one-disk chart draws: Read and Write, and the disk's temperature where it reports one
+/// (#5171). The Network Throughput chart above it reserves as many, so the two charts' plots and bars line up.
+[[nodiscard]] std::size_t diskChartBarColumns(const RenderContext& ctx);
 
 /// Update smoothed disk I/O values for external callers (e.g., Overview tab). A target of NaN is no
 /// reading (#3025): the smoothed value becomes NaN, shown as N/A, and the first reading after it
