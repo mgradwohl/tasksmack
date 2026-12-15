@@ -1,5 +1,6 @@
 #ifdef _WIN32
 
+#include "Domain/AllocationFailureHook.h"
 #include "Platform/GPUTypes.h"
 #include "Platform/Windows/PDHGPUProbe.h"
 #include "Platform/Windows/PDHGPUProbeImpl.h"
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new> // NOLINT(misc-include-cleaner) - std::bad_alloc, where the allocation hook is compiled in
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -562,6 +564,51 @@ TEST_F(WindowsPDHGPUProbeInjectedTest, OversizedStringTablesStartAgainBeforeARea
     EXPECT_EQ(results[0].activeEngines, std::vector<std::string>{"3D"});
     EXPECT_DOUBLE_EQ(probe.adapterUtilization().at("GPU_0x0_0x1"), 12.0);
     EXPECT_EQ(probe.adapterMemory().at("GPU_0x0_0x1").sharedBytes, 64ULL);
+}
+
+// An intern that runs out of memory at any of its allocations leaves the table as it was: no index
+// without its string, and every string interned before keeps its index (#5178).
+TEST(WindowsPDHGPUStringTableTest, AnInternThatFailsToAllocateLeavesTheTableAsItWas)
+{
+#ifdef TASKSMACK_NO_ALLOCATOR_HOOK
+    GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
+#else
+    // Longer than any small-string buffer, so the copies allocate.
+    const std::string earlier = "GPU_0x00000000_0x0000d3a0_an_earlier_string";
+    const std::string added = "GPU_0x00000000_0x0000d3a1_the_string_being_added";
+    int failures = 0;
+    for (std::int64_t nth = 0; nth < 16; ++nth)
+    {
+        PDHGPUProbeImplDetail::StringTable table;
+        const std::uint32_t earlierIndex = table.intern(earlier);
+        bool threw = false;
+        {
+            const ::TestSupport::FailAllocationAfter failing(nth);
+            try
+            {
+                static_cast<void>(table.intern(added));
+            }
+            catch (const std::bad_alloc&)
+            {
+                threw = true;
+            }
+        }
+        if (!threw)
+        {
+            break; // past the intern's last allocation
+        }
+        ++failures;
+        EXPECT_EQ(table.size(), 1U) << "allocation " << nth;
+        EXPECT_EQ(table.intern(earlier), earlierIndex) << "allocation " << nth;
+        EXPECT_EQ(table.at(earlierIndex), earlier) << "allocation " << nth;
+        // Retried, the string gets the next index and resolves to itself.
+        const std::uint32_t addedIndex = table.intern(added);
+        EXPECT_EQ(addedIndex, 1U) << "allocation " << nth;
+        EXPECT_EQ(table.at(addedIndex), added) << "allocation " << nth;
+        EXPECT_EQ(table.intern(added), addedIndex) << "allocation " << nth;
+    }
+    EXPECT_GE(failures, 2) << "Both the stored string and the map's entry were failed";
+#endif
 }
 
 TEST_F(WindowsPDHGPUProbeInjectedTest, CollectQueryDataFailureReturnsCachedResults)

@@ -1243,6 +1243,43 @@ TEST_F(WindowsGPURescanTest, DXGICountersReuseTheEnumeratedAdaptersUntilARescanR
     EXPECT_EQ(dxgiState().adapterEnumerations, walksAfterRescan);
 }
 
+// A walk cut short by a transient failure -- an adapter slot with no adapter, or a GetDesc1 that
+// fails -- reports what it found that sample but isn't kept: the next sample walks again, and its
+// complete walk is the one kept, without waiting for the factory to change (#5178).
+TEST_F(WindowsGPURescanTest, AFailedAdapterWalkIsNotKeptAndTheNextSampleWalksAgain)
+{
+    setAdapters({intelIGPU(), nvidiaGPU(0x200, 0x01)});
+    dxgiState().nullAdapterAt = 1;
+    DXGIGPUProbe probe;
+    DXGIGPUProbeTestAccessor::useFakes(probe);
+    ASSERT_EQ(probe.enumerateGPUs().size(), 1U) << "The enumeration stopped at the empty slot";
+
+    // The slot answers again: the cut-short enumeration wasn't kept, so this sample walks.
+    dxgiState().nullAdapterAt.reset();
+    int walks = dxgiState().adapterEnumerations;
+    EXPECT_EQ(probe.readGPUCounters().size(), 2U);
+    EXPECT_GT(dxgiState().adapterEnumerations, walks);
+
+    // That complete walk is kept.
+    walks = dxgiState().adapterEnumerations;
+    EXPECT_EQ(probe.readGPUCounters().size(), 2U);
+    EXPECT_EQ(dxgiState().adapterEnumerations, walks) << "A complete walk is kept";
+
+    // A sample's own walk that fails isn't kept either: a full rescan forgets the list, the next
+    // sample's GetDesc1 fails for the first adapter, and the sample after that walks again.
+    setAdapters({intelIGPU(), nvidiaGPU(0x200, 0x01)});
+    ASSERT_TRUE(probe.rescanGPUs(GPURescan::Full));
+    dxgiState().failingDescriptions = 1;
+    EXPECT_EQ(probe.readGPUCounters().size(), 1U) << "The adapter it could describe, this sample";
+    walks = dxgiState().adapterEnumerations;
+    const auto counters = probe.readGPUCounters();
+    EXPECT_EQ(counters.size(), 2U) << "The next sample's walk fills the list";
+    EXPECT_GT(dxgiState().adapterEnumerations, walks);
+    walks = dxgiState().adapterEnumerations;
+    EXPECT_EQ(probe.readGPUCounters().size(), 2U);
+    EXPECT_EQ(dxgiState().adapterEnumerations, walks) << "And is kept";
+}
+
 // =============================================================================
 // NPUs and compute accelerators from DXCore, and PnP driver versions (#1799)
 // =============================================================================

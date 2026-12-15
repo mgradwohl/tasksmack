@@ -95,6 +95,8 @@ struct FakeDXGIState
     bool failFactoryCreation = false;
     // EnumAdapters1 succeeds at this index but hands back no adapter (a misbehaving driver stack).
     std::optional<UINT> nullAdapterAt;
+    // The next this many GetDesc1 calls fail, as a transient driver error would (#5178).
+    int failingDescriptions = 0;
     // Kernel adapters opened, so a test can see a per-LUID decision being made again.
     int adapterOpens = 0;
     // IDXGIFactory1::EnumAdapters1 calls, so a test can see the adapters walked or not (#5178).
@@ -201,6 +203,11 @@ class FakeDXGIAdapter final : public IDXGIAdapter1
     }
     HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_ADAPTER_DESC1* desc) override
     {
+        if (dxgiState().failingDescriptions > 0)
+        {
+            --dxgiState().failingDescriptions;
+            return DXGI_ERROR_DEVICE_REMOVED;
+        }
         *desc = m_Desc;
         return S_OK;
     }

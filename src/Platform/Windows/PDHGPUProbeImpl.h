@@ -323,7 +323,8 @@ template<typename Key> [[nodiscard]] double busiestEngineUtilization(const std::
 class StringTable
 {
   public:
-    /// The index of @p text, added if new.
+    /// The index of @p text, added if new. Strong guarantee: if adding it throws, the table is as it was,
+    /// so no index is ever left without its string.
     [[nodiscard]] std::uint32_t intern(std::string_view text)
     {
         if (const auto it = m_Index.find(text); it != m_Index.end())
@@ -331,8 +332,16 @@ class StringTable
             return it->second;
         }
         const auto index = static_cast<std::uint32_t>(m_Strings.size());
-        m_Index.emplace(std::string(text), index);
-        m_Strings.emplace_back(text);
+        m_Strings.emplace_back(text); // strong guarantee: on a throw nothing was added
+        try
+        {
+            m_Index.emplace(std::string(text), index);
+        }
+        catch (...)
+        {
+            m_Strings.pop_back();
+            throw;
+        }
         return index;
     }
 

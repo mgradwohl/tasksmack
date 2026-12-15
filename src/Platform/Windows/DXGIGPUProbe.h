@@ -133,8 +133,16 @@ class DXGIGPUProbe : public IGPUProbe
         std::string id;
         std::uint64_t memoryTotalBytes = 0;
     };
+    /// What one walk of the factory's adapters found, and whether it found all of them: it is
+    /// incomplete when EnumAdapters1 or GetDesc1 failed part-way, which an empty but complete walk
+    /// (no listed adapters) is not.
+    struct AdapterListing
+    {
+        std::vector<AdapterEntry> entries;
+        bool complete = true;
+    };
     /// Walk the factory's adapters for their AdapterEntry, skipping those enumerateGPUs() skips.
-    [[nodiscard]] std::vector<AdapterEntry> listAdapterEntries();
+    [[nodiscard]] AdapterListing listAdapterEntries();
 
     FactoryCreator m_CreateFactory;
     /// The kernel-mode adapter calls behind the PCI location and adapter-type queries (gdi32's, or
@@ -147,7 +155,9 @@ class DXGIGPUProbe : public IGPUProbe
     std::unordered_map<std::uint64_t, bool> m_ListedByLuid;
     /// The listed adapters of the last enumerateGPUs() -- or of readGPUCounters()'s own walk, before
     /// one -- in DXGI's order, so readGPUCounters() reports their static figures without walking the
-    /// adapters every sample (#5178). Unset until then, and again once a new factory is made.
+    /// adapters every sample (#5178). Unset until then, again once a new factory is made, and while
+    /// the last walk was incomplete, so a transient EnumAdapters1 or GetDesc1 failure is retried on
+    /// the next sample rather than kept.
     std::optional<std::vector<AdapterEntry>> m_Adapters;
     /// isIntegratedAdapter()'s decision per adapter LUID (#1263).
     std::unordered_map<std::uint64_t, bool> m_IntegratedByLuid;
