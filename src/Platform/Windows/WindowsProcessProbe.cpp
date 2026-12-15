@@ -379,6 +379,29 @@ constexpr ULONG PROCESS_INFO_COMMAND_LINE = 60;
     return WinString::wideToUtf8(std::wstring_view(commandLine.Buffer, commandLine.Length / sizeof(wchar_t)));
 }
 
+/// The calls openProcessVerified() makes for the probe's opens (#4183): the seam's, closing through its closeHandle.
+/// No exit check at the open: an exited process the snapshot still listed is opened, and its kept handle's
+/// processHasExited() check sees it on the next read (#5179).
+[[nodiscard]] Windows::ProcessIdentityFunctions identityFunctions(const ProcessFunctions& fns)
+{
+    return {
+        .openProcess = fns.openProcess,
+        .getProcessTimes = fns.getProcessTimes,
+        .closeHandle = fns.closeHandle,
+        .getExitCodeProcess = nullptr,
+    };
+}
+
+/// Whether the process a kept handle holds has exited (#5179). GetExitCodeProcess, which a
+/// PROCESS_QUERY_LIMITED_INFORMATION handle may call; WaitForSingleObject would need SYNCHRONIZE, which the handle
+/// isn't opened with, and asking for it could refuse opens that succeed today. A failed call, or a process that
+/// exited with code 259 (STILL_ACTIVE) itself, reads as running: its entry then goes when the snapshot stops listing it.
+[[nodiscard]] bool processHasExited(const ProcessFunctions& fns, HANDLE hProcess)
+{
+    DWORD exitCode = STILL_ACTIVE;
+    return fns.getExitCodeProcess != nullptr && fns.getExitCodeProcess(hProcess, &exitCode) != FALSE && exitCode != STILL_ACTIVE;
+}
+
 /// Query GDI object count for a process via GetGuiResources.
 /// A PROCESS_QUERY_LIMITED_INFORMATION handle is enough on current Windows; documentation for older
 /// releases asks for PROCESS_QUERY_INFORMATION, so a caller retries a refused read with one (#1156).
@@ -934,6 +957,8 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .getProcessIdOfThread = &GetProcessIdOfThread,
                 .getThreadGroupAffinity = &GetThreadGroupAffinity,
                 .processMachine = &Windows::processMachine,
+                .getExitCodeProcess = &GetExitCodeProcess,
+                .closeHandle = &::CloseHandle,
             },
         .app =
             {
@@ -1042,7 +1067,8 @@ WindowsProcessProbe::WindowsProcessProbe(const WindowsProcessProbeFunctions& fun
 
 // m_EnergyMeterOpener, the last member, is joined first, so the meter it writes outlives it; then the
 // meter closes its devices. m_IphlpModule (a UniqueModule) frees iphlpapi.dll, if this probe loaded
-// it, after the members declared after it are destroyed.
+// it, after the members declared after it are destroyed. m_DetailCache closes every process handle its entries
+// kept (#5179).
 WindowsProcessProbe::~WindowsProcessProbe() = default;
 
 bool WindowsProcessProbe::waitForStartupWorkersIdle(std::chrono::milliseconds timeout)
@@ -1208,6 +1234,7 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
 
     m_LastEnumeratedProcessCount = std::max<std::size_t>(results.size(), std::size_t{64});
 
+    // The processes this snapshot no longer lists: each entry's kept handle (#5179) is closed with it.
     std::erase_if(m_DetailCache,
                   [generation = m_DetailCacheGeneration](const auto& entry) { return entry.second.generation != generation; });
 
@@ -1301,25 +1328,36 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     // access, and TTL backoff cannot be remembered for them — skip the attempt entirely.
     // Opened by PID, so confirmed to be this row's process by its creation time (#4183): a PID reused since the
     // snapshot is another process, whose command line, owner, path and package must not land on this row. A
-    // mismatch is handled as a refused open. The handle pins the process, so the later reads and the
-    // PROCESS_QUERY_INFORMATION retry stay on it.
-    Windows::UniqueHandle hProcess;
-    if (canCache && m_Fns.process.getProcessTimes != nullptr)
+    // mismatch is handled as a refused open.
+    //
+    // The confirmed handle is kept in the entry (#5179), so the check is made once per process, not on every light
+    // refresh, and every later read (light and heavy) reuses it. That is safe because a held handle pins the process
+    // object, and with it its PID: Windows can't give the PID to a new process until the last handle to the old one
+    // closes (OpenProcess by that PID then still reaches the exited process), so the handle and the entry's
+    // {pid, start time} can't drift apart. A process that exits leaves the SystemProcessInformation snapshot whether
+    // or not a handle to it is held (checked on Windows 11 build 26300, #5179), so its entry is erased at the end of
+    // that enumerate() and the handle closed with it; the exit check below guards a Windows that lists it anyway.
+    const ProcessTarget target{.pid = counters.pid, .startTimeTicks = counters.startTimeTicks};
+    if (cache.handle != nullptr && processHasExited(m_Fns.process, cache.handle.get()))
     {
-        const Windows::ProcessIdentityFunctions identity{
-            .openProcess = m_Fns.process.openProcess,
-            .getProcessTimes = m_Fns.process.getProcessTimes,
-            .closeHandle = &::CloseHandle,
-            .getExitCodeProcess = nullptr,
-        };
-        auto verified = Windows::openProcessVerified(
-            identity, ProcessTarget{.pid = counters.pid, .startTimeTicks = counters.startTimeTicks}, PROCESS_QUERY_LIMITED_INFORMATION);
+        cache.handle.reset();
+        cache.exited = true; // A {pid, start time} that exited never runs again: no open is tried for it
+    }
+    if (cache.exited)
+    {
+        fallBackToName(); // The details read before it exited stay, until the snapshot drops it
+        return true;
+    }
+    if (cache.handle == nullptr && canCache && m_Fns.process.getProcessTimes != nullptr)
+    {
+        auto verified = Windows::openProcessVerified(identityFunctions(m_Fns.process), target, PROCESS_QUERY_LIMITED_INFORMATION);
         if (verified.has_value())
         {
-            hProcess.reset(verified->release());
+            cache.handle = std::move(*verified);
+            cache.handleIsFuller = false;
         }
     }
-    if (!hProcess.valid())
+    if (cache.handle == nullptr)
     {
         // Can't access this process (protected, another user's, a service). A process's protection and
         // security descriptor are set when it starts, so asking again next light TTL (every sample at the
@@ -1340,11 +1378,12 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         return false;
     }
     cache.openRefused = false;
+    HANDLE hProcess = cache.handle.get(); // Owned by the entry; the GDI read below may swap it for a fuller one
 
     if (!cache.architectureRead && m_Fns.process.processMachine != nullptr)
     {
         // The architecture a process runs as never changes (#2394): read once, with the first handle that opens.
-        cache.architecture = MachineMath::windowsArchitectureLabel(m_Fns.process.processMachine(hProcess.get()), m_NativeMachine);
+        cache.architecture = MachineMath::windowsArchitectureLabel(m_Fns.process.processMachine(hProcess), m_NativeMachine);
         cache.architectureRead = true;
         counters.architecture = cache.architecture;
     }
@@ -1352,14 +1391,14 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     if (!cache.packageRead)
     {
         // Its package can't change while it runs (#3457): read once, with the first handle that opens.
-        updateAppIdentity(cache, counters, hProcess.get());
+        updateAppIdentity(cache, counters, hProcess);
     }
 
     if (plan.priority)
     {
         // Mid-bucket nice values, so each class is labelled as itself (#1204).
         // The class itself too: Realtime and High share a nice bucket (#1280).
-        const DWORD priorityClass = m_Fns.process.getPriorityClass(hProcess.get());
+        const DWORD priorityClass = m_Fns.process.getPriorityClass(hProcess);
         counters.nice = priorityClassToNice(priorityClass);
         counters.priorityClass = toPriorityClass(priorityClass);
         cache.nice = counters.nice;
@@ -1373,7 +1412,7 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         // never change for a process, so they are read once, on the first heavy read that succeeds (#2982).
         // The publisher is file I/O on a new image (tens of milliseconds while it is first scanned): the
         // signature worker reads it with the check, and updateSignature() takes both (#3703).
-        const ProcessImage& image = readProcessImage(m_Fns.process, hProcess.get(), cache.image, m_Signatures == nullptr || !canCache);
+        const ProcessImage& image = readProcessImage(m_Fns.process, hProcess, cache.image, m_Signatures == nullptr || !canCache);
         cache.pathUnread = !image.read; // Unread is tried again on the next heavy read, which clears this
         imagePathUtf8 = image.path;
         counters.publisher = image.publisher;
@@ -1381,7 +1420,7 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         {
             updateSignature(cache, counters); // Asks for the image's check once its path is known (#3070)
         }
-        AccountName owner = getProcessOwner(m_Fns.token, hProcess.get(), &m_AccountNames, now);
+        AccountName owner = getProcessOwner(m_Fns.token, hProcess, &m_AccountNames, now);
         if (!owner.user.empty() || !counters.userInferred) // what was worked out stays until the process's own is read
         {
             counters.user = std::move(owner.user);
@@ -1390,14 +1429,14 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         }
 
         // The command line, as Linux shows it (#1156); the image path where it can't be read.
-        counters.command = getProcessCommandLine(m_Fns.process, hProcess.get());
+        counters.command = getProcessCommandLine(m_Fns.process, hProcess);
         if (counters.command.empty())
         {
             counters.command = imagePathUtf8;
         }
 
         // CPU affinity rarely changes — refresh alongside heavy details, and cached with them.
-        counters.cpuAffinity = readCpuAffinity(hProcess.get(), threadRecords);
+        counters.cpuAffinity = readCpuAffinity(hProcess, threadRecords);
     }
     fallBackToName();
 
@@ -1405,7 +1444,7 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     {
         // Medium-cost data refreshed more frequently than heavy details.
         // An unreadable status keeps the last one read (empty for a process seen for the first time).
-        if (const std::optional<std::string_view> status = getProcessStatus(m_Fns.process, hProcess.get()))
+        if (const std::optional<std::string_view> status = getProcessStatus(m_Fns.process, hProcess))
         {
             counters.status = *status;
         }
@@ -1413,26 +1452,48 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         // The I/O priority hint (#3563), on the light cadence as the status is, with the handle already open: one
         // ULONG read, no handle of its own. Unlike the status, a failed read is unknown (the dash), not the last
         // value: the column never shows a hint it didn't read this time.
-        counters.ioPriority = readIoPriority(m_Fns.process, hProcess.get());
+        counters.ioPriority = readIoPriority(m_Fns.process, hProcess);
 
         // GDI objects change as the process draws, so on the light cadence (#1156), with the handle
-        // already open. A refused read is retried with PROCESS_QUERY_INFORMATION (see
-        // getProcessGdiObjectCount), and the handle that worked is shared with classifyProcessType.
-        Windows::UniqueHandle hQueryInfo;
-        HANDLE hGui = hProcess.get();
-        counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hProcess.get());
-        if (!counters.gdiObjectCount.has_value())
+        // already open. Where the PROCESS_QUERY_LIMITED_INFORMATION handle can't answer (see
+        // getProcessGdiObjectCount), it is swapped for a PROCESS_QUERY_INFORMATION one, confirmed by its start time
+        // as the first open was (#4183), and that one is kept in its place for every later read (#5179). A refused
+        // swap is remembered: the limited handle isn't asked again, and the open is tried again only after
+        // OPEN_REFUSED_RETRY_SECONDS, as a refused first open is. The handle that answered is shared with
+        // classifyProcessType.
+        if (cache.handleIsFuller || !cache.limitedRefusesGdi)
         {
-            hQueryInfo.reset(m_Fns.process.openProcess(PROCESS_QUERY_INFORMATION, FALSE, static_cast<DWORD>(pid)));
-            hGui = hQueryInfo.get();
-            counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hQueryInfo.get());
+            counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hProcess);
+        }
+        else
+        {
+            counters.gdiObjectCount.reset();
+        }
+        if (!counters.gdiObjectCount.has_value() && !cache.handleIsFuller)
+        {
+            cache.limitedRefusesGdi = true;
+            if (now >= cache.nextFullerOpen)
+            {
+                auto fuller = Windows::openProcessVerified(identityFunctions(m_Fns.process), target, PROCESS_QUERY_INFORMATION);
+                if (fuller.has_value())
+                {
+                    cache.handle = std::move(*fuller); // Closes the limited one: the fuller handle can do all it did
+                    cache.handleIsFuller = true;
+                    hProcess = cache.handle.get();
+                    counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hProcess);
+                }
+                else
+                {
+                    cache.nextFullerOpen = now + std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS};
+                }
+            }
         }
 
         if (plan.heavy)
         {
             // Classify process type (App / Background Process / Windows Process)
             counters.processType = classifyProcessType(
-                m_Fns.process, counters.gdiObjectCount.has_value() ? hGui : nullptr, static_cast<DWORD>(pid), imagePathUtf8);
+                m_Fns.process, counters.gdiObjectCount.has_value() ? hProcess : nullptr, static_cast<DWORD>(pid), imagePathUtf8);
         }
 
         cache.status = counters.status;
