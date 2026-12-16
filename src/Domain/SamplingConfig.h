@@ -324,6 +324,13 @@ inline constexpr int NETWORK_INTERFACE_RESCAN_INTERVAL_SECONDS = 10;
 // alone; only the search, the costly whole snapshot, waits for this.
 inline constexpr int MEMORY_COMPRESSION_SEARCH_INTERVAL_SECONDS = 10;
 
+// How old the process sampler's Memory Compression reading may be, in the system sampler's own intervals,
+// for the system probe to use it rather than list the process's session itself (#5181). Both samplers run at
+// the Settings interval, so a healthy process sampler's reading is at most one interval old; two leave room
+// for a pass that runs late. Older, the process sampler is stopped or stalled, and the system probe reads
+// the value itself, so it never waits on the other sampler and never shows a stale one.
+inline constexpr int MEMORY_COMPRESSION_SHARED_MAX_AGE_INTERVALS = 2;
+
 // Oldest per-process GPU publication ProcessModel still merges (#1417). The GPU sampler reads the
 // per-process GPU counters and publishes them; the process sampler, on its own cadence, merges the
 // newest publication. Normally that is at most one system-sampler interval old (capped at

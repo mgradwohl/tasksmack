@@ -10,6 +10,7 @@
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsDevicePaths.h"
+#include "Platform/Windows/WindowsMemoryCompressionSlot.h"
 #include "Platform/Windows/WindowsNtQuery.h"
 #include "Platform/Windows/WindowsProcessSnapshot.h"
 #include "Platform/Windows/WindowsProcessSnapshotSize.h"
@@ -128,13 +129,13 @@ struct MemoryCompressionProcess
 [[nodiscard]] inline std::optional<MemoryCompressionProcess>
 findMemoryCompressionProcess(std::span<const std::byte> buffer, std::optional<std::uint64_t> processId = std::nullopt)
 {
-    constexpr std::wstring_view NAME = L"Memory Compression";
     std::optional<MemoryCompressionProcess> found;
     Windows::forEachProcess(buffer,
                             [&](const Windows::ProcessSnapshotEntry& entry)
                             {
                                 const auto id = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(entry.info.uniqueProcessId));
-                                if ((processId.has_value() && id != *processId) || entry.imageName != NAME)
+                                if ((processId.has_value() && id != *processId) ||
+                                    entry.imageName != Windows::MEMORY_COMPRESSION_PROCESS_NAME)
                                 {
                                     return true;
                                 }
