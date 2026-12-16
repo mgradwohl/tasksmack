@@ -16,9 +16,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace Core::WindowGeometry
 {
@@ -224,6 +227,49 @@ TEST(WindowGeometryTest, TheWindowManagersNameNeedsAnX11Window)
 {
     EXPECT_EQ(Core::X11WindowManager::windowManagerName(nullptr), std::nullopt);
     EXPECT_FALSE(Core::X11WindowManager::supportsEwmhMaximize(nullptr));
+}
+
+// #5151: EWMH's way to the name, over scripted windows. The root's check names a window that names itself, whose
+// name is read; a stale id (now another window's, or none) or 0 gives nothing, and the name isn't read then.
+TEST(WindowGeometryTest, TheWindowManagersNameIsReadFromACheckWindowThatNamesItself)
+{
+    using Core::X11WindowManager::nameFromCheckWindow;
+    constexpr unsigned long ROOT = 1;
+    constexpr unsigned long WESTON = 0x200001;
+    constexpr unsigned long OTHER = 0x400007; // another client's window, now at the id a gone window manager left
+    std::map<unsigned long, unsigned long> checks;
+    std::map<unsigned long, std::string> names;
+    std::vector<unsigned long> namesRead;
+    const auto checkWindowOf = [&checks](unsigned long window)
+    {
+        const auto found = checks.find(window);
+        return found != checks.end() ? found->second : 0UL;
+    };
+    const auto nameOf = [&names, &namesRead](unsigned long window) -> std::optional<std::string>
+    {
+        namesRead.push_back(window);
+        const auto found = names.find(window);
+        return found != names.end() ? std::optional<std::string>(found->second) : std::nullopt;
+    };
+
+    checks = {{ROOT, WESTON}, {WESTON, WESTON}};
+    names = {{WESTON, "Weston WM"}};
+    EXPECT_EQ(nameFromCheckWindow(ROOT, checkWindowOf, nameOf), std::optional<std::string>("Weston WM"));
+    EXPECT_EQ(namesRead, std::vector<unsigned long>{WESTON});
+
+    namesRead.clear();
+    checks = {{ROOT, OTHER}};
+    names = {{OTHER, "a terminal"}};
+    EXPECT_EQ(nameFromCheckWindow(ROOT, checkWindowOf, nameOf), std::nullopt) << "a stale id names no window manager";
+    checks = {{ROOT, OTHER}, {OTHER, WESTON}};
+    EXPECT_EQ(nameFromCheckWindow(ROOT, checkWindowOf, nameOf), std::nullopt) << "nor one that names another";
+    checks = {};
+    EXPECT_EQ(nameFromCheckWindow(ROOT, checkWindowOf, nameOf), std::nullopt) << "no window manager";
+    EXPECT_TRUE(namesRead.empty()) << "a name is read only from a window that names itself";
+
+    checks = {{ROOT, WESTON}, {WESTON, WESTON}};
+    names = {};
+    EXPECT_EQ(nameFromCheckWindow(ROOT, checkWindowOf, nameOf), std::nullopt) << "a window manager with no name";
 }
 
 TEST(WindowGeometryTest, WindowsKeepsTheClientSideMaximize)
