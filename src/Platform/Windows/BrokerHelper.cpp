@@ -180,10 +180,14 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
 {
     PSID owner = nullptr;
     BOOL ownerDefaulted = FALSE;
+    // AccessCheck, which checkDescriptor() ran on this descriptor first, fails one without an owner, so these guards
+    // can't be reached (ADescriptorWithoutAnOwnerOrAnAccessListIsRefusedBeforeEitherIsRead, #5193).
+    // LCOV_EXCL_START
     if (GetSecurityDescriptorOwner(descriptor, &owner, &ownerDefaulted) == FALSE || owner == nullptr)
     {
         return std::unexpected(std::format("couldn't tell who owns {}", name));
     }
+    // LCOV_EXCL_STOP
     if (!isAdministrative(owner))
     {
         return std::unexpected(std::format("{} owns {}, so it can change it", sidText(owner), name));
@@ -191,6 +195,9 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
     BOOL present = FALSE;
     PACL dacl = nullptr;
     BOOL daclDefaulted = FALSE;
+    // A descriptor without an access list gives everyone every right, so checkDescriptor() has refused it for the
+    // user's before this runs, and a descriptor AccessCheck read can be read again: unreachable (#5193, as above).
+    // LCOV_EXCL_START
     if (GetSecurityDescriptorDacl(descriptor, &present, &dacl, &daclDefaulted) == FALSE)
     {
         return std::unexpected(std::format("couldn't read who may change {}", name));
@@ -199,13 +206,16 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
     {
         return std::unexpected(std::format("{} has no access list, so anyone can change it", name));
     }
+    // LCOV_EXCL_STOP
     for (DWORD index = 0; index < dacl->AceCount; ++index)
     {
         void* ace = nullptr;
+        // LCOV_EXCL_START - an index below AceCount of an access list AccessCheck read is an ACE GetAce() finds
         if (GetAce(dacl, index, &ace) == FALSE)
         {
             return std::unexpected(std::format("couldn't read who may change {}", name));
         }
+        // LCOV_EXCL_STOP
         const auto* const header = static_cast<const ACE_HEADER*>(ace);
         if ((header->AceFlags & INHERIT_ONLY_ACE) != 0)
         {
@@ -391,7 +401,7 @@ using NtQueryInformationProcessFn =
 {
     switch (failure.kind)
     {
-    case IdentityFailureKind::InvalidPid:
+    case IdentityFailureKind::InvalidPid: // LCOV_EXCL_LINE - openParent() refuses a PID that isn't one first
     case IdentityFailureKind::IdentityUnknown:
         return "TaskSmack's process wasn't named";
     case IdentityFailureKind::ProcessGone:
@@ -822,8 +832,9 @@ BrokerPipeServer::RequestHandler readsOnlyOwnProcesses(BrokerPipeServer::Request
             }
             return Broker::ThreadsReply{.result = {.status = ThreadsReadStatus::Failed, .threads = {}, .detail = refusal}};
         }
-        // Any read kind not named above: fails closed.
-        return Broker::ErrorReply{.message = refusal};
+        // Any read kind not named above: fails closed. Every Read-category kind is named above, so this is reached only
+        // once a new read kind is added without a branch of its own.
+        return Broker::ErrorReply{.message = refusal}; // LCOV_EXCL_LINE
     };
 }
 
