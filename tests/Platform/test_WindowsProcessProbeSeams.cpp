@@ -149,6 +149,7 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     std::wstring domain = L"PC"; ///< The account's domain LookupAccountSidW gives (#3310)
     std::optional<DWORD> sidRid; ///< The token user SID's last sub-authority; by default one per user name
     int lookupCalls = 0;
+    int tokenOpens = 0; ///< OpenProcessToken calls: the owner reads, and the probe's own elevation check (#5180)
     // Process
     bool failOpenProcess = false;
     std::optional<LONGLONG> openedCreateTime; ///< The opened process's creation time; unset: the snapshot process's
@@ -168,6 +169,7 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     bool failStatus = false;
     bool failCommandLine = false;
     bool commandLineOutsideBuffer = false; ///< The command line's characters aren't in the returned buffer
+    int commandLineReads = 0;              ///< ProcessCommandLineInformation queries (#5180)
     ULONG statusFlags = 0;                 // PROCESS_EXTENDED_BASIC_INFORMATION::Flags
     bool failPowerThrottling = false;
     ULONG powerControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED; // EcoQoS on: Efficiency Mode
@@ -182,6 +184,7 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     DWORD gdiObjects = 7;
     DWORD userObjects = 2;
     bool failAffinityMask = false;
+    int affinityReads = 0; ///< GetProcessAffinityMask calls
     DWORD_PTR processMask = 0b101;
     std::vector<USHORT> processGroups{0};
     bool failGroupAffinity = false;
@@ -220,6 +223,28 @@ FakeWin& fake()
 {
     static FakeWin state;
     return state;
+}
+
+/// The total physical memory the fake probes report (#5180): fixed, so their detail TTLs, and so which sample each
+/// heavy refresh lands on, are the same on every machine, not the RAM tier of the one running the tests (a 16 GB
+/// machine can read as just under it, another tier). The tests that step through refreshes hold under every
+/// tier's TTLs; this keeps them from depending on it.
+std::uint64_t fakeTotalPhysicalMemory()
+{
+    constexpr std::uint64_t GIB = 1024ULL * 1024 * 1024;
+    return 32 * GIB;
+}
+
+/// The heavy detail TTL the fake probes use: their pinned RAM tier's (calculateDetailTTLsFromTotalRAMBytes()).
+std::chrono::milliseconds heavyTtl()
+{
+    return calculateDetailTTLsFromTotalRAMBytes(fakeTotalPhysicalMemory()).heavy;
+}
+
+/// The light detail TTL the fake probes use, as heavyTtl().
+std::chrono::milliseconds lightTtl()
+{
+    return calculateDetailTTLsFromTotalRAMBytes(fakeTotalPhysicalMemory()).light;
 }
 
 HANDLE newHandle()
@@ -374,6 +399,7 @@ std::chrono::steady_clock::time_point fakeSteadyNow()
 
 BOOL WINAPI fakeOpenProcessToken(HANDLE /*process*/, DWORD /*access*/, PHANDLE token)
 {
+    ++fake().tokenOpens;
     if (fake().failOpenToken)
     {
         return FALSE;
@@ -588,6 +614,7 @@ LONG NTAPI fakeNtQueryInformationProcess(HANDLE /*process*/, ULONG infoClass, PV
         *returned = TELEMETRY_BYTES;
         return STATUS_INFO_LENGTH_MISMATCH_NT;
     }
+    ++fake().commandLineReads;
     if (fake().failCommandLine)
     {
         return STATUS_ACCESS_DENIED_NT;
@@ -647,6 +674,7 @@ DWORD WINAPI fakeGetGuiResources(HANDLE process, DWORD flags)
 
 BOOL WINAPI fakeGetProcessAffinityMask(HANDLE /*process*/, PDWORD_PTR processMask, PDWORD_PTR systemMask)
 {
+    ++fake().affinityReads; // One a heavy refresh, so it counts them (#5180)
     if (fake().failAffinityMask)
     {
         return FALSE;
@@ -843,6 +871,7 @@ WindowsProcessProbeFunctions fakeFunctions()
                 .steadyNow = &fakeSteadyNow,
                 .nativeMachine = &fakeNativeMachine,
                 .kernelSystemDirectory = &fakeSystemDirectory,
+                .totalPhysicalMemory = &fakeTotalPhysicalMemory,
             },
         .token =
             {
@@ -1031,6 +1060,44 @@ TEST_F(WindowsProcessProbeSeamTest, AnAccountReadFromTheProcessReplacesTheOneWor
     EXPECT_EQ(process.user, "alice");
     EXPECT_EQ(process.userDomain, "PC");
     EXPECT_FALSE(process.userInferred);
+}
+
+// #5180: an owner only worked out isn't final. The process's own token is read on each heavy refresh until a read
+// succeeds, and from then on it isn't read again.
+TEST_F(WindowsProcessProbeSeamTest, AWorkedOutOwnerHasTheProcesssOwnReadTriedUntilOneSucceeds)
+{
+    fake().servicePid = PID;
+    fake().user = L"backup";
+    WindowsProcessProbe probe(refusedFunctions());
+    EXPECT_TRUE(find(probe.enumerate()).userInferred);
+
+    fake().failOpenProcess = false;
+    fake().failOpenToken = true; // Opened, but its token refused
+    const int opens = fake().tokenOpens;
+    for (int refresh = 1; refresh <= 3; ++refresh)
+    {
+        fake().now += std::chrono::hours{1};
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_EQ(process.user, "backup");
+        EXPECT_TRUE(process.userInferred);
+        EXPECT_EQ(fake().tokenOpens, opens + refresh) << "tried again on each heavy refresh";
+    }
+
+    fake().failOpenToken = false;
+    fake().user = L"alice";
+    fake().now += std::chrono::hours{1};
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    EXPECT_EQ(fake().tokenOpens, opens + 4);
+
+    fake().user = L"bob"; // Its account renamed: the name follows, through the account name cache
+    for (int refresh = 0; refresh < 3; ++refresh)
+    {
+        fake().now += std::chrono::hours{1};
+        const ProcessCounters process = find(probe.enumerate());
+        EXPECT_EQ(process.user, "bob");
+        EXPECT_FALSE(process.userInferred);
+    }
+    EXPECT_EQ(fake().tokenOpens, opens + 4) << "the token read once it gave the SID, never again";
 }
 
 TEST_F(WindowsProcessProbeSeamTest, AProcessThatCanBeReadIsNeverWorkedOut)
@@ -1537,12 +1604,16 @@ TEST_F(WindowsProcessProbeSeamTest, AReusedPidIsReadAgainButTheSameProcessIsCach
 TEST_F(WindowsProcessProbeSeamTest, TheSameProcessIsReadAgainOnceItsTtlsRunOut)
 {
     WindowsProcessProbe probe(fakeFunctions());
-    EXPECT_EQ(find(probe.enumerate()).user, "alice");
-    fake().user = L"bob";
+    EXPECT_EQ(find(probe.enumerate()).command, "app.exe --flag");
+    fake().commandLine = L"app.exe --other";
+    fake().gdiObjects = 11;
 
-    // An hour on is past the light and heavy TTLs whatever this machine's RAM tier makes them.
+    // An hour on is past the light and heavy TTLs whatever this machine's RAM tier makes them, and past the command
+    // line's refresh.
     fake().now += std::chrono::hours(1);
-    EXPECT_EQ(find(probe.enumerate()).user, "bob");
+    const ProcessCounters process = find(probe.enumerate());
+    EXPECT_EQ(process.command, "app.exe --other");
+    EXPECT_EQ(process.gdiObjectCount, 11);
     EXPECT_EQ(fake().openProcessCalls, 1) << "read again through the handle kept from the first open (#5179)";
 }
 
@@ -1566,13 +1637,13 @@ TEST_F(WindowsProcessProbeSeamTest, LaterRefreshesReadThroughTheKeptHandleWithou
     ASSERT_EQ(fake().processHandlesHeld.size(), 1U);
     HANDLE kept = fake().processHandlesHeld.front();
 
-    fake().user = L"bob";
+    fake().commandLine = L"app.exe --other";
     fake().gdiObjects = 11;
     for (int sample = 0; sample < 5; ++sample)
     {
         fake().now += std::chrono::hours(1); // Past every TTL: light and heavy details both read
         const ProcessCounters process = find(probe.enumerate());
-        EXPECT_EQ(process.user, "bob");
+        EXPECT_EQ(process.command, "app.exe --other");
         EXPECT_EQ(process.gdiObjectCount, 11);
     }
     EXPECT_EQ(fake().openProcessCalls, 1) << "no open after the first";
@@ -1690,9 +1761,17 @@ TEST_F(WindowsProcessProbeSeamTest, ARefusedGdiFallbackOpenIsRememberedAndTriedA
     EXPECT_EQ(fake().openProcessCalls, 2) << "the refusal isn't asked again every sample";
     EXPECT_EQ(fake().gdiReads, 1);
 
-    fake().failQueryInfoOpen = false; // The reason has passed
-    fake().now += std::chrono::seconds(1);
-    EXPECT_EQ(find(probe.enumerate()).gdiObjectCount, 7);
+    // The reason has passed. Both are tried again on the first light refresh once the window is over: at most a
+    // light TTL later, since a staggered heavy refresh (#5180) restarts the light cadence off whole seconds.
+    fake().failQueryInfoOpen = false;
+    const auto retryDue = fake().now + std::chrono::seconds(1);
+    std::optional<std::int32_t> gdi;
+    while (!gdi.has_value() && fake().now < retryDue + lightTtl())
+    {
+        fake().now += std::chrono::seconds(1);
+        gdi = find(probe.enumerate()).gdiObjectCount;
+    }
+    EXPECT_EQ(gdi, 7) << "tried again within a light TTL of the retry window";
     EXPECT_EQ(fake().openProcessCalls, 3);
     EXPECT_EQ(fake().gdiReads, 3) << "the limited handle asked again, then the fuller one";
     EXPECT_EQ(fake().processHandlesHeld.size(), 1U);
@@ -1879,10 +1958,13 @@ TEST_F(WindowsProcessProbeSeamTest, AFailedLookupIsNotCachedAndIsAskedAgain)
     EXPECT_EQ(fake().lookupCalls, 2);
 }
 
+// A running process shows its renamed account's new name once the cached name expires. Its token is read once
+// (#5180): later refreshes name the SID it gave through the account name cache.
 TEST_F(WindowsProcessProbeSeamTest, ARenamedAccountShowsItsNewNameOnceTheCachedNameExpires)
 {
     fake().sidRid = 1001;
     WindowsProcessProbe probe(fakeFunctions());
+    const int opens = fake().tokenOpens;
     EXPECT_EQ(find(probe.enumerate()).user, "alice");
 
     fake().user = L"alicia"; // The same SID, renamed
@@ -1893,6 +1975,180 @@ TEST_F(WindowsProcessProbeSeamTest, ARenamedAccountShowsItsNewNameOnceTheCachedN
     fake().now += std::chrono::seconds(Domain::Sampling::ACCOUNT_NAME_CACHE_TTL_SECONDS);
     EXPECT_EQ(find(probe.enumerate()).user, "alicia");
     EXPECT_EQ(fake().lookupCalls, 2);
+    EXPECT_EQ(fake().tokenOpens, opens + 1) << "the token read once";
+}
+
+// --- Owner and command line cadence (#5180) ------------------------------------------------------
+
+// The owner's token is read with a process's first details and never again: a primary token's user can't change.
+// Each later heavy refresh names the SID it gave through the account name cache, asking the LSA only once the cached
+// name is a TTL old.
+TEST_F(WindowsProcessProbeSeamTest, TheOwnerIsReadOnceItsReadSucceeds)
+{
+    WindowsProcessProbe probe(fakeFunctions());
+    const int opens = fake().tokenOpens; // The probe's own elevation check, at construction
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    EXPECT_EQ(fake().tokenOpens, opens + 1);
+    EXPECT_EQ(fake().lookupCalls, 1);
+
+    const int heavyReads = fake().affinityReads;
+    fake().now += 2 * heavyTtl(); // Past a heavy refresh, within the name cache's TTL
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    EXPECT_EQ(fake().lookupCalls, 1) << "named from the cache";
+    for (int refresh = 0; refresh < 3; ++refresh)
+    {
+        fake().now += std::chrono::hours(1); // Past every TTL, the name cache's too
+        EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    }
+    EXPECT_EQ(fake().affinityReads, heavyReads + 4) << "four heavy refreshes";
+    EXPECT_EQ(fake().lookupCalls, 4) << "named again once its cached name expired";
+    EXPECT_EQ(fake().tokenOpens, opens + 1) << "none of which read the token";
+}
+
+// A read that fails (here the token's user) is no owner: each heavy refresh reads it again until one succeeds.
+TEST_F(WindowsProcessProbeSeamTest, AFailedOwnerReadIsTriedOnEachHeavyRefreshUntilOneSucceeds)
+{
+    WindowsProcessProbe probe(fakeFunctions());
+    const int opens = fake().tokenOpens;
+    fake().failTokenRead = true;
+    EXPECT_TRUE(find(probe.enumerate()).user.empty());
+    fake().now += std::chrono::hours(1);
+    EXPECT_TRUE(find(probe.enumerate()).user.empty());
+    EXPECT_EQ(fake().tokenOpens, opens + 2);
+
+    fake().failTokenRead = false;
+    fake().now += std::chrono::hours(1);
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    fake().now += std::chrono::hours(1);
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    EXPECT_EQ(fake().tokenOpens, opens + 3);
+}
+
+// The command line is read when the process is first seen, not on each heavy refresh after (the 4-15 s TTL), and again
+// once PROCESS_COMMAND_LINE_REFRESH_SECONDS have passed, on the first heavy refresh from then.
+TEST_F(WindowsProcessProbeSeamTest, TheCommandLineIsReadOnFirstSightThenEveryRefreshPeriod)
+{
+    constexpr int REFRESH = Domain::Sampling::PROCESS_COMMAND_LINE_REFRESH_SECONDS;
+    const auto ttlSeconds = static_cast<int>(std::chrono::ceil<std::chrono::seconds>(heavyTtl()).count());
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_EQ(find(probe.enumerate()).command, "app.exe --flag");
+    EXPECT_EQ(fake().commandLineReads, 1);
+
+    fake().commandLine = L"app.exe --other";
+    const int heavyReads = fake().affinityReads;
+    for (int second = 1; second < REFRESH; ++second) // Samples a second apart, the default interval
+    {
+        fake().now += std::chrono::seconds(1);
+        EXPECT_EQ(find(probe.enumerate()).command, "app.exe --flag") << second << " s on";
+    }
+    EXPECT_GT(fake().affinityReads, heavyReads + 1) << "heavy refreshes came and went";
+    EXPECT_EQ(fake().commandLineReads, 1) << "none read the command line";
+
+    // Read again on the first heavy refresh at or past the refresh period: at most a heavy TTL and its phase later.
+    for (int second = REFRESH; second <= REFRESH + (2 * ttlSeconds) && fake().commandLineReads == 1; ++second)
+    {
+        fake().now += std::chrono::seconds(1);
+        (void) probe.enumerate();
+    }
+    EXPECT_EQ(fake().commandLineReads, 2);
+    EXPECT_EQ(find(probe.enumerate()).command, "app.exe --other");
+
+    fake().commandLine = L"app.exe --third";
+    fake().now += std::chrono::seconds(REFRESH - 1);
+    EXPECT_EQ(find(probe.enumerate()).command, "app.exe --other") << "not before the next period";
+    fake().now += std::chrono::hours(1);
+    EXPECT_EQ(find(probe.enumerate()).command, "app.exe --third");
+    EXPECT_EQ(fake().commandLineReads, 3);
+}
+
+// A command line that can't be read shows the image path, and is tried again on the next heavy refresh, not a period on.
+TEST_F(WindowsProcessProbeSeamTest, AFailedCommandLineReadIsTriedOnTheNextHeavyRefresh)
+{
+    fake().failCommandLine = true;
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_EQ(find(probe.enumerate()).command, "C:\\fake\\app.exe");
+    EXPECT_EQ(fake().commandLineReads, 1);
+
+    fake().failCommandLine = false;
+    fake().now += 2 * heavyTtl(); // Past the second heavy refresh, whatever its place in the TTL
+    EXPECT_EQ(find(probe.enumerate()).command, "app.exe --flag");
+    EXPECT_EQ(fake().commandLineReads, 2);
+    fake().now += 2 * heavyTtl();
+    (void) probe.enumerate();
+    EXPECT_EQ(fake().commandLineReads, 2) << "read: now a period on";
+}
+
+// --- Staggered heavy refreshes (#5180) -----------------------------------------------------------
+
+// Processes first seen together (all of them, at startup) each get their first details at once, but their next heavy
+// refreshes are spread over the TTL rather than all falling due in one sample, every TTL.
+TEST_F(WindowsProcessProbeSeamTest, HeavyRefreshesOfProcessesFirstSeenTogetherAreSpreadOverTheTtl)
+{
+    constexpr int PROCESSES = 16;
+    fake().processes.clear();
+    for (DWORD i = 0; i < PROCESSES; ++i)
+    {
+        fake().processes.push_back(processWithPid(1000 + (i * 4)));
+    }
+    const auto ttlSeconds = static_cast<int>(std::chrono::ceil<std::chrono::seconds>(heavyTtl()).count());
+    WindowsProcessProbe probe(fakeFunctions());
+    const auto first = probe.enumerate();
+    EXPECT_EQ(fake().affinityReads, PROCESSES) << "every process's heavy details on the sample that lists it";
+    EXPECT_EQ(std::ranges::count(first, std::string("app.exe --flag"), &ProcessCounters::command), PROCESSES);
+    EXPECT_EQ(std::ranges::count(first, std::string("alice"), &ProcessCounters::user), PROCESSES);
+
+    // Samples a second apart for two TTLs: none in the first, each process once in the second, a few at a time.
+    std::vector<int> perSample;
+    for (int second = 1; second <= 2 * ttlSeconds; ++second)
+    {
+        const int before = fake().affinityReads;
+        fake().now += std::chrono::seconds(1);
+        (void) probe.enumerate();
+        perSample.push_back(fake().affinityReads - before);
+    }
+    const auto firstTtl = std::ranges::subrange(perSample.begin(), perSample.begin() + (ttlSeconds - 1));
+    EXPECT_EQ(std::ranges::fold_left(firstTtl, 0, std::plus<>{}), 0) << "none before a TTL has passed";
+    EXPECT_EQ(std::ranges::fold_left(perSample, 0, std::plus<>{}), PROCESSES) << "each once in the TTL after";
+    EXPECT_LE(std::ranges::max(perSample), PROCESSES / 2) << "spread, not all in one sample";
+    EXPECT_GE(std::ranges::count_if(perSample, [](int reads) { return reads > 0; }), std::min(ttlSeconds, 4)) << "over the TTL's samples";
+}
+
+// A sample that comes long after the last (a stalled pass, a machine waking up) finds every process overdue and
+// refreshes them all, but each keeps its place in the TTL: their next refreshes are as spread as before, not all due
+// together a TTL after that sample.
+TEST_F(WindowsProcessProbeSeamTest, HeavyRefreshesStaySpreadAfterALateSample)
+{
+    constexpr int PROCESSES = 16;
+    fake().processes.clear();
+    for (DWORD i = 0; i < PROCESSES; ++i)
+    {
+        fake().processes.push_back(processWithPid(1000 + (i * 4)));
+    }
+    const auto ttlSeconds = static_cast<int>(std::chrono::ceil<std::chrono::seconds>(heavyTtl()).count());
+    WindowsProcessProbe probe(fakeFunctions());
+    (void) probe.enumerate();
+    for (int second = 1; second <= 2 * ttlSeconds; ++second) // Each process's staggered second refresh
+    {
+        fake().now += std::chrono::seconds(1);
+        (void) probe.enumerate();
+    }
+
+    fake().now += 3 * heavyTtl(); // A late sample: every process is overdue
+    int before = fake().affinityReads;
+    (void) probe.enumerate();
+    EXPECT_EQ(fake().affinityReads - before, PROCESSES) << "every overdue process refreshed";
+
+    std::vector<int> perSample;
+    for (int second = 1; second <= ttlSeconds; ++second)
+    {
+        before = fake().affinityReads;
+        fake().now += std::chrono::seconds(1);
+        (void) probe.enumerate();
+        perSample.push_back(fake().affinityReads - before);
+    }
+    EXPECT_EQ(std::ranges::fold_left(perSample, 0, std::plus<>{}), PROCESSES) << "each once in the TTL after it";
+    EXPECT_LE(std::ranges::max(perSample), PROCESSES / 2) << "still spread, not all in one sample";
+    EXPECT_GE(std::ranges::count_if(perSample, [](int reads) { return reads > 0; }), std::min(ttlSeconds, 4));
 }
 
 // --- Image path and publisher (#2982) ---------------------------------------------------------------
@@ -1904,14 +2160,14 @@ TEST_F(WindowsProcessProbeSeamTest, TheImagePathIsReadOnceAcrossHeavyRefreshes)
     EXPECT_EQ(find(probe.enumerate()).command, "C:\\fake\\app.exe");
     EXPECT_EQ(fake().imagePathCalls, 1);
 
-    // Past every TTL, twice: the owner is read again each time, the image path never is.
+    // Past every TTL, twice: the affinity is read again each time, the image path never is.
     fake().imagePath = L"C:\\elsewhere\\app.exe";
-    for (const auto& [wide, utf8] : {std::pair{L"bob", "bob"}, std::pair{L"carol", "carol"}})
+    for (const DWORD_PTR mask : {DWORD_PTR{0b11}, DWORD_PTR{0b111}})
     {
-        fake().user = wide;
+        fake().processMask = mask;
         fake().now += std::chrono::hours(1);
         const ProcessCounters process = find(probe.enumerate());
-        EXPECT_EQ(process.user, utf8);
+        EXPECT_EQ(process.cpuAffinity, CpuAffinity::fromMask(mask));
         EXPECT_EQ(process.command, "C:\\fake\\app.exe");
     }
     EXPECT_EQ(fake().imagePathCalls, 1);
@@ -1984,10 +2240,10 @@ TEST_F(WindowsProcessProbeSeamTest, TheArchitectureIsReadOnceAProcessAndAReusedP
 
     // Past every TTL: the other details are read again, the architecture never is.
     fake().processMachine = MachineMath::MACHINE_ARM64;
-    fake().user = L"bob";
+    fake().commandLine = L"app.exe --other";
     fake().now += std::chrono::hours(1);
     const ProcessCounters again = find(probe.enumerate());
-    EXPECT_EQ(again.user, "bob");
+    EXPECT_EQ(again.command, "app.exe --other");
     EXPECT_EQ(again.architecture, "x64 (emulated)");
     EXPECT_EQ(fake().processMachineCalls, 1);
 
@@ -3035,6 +3291,148 @@ TEST_F(WindowsProcessAppIdentityTest, AnUnpackagedProcesssWindowsAreLookedAtUnti
     fake().now += std::chrono::hours(1);
     EXPECT_EQ(find(probe.enumerate()).appUserModelId, "Contoso.Editor") << "kept once found";
     EXPECT_EQ(fakeApps().walks, 2) << "no walk while nothing is due";
+}
+
+// #5180: a process whose windows set no ID is looked at less and less often: a heavy TTL after the first look, then
+// WINDOW_APP_ID_SECOND_RETRY_SECONDS, then every WINDOW_APP_ID_LATER_RETRY_SECONDS.
+TEST_F(WindowsProcessAppIdentityTest, LooksThatFindNoIdBackOff)
+{
+    const std::chrono::milliseconds ttl = heavyTtl();
+    WindowsProcessProbe probe(appFunctions());
+    (void) probe.enumerate(); // Listed
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 1) << "the first look, the sample after it is listed";
+
+    int looks = 1;
+    const auto expectNextLookAfter = [&](std::chrono::steady_clock::duration wait)
+    {
+        fake().now += wait - std::chrono::milliseconds(1);
+        (void) probe.enumerate();
+        EXPECT_EQ(fakeApps().walks, looks) << "not before its wait";
+        fake().now += std::chrono::milliseconds(1);
+        (void) probe.enumerate();
+        EXPECT_EQ(fakeApps().walks, ++looks) << "looked at once its wait has passed";
+    };
+    expectNextLookAfter(ttl);
+    expectNextLookAfter(std::chrono::seconds(Domain::Sampling::WINDOW_APP_ID_SECOND_RETRY_SECONDS));
+    expectNextLookAfter(std::chrono::seconds(Domain::Sampling::WINDOW_APP_ID_LATER_RETRY_SECONDS));
+    expectNextLookAfter(std::chrono::seconds(Domain::Sampling::WINDOW_APP_ID_LATER_RETRY_SECONDS));
+
+    fakeApps().windowIds[PID] = "Contoso.Editor"; // Found on the next look, and kept
+    fake().now += std::chrono::seconds(Domain::Sampling::WINDOW_APP_ID_LATER_RETRY_SECONDS);
+    EXPECT_EQ(find(probe.enumerate()).appUserModelId, "Contoso.Editor");
+    EXPECT_EQ(fakeApps().walks, ++looks);
+}
+
+/// The windows the fake walk finds this sample (#5180): each a visible top-level window of the process given.
+std::vector<Windows::TopLevelWindow>& fakeWindows()
+{
+    static std::vector<Windows::TopLevelWindow> windows;
+    return windows;
+}
+
+// #5180: a process that shows more of the windows the lookup reads than it has since its back-off last started over is
+// looked at on that sample, however long its wait, and its back-off starts over. The same windows, fewer, or a window
+// closed and opened again change nothing.
+TEST_F(WindowsProcessAppIdentityTest, ANewVisibleWindowStartsTheBackOffOver)
+{
+    const std::chrono::milliseconds ttl = heavyTtl();
+    fakeWindows() = {{.pid = PID}};
+    WindowsProcessProbeFunctions functions = appFunctions();
+    functions.system.topLevelWindows = [](std::vector<Windows::TopLevelWindow>& windows)
+    {
+        windows = fakeWindows();
+    };
+    WindowsProcessProbe probe(functions);
+    (void) probe.enumerate(); // Listed
+    (void) probe.enumerate();
+    fake().now += ttl;
+    (void) probe.enumerate();
+    fake().now += std::chrono::seconds(Domain::Sampling::WINDOW_APP_ID_SECOND_RETRY_SECONDS);
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 3) << "three looks: the next waits WINDOW_APP_ID_LATER_RETRY_SECONDS";
+
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}, {.pid = PID + 4}}; // Another process's window: not this one's
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 3);
+
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}, {.pid = PID + 4}, {.pid = PID}}; // A window of its own
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 4) << "looked at on the sample that shows it";
+    EXPECT_EQ(fakeApps().lastWalkPids, (std::vector<std::uint32_t>{PID}));
+
+    fake().now += ttl - std::chrono::milliseconds(1);
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 4) << "the same windows: its new wait holds";
+    fake().now += std::chrono::milliseconds(1);
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 5) << "a heavy TTL on: the back-off started over";
+
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}}; // One closed: no look
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 5);
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}, {.pid = PID}}; // And opened again: no more than it had, so no look
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 5);
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}, {.pid = PID}, {.pid = PID}}; // More than it had: a look
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 6);
+
+    fakeApps().windowIds[PID] = "Contoso.Editor";
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}, {.pid = PID}, {.pid = PID}, {.pid = PID}};
+    EXPECT_EQ(find(probe.enumerate()).appUserModelId, "Contoso.Editor");
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}, {.pid = PID}, {.pid = PID}, {.pid = PID}, {.pid = PID}};
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 7) << "found once: no window makes it look again";
+}
+
+// #5180: windows the lookup never reads don't start the back-off over. An owned popup (a tooltip, menu or dropdown)
+// coming and going as the pointer moves, or a window that stops answering, leaves the process on its wait.
+TEST_F(WindowsProcessAppIdentityTest, APopupOrHungWindowComingAndGoingDoesntStartTheBackOffOver)
+{
+    const std::chrono::milliseconds ttl = heavyTtl();
+    fakeWindows() = {{.pid = PID}};
+    WindowsProcessProbeFunctions functions = appFunctions();
+    functions.system.topLevelWindows = [](std::vector<Windows::TopLevelWindow>& windows)
+    {
+        windows = fakeWindows();
+    };
+    WindowsProcessProbe probe(functions);
+    (void) probe.enumerate(); // Listed
+    (void) probe.enumerate();
+    fake().now += ttl;
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 2) << "two looks: the next waits WINDOW_APP_ID_SECOND_RETRY_SECONDS";
+
+    for (int second = 1; second < Domain::Sampling::WINDOW_APP_ID_SECOND_RETRY_SECONDS; ++second)
+    {
+        fake().now += std::chrono::seconds(1);
+        switch (second % 3)
+        {
+        case 0:
+            fakeWindows() = {{.pid = PID}, {.pid = PID, .owned = true}}; // A tooltip shows
+            break;
+        case 1:
+            fakeWindows() = {{.pid = PID}, {.pid = PID, .owned = true}, {.pid = PID, .owned = true}}; // And a menu
+            break;
+        default:
+            fakeWindows() = {{.pid = PID}, {.pid = PID, .hung = true}}; // A window that stopped answering
+            break;
+        }
+        (void) probe.enumerate();
+    }
+    EXPECT_EQ(fakeApps().walks, 2) << "none of them is a window the lookup reads";
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}};
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 3) << "looked at once its wait has passed, as before";
 }
 
 // #3705: a sample that looks for window IDs walks the desktop once, the Not responding check and the lookup

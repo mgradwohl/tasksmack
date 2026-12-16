@@ -85,6 +85,77 @@ TEST(CalculateDetailTTLsFromTotalRAMBytesTest, ZeroBytesFallsIntoLowestTier)
 }
 
 // ---------------------------------------------------------------------------
+// heavyRefreshPhase (#5180): each process's place in the heavy TTL, from its PID
+// ---------------------------------------------------------------------------
+
+// Within the TTL, the same for the same PID, and nothing to spread over a TTL of zero.
+TEST(HeavyRefreshPhaseTest, IsWithinTheTtlAndTheSameForAPid)
+{
+    for (const auto ttl : {std::chrono::milliseconds(4000), std::chrono::milliseconds(15000), std::chrono::milliseconds(1)})
+    {
+        for (std::uint32_t pid = 0; pid < 4000; pid += 4)
+        {
+            const std::chrono::milliseconds phase = heavyRefreshPhase(pid, ttl);
+            EXPECT_GE(phase.count(), 0);
+            EXPECT_LT(phase, ttl);
+            EXPECT_EQ(phase, heavyRefreshPhase(pid, ttl));
+        }
+    }
+    EXPECT_EQ(heavyRefreshPhase(1234, std::chrono::milliseconds(0)), std::chrono::milliseconds(0));
+    EXPECT_EQ(heavyRefreshPhase(0xFFFF'FFFCU, std::chrono::milliseconds(-1)), std::chrono::milliseconds(0));
+    EXPECT_LT(heavyRefreshPhase(0xFFFF'FFFCU, std::chrono::milliseconds(15000)), std::chrono::milliseconds(15000));
+}
+
+// A run of PIDs, as Windows hands them out (steps of 4), lands in every quarter of the TTL about equally: the
+// 1 s samples a 4 s TTL spans each get a quarter of the heavy refreshes, not all of them in one.
+TEST(HeavyRefreshPhaseTest, ARunOfPidsIsSpreadEvenlyOverTheTtl)
+{
+    constexpr std::chrono::milliseconds TTL{4000};
+    constexpr std::uint32_t PROCESSES = 400;
+    std::vector<int> quarters(4, 0);
+    for (std::uint32_t i = 0; i < PROCESSES; ++i)
+    {
+        const std::uint32_t pid = 9000 + (i * 4);
+        ++quarters.at(static_cast<std::size_t>(heavyRefreshPhase(pid, TTL) / std::chrono::milliseconds(1000)));
+    }
+    for (const int count : quarters)
+    {
+        EXPECT_NEAR(count, PROCESSES / 4.0, PROCESSES / 20.0) << "each quarter within 5% of the processes of a quarter";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// nextHeavyRefreshAfter (#5180): a staggered process's next deadline keeps its place in the TTL
+// ---------------------------------------------------------------------------
+
+TEST(NextHeavyRefreshAfterTest, ARefreshOnTimeIsDueOneTtlAfterItsDeadline)
+{
+    using std::chrono::milliseconds;
+    const std::chrono::steady_clock::time_point deadline{std::chrono::seconds(100)};
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline, milliseconds(4000)), deadline + milliseconds(4000));
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline + milliseconds(700), milliseconds(4000)), deadline + milliseconds(4000))
+        << "a sample after the deadline doesn't move the next one";
+}
+
+TEST(NextHeavyRefreshAfterTest, ALateRefreshSkipsTheTtlsItMissedAndKeepsItsPlace)
+{
+    using std::chrono::milliseconds;
+    const std::chrono::steady_clock::time_point deadline{std::chrono::seconds(100)};
+    const auto late = deadline + milliseconds(3 * 4000) + milliseconds(250);
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, late, milliseconds(4000)), deadline + milliseconds(4 * 4000));
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline + milliseconds(8000), milliseconds(4000)), deadline + milliseconds(12000))
+        << "a deadline that lands on the sample is past, so the next is a TTL on";
+}
+
+TEST(NextHeavyRefreshAfterTest, ADeadlineNotReachedStandsAndNoTtlIsDueAtOnce)
+{
+    using std::chrono::milliseconds;
+    const std::chrono::steady_clock::time_point deadline{std::chrono::seconds(100)};
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline - milliseconds(1), milliseconds(4000)), deadline);
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline + milliseconds(5), milliseconds(0)), deadline + milliseconds(5));
+}
+
+// ---------------------------------------------------------------------------
 // classifyEStatsRow (#1100): the per-row decision shared by the IPv4 and IPv6 EStats walks
 // ---------------------------------------------------------------------------
 
@@ -1095,8 +1166,10 @@ TEST(CpuAffinityFromGroupMasksTest, OneGroupMatchesTheSingleMask)
 
 TEST(CpuAffinityFromGroupMasksTest, TwoFullGroupsOf64AreCpus0To127)
 {
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 64, .activeMask = FULL_GROUP}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+    };
     const std::vector<GroupAffinityMask> masks{{.group = 0, .mask = FULL_GROUP}, {.group = 1, .mask = FULL_GROUP}};
     const CpuAffinity affinity = cpuAffinityFromGroupMasks(masks, groups);
     EXPECT_EQ(affinity, cpuList("0-127"));
@@ -1105,8 +1178,10 @@ TEST(CpuAffinityFromGroupMasksTest, TwoFullGroupsOf64AreCpus0To127)
 
 TEST(CpuAffinityFromGroupMasksTest, GroupOrderInTheListDoesNotMatter)
 {
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 64, .activeMask = FULL_GROUP}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+    };
     const std::vector<GroupAffinityMask> masks{{.group = 1, .mask = 0x1}, {.group = 0, .mask = 0x1}};
     EXPECT_EQ(cpuAffinityFromGroupMasks(masks, groups), cpuList("0,64"));
 }
@@ -1114,17 +1189,21 @@ TEST(CpuAffinityFromGroupMasksTest, GroupOrderInTheListDoesNotMatter)
 TEST(CpuAffinityFromGroupMasksTest, UnevenGroupsOffsetByTheEarlierGroupsSizes)
 {
     // 40 + 40 + 16 processors: group 1 starts at CPU 40, group 2 at 80.
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 40, .activeMask = (std::uint64_t{1} << 40U) - 1U},
-                                                   {.maximumProcessors = 40, .activeMask = (std::uint64_t{1} << 40U) - 1U},
-                                                   {.maximumProcessors = 16, .activeMask = 0xFFFF}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 40, .activeMask = (std::uint64_t{1} << 40U) - 1U},
+        {.maximumProcessors = 40, .activeMask = (std::uint64_t{1} << 40U) - 1U},
+        {.maximumProcessors = 16, .activeMask = 0xFFFF},
+    };
     const std::vector<GroupAffinityMask> masks{{.group = 0, .mask = 0x3}, {.group = 1, .mask = 0xF}, {.group = 2, .mask = 0x8001}};
     EXPECT_EQ(cpuAffinityFromGroupMasks(masks, groups), cpuList("0-1,40-43,80,95"));
 }
 
 TEST(CpuAffinityFromGroupMasksTest, RestrictedToGroupOneOnly)
 {
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 64, .activeMask = FULL_GROUP}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+    };
     const std::vector<GroupAffinityMask> masks{{.group = 1, .mask = FULL_GROUP}};
     EXPECT_EQ(cpuAffinityFromGroupMasks(masks, groups), cpuList("64-127"));
     const std::vector<GroupAffinityMask> some{{.group = 1, .mask = 0xF0}};
@@ -1134,8 +1213,10 @@ TEST(CpuAffinityFromGroupMasksTest, RestrictedToGroupOneOnly)
 TEST(CpuAffinityFromGroupMasksTest, GapsWithinAndAcrossGroupsArePreserved)
 {
     // Alternate processors, and the high bit of group 0 next to the low bit of group 1.
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 64, .activeMask = FULL_GROUP}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+    };
     const std::vector<GroupAffinityMask> masks{{.group = 0, .mask = 0x5 | (std::uint64_t{1} << 63U)}, {.group = 1, .mask = 0x1 | 0x100}};
     EXPECT_EQ(cpuAffinityFromGroupMasks(masks, groups), cpuList("0,2,63-64,72"));
 }
@@ -1144,20 +1225,26 @@ TEST(CpuAffinityFromGroupMasksTest, NumbersByMaximumCountsLeavingRoomForHotAdd)
 {
     // Group 0 has room for 64 but 48 are active: group 1 still starts at CPU 64, as the per-core
     // coreIds do (processorGroupFirstCoreIds()).
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = (std::uint64_t{1} << 48U) - 1U},
-                                                   {.maximumProcessors = 64, .activeMask = FULL_GROUP}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = (std::uint64_t{1} << 48U) - 1U},
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+    };
     const std::vector<GroupAffinityMask> masks{{.group = 0, .mask = (std::uint64_t{1} << 48U) - 1U}, {.group = 1, .mask = 0x3}};
     EXPECT_EQ(cpuAffinityFromGroupMasks(masks, groups), cpuList("0-47,64-65"));
 }
 
 TEST(CpuAffinityFromGroupMasksTest, DuplicateGroupsCombineAndInvalidOnesAreDropped)
 {
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 8, .activeMask = 0xFF},
-                                                   {.maximumProcessors = 8, .activeMask = 0xFF}};
-    const std::vector<GroupAffinityMask> masks{{.group = 1, .mask = 0x1},
-                                               {.group = 1, .mask = 0x2},
-                                               {.group = 0, .mask = 0x100}, // Beyond group 0's 8 processors
-                                               {.group = 5, .mask = 0xFF}}; // No such group
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 8, .activeMask = 0xFF},
+        {.maximumProcessors = 8, .activeMask = 0xFF},
+    };
+    const std::vector<GroupAffinityMask> masks{
+        {.group = 1, .mask = 0x1},
+        {.group = 1, .mask = 0x2},
+        {.group = 0, .mask = 0x100}, // Beyond group 0's 8 processors
+        {.group = 5, .mask = 0xFF},
+    }; // No such group
     EXPECT_EQ(cpuAffinityFromGroupMasks(masks, groups), cpuList("8-9"));
     EXPECT_TRUE(cpuAffinityFromGroupMasks({}, groups).empty());
     EXPECT_TRUE(cpuAffinityFromGroupMasks(masks, {}).empty());
@@ -1165,8 +1252,10 @@ TEST(CpuAffinityFromGroupMasksTest, DuplicateGroupsCombineAndInvalidOnesAreDropp
 
 TEST(GroupMasksFromProcessTest, OneGroupTakesTheProcessMask)
 {
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 64, .activeMask = FULL_GROUP}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+    };
     const std::vector<std::uint16_t> processGroups{1};
     const auto masks = groupMasksFromProcess(processGroups, 0xF0, groups, true);
     ASSERT_TRUE(masks.has_value());
@@ -1178,8 +1267,10 @@ TEST(GroupMasksFromProcessTest, OneFullGroupIsTheDefaultSpanWhereThreadsMaySpan)
     // Review #1434: on Windows 11 / Server 2022+ a process that spans every group by default lists
     // only its primary group, with that group's full mask. Read as the span over every group (the
     // default, by far the common case), not as the primary group alone.
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 32, .activeMask = 0xFFFF'FFFF}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 32, .activeMask = 0xFFFF'FFFF},
+    };
     const std::vector<std::uint16_t> primaryOnly{1};
     const auto spanned = groupMasksFromProcess(primaryOnly, 0xFFFF'FFFF, groups, true);
     ASSERT_TRUE(spanned.has_value());
@@ -1206,8 +1297,10 @@ TEST(GroupMasksFromProcessTest, OneFullGroupIsTheDefaultSpanWhereThreadsMaySpan)
 TEST(GroupMasksFromProcessTest, DefaultSpanOverEveryGroupNeedsNoThreads)
 {
     // Windows 11 / Server 2022+: spans both groups, primary-group mask unrestricted.
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 64, .activeMask = FULL_GROUP}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+    };
     const std::vector<std::uint16_t> processGroups{0, 1};
     const auto masks = groupMasksFromProcess(processGroups, FULL_GROUP, groups, true);
     ASSERT_TRUE(masks.has_value());
@@ -1216,8 +1309,10 @@ TEST(GroupMasksFromProcessTest, DefaultSpanOverEveryGroupNeedsNoThreads)
 
 TEST(GroupMasksFromProcessTest, AmbiguousReadsNeedTheThreads)
 {
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 32, .activeMask = 0xFFFF'FFFF}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 32, .activeMask = 0xFFFF'FFFF},
+    };
     const std::vector<std::uint16_t> both{0, 1};
     // Threads explicitly in several groups: GetProcessAffinityMask reports 0.
     EXPECT_FALSE(groupMasksFromProcess(both, 0, groups, true).has_value());
@@ -1304,8 +1399,10 @@ TEST(GroupMasksFromThreadsTest, FullThreadsCoveringEveryGroupAgreeEitherWay)
 TEST(GroupMasksFromThreadsTest, AFullThreadWithAnInactiveGroupIsJudgedOnActiveProcessors)
 {
     // Group 1 has room for 64 but only 32 active: a thread with all 32 is full there.
-    const std::vector<ProcessorGroupLayout> groups{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 64, .activeMask = 0xFFFF'FFFF}};
+    const std::vector<ProcessorGroupLayout> groups{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = 0xFFFF'FFFF},
+    };
     const std::vector<std::uint16_t> processGroups{0, 1};
     const ThreadGroupAffinityReads reads{.masks = {{.group = 0, .mask = FULL_GROUP}, {.group = 1, .mask = 0xFFFF'FFFF}}, .complete = true};
     EXPECT_EQ(cpuAffinityFromGroupMasks(groupMasksFromThreads(processGroups, reads, groups, true), groups), cpuList("0-95"));
@@ -1317,10 +1414,14 @@ TEST(GroupMasksFromProcessTest, DefaultSpanFollowsTheCurrentActiveMasks)
     // Group 1 hot-adds processors 32-63: a process spanning every group by default now reports
     // the full mask, which only the refreshed layout recognises as the default span.
     const std::vector<std::uint16_t> processGroups{0, 1};
-    const std::vector<ProcessorGroupLayout> before{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                   {.maximumProcessors = 64, .activeMask = 0xFFFF'FFFF}};
-    const std::vector<ProcessorGroupLayout> after{{.maximumProcessors = 64, .activeMask = FULL_GROUP},
-                                                  {.maximumProcessors = 64, .activeMask = FULL_GROUP}};
+    const std::vector<ProcessorGroupLayout> before{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = 0xFFFF'FFFF},
+    };
+    const std::vector<ProcessorGroupLayout> after{
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+        {.maximumProcessors = 64, .activeMask = FULL_GROUP},
+    };
     EXPECT_FALSE(groupMasksFromProcess(processGroups, FULL_GROUP, before, true).has_value());
     const auto masks = groupMasksFromProcess(processGroups, FULL_GROUP, after, true);
     ASSERT_TRUE(masks.has_value());
