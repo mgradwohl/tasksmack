@@ -4,6 +4,7 @@
 // unit-tested directly, without going through dlopen()/the ROCm SMI mock library. See
 // CONTRIBUTING.md's "extract the pure decision logic into a small header" pattern.
 
+#include "Platform/GPUTypes.h"
 #include "Platform/Linux/PciRuntimePm.h"
 
 #include <array>
@@ -194,6 +195,24 @@ using DeviceIdLookupFn = std::uint32_t (*)(std::uint32_t, std::uint64_t*);
 /// The sysfs name ("0000:03:00.0") of the PCI device whose rsmi_dev_pci_id_get() BDF id is `bdfId`,
 /// for its power/runtime_status (#1117). ROCm SMI packs it as
 /// (domain << 32) | (bus << 8) | (device << 3) | function.
+/// The bus, device and function ROCm SMI's BDF id packs, as GPUInfo::pciLocation: what ties the GPU to its
+/// amdgpu hwmon chip on the GPU tab (#4876).
+[[nodiscard]] constexpr PciLocation pciLocation(std::uint64_t bdfId) noexcept
+{
+    constexpr unsigned DOMAIN_SHIFT = 32U;
+    constexpr unsigned BUS_SHIFT = 8U;
+    constexpr unsigned DEVICE_SHIFT = 3U;
+    constexpr std::uint64_t BUS_MASK = 0xFFU;
+    constexpr std::uint64_t DEVICE_MASK = 0x1FU;
+    constexpr std::uint64_t FUNCTION_MASK = 0x7U;
+    return PciLocation{
+        .bus = static_cast<std::uint32_t>((bdfId >> BUS_SHIFT) & BUS_MASK),
+        .device = static_cast<std::uint32_t>((bdfId >> DEVICE_SHIFT) & DEVICE_MASK),
+        .function = static_cast<std::uint32_t>(bdfId & FUNCTION_MASK),
+        .domain = static_cast<std::uint32_t>(bdfId >> DOMAIN_SHIFT),
+    };
+}
+
 [[nodiscard]] inline std::string sysfsPciAddress(std::uint64_t bdfId)
 {
     constexpr unsigned DOMAIN_SHIFT = 32U;

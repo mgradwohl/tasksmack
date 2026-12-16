@@ -62,7 +62,7 @@ ModulesReadResult LinuxProcessModulesReader::readModules(const ProcessTarget& ta
     // One handle on the process's /proc directory: once open it keeps naming this process, so a file
     // read through it after the process exits fails instead of reaching the PID's next owner.
     const std::string dirPath = m_ProcRoot + "/" + std::to_string(target.pid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const FdGuard dir(::open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (dir.get() < 0)
     {

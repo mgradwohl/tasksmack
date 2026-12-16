@@ -1,7 +1,9 @@
-// Only compile on Linux with required headers
-#if defined(__linux__) && __has_include(<linux/inet_diag.h>) && __has_include(<linux/sock_diag.h>)
-
 #include "NetlinkSocketStats.h"
+
+#include "ErrnoText.h"
+
+// Linux only: parseable elsewhere (Windows clangd), where it is empty.
+#if defined(__linux__)
 
 #include "InetSocketTable.h"
 #include "Platform/IProcessConnections.h"
@@ -20,21 +22,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <exception>
 #include <filesystem>
-#include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <system_error>
-#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-// NOLINTBEGIN(misc-include-cleaner) - POSIX/Linux headers: include-cleaner lacks mappings for ssize_t, strerror_r, IPPROTO_*
+// NOLINTBEGIN(misc-include-cleaner) - POSIX/Linux headers: include-cleaner lacks mappings for ssize_t, IPPROTO_*
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/inet_diag.h>
@@ -61,37 +60,6 @@ constexpr std::size_t NETLINK_BUFFER_SIZE = 65536;
 // thread. Without this, a kernel dump that never emits its multipart terminator (memory
 // pressure, a namespace/container quirk) would hang the sampler thread indefinitely.
 constexpr long NETLINK_RECV_TIMEOUT_MS = 2000;
-
-/// Thread-safe strerror wrapper using strerror_r
-/// Handles both GNU (returns char*) and POSIX (returns int) versions using compile-time detection
-[[nodiscard]] std::string safeStrerror(int errnum)
-{
-    std::array<char, 256> buffer{};
-
-    // NOLINTNEXTLINE(concurrency-mt-unsafe,misc-include-cleaner,misc-const-correctness) - thread-safe strerror_r; include-cleaner false positive for POSIX; not const, as the branches below test decltype(result)
-    auto* result = strerror_r(errnum, buffer.data(), buffer.size());
-
-    // Handle both GNU (returns char*) and POSIX (returns int) variants
-    if constexpr (std::is_same_v<decltype(result), char*>)
-    {
-        // GNU variant: returns char* (may return static string or use buffer)
-        if (result != nullptr)
-        {
-            return {result};
-        }
-    }
-    else if constexpr (std::is_same_v<decltype(result), int>)
-    {
-        // POSIX/XSI variant: returns int, string is in buffer
-        // NOLINTNEXTLINE(modernize-use-nullptr) - POSIX variant: result is int, not pointer
-        if (result == 0)
-        {
-            return {buffer.data()};
-        }
-    }
-
-    return std::format("Unknown error {}", errnum);
-}
 
 // Request structure for inet_diag with extensions
 // Note: nlmsghdr and inet_diag_req_v2 are kernel structures with well-defined layouts.
@@ -133,7 +101,6 @@ bool parseTcpInfo(const inet_diag_msg* diagMsg, std::size_t msgLen, SocketStats&
     // macros use char* internally and attributes are RTA_ALIGNTO (4-byte) aligned, which
     // satisfies rtattr's 2-byte alignment. Payloads with stricter alignment (tcp_info) are
     // copied out with memcpy rather than accessed in place.
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-align"
     // Stepped by hand, not with RTA_OK/RTA_NEXT (#4387): those subtract from an unsigned remainder, which a last
@@ -178,7 +145,6 @@ bool parseTcpInfo(const inet_diag_msg* diagMsg, std::size_t msgLen, SocketStats&
         }
     }
 #pragma clang diagnostic pop
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     return false;
 }
 
@@ -212,7 +178,7 @@ class SockDiagTransport final : public INetlinkTransport
     {
         if (m_Socket < 0)
         {
-            spdlog::debug("Failed to create NETLINK_SOCK_DIAG socket: {}", safeStrerror(errno));
+            spdlog::debug("Failed to create NETLINK_SOCK_DIAG socket: {}", Posix::errnoText(errno));
             return;
         }
 
@@ -226,7 +192,7 @@ class SockDiagTransport final : public INetlinkTransport
         // NOLINTNEXTLINE(misc-include-cleaner) - SOL_SOCKET/SO_RCVTIMEO are provided by <sys/socket.h> (already included)
         if (setsockopt(m_Socket, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, sizeof(recvTimeout)) < 0)
         {
-            spdlog::debug("Failed to set SO_RCVTIMEO on netlink socket, not using it: {}", safeStrerror(errno));
+            spdlog::debug("Failed to set SO_RCVTIMEO on netlink socket, not using it: {}", Posix::errnoText(errno));
             closeSocket();
             return;
         }
@@ -239,7 +205,7 @@ class SockDiagTransport final : public INetlinkTransport
 
         if (bind(m_Socket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0)
         {
-            spdlog::debug("Failed to bind netlink socket: {}", safeStrerror(errno));
+            spdlog::debug("Failed to bind netlink socket: {}", Posix::errnoText(errno));
             closeSocket();
             return;
         }
@@ -292,7 +258,7 @@ class SockDiagTransport final : public INetlinkTransport
                                            buffer.data(),
                                            buffer.size(),
                                            nonBlocking ? MSG_DONTWAIT : 0,
-                                           // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the sockets API
+                                           // the sockets API
                                            reinterpret_cast<sockaddr*>(&from),
                                            &fromLen);
             if (len < 0 || (fromLen >= sizeof(from) && from.nl_pid == 0))
@@ -380,7 +346,7 @@ template<std::invocable<const void*, std::size_t> OnSocket>
     const NetlinkIoResult sent = transport.send(std::as_bytes(std::span{&req, 1}));
     if (sent.bytes < 0)
     {
-        spdlog::debug("Failed to send inet_diag request for family {}: {}", family, safeStrerror(sent.error));
+        spdlog::debug("Failed to send inet_diag request for family {}: {}", family, Posix::errnoText(sent.error));
         return InetDumpOutcome::Failed;
     }
 
@@ -398,7 +364,7 @@ template<std::invocable<const void*, std::size_t> OnSocket>
             spdlog::debug("{} inet_diag response for family {}: {}",
                           isWouldBlock(received.error) ? "Timed out waiting for" : "Failed to receive",
                           family,
-                          safeStrerror(received.error));
+                          Posix::errnoText(received.error));
             return InetDumpOutcome::Failed;
         }
         if (received.bytes == 0)
@@ -410,7 +376,6 @@ template<std::invocable<const void*, std::size_t> OnSocket>
         // Parse netlink messages
         // Suppress alignment warning - the caller's buffer is aligned for nlmsghdr and kernel
         // netlink protocol guarantees proper alignment of messages
-        // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-align"
         // Stepped by hand, not with NLMSG_OK/NLMSG_NEXT (#4387): those subtract from an unsigned remainder, which a
@@ -459,7 +424,7 @@ template<std::invocable<const void*, std::size_t> OnSocket>
                     std::memcpy(&status, NLMSG_DATA(nlh), sizeof(status));
                     if (status < 0)
                     {
-                        spdlog::debug("inet_diag dump for family {} failed: {}", family, safeStrerror(-status));
+                        spdlog::debug("inet_diag dump for family {} failed: {}", family, Posix::errnoText(-status));
                         return InetDumpOutcome::Failed;
                     }
                 }
@@ -488,7 +453,7 @@ template<std::invocable<const void*, std::size_t> OnSocket>
                 // Any other error (EBUSY, ENOMEM, ...) is a failed reading, not an empty one: taken as
                 // complete it would drop every socket's baseline and credit their lifetime bytes when
                 // they reappear.
-                spdlog::debug("Netlink error for family {}: {}", family, safeStrerror(-errorCode));
+                spdlog::debug("Netlink error for family {}: {}", family, Posix::errnoText(-errorCode));
                 return InetDumpOutcome::Failed;
             }
 
@@ -498,7 +463,6 @@ template<std::invocable<const void*, std::size_t> OnSocket>
             }
         }
 #pragma clang diagnostic pop
-        // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     }
 }
 
@@ -579,44 +543,7 @@ NetlinkSocketStats::NetlinkSocketStats(std::unique_ptr<INetlinkTransport> transp
         return;
     }
 
-    // Issue a best-effort INET_DIAG query as a warm-up / sanity check.
-    // Note: availability is currently based solely on successful socket creation/bind;
-    // a failure in this initial query does NOT change m_Available. Caught rather than
-    // propagated: an exception here (e.g. std::bad_alloc while collecting results) must not
-    // escape the constructor (#773).
-    try
-    {
-        std::vector<SocketStats> testResults;
-        [[maybe_unused]] const bool complete = queryTcpSockets(testResults);
-    }
-    catch (const std::exception& e)
-    {
-        // The logging call itself can allocate (message formatting) and thus throw under the
-        // same OOM condition this guard exists for; catching it here too, instead of just the
-        // query above, keeps this whole catch path non-throwing.
-        try
-        {
-            spdlog::debug("Netlink warm-up query threw: {}", e.what());
-        }
-        catch (...) // NOLINT(bugprone-empty-catch) -- intentional: logging is best-effort here,
-                    // must not throw
-        {}
-    }
-    catch (...)
-    {
-        // Non-std::exception throw (unlikely, but the surrounding try/catch's entire purpose
-        // is to guarantee this constructor can't throw).
-        try
-        {
-            spdlog::debug("Netlink warm-up query threw a non-standard exception");
-        }
-        catch (...) // NOLINT(bugprone-empty-catch) -- intentional: logging is best-effort here,
-                    // must not throw
-        {}
-    }
-
-    // Set available - the socket is considered functional if it was created and bound,
-    // even if there are no TCP sockets yet or the warm-up query fails.
+    // Available once the socket is created and bound. No warm-up dump (#4392): the first reading is the first query.
     m_Available = true;
     spdlog::info("Netlink INET_DIAG available for per-process network monitoring (cache TTL: {}ms)", m_CacheTtl.count());
 }
@@ -637,7 +564,7 @@ std::vector<SocketStats> NetlinkSocketStats::queryAllSockets(std::chrono::steady
     // Check if cache is still valid.
     // Note: Timestamp is intentionally captured AFTER acquiring the lock to ensure
     // consistent cache behavior under concurrent access.
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = m_Clock ? m_Clock() : std::chrono::steady_clock::now();
     const auto cacheAge = now - m_LastQueryTime;
 
     if ((m_CacheTtl.count() > 0) && (m_LastQueryTime != std::chrono::steady_clock::time_point{}) && (cacheAge < m_CacheTtl))
@@ -682,29 +609,19 @@ std::vector<SocketStats> NetlinkSocketStats::queryAllSockets(std::chrono::steady
     return m_CachedResults;
 }
 
-std::vector<SocketStats> NetlinkSocketStats::queryAllSocketsUncached()
+void NetlinkSocketStats::setCacheTtl(std::chrono::milliseconds cacheTtl)
 {
-    if (!m_Available || !m_Transport)
-    {
-        return {};
-    }
-
-    // Lock for thread-safe socket operations
-    // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) - intentional: socket must be protected
     const std::scoped_lock lock(m_SocketMutex);
-
-    std::vector<SocketStats> results;
-    results.reserve(256);
-    if (!queryTcpSockets(results))
-    {
-        return {};
-    }
-
-    // Intentionally NOT updating cache - this is a true bypass for benchmarks/testing
-    return results;
+    m_CacheTtl = cacheTtl;
 }
 
-void NetlinkSocketStats::invalidateCache() noexcept
+std::chrono::milliseconds NetlinkSocketStats::cacheTtl() const
+{
+    const std::scoped_lock lock(m_SocketMutex);
+    return m_CacheTtl;
+}
+
+void NetlinkSocketStats::invalidateCacheForTesting() noexcept
 {
     const std::scoped_lock lock(m_SocketMutex);
     m_CachedResults.clear();
@@ -772,7 +689,7 @@ std::unordered_map<std::uint64_t, SocketOwner> buildInodeToPidMap(const std::fil
         // Open /proc/[pid] once and read both its fd links and its stat through that handle: it
         // stays bound to this process, so if the process exits and its PID is reused mid-scan the
         // reads fail rather than mixing the two processes (#1336).
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const Posix::FdGuard pidDirFd(::open(procEntry.path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (pidDirFd.get() == -1)
         {
@@ -816,4 +733,4 @@ void addSocketOwner(std::unordered_map<std::uint64_t, SocketOwner>& inodeToPid, 
 
 } // namespace Platform
 
-#endif // __linux__ && headers available
+#endif // __linux__

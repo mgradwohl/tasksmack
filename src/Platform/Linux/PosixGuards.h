@@ -1,7 +1,7 @@
 #pragma once
 
-// The one set of RAII owners for POSIX descriptors the Linux probes use (#1183): a file descriptor
-// and a DIR* stream. Each probe used to carry its own copy (FdGuard twice, UniqueFd, DirGuard).
+// The one set of RAII owners for POSIX descriptors on Linux (#1183, #4414): a file descriptor and a DIR* stream, for
+// the probes and App alike. Each used to carry its own copy (FdGuard twice, UniqueFd, DirGuard, DirectoryFd, OwnedFd).
 
 #if defined(__linux__) && __has_include(<unistd.h>) && __has_include(<dirent.h>)
 
@@ -15,10 +15,12 @@ namespace Platform::Posix
 
 /// Owns a POSIX file descriptor and closes it on every path, including exception paths (e.g.
 /// std::vector reserve/insert can throw on OOM). A negative descriptor -- a failed open() -- owns
-/// nothing. Move-only: copying would let two guards close the same descriptor.
-class FdGuard
+/// nothing. Move-only: copying would let two guards close the same descriptor. [[nodiscard]], so a guard made and
+/// dropped at once (`FdGuard(::open(...));`, which closes what it opened) doesn't compile.
+class [[nodiscard]] FdGuard
 {
   public:
+    FdGuard() noexcept = default;
     explicit FdGuard(int fd) noexcept : m_Fd(fd)
     {}
 
@@ -48,6 +50,18 @@ class FdGuard
         return m_Fd;
     }
 
+    /// Whether it owns a descriptor.
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return m_Fd >= 0;
+    }
+
+    /// Gives up the descriptor without closing it: the caller owns it now (-1 when there was none).
+    [[nodiscard]] int release() noexcept
+    {
+        return std::exchange(m_Fd, -1);
+    }
+
   private:
     void reset() noexcept
     {
@@ -58,12 +72,12 @@ class FdGuard
         m_Fd = -1;
     }
 
-    int m_Fd;
+    int m_Fd = -1;
 };
 
 /// Owns a DIR* stream (opendir()/fdopendir()) and closedir()s it on every path. nullptr owns
-/// nothing. Move-only, like FdGuard.
-class DirGuard
+/// nothing. Move-only and [[nodiscard]], like FdGuard.
+class [[nodiscard]] DirGuard
 {
   public:
     explicit DirGuard(DIR* dir) noexcept : m_Dir(dir)

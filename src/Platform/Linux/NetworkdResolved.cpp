@@ -1,5 +1,6 @@
 // systemd-networkd's DHCP leases and systemd-resolved's per-link DNS, over D-Bus. Split out of SystemdBus.cpp (#2171).
 
+#include "ErrnoText.h"
 #include "Platform/Linux/LinuxNetworkAdapters.h"
 #include "Platform/Linux/SystemdBus.h"
 
@@ -120,8 +121,7 @@ struct NetworkdSession
         session.opened = true;
         if (const int result = openSystemBus(session.bus); result < 0)
         {
-            session.stopped =
-                std::string("The system bus couldn't be reached: ") + std::strerror(-result); // NOLINT(concurrency-mt-unsafe) - as above
+            session.stopped = std::string("The system bus couldn't be reached: ") + Posix::errnoText(-result);
         }
     }
     if (!session.stopped.empty())
@@ -304,8 +304,7 @@ struct ResolvedSession
         session.opened = true;
         if (const int result = openSystemBus(session.bus); result < 0)
         {
-            session.stopped =
-                std::string("The system bus couldn't be reached: ") + std::strerror(-result); // NOLINT(concurrency-mt-unsafe) - as above
+            session.stopped = std::string("The system bus couldn't be reached: ") + Posix::errnoText(-result);
         }
     }
     if (!session.stopped.empty())

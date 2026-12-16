@@ -41,7 +41,7 @@ bool LinuxProcessProbe::detectPowerCap()
     // every process for a normal user (#1103). Only a file we can open counts.
     const auto isReadable = [](const std::filesystem::path& path)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd == -1)
         {

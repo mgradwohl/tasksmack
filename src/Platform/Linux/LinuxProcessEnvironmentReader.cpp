@@ -52,7 +52,7 @@ EnvironmentReadResult LinuxProcessEnvironmentReader::readEnvironment(const Proce
     // read through it after the process exits fails (ESRCH/ENOENT) instead of reaching whatever
     // process is given the PID next.
     const std::string dirPath = "/proc/" + std::to_string(target.pid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const FdGuard dir(::open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (dir.get() < 0)
     {

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Platform/ISystemConnections.h"
-#include "Platform/PlatformConfig.h"
 
 #include <cstdint>
 #include <memory>
@@ -10,9 +9,7 @@
 namespace Platform
 {
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 class INetlinkTransport;
-#endif
 
 /// Linux ISystemConnectionsReader (#3066): every TCP and UDP socket in TaskSmack's network namespace,
 /// from netlink INET_DIAG dumps (falling back to /proc/net/{tcp,tcp6,udp,udp6} table by table, as the
@@ -44,12 +41,10 @@ class LinuxSystemConnectionsReader final : public ISystemConnectionsReader
 
   private:
     std::string m_ProcRoot = "/proc";
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     [[nodiscard]] INetlinkTransport* transport();
     std::unique_ptr<INetlinkTransport> m_Transport;
     bool m_TransportOpened = false; // true from the first read, or from the test seam (never netlink)
     std::uint32_t m_NextSequence = 1;
-#endif
 };
 
 } // namespace Platform

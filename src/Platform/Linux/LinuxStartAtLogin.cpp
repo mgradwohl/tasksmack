@@ -315,9 +315,10 @@ std::expected<void, std::string> LinuxStartAtLogin::write(std::string_view comma
     // Written beside the entry and renamed over it, so a desktop reading it at sign-in never sees half a file, and
     // through an unpredictable O_EXCL staging file, so nothing planted beside it is followed (#3771).
     const std::filesystem::path path = entryPath();
-    if (const std::string failed = ReplaceFile::replace(path, StartAtLoginEntry::entryText(*exec)); !failed.empty())
+    if (const std::expected<void, std::string> written = ReplaceFile::replace(path, StartAtLoginEntry::entryText(*exec));
+        !written.has_value())
     {
-        return std::unexpected("The autostart entry " + path.string() + " couldn't be written: " + failed);
+        return std::unexpected("The autostart entry " + path.string() + " couldn't be written: " + written.error());
     }
     return {};
 }

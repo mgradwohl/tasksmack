@@ -1,10 +1,12 @@
 #include "ReplaceFile.h"
 
+#include "ErrnoText.h"
 #include "PosixGuards.h"
 
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <random>
@@ -25,11 +27,6 @@ namespace
 
 /// How many unpredictable names are tried before giving up: each collision is someone else's file.
 constexpr int NAME_ATTEMPTS = 8;
-
-[[nodiscard]] std::string errnoText(int error)
-{
-    return std::system_category().message(error);
-}
 
 /// A staging name beside @p path no one can guess in advance: ".<name>.tasksmack-<64 random bits>.tmp".
 [[nodiscard]] std::filesystem::path stagingName(const std::filesystem::path& path, std::random_device& random)
@@ -61,7 +58,7 @@ constexpr int NAME_ATTEMPTS = 8;
 
 } // namespace
 
-std::string replace(const std::filesystem::path& path, std::string_view text)
+std::expected<void, std::string> replace(const std::filesystem::path& path, std::string_view text)
 {
     // The permissions to keep, when there is a regular file to replace. stat() follows a link at @p path, so a link's
     // target's permissions are kept; the rename then replaces the link itself, not the file it named, as the header
@@ -75,22 +72,22 @@ std::string replace(const std::filesystem::path& path, std::string_view text)
     for (int attempt = 0; attempt < NAME_ATTEMPTS && fd < 0; ++attempt)
     {
         staging = stagingName(path, random);
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic by definition
+        // POSIX open() is variadic by definition
         // 0644 less the umask: readable by the desktop and other users, as a desktop entry is, never writable by them.
         fd = ::open(staging.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
         if (fd < 0 && errno != EEXIST)
         {
-            return std::format("couldn't create {}: {}", staging.string(), errnoText(errno));
+            return std::unexpected(std::format("couldn't create {}: {}", staging.string(), Posix::errnoText(errno)));
         }
     }
     if (fd < 0)
     {
-        return std::format("couldn't create a staging file beside {}: every name tried was taken", path.string());
+        return std::unexpected(std::format("couldn't create a staging file beside {}: every name tried was taken", path.string()));
     }
     const auto fail = [&staging](std::string_view what, int error)
     {
         ::unlink(staging.c_str());
-        return std::format("couldn't {} {}: {}", what, staging.string(), errnoText(error));
+        return std::unexpected(std::format("couldn't {} {}: {}", what, staging.string(), Posix::errnoText(error)));
     };
     {
         // Closed at the end of this block, before the rename: once fsync() has succeeded the data is on disk.
@@ -113,7 +110,7 @@ std::string replace(const std::filesystem::path& path, std::string_view text)
     if (ec)
     {
         ::unlink(staging.c_str());
-        return std::format("couldn't rename {} over {}: {}", staging.string(), path.string(), ec.message());
+        return std::unexpected(std::format("couldn't rename {} over {}: {}", staging.string(), path.string(), ec.message()));
     }
     return {};
 }

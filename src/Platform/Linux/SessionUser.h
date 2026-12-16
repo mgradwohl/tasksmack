@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -444,22 +445,39 @@ invokerVariable(std::string_view name, std::optional<std::string> value, const s
     return aUserAbove;
 }
 
-/// Whether this process, not root, holds any effective or permitted capability (/proc/self/status CapEff, CapPrm).
-[[nodiscard]] inline bool processHoldsCapabilities()
+/// Whether any of /proc/self/status's @p tags lines ("CapEff:", say) holds a non-zero mask (#4815): @p ifMissing when
+/// none of them is there with a mask, or the file can't be read. One parse for both questions below.
+[[nodiscard]] inline bool capabilityLineNonZero(std::initializer_list<std::string_view> tags, bool ifMissing)
 {
     std::ifstream in("/proc/self/status");
+    bool seen = false;
     for (std::string line; std::getline(in, line);)
     {
-        if (line.starts_with("CapEff:") || line.starts_with("CapPrm:"))
+        for (const std::string_view tag : tags)
         {
-            const std::string_view hex = std::string_view(line).substr(line.find_first_not_of(" \t", 7));
-            if (hex.find_first_not_of('0') != std::string_view::npos)
+            if (!line.starts_with(tag))
+            {
+                continue;
+            }
+            const std::size_t start = line.find_first_not_of(" \t", tag.size());
+            if (start == std::string::npos)
+            {
+                continue; // a tag with no mask after it: not an answer
+            }
+            seen = true;
+            if (std::string_view(line).substr(start).find_first_not_of('0') != std::string_view::npos)
             {
                 return true;
             }
         }
     }
-    return false;
+    return seen ? false : ifMissing;
+}
+
+/// Whether this process, not root, holds any effective or permitted capability (/proc/self/status CapEff, CapPrm).
+[[nodiscard]] inline bool processHoldsCapabilities()
+{
+    return capabilityLineNonZero({"CapEff:", "CapPrm:"}, false);
 }
 
 /// Whether this process is a capabilities session (#4766): not root, but holding capabilities, as the FAQ's setcap gives
@@ -475,16 +493,7 @@ invokerVariable(std::string_view name, std::optional<std::string> value, const s
 /// when that can't be read, so no child is assumed to hold none.
 [[nodiscard]] inline bool processHoldsAmbientCapabilities()
 {
-    std::ifstream in("/proc/self/status");
-    for (std::string line; std::getline(in, line);)
-    {
-        if (line.starts_with("CapAmb:"))
-        {
-            const std::string_view hex = std::string_view(line).substr(line.find_first_not_of(" \t", 7));
-            return hex.find_first_not_of('0') != std::string_view::npos;
-        }
-    }
-    return true;
+    return capabilityLineNonZero({"CapAmb:"}, true);
 }
 
 /// Whether a program a non-root session starts as itself may get back the environment the session started with (#4651):

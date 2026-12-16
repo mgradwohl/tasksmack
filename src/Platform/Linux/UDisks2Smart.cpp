@@ -1,5 +1,6 @@
 // Each disk's SMART data from udisks2 (org.freedesktop.UDisks2). Split out of SystemdBus.cpp (#2171).
 
+#include "ErrnoText.h"
 #include "Platform/Linux/LinuxDiskSmart.h"
 #include "Platform/Linux/SystemdBus.h"
 
@@ -15,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <expected>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -92,8 +94,8 @@ getTrivial(sd_bus* bus, const std::string& path, const char* interface, const ch
            error.is("org.freedesktop.DBus.Error.InvalidArgs");
 }
 
-/// The drive's Drive.Ata properties into @p smart; false (and @p error) when one can't be read.
-[[nodiscard]] bool readAta(sd_bus* bus, const std::string& drive, LinuxDiskSmart::DriveSmart& smart, std::string& error)
+/// The drive's Drive.Ata properties into @p smart, or why one can't be read.
+[[nodiscard]] std::expected<void, std::string> readAta(sd_bus* bus, const std::string& drive, LinuxDiskSmart::DriveSmart& smart)
 {
     int enabled = 0;
     int failing = 0;
@@ -121,12 +123,11 @@ getTrivial(sd_bus* bus, const std::string& path, const char* interface, const ch
     }
     if (result < 0)
     {
-        error = udisksError(busError, result);
-        return false;
+        return std::unexpected(udisksError(busError, result));
     }
     smart.smartEnabled = enabled != 0;
     smart.failing = failing != 0;
-    return true;
+    return {};
 }
 
 /// The NVMe health log from SmartGetAttributes() into @p smart.
@@ -169,8 +170,7 @@ void readNvmeAttributes(sd_bus* bus, const std::string& drive, LinuxDiskSmart::D
     }
     if (result < 0)
     {
-        smart.attributesError =
-            std::string("its reply couldn't be read: ") + std::strerror(-result); // NOLINT(concurrency-mt-unsafe) - as above
+        smart.attributesError = std::string("its reply couldn't be read: ") + Posix::errnoText(-result);
         return;
     }
     smart.attributesRead = true;
@@ -190,8 +190,7 @@ void readNvmeAttributes(sd_bus* bus, const std::string& drive, LinuxDiskSmart::D
             0 &&
         warnings.get() != nullptr)
     {
-        for (char* const* warning = warnings.get(); *warning != nullptr;
-             ++warning) // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - a C strv
+        for (char* const* warning = warnings.get(); *warning != nullptr; ++warning) // a C strv
         {
             smart.criticalWarnings.emplace_back(*warning);
         }
@@ -212,8 +211,7 @@ void readNvmeAttributes(sd_bus* bus, const std::string& drive, LinuxDiskSmart::D
     }
     if (session.openResult < 0)
     {
-        read.error = std::string("The system bus couldn't be reached: ") +
-                     std::strerror(-session.openResult); // NOLINT(concurrency-mt-unsafe) - as above
+        read.error = std::string("The system bus couldn't be reached: ") + Posix::errnoText(-session.openResult);
         return read;
     }
     sd_bus* bus = session.bus.get();
@@ -247,9 +245,13 @@ void readNvmeAttributes(sd_bus* bus, const std::string& drive, LinuxDiskSmart::D
     {
         smart.kind = LinuxDiskSmart::DriveSmart::Kind::Ata;
         smart.smartSupported = supported != 0;
-        if (smart.smartSupported && !readAta(bus, drive, smart, read.error))
+        if (smart.smartSupported)
         {
-            return read;
+            if (std::expected<void, std::string> ata = readAta(bus, drive, smart); !ata.has_value())
+            {
+                read.error = std::move(ata.error());
+                return read;
+            }
         }
     }
     else if (!isNotThisInterface(ataError))
