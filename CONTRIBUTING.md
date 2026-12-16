@@ -1973,7 +1973,8 @@ gate should treat as the new normal):
 | `BM_SystemProbe_Sample` | Raw OS system probe API performance |
 | `BM_DiskProbe_Read` | Raw OS disk I/O counter read |
 | `BM_WindowsSystemProbe_SampleSwitches` | `BM_SystemProbe_Sample` with the context switches a whole `read()` makes (Windows only, #3713) |
-| `BM_WindowsMemoryCompression_*` | The two reads `WindowsSystemProbe` makes for compressed memory: the whole process snapshot that finds the Memory Compression process, and its session list alone (Windows only, #3483) |
+| `BM_WindowsMemoryCompression_*` | The two reads `WindowsSystemProbe` makes for compressed memory when it reads it itself: the whole process snapshot that finds the Memory Compression process, and its session list alone (Windows only, #3483); `bytes` is the list's size |
+| `BM_WindowsSystemProbe_SampleWithProcessSamplerReading` | `BM_SystemProbe_Sample` with the process sampler's fresh Memory Compression reading, as in the app, so no process list is read; `slot_mib` and `session_mib` show the two give the same working set (Windows only, #5181) |
 | `BM_WindowsNetwork_*` | The Windows interface reads: `GetIfTable2` with every row's counters, the list without counters at a rescan, and `GetIfEntry2` on each counted row each sample (Windows only, #3713) |
 | `BM_ProcessTree_*`, `BM_ProcessFilter_Indices` | Building the Processes table's tree-view rows, and the filter pass over Windows-like command lines |
 | `BM_ProcessRowMeter_*` | One headless ImGui frame of the Processes table with and without the inline meters (#1528) |

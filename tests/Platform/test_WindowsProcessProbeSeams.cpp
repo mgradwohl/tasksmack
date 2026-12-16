@@ -16,6 +16,7 @@
 #include "Platform/Windows/WindowsEtwNetMath.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsImageSignature.h"
+#include "Platform/Windows/WindowsMemoryCompressionSlot.h"
 #include "Platform/Windows/WindowsProcessActionsMath.h"
 #include "Platform/Windows/WindowsProcessMachineMath.h"
 #include "Platform/Windows/WindowsProcessProbe.h"
@@ -109,6 +110,7 @@ struct FakeProcess
     DWORD parentPid = 0;
     ULONG sessionId = 0;
     std::wstring directory = L"\\Device\\HarddiskVolume3\\Windows\\System32"; ///< Where its program is
+    std::uint64_t workingSet = 0;                                             ///< WorkingSetSize (#5181)
 };
 
 struct FakeTcpRow
@@ -331,6 +333,7 @@ LONG NTAPI fakeNtQuerySystemInformation(ULONG infoClass, PVOID buffer, ULONG len
                     &parent,
                     sizeof(parent));
         info.SessionId = p.sessionId;
+        info.WorkingSetSize = static_cast<SIZE_T>(p.workingSet);
         std::size_t at = offset + sizeof(SYSTEM_PROCESS_INFORMATION);
         for (const DWORD tid : p.threadIds)
         {
@@ -3620,6 +3623,58 @@ TEST(WindowsAppIdentityTest, TheRealReadsOnThisUnpackagedTestProcess)
     EXPECT_EQ(real.app.packageIdentity, &Windows::readPackageIdentity);
     EXPECT_EQ(real.app.windowAppIds, &Windows::windowAppUserModelIds);
     EXPECT_EQ(real.app.appDisplayName, &Windows::appDisplayName);
+}
+
+// #5181: each snapshot publishes the Memory Compression process's working set, the first such entry's, and the
+// time the snapshot was taken, for the system probe; a snapshot without it says so; a failed one publishes nothing.
+TEST_F(WindowsProcessProbeSeamTest, EachSnapshotPublishesTheMemoryCompressionProcesssWorkingSet)
+{
+    const auto slot = std::make_shared<Windows::MemoryCompressionSlot>();
+    WindowsProcessProbeFunctions functions = fakeFunctions();
+    functions.memoryCompression = slot;
+    fake().now = std::chrono::steady_clock::time_point{} + std::chrono::hours{2};
+    fake().processes = {
+        FakeProcess{},
+        {.pid = 3808, .name = L"Memory Compression", .threadIds = {}, .workingSet = 700ULL << 20U},
+        {.pid = 3900, .name = L"Memory Compression", .threadIds = {}, .workingSet = 1}, // Only the first counts
+    };
+    WindowsProcessProbe probe(functions);
+    EXPECT_FALSE(slot->read().has_value()) << "nothing before the first snapshot";
+
+    (void) probe.enumerate();
+    std::optional<Windows::MemoryCompressionReading> reading = slot->read();
+    ASSERT_TRUE(reading.has_value());
+    EXPECT_TRUE(reading.value_or(Windows::MemoryCompressionReading{}).present);
+    EXPECT_EQ(reading.value_or(Windows::MemoryCompressionReading{}).workingSet, 700ULL << 20U);
+    EXPECT_EQ(reading.value_or(Windows::MemoryCompressionReading{}).takenAt, fake().now);
+
+    fake().now += std::chrono::seconds{1};
+    fake().processes.resize(1); // Compression turned off
+    (void) probe.enumerate();
+    reading = slot->read();
+    ASSERT_TRUE(reading.has_value());
+    EXPECT_FALSE(reading.value_or(Windows::MemoryCompressionReading{}).present);
+    EXPECT_EQ(reading.value_or(Windows::MemoryCompressionReading{}).workingSet, 0U);
+    EXPECT_EQ(reading.value_or(Windows::MemoryCompressionReading{}).takenAt, fake().now);
+
+    const auto lastPublished = fake().now;
+    fake().now += std::chrono::seconds{1};
+    fake().failSnapshot = true;
+    (void) probe.enumerate();
+    reading = slot->read();
+    ASSERT_TRUE(reading.has_value());
+    EXPECT_EQ(reading.value_or(Windows::MemoryCompressionReading{}).takenAt, lastPublished)
+        << "a failed snapshot publishes nothing, so the reading ages";
+}
+
+// #5181: without a slot (a test's table that leaves it out) nothing is published; the real table has the shared one.
+TEST_F(WindowsProcessProbeSeamTest, TheRealTablePublishesToTheSharedSlotAndAFakeOneToNone)
+{
+    EXPECT_EQ(fakeFunctions().memoryCompression, nullptr);
+    EXPECT_EQ(WindowsProcessProbe::systemFunctions().memoryCompression, Windows::sharedMemoryCompressionSlot());
+    fake().processes = {{.pid = 3808, .name = L"Memory Compression", .threadIds = {}, .workingSet = 5}};
+    WindowsProcessProbe probe(fakeFunctions());
+    EXPECT_EQ(probe.enumerate().size(), 1U);
 }
 
 } // namespace

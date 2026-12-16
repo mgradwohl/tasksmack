@@ -53,6 +53,7 @@
 #include "WindowsEnergyMeter.h"
 #include "WindowsHandles.h"
 #include "WindowsInferredOwner.h"
+#include "WindowsMemoryCompressionSlot.h"
 #include "WindowsNtQuery.h"
 #include "WindowsProcessSnapshot.h"
 #include "WindowsServiceConfig.h"
@@ -192,6 +193,10 @@ struct WindowsProcessProbeFunctions
     std::optional<WindowsSignature::SignatureFunctions> signature = std::nullopt;
     // The initializer keeps the tables that leave it out free of -Wmissing-designated-field-initializers.
     WindowsSignature::WorkerOptions signatureWorker{}; // NOLINT(readability-redundant-member-init)
+
+    /// Where each snapshot's Memory Compression entry is published for the system probe (#5181): the
+    /// process-wide slot (Windows::sharedMemoryCompressionSlot()), or a test's. Nullable: nothing is published.
+    std::shared_ptr<Windows::MemoryCompressionSlot> memoryCompression = nullptr;
 };
 
 /// A process's executable path and the publisher named in it, which can't change while the process

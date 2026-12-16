@@ -770,6 +770,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsOsInfoMath.h
         src/Platform/Windows/WindowsInstalledMemory.h
         src/Platform/Windows/WindowsCommitPaging.h
+        src/Platform/Windows/WindowsMemoryCompressionSlot.h
         src/Platform/Windows/WindowsStorage.h
         src/Platform/Windows/WindowsStorageSmartMath.h
         src/Platform/Windows/WindowsGraphics.h

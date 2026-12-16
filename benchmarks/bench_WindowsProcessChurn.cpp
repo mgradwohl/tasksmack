@@ -103,6 +103,7 @@ constexpr double TICKS_PER_MICROSECOND = 10.0; // FILETIME's 100 ns ticks
     auto functions = Platform::WindowsProcessProbe::systemFunctions();
     functions.system.steadyNow = &readFakeNow;
     functions.energyMeter = std::nullopt;
+    functions.memoryCompression = nullptr; // Its fake clock's readings would reach the real system probes (#5181)
     return functions;
 }
 

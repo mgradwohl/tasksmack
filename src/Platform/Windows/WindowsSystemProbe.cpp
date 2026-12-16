@@ -38,6 +38,7 @@
 #include "WinString.h"
 #include "WindowsCommitPaging.h"
 #include "WindowsConversions.h"
+#include "WindowsMemoryCompressionSlot.h"
 #include "WindowsNtQuery.h"
 #include "WindowsProcAddress.h"
 #include "WindowsSystemProbeMath.h"
@@ -585,13 +586,14 @@ WindowsSystemProbeFunctions WindowsSystemProbe::systemFunctions()
     fns.network.readAdapterDeviceInstanceId = &readAdapterDeviceInstanceId;
     fns.network.devicePresence = &devicePresence;
     fns.now = &std::chrono::steady_clock::now;
+    fns.memoryCompression = Windows::sharedMemoryCompressionSlot(); // The process probe's reading (#5181)
     return fns;
 }
 
 WindowsSystemProbe::WindowsSystemProbe(std::uint64_t baseCpuMHz,
                                        std::unique_ptr<ProcessorPerformanceCounter> processorPerformance,
-                                       const WindowsSystemProbeFunctions& functions)
-    : m_Fns(functions),
+                                       WindowsSystemProbeFunctions functions)
+    : m_Fns(std::move(functions)),
       m_NumCores(logicalProcessorCount(m_Fns.cpu)),
       m_GroupFirstCoreIds(groupFirstCoreIds(m_Fns.cpu)),
       m_BaseCpuMHz(baseCpuMHz),
@@ -875,6 +877,35 @@ void WindowsSystemProbe::readMemoryCompression(SystemCounters& counters)
     // administrator rights (as System Information's Commit & paging reads it, #1516). How much data the
     // store stands for is only in undocumented store statistics, so it is left out.
     //
+    // The process sampler takes the whole snapshot every sample, and publishes this process's entry
+    // (#5181): its session's list is most of this sampler's cost otherwise (about 0.46 ms of a 0.91 ms
+    // read on a 16-thread desktop with 176 processes in session 0). Its reading stands for this sample
+    // while it is fresh; a stopped or late process sampler leaves this probe to read it itself.
+    const auto now = m_Fns.now();
+    const std::optional<std::chrono::steady_clock::time_point> previousRead = std::exchange(m_LastCompressionRead, now);
+    if (m_Fns.memoryCompression != nullptr && previousRead.has_value())
+    {
+        if (const std::optional<Windows::MemoryCompressionReading> reading = m_Fns.memoryCompression->read();
+            reading.has_value() && Windows::isFreshMemoryCompressionReading(
+                                       *reading, now, *previousRead, Domain::Sampling::MEMORY_COMPRESSION_SHARED_MAX_AGE_INTERVALS))
+        {
+            counters.memory.hasMemoryCompression = reading->present;
+            counters.memory.memoryCompressionBytes = reading->present ? reading->workingSet : 0;
+            // The buffer the probe's own read grew, hundreds of KB, goes once the reading has stood in for a while
+            if (++m_FreshCompressionReadings >= Domain::Sampling::MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE &&
+                m_ProcessSnapshot.capacity() != 0)
+            {
+                std::vector<std::byte>().swap(m_ProcessSnapshot);
+            }
+            return;
+        }
+    }
+    m_FreshCompressionReadings = 0;
+    readOwnMemoryCompression(counters, now);
+}
+
+void WindowsSystemProbe::readOwnMemoryCompression(SystemCounters& counters, std::chrono::steady_clock::time_point now)
+{
     // The whole snapshot is every process and thread, about 2-5 ms of kernel time, which doubled this
     // sampler's cost (#3483). A handle for a per-process query (ProcessVmCounters) is refused without
     // administrator rights, even PROCESS_QUERY_LIMITED_INFORMATION, so the whole snapshot finds the
@@ -910,7 +941,6 @@ void WindowsSystemProbe::readMemoryCompression(SystemCounters& counters)
     }
     // A known process is still searched for each sample when the session list can't be read, so the
     // value keeps the refresh interval
-    const auto now = m_Fns.now();
     if (m_MemoryCompression.has_value() || now >= m_NextMemoryCompressionSearch)
     {
         m_MemoryCompression.reset();
