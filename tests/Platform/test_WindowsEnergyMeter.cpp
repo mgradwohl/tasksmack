@@ -35,6 +35,7 @@
 #include <cstring>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -537,6 +538,22 @@ TEST_F(WindowsEnergyMeterTest, ProbeWithNoEnergyMeterFunctionsLooksForNone)
     EXPECT_FALSE(probe.capabilities().hasPowerUsage);
     EXPECT_FALSE(probe.readPackageEnergy().has_value());
     EXPECT_EQ(fake().enumerations.load(), 0);
+}
+
+// #5192: a meter enumeration that throws is logged and leaves the probe without power usage, as no meter does; the
+// opener's thread ends, and the probe is destroyed as usual.
+TEST_F(WindowsEnergyMeterTest, AnEnumerationThatThrowsLeavesTheProbeWithoutPowerUsage)
+{
+    EnergyMeterFunctions api = fakeApi();
+    api.enumerateMeters = [] -> std::vector<std::wstring>
+    {
+        ++fake().enumerations;
+        throw std::runtime_error("SetupAPI ran out of memory");
+    };
+    const WindowsProcessProbe probe(probeFunctions(api));
+    ASSERT_TRUE(waitFor([&] { return fake().enumerations.load() == 1; }));
+    EXPECT_FALSE(probe.capabilities().hasPowerUsage);
+    EXPECT_FALSE(probe.readPackageEnergy().has_value());
 }
 
 } // namespace

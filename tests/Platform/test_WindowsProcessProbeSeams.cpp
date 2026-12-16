@@ -133,6 +133,7 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     std::uint32_t buildNumber = 19045; // Before threads span groups by default
     // Services (#4786): the one service there is, its process and the account it is set to run as
     DWORD servicePid = 0;
+    DWORD servicePid2 = 0; ///< A second service, in this process, running as the same account
     std::wstring serviceAccount = L"CORP\\backup";
     int serviceLists = 0;
     bool failNameLookup = false;
@@ -142,6 +143,14 @@ struct FakeWin // NOLINT(clang-analyzer-optin.performance.Padding)
     bool failOpenToken = false;
     bool failElevation = false;
     bool tokenUserTooShort = false; ///< TokenUser reads fewer bytes than a TOKEN_USER
+    /// Where the token user's SID is: whole in the bytes read, a valid one elsewhere, or claiming more than they hold
+    enum class SidShape : std::uint8_t
+    {
+        InTheBuffer,
+        OutsideTheBuffer,
+        PastTheBuffer,
+    };
+    SidShape sidShape = SidShape::InTheBuffer;
     bool failTokenSize = false;
     bool failTokenRead = false;
     bool failLookup = false;
@@ -458,6 +467,16 @@ BOOL WINAPI fakeGetTokenInformation(HANDLE /*token*/, TOKEN_INFORMATION_CLASS in
     std::memcpy(sid + HEADER.size(), subAuthorities.data(), sizeof(subAuthorities));
     TOKEN_USER user{};
     user.User.Sid = sid;
+    if (fake().sidShape == FakeWin::SidShape::PastTheBuffer)
+    {
+        sid[1] = std::byte{3}; // Claims three sub-authorities: four bytes more than the read holds
+    }
+    else if (fake().sidShape == FakeWin::SidShape::OutsideTheBuffer)
+    {
+        alignas(8) static std::array<std::byte, HEADER.size() + sizeof(subAuthorities)> elsewhere{};
+        std::memcpy(elsewhere.data(), sid, elsewhere.size());
+        user.User.Sid = elsewhere.data(); // A valid SID that isn't in the bytes read
+    }
     std::memcpy(info, &user, sizeof(user));
     return TRUE;
 }
@@ -942,8 +961,16 @@ BOOL WINAPI fakeEnumServices(SC_HANDLE /*scm*/,
     service.ServiceStatusProcess.dwProcessId = fake().servicePid;
     service.ServiceStatusProcess.dwCurrentState = SERVICE_RUNNING;
     std::memcpy(buffer, &service, sizeof(service));
-    *needed = 0;
     *returned = 1;
+    if (fake().servicePid2 != 0)
+    {
+        static std::wstring other = L"Other";
+        service.lpServiceName = other.data();
+        service.ServiceStatusProcess.dwProcessId = fake().servicePid2;
+        std::memcpy(buffer + sizeof(service), &service, sizeof(service));
+        *returned = 2;
+    }
+    *needed = 0;
     return TRUE;
 }
 
@@ -2762,6 +2789,23 @@ TEST(WindowsProcessDetailReadsTest, NoProcessHandleReadsNothing)
     EXPECT_EQ(WindowsProcessDetailReads::processType(process, nullptr, 0, ""), "Windows Process");
 }
 
+// #5192: the publisher cache is capped (#775): past its cap it starts over, and what it answers is the same, read again.
+TEST(WindowsProcessDetailReadsTest, ThePublisherCacheStartsOverPastItsCapAndStillAnswers)
+{
+    std::wstring directory(MAX_PATH, L'\0');
+    directory.resize(GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size())));
+    const std::wstring cmd = directory + L"\\cmd.exe";
+    const std::string publisher = WindowsProcessDetailReads::publisher(cmd);
+    ASSERT_FALSE(publisher.empty());
+
+    constexpr int MORE_THAN_THE_CAP = 16'500; // MAX_PUBLISHER_CACHE_ENTRIES is 16'384
+    for (int i = 0; i < MORE_THAN_THE_CAP; ++i)
+    {
+        EXPECT_TRUE(WindowsProcessDetailReads::publisher(std::format(L"{}\\tasksmack-no-such-file-{}.exe", directory, i)).empty());
+    }
+    EXPECT_EQ(WindowsProcessDetailReads::publisher(cmd), publisher) << "read again after the cache started over";
+}
+
 // --- Image signature (#3070) ------------------------------------------------------------------------
 
 struct FakeSignatures
@@ -3620,6 +3664,130 @@ TEST(WindowsAppIdentityTest, TheRealReadsOnThisUnpackagedTestProcess)
     EXPECT_EQ(real.app.packageIdentity, &Windows::readPackageIdentity);
     EXPECT_EQ(real.app.windowAppIds, &Windows::windowAppUserModelIds);
     EXPECT_EQ(real.app.appDisplayName, &Windows::appDisplayName);
+}
+
+// --- Failure branches (#5192) -----------------------------------------------------------------------------------
+
+// A second refused process whose service runs as the same account is named from the account name cache: the SID of
+// the account is looked up once, not once a process.
+TEST_F(WindowsProcessProbeSeamTest, TwoServicesRunningAsOneAccountAreNamedByOneLookup)
+{
+    fake().processes = {FakeProcess{}, processWithPid(PID + 4)};
+    fake().servicePid = PID;
+    fake().servicePid2 = PID + 4;
+    fake().user = L"backup";
+    WindowsProcessProbe probe(refusedFunctions());
+    const std::vector<ProcessCounters> processes = probe.enumerate();
+    ASSERT_EQ(processes.size(), 2U);
+    for (const ProcessCounters& process : processes)
+    {
+        EXPECT_EQ(process.user, "backup");
+        EXPECT_TRUE(process.userInferred);
+    }
+    EXPECT_EQ(fake().lookupCalls, 1) << "the second service's account came from the cache";
+}
+
+// An account whose SID has no name is never cached: it is asked about again by each look, and no owner is claimed.
+TEST_F(WindowsProcessProbeSeamTest, AServicesAccountWhoseSidHasNoNameIsNotCachedAndIsAskedAgain)
+{
+    fake().servicePid = PID;
+    fake().failLookup = true;
+    WindowsProcessProbe probe(refusedFunctions());
+    const ProcessCounters first = find(probe.enumerate());
+    EXPECT_TRUE(first.user.empty());
+    EXPECT_FALSE(first.userInferred);
+    EXPECT_EQ(fake().lookupCalls, 1);
+
+    (void) probe.enumerate(); // The next look is the next sample: the first three are early ones
+    EXPECT_EQ(fake().lookupCalls, 2) << "not cached: asked again";
+
+    fake().failLookup = false;
+    fake().user = L"backup";
+    const ProcessCounters named = find(probe.enumerate());
+    EXPECT_EQ(named.user, "backup");
+    EXPECT_TRUE(named.userInferred);
+}
+
+// Without the call that looks an account up by name, a service's account can't become a SID and nothing is claimed.
+TEST_F(WindowsProcessProbeSeamTest, WithoutTheAccountNameLookupAServicesOwnerIsNotWorkedOut)
+{
+    fake().servicePid = PID;
+    WindowsProcessProbeFunctions functions = refusedFunctions();
+    functions.token.lookupAccountNameW = nullptr;
+    WindowsProcessProbe probe(functions);
+    const ProcessCounters process = find(probe.enumerate());
+    EXPECT_TRUE(process.user.empty());
+    EXPECT_FALSE(process.userInferred);
+    EXPECT_EQ(fake().nameLookups, 0);
+    EXPECT_EQ(fake().lookupCalls, 0);
+}
+
+// A token user whose SID isn't whole inside the bytes read (a pointer outside them, or more sub-authorities than the
+// bytes hold) still names the account, but the name isn't cached by a SID that can't be trusted: its token is read, and
+// the account looked up, on each heavy refresh.
+TEST_F(WindowsProcessProbeSeamTest, ASidThatIsntWholeInsideTheTokenReadIsNamedButNeverKept)
+{
+    for (const auto shape : {FakeWin::SidShape::OutsideTheBuffer, FakeWin::SidShape::PastTheBuffer})
+    {
+        SetUp();
+        fake().sidShape = shape;
+        WindowsProcessProbe probe(fakeFunctions());
+        EXPECT_EQ(find(probe.enumerate()).user, "alice");
+        const int opens = fake().tokenOpens;
+        const int lookups = fake().lookupCalls;
+        fake().now += std::chrono::hours(1);
+        EXPECT_EQ(find(probe.enumerate()).user, "alice");
+        EXPECT_GT(fake().tokenOpens, opens) << "the token is read again: no SID was kept";
+        EXPECT_GT(fake().lookupCalls, lookups) << "and the account asked about again: no name was cached";
+    }
+}
+
+// The signature worker is waited for as the app-name worker is: with nothing asked of it, at once and true.
+TEST_F(WindowsProcessProbeSeamTest, WaitingForTheStartupWorkersIncludesTheSignatureWorker)
+{
+    WindowsProcessProbeFunctions functions = fakeFunctions();
+    functions.signature = fakeSignatureFunctions();
+    WindowsProcessProbe probe(functions);
+    EXPECT_TRUE(probe.waitForStartupWorkersIdle(std::chrono::seconds(10)));
+    (void) sampleUntilSigned(probe); // A check asked for, answered
+    EXPECT_TRUE(probe.waitForStartupWorkersIdle(std::chrono::seconds(10)));
+}
+
+// A publisher that can't be read once the signature worker has ended is logged and left empty, not thrown from the sample.
+TEST_F(WindowsProcessProbeSeamTest, AThrowingPublisherReadAfterTheWorkerEndedLeavesThePublisherEmpty)
+{
+    WindowsProcessProbeFunctions functions = fakeFunctions();
+    functions.signature = fakeSignatureFunctions();
+    functions.signature->verifyEmbeddedSignature = [](const std::string& /*path*/, void* /*file*/) -> WindowsSignature::TrustCheck
+    {
+        // NOLINTNEXTLINE(bugprone-std-exception-baseclass,hicpp-exception-baseclass) - the point: what ends the worker
+        throw 42;
+    };
+    functions.signature->readPublisher = [](const std::string& /*path*/, void* /*file*/) -> std::string
+    {
+        throw std::runtime_error("the version resource is damaged");
+    };
+    WindowsProcessProbe probe(functions);
+    const ProcessCounters failed = sampleUntilSigned(probe);
+    EXPECT_EQ(failed.signature.get().signature, ImageSignature::Unknown);
+    EXPECT_TRUE(failed.publisher.empty());
+    EXPECT_EQ(find(probe.enumerate()).user, "alice") << "the sample went on";
+}
+
+// A package's AppUserModelID without a way to look its name up is kept, and the name is never asked for.
+TEST_F(WindowsProcessAppIdentityTest, AnAppUserModelIdWithoutANameLookupKeepsTheIdAndNoName)
+{
+    fakeApps().package = {.family = "Contoso.App_8wekyb3d8bbwe", .appUserModelId = "Contoso.App_8wekyb3d8bbwe!App"};
+    WindowsProcessProbeFunctions functions = appFunctions();
+    functions.app.appDisplayName = nullptr;
+    WindowsProcessProbe probe(functions);
+    (void) probe.enumerate();
+    const ProcessCounters process = find(probe.enumerate());
+    EXPECT_EQ(process.appUserModelId, "Contoso.App_8wekyb3d8bbwe!App");
+    EXPECT_EQ(process.packageFamily, "Contoso.App_8wekyb3d8bbwe");
+    EXPECT_TRUE(process.appName.empty());
+    EXPECT_EQ(fakeNameLookups(), 0);
+    EXPECT_TRUE(probe.waitForStartupWorkersIdle(std::chrono::milliseconds(0))) << "nothing to wait for";
 }
 
 } // namespace
