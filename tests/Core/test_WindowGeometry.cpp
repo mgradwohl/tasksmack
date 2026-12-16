@@ -219,6 +219,13 @@ TEST(WindowGeometryTest, AnX11WindowManagerWithoutEwmhMaximizeKeepsTheClientSide
     EXPECT_EQ(chooseBorderlessMaximize(true, true, false), BorderlessMaximize::ClientSide);
 }
 
+// #5151: no window, so no X11 display to ask: nothing, never a crash. With a window, the display tests ask it.
+TEST(WindowGeometryTest, TheWindowManagersNameNeedsAnX11Window)
+{
+    EXPECT_EQ(Core::X11WindowManager::windowManagerName(nullptr), std::nullopt);
+    EXPECT_FALSE(Core::X11WindowManager::supportsEwmhMaximize(nullptr));
+}
+
 TEST(WindowGeometryTest, WindowsKeepsTheClientSideMaximize)
 {
     // The OS maximize of a borderless window is wrong on Windows (#1208, #1282): the EWMH answer,

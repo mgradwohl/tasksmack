@@ -4,7 +4,10 @@
 
 #if defined(__linux__)
 #include <cstddef>
+#include <cstring>
+#include <optional>
 #include <span>
+#include <string>
 
 #include <dlfcn.h>
 
@@ -26,10 +29,11 @@ namespace
 // Xlib's types and entry points, declared here rather than through <X11/Xlib.h>: its macros (None,
 // Bool, Status, True...) would leak into this file, and the functions are looked up in the libX11
 // SDL has already loaded for its X11 video driver, so TaskSmack gains no link dependency on it.
-using XAtom = unsigned long;          // Atom (an XID)
-using XWindowId = unsigned long;      // Window (an XID)
-constexpr XAtom X_ATOM_TYPE_ATOM = 4; // XA_ATOM
-constexpr int X_SUCCESS = 0;          // Success
+using XAtom = unsigned long;             // Atom (an XID)
+using XWindowId = unsigned long;         // Window (an XID)
+constexpr XAtom X_ATOM_TYPE_ATOM = 4;    // XA_ATOM
+constexpr XAtom X_ATOM_TYPE_WINDOW = 33; // XA_WINDOW
+constexpr int X_SUCCESS = 0;             // Success
 constexpr int X_TRUE = 1;
 constexpr int X_FALSE = 0;
 constexpr int FORMAT_32 = 32;
@@ -133,11 +137,89 @@ bool supportsEwmhMaximize(SDL_Window* window) noexcept
     return supported;
 }
 
+std::optional<std::string> windowManagerName(SDL_Window* window)
+{
+    if (window == nullptr)
+    {
+        return std::nullopt;
+    }
+    const SDL_PropertiesID props = SDL_GetWindowProperties(window);
+    auto* display = static_cast<::_XDisplay*>(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr));
+    if (display == nullptr)
+    {
+        return std::nullopt; // Not an X11 window
+    }
+    const auto screenNumber = static_cast<int>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_SCREEN_NUMBER, -1));
+    void* library = dlopen("libX11.so.6", RTLD_LAZY | RTLD_NOLOAD);
+    if (library == nullptr)
+    {
+        return std::nullopt;
+    }
+    const auto internAtom = lookup<XInternAtomFn>(library, "XInternAtom");
+    const auto defaultRootWindow = lookup<XDefaultRootWindowFn>(library, "XDefaultRootWindow");
+    const auto rootWindow = lookup<XRootWindowFn>(library, "XRootWindow");
+    const auto getWindowProperty = lookup<XGetWindowPropertyFn>(library, "XGetWindowProperty");
+    const auto xFree = lookup<XFreeFn>(library, "XFree");
+    std::optional<std::string> name;
+    if (internAtom != nullptr && defaultRootWindow != nullptr && getWindowProperty != nullptr && xFree != nullptr)
+    {
+        // One property of @p owner: its items' bytes when it has the type and format asked for, else nothing.
+        const auto readProperty = [&](XWindowId owner, XAtom property, XAtom type, int format) -> std::optional<std::string>
+        {
+            XAtom actualType = 0;
+            int actualFormat = 0;
+            unsigned long itemCount = 0;
+            unsigned long bytesAfter = 0;
+            unsigned char* data = nullptr;
+            constexpr long MAX_LONGS = 256; // a window id, or a name of up to 1 KiB
+            if (getWindowProperty(
+                    display, owner, property, 0, MAX_LONGS, X_FALSE, type, &actualType, &actualFormat, &itemCount, &bytesAfter, &data) !=
+                    X_SUCCESS ||
+                data == nullptr)
+            {
+                return std::nullopt;
+            }
+            std::optional<std::string> bytes;
+            if (actualType == type && actualFormat == format)
+            {
+                // Xlib returns 32-bit-format items as C longs, 8-bit ones as bytes.
+                const std::size_t size = format == FORMAT_32 ? itemCount * sizeof(unsigned long) : itemCount;
+                bytes.emplace(reinterpret_cast<const char*>(data), size); // Xlib's documented layout
+            }
+            xFree(data);
+            return bytes;
+        };
+        // onlyIfExists: an atom no client ever interned can't name a property anyone set.
+        const XAtom supportingCheck = internAtom(display, "_NET_SUPPORTING_WM_CHECK", X_TRUE);
+        const XAtom wmName = internAtom(display, "_NET_WM_NAME", X_TRUE);
+        const XAtom utf8String = internAtom(display, "UTF8_STRING", X_TRUE);
+        const XWindowId root =
+            (screenNumber >= 0 && rootWindow != nullptr) ? rootWindow(display, screenNumber) : defaultRootWindow(display);
+        if (supportingCheck != 0 && wmName != 0 && utf8String != 0)
+        {
+            const std::optional<std::string> check = readProperty(root, supportingCheck, X_ATOM_TYPE_WINDOW, FORMAT_32);
+            if (check.has_value() && check->size() == sizeof(unsigned long))
+            {
+                unsigned long checkWindow = 0;
+                std::memcpy(&checkWindow, check->data(), sizeof(checkWindow));
+                name = readProperty(checkWindow, wmName, utf8String, 8);
+            }
+        }
+    }
+    dlclose(library); // Drops only the reference RTLD_NOLOAD added
+    return name;
+}
+
 #else
 
 bool supportsEwmhMaximize(SDL_Window* /*window*/) noexcept
 {
     return false;
+}
+
+std::optional<std::string> windowManagerName(SDL_Window* /*window*/)
+{
+    return std::nullopt;
 }
 
 #endif

@@ -989,6 +989,10 @@ TEST_F(UiLayersOnDisplayTest, TitleBarDragGeometryKeepsThePointerOnTheWindow)
     try
     {
         Core::Application app(spec);
+        if (underWestonWindowManager(app))
+        {
+            GTEST_SKIP() << WESTON_WINDOW_MANAGER;
+        }
         app.pushLayer<UI::UILayer>();
         auto& titleBar = app.pushLayer<App::TitleBarLayer>();
         app.pushLayer<DragGeometryDriverLayer>(observed, titleBar);
