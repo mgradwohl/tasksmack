@@ -1,6 +1,7 @@
-# Tests tools/release-smoke-check.ps1's work folder (#3530): each run starts in an empty one, so no
-# earlier run's screenshot, config.toml or package file can pass its checks. Only the two work-folder
-# functions run, loaded from the script's AST: the smoke check itself launches TaskSmack, so it never
+# Tests tools/release-smoke-check.ps1's work folder (#3530) and version line (#4456). Each run starts in an
+# empty work folder, so no earlier run's screenshot, config.toml or package file can pass its checks, and
+# must log exactly "TaskSmack v<version> (Release build)". Only the two work-folder functions and the
+# version check run, loaded from the script's AST: the smoke check itself launches TaskSmack, so it never
 # runs here. Registered in CTest on Windows with PowerShell 7; can also run directly with pwsh -File.
 #Requires -Version 7
 $ErrorActionPreference = 'Stop'
@@ -22,7 +23,7 @@ function Get-WorkDirRefusal([string]$WorkDir) {
 }
 
 $scriptAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'release-smoke-check.ps1'), [ref]$null, [ref]$null)
-foreach ($name in 'New-SmokeWorkDir', 'Remove-SmokeWorkDir') {
+foreach ($name in 'New-SmokeWorkDir', 'Remove-SmokeWorkDir', 'Get-VersionLineProblem') {
     $functionAst = $scriptAst.Find({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -94,7 +95,21 @@ try {
     Set-Content -LiteralPath $file -Value ''
     Assert-True ((Get-WorkDirRefusal $file) -match 'is a file') 'A -WorkDir that is a file was accepted'
 
-    Write-Host 'release-smoke-check work folder tests passed'
+    # The version line (#4456): exactly the release's version, a Release build, nothing after it.
+    $log = { param([string]$Line) @('[2026-12-08 10:00:00.000] [info] Starting', "[2026-12-08 10:00:00.001] [info] $Line") }
+    $problem = Get-VersionLineProblem (& $log 'TaskSmack v1.2.3 (Release build)') '1.2.3'
+    Assert-True ($problem -eq '') "The release's own version line was refused: $problem"
+    foreach ($line in 'TaskSmack v1.2.3-dev (Release build)', 'TaskSmack v11.2.3 (Release build)', 'TaskSmack v1.2.34 (Release build)',
+        'TaskSmack v1x2x3 (Release build)', 'TaskSmack v1.2.3 (Debug build)', 'TaskSmack v1.2.3 (Release build) extra') {
+        $problem = Get-VersionLineProblem (& $log $line) '1.2.3'
+        Assert-True ($problem -ne '') "The version line '$line' passed for 1.2.3"
+    }
+    $problem = Get-VersionLineProblem (& $log 'TaskSmack v1.2.3-dev (Release build)') '1.2.3'
+    Assert-True ($problem -match [regex]::Escape("it says 'TaskSmack v1.2.3-dev (Release build)'")) "The problem doesn't quote the line found: $problem"
+    $problem = Get-VersionLineProblem @('[2026-12-08 10:00:00.000] [info] Starting') '1.2.3'
+    Assert-True ($problem -match 'nothing of the kind') "A log with no version line gave: $problem"
+
+    Write-Host 'release-smoke-check version line and work folder tests passed'
 }
 finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue

@@ -35,6 +35,10 @@
     The directory holding Mesa's llvmpipe DLLs (.github/actions/setup-mesa-llvmpipe's dll-dir).
 .PARAMETER Fixture
     The config.toml v0.8.0 saved: tests/App/fixtures/config-v0.8.0.toml.
+.PARAMETER ReleaseVersion
+    The X.Y.Z the release is for (CMakeLists.txt's PROJECT_VERSION). Each run must log exactly
+    "TaskSmack v<ReleaseVersion> (Release build)" (#4456): a release binary that called itself X.Y.Z-dev would
+    show that in About and its log, and its update check would offer users the version they already have.
 .PARAMETER Title
     The heading of the step summary.
 .PARAMETER WorkDir
@@ -56,6 +60,7 @@ param(
     [Parameter(Mandatory)][string]$PackageRoot,
     [Parameter(Mandatory)][string]$MesaDllDir,
     [Parameter(Mandatory)][string]$Fixture,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$ReleaseVersion,
     [string]$Title = "Windows package smoke check ($env:RUNNER_ARCH)",
     [string]$WorkDir = '',
     [switch]$InPlace,
@@ -72,6 +77,14 @@ $env:GALLIUM_DRIVER = 'llvmpipe'
 $env:TASKSMACK_LOG_LEVEL = 'info'
 
 $ErrorActionPreference = 'Stop'
+
+# Why $Lines (a run's log) doesn't say exactly "TaskSmack v<ReleaseVersion> (Release build)", or '' when it does (#4456).
+function Get-VersionLineProblem([string[]]$Lines, [string]$ReleaseVersion) {
+    $want = "TaskSmack v$ReleaseVersion (Release build)"
+    if ($Lines -cmatch "\]\s+$([regex]::Escape($want))$") { return '' }
+    $found = $Lines | ForEach-Object { if ($_ -cmatch '(TaskSmack v\S* \([^)]*\))$') { $Matches[1] } } | Select-Object -First 1
+    return "the log doesn't say '$want' (it says '$(if ($found) { $found } else { 'nothing of the kind' })'); a release binary reads exactly its release's version"
+}
 
 # The run's work folder, which starts empty so no earlier run's screenshot, config.toml or package
 # file can meet this run's checks (#3530). With no -WorkDir: a new, uniquely named folder under
@@ -221,6 +234,10 @@ try {
 
     if (-not $failure -and $errorLines.Count -gt 0) {
       $failure = "$run's log has $($errorLines.Count) [critical]/[error] line(s):`n$($errorLines -join "`n")"
+    }
+    if (-not $failure) {
+      $versionProblem = Get-VersionLineProblem $lines $ReleaseVersion
+      if ($versionProblem) { $failure = "${run}: $versionProblem" }
     }
     if (-not $failure -and -not ($lines -match '\]\s+Entering main loop')) {
       $failure = "$run's log never reached 'Entering main loop' (Application::run): startup never finished"

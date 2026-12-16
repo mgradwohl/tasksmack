@@ -76,6 +76,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -83,7 +84,11 @@ from typing import Any
 
 # Bump it when a field changes meaning or goes away: every finished release is then generated again, not
 # copied. A new field needs no bump as long as docs/release/dashboard.js copes with a file that lacks it.
-SCHEMA = 2  # 2: time in review, pull request CI and the flow lists, for every release (#4524 phase 2)
+# 2: time in review, pull request CI and the flow lists, for every release (#4524 phase 2).
+# 3: checklist items that moved off the release or were dropped, which no longer count (#4848).
+# 4: the jobs that made the branch red (#4545).
+# 5: stage lengths, speed by lane, reverts and patch releases (#4545).
+SCHEMA = 5
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPO = "mgradwohl/tasksmack"
 API = "https://api.github.com"
@@ -92,13 +97,24 @@ USER_AGENT = "release-dashboard"
 MILESTONE_TITLE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 TRACKER_TITLE = re.compile(r"^\[RELEASE\b[^\]]*\]", re.IGNORECASE)
 IN_PROGRESS = "in progress"
+HELD_LABEL = "held by gate"  # tools/agent/pr-gate.sh and .ps1 put it on while they wait for Heavy Checks
 # The label's first day (maintainer, 2026-11-19): no earlier event can name it, so none is fetched.
 IN_PROGRESS_SINCE = "2026-11-19T00:00:00Z"
 RED_LABEL = "ci-red-main"
 RED_TITLE = re.compile(r"^CI: (\S+) is red$")
+# A red-main issue's lines about a failed run, in its body and in its workflow's own comments: the watched
+# workflow in bold first, the run's address last (main-health.yml, update_issue()).
+RED_RUN = re.compile(r"^(?:- )?\*\*([^*\n]{1,80})\*\*[^\n]*/actions/runs/(\d{1,20})\s*$", re.MULTILINE)
+RED_AUTHOR = "github-actions[bot]"
+# A job that fails only because another one did says nothing about the cause.
+ROLLUP_JOBS = ("CI Success",)
+# A matrix with fail-fast stops its other jobs as soon as one fails; a runner takes up to five minutes to stop.
+FAIL_FAST_REACH = timedelta(minutes=6)
 RELEASE_WORKFLOW = "release.yml"
 # The workflow whose pull request runs are "CI" to a contributor: every pull request runs it.
 PR_CI_WORKFLOW = "ci.yml"
+# A pull request that takes a change back: GitHub's own "Revert \"...\"", or a conventional "revert:" title.
+REVERT_TITLE = re.compile(r'^(?:Revert "|revert(?:\([^)]*\))?!?:)')
 MAIN_HEALTH = Path(".github/workflows/main-health.yml")
 SOAK_HOURS = 24  # docs/dev/release-process.md, stage 6
 # How main-health.yml judges a watched workflow: by these events' runs, and these conclusions pass.
@@ -389,14 +405,15 @@ def collect_tracker(gh: GitHub, number: int) -> dict[str, Any]:
 
 
 def collect_states(gh: GitHub, numbers: Iterable[int]) -> dict[str, dict[str, Any]]:
-    """Whether each issue or pull request in @p numbers is open, by number (as text: it's a JSON key)."""
+    """Whether each issue or pull request in @p numbers is open, by number (as text: it's a JSON key). For an
+    issue, also why it was closed and the milestone it's on."""
     wanted = sorted(set(numbers))
     found: dict[str, dict[str, Any]] = {}
     for start in range(0, len(wanted), 40):
         chunk = wanted[start : start + 40]
         fields = " ".join(
             f"n{number}:issueOrPullRequest(number:{number}){{__typename "
-            "... on Issue{state title} ... on PullRequest{state title}}"
+            "... on Issue{state title stateReason milestone{title}} ... on PullRequest{state title}}"
             for number in chunk
         )
         query = (
@@ -408,6 +425,9 @@ def collect_states(gh: GitHub, numbers: Iterable[int]) -> dict[str, dict[str, An
             node = repository.get(f"n{number}")
             if node:
                 found[str(number)] = {"state": node["state"], "title": node["title"], "type": node["__typename"]}
+                if node["__typename"] == "Issue":
+                    found[str(number)]["reason"] = node.get("stateReason")
+                    found[str(number)]["milestone"] = (node.get("milestone") or {}).get("title")
     return found
 
 
@@ -454,18 +474,35 @@ def count_runs(
     )
 
 
+def count_reverts(gh: GitHub, start: datetime, end: datetime) -> int:
+    """How many pull requests merged to main in [start, end] took an earlier change back, from their titles."""
+    # Only main's: a backport's title has the revert in it again. The search matches the word anywhere in a title, so
+    # the titles are read: "the revert guard" took nothing back.
+    found = gh.rest(
+        "/search/issues",
+        q=f"repo:{gh.repo} is:pr is:merged base:main revert in:title merged:{iso(start)}..{iso(end)}",
+        per_page=100,
+    )
+    # More than a page: each half is asked for on its own, which also stays clear of the search's 1,000-result limit.
+    if found["total_count"] > 100 and end - start > timedelta(hours=1):
+        middle = start + (end - start) // 2
+        return count_reverts(gh, start, middle) + count_reverts(gh, middle + timedelta(seconds=1), end)
+    return sum(1 for item in found["items"] if REVERT_TITLE.match(item["title"]))
+
+
 def collect_pr_ci(gh: GitHub, start: datetime, end: datetime) -> dict[str, int]:
     """What CI cost the cycle's pull requests: how many of ci.yml's pull request runs passed and failed (a
-    cancelled one was superseded by a push, and says nothing), and how many pull requests merged, all in
-    [start, end]. Runs over merges is the CI the cycle spent for each change it landed.
+    cancelled one was superseded by a push, and says nothing), how many pull requests merged and how many of
+    those took an earlier change back, all in [start, end]. Runs over merges is the CI the cycle spent for each change it landed.
 
-    Both counts are the whole repository's, since a run doesn't say which branch its pull request targets. So
+    These counts are the whole repository's, since a run doesn't say which branch its pull request targets. So
     this is asked for a minor only: a patch's cycle runs alongside the next minor's work, and the figure would
     be that work's."""
     merged = gh.rest("/search/issues", q=f"repo:{gh.repo} is:pr is:merged merged:{iso(start)}..{iso(end)}", per_page=1)[
         "total_count"
     ]
     return {
+        "reverts": count_reverts(gh, start, end),
         "success": count_runs(gh, PR_CI_WORKFLOW, None, "success", start, end, "pull_request"),
         "failure": count_runs(gh, PR_CI_WORKFLOW, None, "failure", start, end, "pull_request"),
         "merged": merged,
@@ -486,11 +523,118 @@ def collect_ci_counts(
     ]
 
 
+def red_run_jobs(jobs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The jobs that failed in one run, from all its attempts: the step each stopped at, and whether a later
+    attempt of the same run passed it (the code didn't change, so that failure was a flake).
+
+    GitHub gives a job that ran out of time as cancelled, in the middle of a step. So is one that a matrix
+    stopped because another of its jobs failed, and that one isn't a cause: it ended just after the other did."""
+
+    def stopped_at(job: dict[str, Any], conclusion: str) -> str | None:
+        return next((step["name"] for step in job.get("steps") or [] if step.get("conclusion") == conclusion), None)
+
+    def matrix(job: dict[str, Any]) -> tuple[str, int]:
+        return job["name"].split(" (")[0], job.get("run_attempt") or 1
+
+    broken = [(matrix(job), parse_time(job.get("completed_at"))) for job in jobs if job["conclusion"] in ("failure", "timed_out")]
+
+    def stopped_by_its_matrix(job: dict[str, Any]) -> bool:
+        ended = parse_time(job.get("completed_at"))
+        return ended is not None and any(
+            other == matrix(job) and failed_at is not None and timedelta(0) <= ended - failed_at <= FAIL_FAST_REACH
+            for other, failed_at in broken
+        )
+
+    failed: dict[str, dict[str, Any]] = {}
+    for job in sorted(jobs, key=lambda job: job.get("run_attempt") or 1):
+        name, step = job["name"], None
+        if job["conclusion"] in ("failure", "timed_out"):
+            step = stopped_at(job, "failure")
+        elif job["conclusion"] == "cancelled" and stopped_at(job, "cancelled") and not stopped_by_its_matrix(job):
+            step = f"{stopped_at(job, 'cancelled')} (cancelled)"
+        else:
+            if name in failed and job["conclusion"] == "success":
+                failed[name]["rerun_passed"] = True
+            continue
+        failed[name] = {"name": name, "step": step, "at": job.get("completed_at"), "rerun_passed": False}
+    causes = [job for name, job in failed.items() if name not in ROLLUP_JOBS]
+    return causes or list(failed.values())
+
+
+def collect_run_jobs(gh: GitHub, run: int) -> list[dict[str, Any]]:
+    """Every attempt's jobs of one run; none when the run was deleted."""
+    jobs: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        try:
+            batch = gh.rest(f"actions/runs/{run}/jobs", filter="all", per_page=100, page=page)["jobs"]
+        except GitHubError as error:
+            if "HTTP 404" in str(error) or "HTTP 410" in str(error):
+                return jobs
+            raise
+        jobs += batch
+        if len(batch) < 100:
+            return jobs
+        page += 1
+
+
+def collect_red_runs(
+    gh: GitHub,
+    red_issues: Iterable[dict[str, Any]],
+    branch: str,
+    start: datetime,
+    end: datetime,
+    known: Iterable[dict[str, Any]] = (),
+    *,
+    refresh: bool = True,
+) -> list[dict[str, Any]]:
+    """What failed in each of @p branch's red periods in [start, end]: the runs its issue names, with their
+    failed jobs.
+
+    @p known is what the last run read. Main Health rewrites an open issue's body to name only each workflow's
+    latest failed run, so the runs already known stay, and the new ones join them. Comments are read when there
+    are more than last time. A known run's jobs are read again, in case it was run again, when its issue has
+    closed since, and for an open issue when @p refresh says so."""
+    before = {entry["n"]: entry for entry in known}
+    wanted = {
+        period["n"] for period in red_periods(red_issues, branch) if (period["end"] or end) > start and period["start"] < end
+    }
+    found = []
+    for issue in sorted(red_issues, key=lambda issue: issue["number"]):
+        number, closed = issue["number"], issue.get("closed_at") is not None
+        if number not in wanted:
+            continue
+        last = before.get(number) or {"closed": False, "comments": 0, "runs": []}
+        if last["closed"] and closed:
+            found.append(last)
+            continue
+        texts = [issue.get("body") or ""]
+        comments = issue.get("comments") or 0
+        if comments != last["comments"]:
+            texts += [
+                comment["body"] or ""
+                for comment in gh.rest_list(f"issues/{number}/comments")
+                if (comment.get("user") or {}).get("login") == RED_AUTHOR
+            ]
+        runs = {entry["run"]: entry for entry in last["runs"]}
+        named = {run: entry["workflow"] for run, entry in runs.items()}
+        named.update({int(run): workflow for text in texts for workflow, run in RED_RUN.findall(text)})
+        for run, workflow in named.items():
+            if run not in runs or refresh or closed:
+                jobs = red_run_jobs(collect_run_jobs(gh, run))
+                if not jobs and run in runs:
+                    continue  # deleted since: what was read stands
+                runs[run] = {"run": run, "workflow": workflow, "jobs": jobs}
+        ordered = [runs[run] for run in sorted(runs)]
+        found.append({"n": number, "closed": closed, "comments": comments, "runs": ordered})
+    return found
+
+
 def latest_runs(gh: GitHub, watched: Sequence[tuple[str, str]], branch: str, now: datetime) -> list[dict[str, Any]]:
     """Each watched workflow's latest finished push run and latest finished schedule run on @p branch, as
     main-health.yml's judge_branch judges a branch (#2131): the two apart, since some jobs only run nightly and
     a later push run would hide a red one. A cancelled or skipped run says nothing, and a manual dispatch isn't
-    judged. (Its per-job rule for CI's Sunday unity build, WATCHED_JOBS, isn't repeated: the red-main issue
+    judged. (Its per-job rule for CI's unity build, WATCHED_JOBS, isn't repeated: the red-main issue
     carries that.)
 
     One listing per event covers every workflow, where one call per workflow and event took fourteen. A
@@ -536,11 +680,27 @@ def collect_live(gh: GitHub, watched: Sequence[tuple[str, str]], branch: str, no
         behind = compared.get("ahead_by")
     return {
         "branch": branch,
+        "head": branch_head(gh, branch),
         "open_pull_requests": list(gh.graphql_nodes(OPEN_PULL_REQUESTS_QUERY, ("repository", "pullRequests"))),
         "latest_runs": latest,
         "dry_runs": dry_runs,
         "dry_run_behind": behind,
     }
+
+
+def branch_head(gh: GitHub, branch: str) -> dict[str, Any] | None:
+    """@p branch's head commit and when it landed there, which the soak counts from (#4869): the first push run
+    for that commit on the branch, since a merge queue's commit or a cherry-pick is dated before it lands, and the
+    committer date only when no push run has started yet. None when the branch is gone (a retired release/X.Y)."""
+    try:
+        head = gh.rest(f"commits/{urllib.parse.quote(branch, safe='')}")
+    except GitHubError as error:
+        if "HTTP 404" in str(error) or "HTTP 422" in str(error):
+            return None
+        raise
+    runs = gh.rest("actions/runs", branch=branch, event="push", head_sha=head["sha"], per_page=100)["workflow_runs"]
+    landed = min((run["created_at"] for run in runs), default=None)
+    return {"sha": head["sha"], "at": landed or head["commit"]["committer"]["date"]}
 
 
 def _run_summary(run: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -849,7 +1009,10 @@ _FENCE = re.compile(r"^\s*(```|~~~)")
 def _plain(text: str, limit: int = 200) -> str:
     text = re.sub(r"\*\*|__", "", text)
     text = re.sub(r"\s+", " ", text).strip()
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    if len(text) <= limit:
+        return text
+    text = text[: limit - 1].rstrip("~ ") + "…"
+    return text + "~~" if text.count("~~") % 2 else text  # cut inside struck-through text: still struck through
 
 
 def parse_checklist(body: str) -> list[dict[str, Any]]:
@@ -888,10 +1051,26 @@ def parse_checklist(body: str) -> list[dict[str, Any]]:
     return sections
 
 
-def resolve_checklist(sections: list[dict[str, Any]], states: dict[int, str]) -> list[dict[str, Any]]:
+def closed_state(reason: str | None) -> str:
+    """A closed issue's state on the checklist: dropped when it was closed as not planned or a duplicate."""
+    return "done" if (reason or "COMPLETED") == "COMPLETED" else "dropped"
+
+
+def state_elsewhere(found: dict[str, Any]) -> str:
+    """The checklist state of an issue or pull request that isn't one of the milestone's issues, from
+    collect_states(): an open issue has moved, to another milestone or to none."""
+    if found["type"] != "Issue":
+        return "todo" if found["state"] == "OPEN" else "done"
+    return "moved" if found["state"] == "OPEN" else closed_state(found.get("reason"))
+
+
+def resolve_checklist(
+    sections: list[dict[str, Any]], states: dict[int, str], moved_to: dict[int, str | None] | None = None
+) -> list[dict[str, Any]]:
     """Each item's state. A ticked box is done. An item that starts with an issue number takes that issue's
     state (closed is done), so the tracker doesn't have to be ticked by hand; any other item is as its box
-    says. @p states maps a number to done, review, progress or todo."""
+    says. @p states maps a number to done, review, progress, todo, or one of the two that don't count
+    (#4848): dropped, and moved, for which @p moved_to has the milestone the issue is on now, if any."""
     resolved = []
     for section in sections:
         items = []
@@ -903,6 +1082,7 @@ def resolve_checklist(sections: list[dict[str, Any]], states: dict[int, str]) ->
                 {
                     "text": item["text"],
                     "state": state,
+                    "moved_to": (moved_to or {}).get(item["lead"]) if state == "moved" else None,
                     "ticked": item["checked"],
                     "lead": item["lead"],
                     "refs": [{"n": ref, "state": states.get(ref)} for ref in item["refs"][:8]],
@@ -995,6 +1175,32 @@ def red_stats(periods: Iterable[dict[str, Any]], start: datetime, end: datetime)
     }
 
 
+def red_jobs(red_runs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What made the branch red, by job, most often first: how many runs it failed, how many of those passed
+    when run again, the step that failed most and the latest failed run."""
+    runs = {run["run"]: run for entry in red_runs for run in entry["runs"]}  # two issues can name one run
+    groups: dict[tuple[str, str], list[tuple[int, dict[str, Any]]]] = {}
+    for number, run in sorted(runs.items()):
+        for job in run["jobs"]:
+            # A reusable workflow's job is "<job id> / <inner name>", and the first part says which it is.
+            groups.setdefault((run["workflow"], job["name"].split(" / ")[0]), []).append((number, job))
+    rows = []
+    for (workflow, name), failures in groups.items():
+        steps = Counter(job["step"] for _, job in failures if job["step"])
+        rows.append(
+            {
+                "workflow": workflow,
+                "job": name,
+                "failed": len({number for number, _ in failures}),
+                "rerun_passed": len({number for number, job in failures if job["rerun_passed"]}),
+                "step": steps.most_common(1)[0][0] if steps else None,
+                "last_run": failures[-1][0],
+                "last_at": failures[-1][1]["at"],
+            }
+        )
+    return sorted(rows, key=lambda row: (-row["failed"], row["workflow"], row["job"]))
+
+
 # --- figures -------------------------------------------------------------------------------------
 
 
@@ -1082,6 +1288,57 @@ def pace(issues: Sequence[dict[str, Any]], now: datetime, windows: Sequence[int]
     return rates
 
 
+def stage_days(signals: dict[str, Any], start: datetime, released: datetime | None, now: datetime) -> dict[str, float | None]:
+    """How long each stage took, in days: building (to the freeze), frozen (to the approval) and candidate (to
+    the release). The stage an unreleased one is in runs to @p now. One released with no freeze on its
+    tracker has no stages to tell apart."""
+    end = released or now
+    freeze, approval = (signals[key]["at"] if signals.get(key) else None for key in ("freeze", "approval"))
+
+    def days(since: datetime | None, until: datetime | None) -> float | None:
+        return None if since is None else round(max(0.0, hours_between(since, min(until or end, end))) / 24.0, 1)
+
+    return {
+        "building": days(start, freeze) if freeze or not released else None,
+        "frozen": days(freeze, approval),
+        "candidate": days(approval, None),
+    }
+
+
+def lane_speed(
+    issues: Sequence[dict[str, Any]], pull_requests: Sequence[dict[str, Any]], days: float
+) -> list[dict[str, Any]]:
+    """How fast each lane closed the release's issues: how many, per day, and the same medians as the whole
+    release's. An issue both lanes share is a lane of its own. A lane's pull requests are the ones that close its
+    issues; @p pull_requests has when each became reviewable."""
+    merged = {pr["n"]: pr for pr in pull_requests if pr["merged"] is not None}
+    rows = []
+    for name in sorted({issue["lane"] for issue in issues} - {"None"}):
+        done = [issue for issue in issues if issue["lane"] == name and not issue["open"]]
+        if not done:
+            continue
+        completed = [issue for issue in done if issue["completed"]]
+        closers = {pr["n"] for issue in completed for pr in issue["pull_requests"]}
+        pulls = [merged[number] for number in sorted(closers) if number in merged]
+        rows.append(
+            {
+                "name": name,
+                "closed": len(done),
+                "closed_per_day": round(len(done) / days, 1) if days > 0 else None,
+                "lead_hours": spread(hours_between(issue["created"], issue["closed"]) for issue in completed),
+                "queue_hours": spread(
+                    max(0.0, hours_between(issue["joined"], issue["started_pr"]))
+                    for issue in completed
+                    if issue["started_pr"] is not None
+                ),
+                "review_hours": spread(
+                    hours_between(pr["review"], pr["merged"]) for pr in pulls if pr.get("review") is not None
+                ),
+            }
+        )
+    return rows
+
+
 def release_figures(
     issues: Sequence[dict[str, Any]],
     pull_requests: Sequence[dict[str, Any]],
@@ -1091,6 +1348,7 @@ def release_figures(
     now: datetime,
     tracked_from: datetime | None = None,
     pr_ci: dict[str, Any] | None = None,
+    signals: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One release's figures for the comparison table. "Started" is the first linked pull request's open time
     for every release, the `in progress` label's time for none: releases before the label have no other.
@@ -1132,6 +1390,9 @@ def release_figures(
         "pull_requests_unmerged": sum(1 for pr in pull_requests if pr["state"] == "closed"),
         "pull_request_lines": spread(pr["lines"] for pr in merged if pr["lines"] is not None),
         "reopened": sum(1 for issue in issues if issue["reopened"]),
+        "reverts": (pr_ci or {}).get("reverts"),
+        "stages": stage_days(signals or {}, start, window["end"], now),
+        "lanes": lane_speed(issues, pull_requests, days),
         "severities": severities,
         "closed_per_day": round(len(done) / days, 1) if days > 0 else None,
         "lead_hours": spread(hours_between(issue["created"], issue["closed"]) for issue in completed),
@@ -1315,8 +1576,10 @@ def ship_list(
         )
     )
 
-    items = [item for section in checklist for item in section["items"]]
-    if has_tracker and items:
+    everything = [item for section in checklist for item in section["items"]]
+    items = [item for item in everything if item["state"] not in ("moved", "dropped")]
+    if has_tracker and everything:
+        away = len(everything) - len(items)
         finished = sum(1 for item in items if item["state"] == "done")
         rows.append(
             _row(
@@ -1324,6 +1587,7 @@ def ship_list(
                 "Tracker checklist",
                 "done" if finished == len(items) else ("active" if finished else "todo"),
                 f"{finished} of {len(items)} done",
+                note=f"{_count(away, 'item')} moved off the release or dropped, not counted." if away else None,
             )
         )
 
@@ -1365,13 +1629,14 @@ def ship_list(
                 )
             )
         else:
-            soaked = health["hours"] is None or health["hours"] >= SOAK_HOURS
+            # Unknown is not soaked (#4869): a row with no start time stays active.
+            soaked = health["hours"] is not None and health["hours"] >= SOAK_HOURS
             rows.append(
                 _row(
                     "main",
                     f"{live['branch']} green for {SOAK_HOURS} hours",
                     "done" if soaked else "active",
-                    "green" if health["hours"] is None else f"green for {_duration(health['hours'])}",
+                    "green, start unknown" if health["hours"] is None else f"green for {_duration(health['hours'])}",
                     note="The candidate needs every push check and nightly job green for a day, Heavy Checks' nightly run included.",
                 )
             )
@@ -1483,6 +1748,7 @@ def read_live(
                 "threads": sum(1 for thread in node["reviewThreads"]["nodes"] if not thread["isResolved"]),
                 "auto_merge": node.get("autoMergeRequest") is not None,
                 "merge_state": node.get("mergeStateStatus"),
+                "held": HELD_LABEL in labels,
                 "bot": author.get("__typename") == "Bot",
                 "in_scope": (node.get("milestone") or {}).get("title") == title
                 or any(number in issue_numbers for number in closes),
@@ -1503,13 +1769,21 @@ def read_live(
             "issue_url": f"https://github.com/{repo}/issues/{open_period['n']}",
         }
     else:
-        last = max((period["end"] for period in periods if period["end"] is not None), default=None)
+        # Green since the later of the last red period's end and the head commit: a soak is on the candidate,
+        # so a branch that was never red, or a new commit after a red period, starts the count again (#4869).
+        ends = [period["end"] for period in periods if period["end"] is not None]
+        head = raw.get("head")
+        if head is not None:
+            # A clock that ran fast can date a commit after now: count from now, never from the future.
+            ends.append(min(parse_time(head["at"]), now))
+        last = max(ends, default=None)
         main = {
             "state": "green",
             "since": last,
             "hours": None if last is None else round(hours_between(last, now), 1),
             "issue": None,
         }
+    main["head"] = None if raw.get("head") is None else raw["head"]["sha"]
     main["workflows"] = [
         {
             "name": entry["name"],
@@ -1551,6 +1825,8 @@ def waiting_on(pr: dict[str, Any]) -> str:
         return "conflicts with its base"
     if pr["threads"]:
         return _count(pr["threads"], "review thread") + " open"
+    if pr.get("held"):
+        return "the merge gate: Heavy Checks' benchmarks"
     if pr["merge_state"] == "BEHIND":
         return "behind its base: needs a catch-up"
     if pr["checks"] in ("PENDING", "EXPECTED"):
@@ -1606,10 +1882,15 @@ def build_release(
     pull_requests = attributed_pull_requests(issues, raw["pull_requests"])
     periods = red_periods(red_issues, branch)
 
-    states: dict[int, str] = {issue["n"]: issue["phase"] for issue in everything}
+    states: dict[int, str] = {
+        issue["n"]: "dropped" if not issue["open"] and not issue["completed"] else issue["phase"]
+        for issue in everything
+    }
+    moved_to: dict[int, str | None] = {}
     for number, state in (raw.get("states") or {}).items():
-        states.setdefault(int(number), "todo" if state["state"] == "OPEN" else "done")
-    checklist = resolve_checklist(parse_checklist(tracker["body"] if tracker else ""), states)
+        states.setdefault(int(number), state_elsewhere(state))
+        moved_to[int(number)] = state.get("milestone")
+    checklist = resolve_checklist(parse_checklist(tracker["body"] if tracker else ""), states, moved_to)
 
     comments = tracker["comments"] if tracker else []
     freeze = find_freeze(comments)
@@ -1720,6 +2001,9 @@ def build_release(
                 for period in periods
                 if not planned and (period["end"] or now) > window["start"] and period["start"] < end
             ],
+            "red_jobs": red_jobs(raw.get("red_runs") or []),
+            # As read, for the next run: a closed issue's runs aren't read again.
+            "red_runs": raw.get("red_runs") or [],
             "live": live,
             # The pass counts as counted, and when: the next run reuses them for SLOW_REFRESH.
             "ci_counts": list(ci_counts),
@@ -1734,19 +2018,33 @@ def build_release(
                 now,
                 parse_time(milestone["created_at"]),
                 raw.get("pr_ci"),
+                signals,
             ),
         }
     )
 
 
-def build_index(releases: Sequence[dict[str, Any]], repo: str, now: datetime) -> dict[str, Any]:
-    """The list of releases, the one the page opens on, and each one's figures for the comparison table."""
+def build_index(
+    releases: Sequence[dict[str, Any]], repo: str, now: datetime, published: Iterable[tuple[int, int, int]] = ()
+) -> dict[str, Any]:
+    """The list of releases, the one the page opens on, and each one's figures for the comparison table.
+    @p published is every published version: a patch can ship without a milestone."""
+    shipped = set(published)
     ordered = sorted(releases, key=lambda release: version_of(release["milestone"]["title"]) or (0, 0, 0))
     under_way = [release for release in ordered if release["stage"] not in ("released", "planned")]
     # The minor main is building comes first: an open patch milestone sorts lower and would otherwise take the
     # page for as long as it stays open. A patch is the page's release only when no minor is under way.
     minors = [release for release in under_way if (version_of(release["milestone"]["title"]) or (0, 0, 1))[2] == 0]
     current = (minors or under_way or ordered[-1:] or [None])[0]
+
+    def patches(release: dict[str, Any]) -> int | None:
+        """How many patch releases a shipped minor has needed; None for a patch, and before the minor ships. Here
+        and not in the release's own file: that one is final when the release ships, and the patches come after."""
+        version = version_of(release["milestone"]["title"])
+        if version is None or version[2] or version not in shipped:
+            return None
+        return sum(1 for other in shipped if other[:2] == version[:2] and other[2])
+
     return {
         "schema": SCHEMA,
         "generated_at": iso(now),
@@ -1761,7 +2059,7 @@ def build_index(releases: Sequence[dict[str, Any]], repo: str, now: datetime) ->
                 "end": release["cycle"]["end"],
                 "open": release["counts"]["open"],
                 "issues": release["counts"]["issues"],
-                "figures": release["figures"],
+                "figures": {**release["figures"], "patches": patches(release)},
             }
             for release in ordered
         ],
@@ -1972,7 +2270,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             window = windows[title]
             if gh is not None:
                 raw = collect_milestone(gh, milestone)
-                raw["ci_counts"], raw["pr_ci"], raw["ci_counted_at"] = [], None, iso(now)
+                raw["ci_counts"], raw["pr_ci"], raw["ci_counted_at"], raw["red_runs"] = [], None, iso(now), []
                 if window["start"] is not None:
                     counted = earlier_ci_counts(before[title], window, now)
                     if counted is not None:
@@ -1982,6 +2280,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                         until = window["end"] or now
                         raw["ci_counts"] = collect_ci_counts(gh, watched, branch, window["start"], until)
                         raw["pr_ci"] = collect_pr_ci(gh, window["start"], until) if version[2] == 0 else {}
+                    raw["red_runs"] = collect_red_runs(
+                        gh,
+                        repo_raw["red_issues"],
+                        branch,
+                        window["start"],
+                        window["end"] or now,
+                        (before[title] or {}).get("red_runs") or [],
+                        refresh=counted is None,  # once an hour, with the pass counts
+                    )
                     if not window["end"] and branch not in repo_raw["live"]:
                         repo_raw["live"][branch] = collect_live(gh, watched, branch, now)
                 if args.dump_raw:
@@ -2012,7 +2319,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Everything was read, so write: a failure above leaves the last run's files as they were.
     for release in built:
         _save(args.out / f"{release['milestone']['title']}.json", release)
-    _save(args.out / "index.json", build_index(built, args.repo, now))
+    _save(args.out / "index.json", build_index(built, args.repo, now, releases))
     if gh is not None:
         used, low = gh.budget()
         print(used)
