@@ -24,6 +24,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <limits>
 #include <optional>
@@ -50,9 +51,9 @@ inline constexpr std::uint32_t ERROR_ACCESS_DENIED_CODE = 5;
 /// The calls readNewestSignIn() makes.
 struct Functions
 {
-    /// The bytes of the current user's StartupInfo file number @p index (FIRST_FILE to LAST_FILE). False
-    /// with the Win32 error in @p error when it can't be opened or read.
-    bool (*readFile)(int index, std::vector<std::uint8_t>& bytes, std::uint32_t& error) = nullptr;
+    /// The bytes of the current user's StartupInfo file number @p index (FIRST_FILE to LAST_FILE), or the Win32
+    /// error when it can't be opened or read (#4432).
+    std::expected<std::vector<std::uint8_t>, std::uint32_t> (*readFile)(int index) = nullptr;
 };
 
 /// The real table, over the file system (WindowsStartupImpact.cpp; Windows only).
@@ -298,10 +299,10 @@ template<typename T> [[nodiscard]] std::optional<T> parseNumber(std::string_view
     std::uint32_t otherError = 0;
     for (int index = FIRST_FILE; index <= LAST_FILE; ++index)
     {
-        std::vector<std::uint8_t> bytes;
-        std::uint32_t error = 0;
-        if (!fns.readFile(index, bytes, error))
+        const std::expected<std::vector<std::uint8_t>, std::uint32_t> bytes = fns.readFile(index);
+        if (!bytes.has_value())
         {
+            const std::uint32_t error = bytes.error();
             if (error == ERROR_ACCESS_DENIED_CODE)
             {
                 denied = true;
@@ -312,7 +313,7 @@ template<typename T> [[nodiscard]] std::optional<T> parseNumber(std::string_view
             }
             continue;
         }
-        std::optional<StartupImpactReading> reading = parseStartupInfoXml(decodeText(bytes));
+        std::optional<StartupImpactReading> reading = parseStartupInfoXml(decodeText(*bytes));
         if (!reading.has_value())
         {
             unreadable = true;

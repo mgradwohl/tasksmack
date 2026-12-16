@@ -13,7 +13,10 @@
 #define SECURITY_WIN32
 #endif
 #include <windows.h>
-#include <lm.h>
+#include <lmcons.h> // what is used of <lm.h>, whose HLOG clashes with pdh.h's
+#include <lmerr.h>
+#include <lmapibuf.h>
+#include <lmjoin.h>
 #include <security.h>
 #include <powerbase.h> // PowerDeterminePlatformRoleEx (powrprof)
 #include <setupapi.h>
@@ -59,6 +62,7 @@
 #include "WindowsDrivers.h"
 #include "WindowsGraphics.h"
 #include "WindowsHandles.h"
+#include "WindowsImageFile.h"
 #include "WindowsInstalledMemory.h"
 #include "WindowsNetworkAdapters.h"
 #include "WindowsOsInfoMath.h"
@@ -68,6 +72,7 @@
 #include "WindowsSignatureCheck.h"
 #include "WindowsStorage.h"
 #include "WindowsThermalZones.h"
+#include "WindowsVersionResourceMath.h"
 
 #include <array>
 #include <chrono>
@@ -75,7 +80,6 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
-#include <format>
 #include <map>
 #include <memory>
 #include <optional>
@@ -244,7 +248,7 @@ constexpr GUID MONITOR_INTERFACE_GUID{
     .Data4 = {0xb0, 0x76, 0x33, 0xf5, 0x7b, 0xf4, 0xea, 0xa7},
 };
 
-// NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) - COM out-parameters and SetupAPI byte buffers
+// COM out-parameters and SetupAPI byte buffers
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wlanguage-extension-token" // __uuidof
 
@@ -754,7 +758,7 @@ constexpr PROPERTYKEY FRIENDLY_NAME_KEY{
     return readDirectory([](wchar_t* buffer, UINT size) { return GetSystemWindowsDirectoryW(buffer, size); });
 }
 
-/// A file's version resource: its fixed file version and its first translation's CompanyName.
+/// A file's version resource: its fixed file version and its CompanyName.
 [[nodiscard]] WindowsDrivers::FileVersionRecord readFileVersion(const std::string& path)
 {
     WindowsDrivers::FileVersionRecord record;
@@ -765,38 +769,22 @@ constexpr PROPERTYKEY FRIENDLY_NAME_KEY{
     {
         return record;
     }
-    std::vector<std::byte> data(size);
+    std::vector<BYTE> data(size);
     if (GetFileVersionInfoExW(FILE_VER_GET_NEUTRAL, wide.c_str(), 0, size, data.data()) == FALSE)
     {
         return record;
     }
-    void* value = nullptr;
-    UINT length = 0;
-    if (VerQueryValueW(data.data(), L"\\", &value, &length) != FALSE && length >= sizeof(VS_FIXEDFILEINFO))
+    if (const std::optional<VersionResourceMath::FixedFileVersion> fixed =
+            VersionResourceMath::fixedFileVersion(std::as_bytes(std::span(data)));
+        fixed.has_value())
     {
-        const auto* fixed = static_cast<const VS_FIXEDFILEINFO*>(value);
-        record.version = WindowsDrivers::formatFileVersion(fixed->dwFileVersionMS, fixed->dwFileVersionLS);
+        record.version = WindowsDrivers::formatFileVersion(fixed->mostSignificant, fixed->leastSignificant);
     }
-    struct Translation
-    {
-        WORD language;
-        WORD codePage;
-    };
-    if (VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", &value, &length) != FALSE && length >= sizeof(Translation))
-    {
-        const auto* translation = static_cast<const Translation*>(value);
-        const std::wstring key = std::format(L"\\StringFileInfo\\{:04x}{:04x}\\CompanyName", translation->language, translation->codePage);
-        if (VerQueryValueW(data.data(), key.c_str(), &value, &length) != FALSE && length > 0)
-        {
-            const auto* company = static_cast<const wchar_t*>(value); // length is in characters, with or without the NUL
-            record.company = WinString::wideToUtf8(std::wstring_view(company, wcsnlen(company, length)));
-        }
-    }
+    record.company = Windows::versionInfoString(data, L"CompanyName");
     return record;
 }
 
 #pragma clang diagnostic pop
-// NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
 
 } // namespace
 
@@ -994,7 +982,6 @@ WindowsDrivers::Functions WindowsSystemInfoProbe::driverFunctions()
         // code is often an NTSTATUS, which signatureErrorMessage() names from ntdll's messages.
         .errorMessage = Windows::systemSignatureFunctions().errorMessage,
         .openImage = Windows::systemSignatureFunctions().openImage,
-        .closeImage = Windows::systemSignatureFunctions().closeImage,
         .verifyEmbeddedSignature = Windows::systemSignatureFunctions().verifyEmbeddedSignature,
         .verifyCatalogSignature = Windows::systemSignatureFunctions().verifyCatalogSignature,
     };
@@ -1038,7 +1025,8 @@ PlatformSecurityInfo WindowsSystemInfoProbe::readPlatformSecurity()
 SensorsInfo WindowsSystemInfoProbe::readSensors()
 {
     SensorsInfo info;
-    WindowsThermalZones::readSensors(info, WindowsThermalZones::systemFunctions());
+    WindowsThermalZones::readSensors(info, m_ThermalZones);
+    m_DeviceSensors.read(info, std::chrono::steady_clock::now());
     return info;
 }
 

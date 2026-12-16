@@ -274,6 +274,17 @@ std::optional<WindowsSignature::FileStamp> readFileStamp(const TrustApiFunctions
     };
 }
 
+namespace
+{
+
+/// @p file, which stays open until the last owner goes.
+[[nodiscard]] WindowsSignature::HeldFile heldFile(UniqueHandle file) noexcept
+{
+    return {file.release(), [](void* held) { UniqueHandle{held}.reset(); }};
+}
+
+} // namespace
+
 std::optional<WindowsSignature::OpenedImage> openImage(const TrustApiFunctions& fns, const std::wstring& path)
 {
     // Shared for read only: no writer, rename or delete while it's held, and none already open.
@@ -287,12 +298,7 @@ std::optional<WindowsSignature::OpenedImage> openImage(const TrustApiFunctions& 
     {
         return std::nullopt;
     }
-    return WindowsSignature::OpenedImage{.file = file.release(), .stamp = *stamp};
-}
-
-void closeImage(void* file) noexcept
-{
-    UniqueHandle{file}.reset();
+    return WindowsSignature::OpenedImage{.file = heldFile(std::move(file)), .stamp = *stamp};
 }
 
 TrustCheck verifyEmbeddedSignature(const TrustApiFunctions& fns, const std::wstring& path, HANDLE file)
@@ -417,10 +423,10 @@ openProcessImageForCheck(const WindowsSignature::ImageProcess& process)
     {
         return std::unexpected(BindFailure{.why = identityRefusal(opened.error()), .protectedProcess = false});
     }
-    // Only an image at its entry point binds (WindowsImageFile.h): one found by the name it started with could be any
-    // file mapped under it.
+    // Only an image at its entry point, or one Windows confirms as the process's image file, binds (WindowsImageFile.h):
+    // one found by the name it started with could be any file mapped under it.
     const ImageFileFunctions fns = systemImageFileFunctions();
-    std::expected<UniqueHandle, std::string> file = openProcessImageFile(fns, opened->get(), process.pid, {});
+    std::expected<HeldImageFile, std::string> file = openProcessImageFile(fns, opened->get(), process.pid, {});
     if (!file.has_value())
     {
         // A protected process's memory map isn't shown to TaskSmack, so it never binds; code integrity required a
@@ -428,20 +434,20 @@ openProcessImageForCheck(const WindowsSignature::ImageProcess& process)
         // so such a process stays unconfirmed). Look up on VirusTotal never does this: it refuses a protected process.
         return std::unexpected(BindFailure{.why = std::move(file.error()), .protectedProcess = isProtectedProcess(fns, opened->get())});
     }
-    const std::optional<WindowsSignature::FileStamp> stamp = readFileStamp(TrustApiFunctions{}, file->get());
+    const std::optional<WindowsSignature::FileStamp> stamp = readFileStamp(TrustApiFunctions{}, file->file.get());
     if (!stamp.has_value())
     {
         return std::unexpected(BindFailure{.why = "Its executable's stamp can't be read", .protectedProcess = false});
     }
-    const std::wstring name = heldFileName(file->get());
+    const std::wstring name = heldFileName(file->file.get());
     if (name.empty())
     {
         return std::unexpected(BindFailure{.why = "Its executable's name can't be read", .protectedProcess = false});
     }
-    std::string path = WinString::wideToUtf8(name); // before the release: a throw here leaves the handle owned
     return WindowsSignature::BoundImage{
-        .image = {.file = file->release(), .stamp = *stamp},
-        .path = std::move(path),
+        .image = {.file = heldFile(std::move(file->file)), .stamp = *stamp},
+        .path = WinString::wideToUtf8(name),
+        .notCompared = std::move(file->notCompared),
     };
 }
 
@@ -476,7 +482,6 @@ WindowsSignature::SignatureFunctions systemSignatureFunctions() noexcept
     return {
         .errorMessage = &signatureErrorMessage,
         .openImage = [](const std::string& path) { return openImage(TrustApiFunctions{}, WinString::utf8ToWide(path)); },
-        .closeImage = &closeImage,
         .verifyEmbeddedSignature = [](const std::string& path, void* file)
         { return verifyEmbeddedSignature(TrustApiFunctions{}, WinString::utf8ToWide(path), file); },
         .verifyCatalogSignature = [](const std::string& path, void* file)

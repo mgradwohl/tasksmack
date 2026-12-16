@@ -2,16 +2,15 @@
 
 #include "Platform/ISystemConnections.h"
 #include "Platform/Windows/WinString.h"
-#include "Platform/Windows/WindowsCommitPaging.h"
 #include "Platform/Windows/WindowsElevation.h"
 #include "Platform/Windows/WindowsProcessProbeMath.h"
-#include "Platform/Windows/WindowsProcessThreadsMath.h"
+#include "Platform/Windows/WindowsProcessSnapshot.h"
 #include "Platform/Windows/WindowsSocketTables.h"
 #include "Platform/Windows/WindowsTcpRows.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
@@ -26,36 +25,16 @@ namespace Platform::Windows
 std::unordered_map<std::uint32_t, SnapshotIdentity> snapshotIdentities(std::span<const std::byte> snapshot)
 {
     std::unordered_map<std::uint32_t, SnapshotIdentity> identities;
-    // The name's pointer is an absolute address into the snapshot: checked against its bytes as integers.
-    const auto base = reinterpret_cast<std::uintptr_t>(snapshot.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    std::size_t offset = 0;
-    while (offset + sizeof(SYSTEM_PROCESS_INFORMATION) <= snapshot.size())
-    {
-        SYSTEM_PROCESS_INFORMATION entry{};
-        std::memcpy(&entry, snapshot.subspan(offset).data(), sizeof(entry));
-        // A Windows PID is a HANDLE-sized integer that fits in 32 bits.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        const auto pid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(entry.UniqueProcessId));
-        LARGE_INTEGER createTime{};
-        std::memcpy(&createTime, snapshot.subspan(offset + PROCESS_CREATE_TIME_OFFSET).data(), sizeof(createTime));
-        SnapshotIdentity identity{.createTime = static_cast<std::uint64_t>(createTime.QuadPart), .name = {}};
-
-        const auto name = reinterpret_cast<std::uintptr_t>(entry.ImageName.Buffer); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        const std::size_t nameBytes = entry.ImageName.Length;
-        if (nameBytes != 0 && name >= base && name - base <= snapshot.size() && nameBytes <= snapshot.size() - (name - base))
-        {
-            std::wstring text(nameBytes / sizeof(wchar_t), L'\0');
-            std::memcpy(text.data(), snapshot.subspan(name - base).data(), text.size() * sizeof(wchar_t));
-            identity.name = WinString::wideToUtf8(text);
-        }
-        identities.insert_or_assign(pid, std::move(identity));
-
-        if (entry.NextEntryOffset == 0)
-        {
-            break;
-        }
-        offset += entry.NextEntryOffset; // re-checked against the bytes by the loop
-    }
+    forEachProcess(snapshot,
+                   [&identities](const ProcessSnapshotEntry& entry)
+                   {
+                       identities.insert_or_assign(entry.pid,
+                                                   SnapshotIdentity{
+                                                       .createTime = static_cast<std::uint64_t>(entry.info.createTime.QuadPart),
+                                                       .name = WinString::wideToUtf8(entry.imageName),
+                                                   });
+                       return true;
+                   });
     return identities;
 }
 
@@ -117,16 +96,16 @@ template<typename OwnerRowT> void WindowsSystemConnectionsReader::readCounters(c
 
 std::optional<std::unordered_map<std::uint32_t, SnapshotIdentity>> WindowsSystemConnectionsReader::takeSnapshot()
 {
-    const std::optional<std::size_t> written =
-        WindowsCommitPaging::querySystemInformationInto(m_Api.ntQuerySystemInformation,
-                                                        SYSTEM_PROCESS_INFORMATION_CLASS,
-                                                        m_SnapshotBuffer,
-                                                        WindowsCommitPaging::PROCESS_INFORMATION_INITIAL_BYTES);
-    if (!written.has_value())
+    if (m_Api.ntQuerySystemInformation == nullptr)
     {
         return std::nullopt;
     }
-    return snapshotIdentities(std::span<const std::byte>(m_SnapshotBuffer).first(*written));
+    const std::expected<std::span<const std::byte>, LONG> snapshot = readProcessSnapshot(m_Api.ntQuerySystemInformation, m_SnapshotBuffer);
+    if (!snapshot.has_value())
+    {
+        return std::nullopt;
+    }
+    return snapshotIdentities(*snapshot);
 }
 
 void WindowsSystemConnectionsReader::judgeRates(const EStatsSampleCounts& counts)
@@ -203,7 +182,7 @@ SystemConnectionsRead WindowsSystemConnectionsReader::read()
             continue;
         }
         ++tablesRead;
-        forEachSocketRow(table, m_TableBuffer, keep);
+        forEachSocketRow(table, copy.bytes, keep);
     }
     if (readingRates)
     {

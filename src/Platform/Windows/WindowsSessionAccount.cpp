@@ -56,7 +56,7 @@ struct WtsFree
     // Text up to its NUL, within what WTS says it gave.
     const std::size_t limit = bytes / sizeof(wchar_t);
     std::size_t length = 0;
-    while (length < limit && owned.get()[length] != L'\0') // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - bounded by limit
+    while (length < limit && owned.get()[length] != L'\0') // bounded by limit
     {
         ++length;
     }

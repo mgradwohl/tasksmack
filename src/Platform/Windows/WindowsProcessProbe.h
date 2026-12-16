@@ -52,7 +52,11 @@
 #include "WindowsAppIdentity.h"
 #include "WindowsEnergyMeter.h"
 #include "WindowsHandles.h"
+#include "WindowsInferredOwner.h"
+#include "WindowsMemoryCompressionSlot.h"
 #include "WindowsNtQuery.h"
+#include "WindowsProcessSnapshot.h"
+#include "WindowsServiceConfig.h"
 #include "WindowsSignatureWorker.h"
 
 namespace Platform
@@ -108,6 +112,13 @@ struct WindowsProcessProbeFunctions
         /// AppUserModelID lookup (#3457) both read. Nullable: no process is ever Not responding, and no window
         /// gives an AppUserModelID.
         void (*topLevelWindows)(std::vector<Windows::TopLevelWindow>& windows) = nullptr;
+        /// Windows::kernelSystemDirectory(), against which dwm.exe's and fontdrvhost.exe's paths are checked (#4786).
+        /// Nullable: neither's account is then worked out.
+        std::wstring (*kernelSystemDirectory)() = nullptr;
+        /// The machine's total physical memory in bytes, which picks the detail caches' TTLs
+        /// (calculateDetailTTLsFromTotalRAMBytes()), read once at construction. Nullable: GlobalMemoryStatusEx is
+        /// read. A test pins it, so its TTLs (and the heavy refreshes' stagger, #5180) are the same on every machine.
+        std::uint64_t (*totalPhysicalMemory)() = nullptr;
     } system;
 
     struct Token
@@ -115,6 +126,8 @@ struct WindowsProcessProbeFunctions
         BOOL(WINAPI* openProcessToken)(HANDLE, DWORD, PHANDLE) = nullptr;
         BOOL(WINAPI* getTokenInformation)(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID, DWORD, PDWORD) = nullptr;
         BOOL(WINAPI* lookupAccountSidW)(LPCWSTR, PSID, LPWSTR, LPDWORD, LPWSTR, LPDWORD, PSID_NAME_USE) = nullptr;
+        /// A service's configured account, by name (#4786). Nullable: only the well-known ones are then named.
+        Windows::AccountNameLookupFn lookupAccountNameW = nullptr;
     } token;
 
     struct Process
@@ -140,6 +153,11 @@ struct WindowsProcessProbeFunctions
         /// The machine a process runs as (Windows::processMachine(): ProcessMachineTypeInfo, else
         /// IsWow64Process2), read once per process for its architecture (#2394). Nullable: not read.
         std::uint16_t (*processMachine)(HANDLE) = nullptr;
+        /// GetExitCodeProcess: whether the process a kept handle holds has exited (#5179). Nullable: a kept handle is
+        /// then not checked, and its entry goes when the snapshot stops listing the process.
+        BOOL(WINAPI* getExitCodeProcess)(HANDLE, LPDWORD) = nullptr;
+        /// CloseHandle for the process handles the probe opens and keeps (#5179): kernel32's, or a test's counting one.
+        Windows::InjectedHandleCloser::CloseHandleFn closeHandle = &::CloseHandle;
     } process;
 
     /// The app a process belongs to (#3457, WindowsAppIdentity.h), for Group: App. Each is nullable: that
@@ -164,6 +182,10 @@ struct WindowsProcessProbeFunctions
     /// claimed, so a test's fake probe starts no thread and touches no device.
     std::optional<Windows::EnergyMeterFunctions> energyMeter = std::nullopt;
 
+    /// The Service Control Manager calls that name the account of a service's process Windows won't let this one
+    /// read (#4786). Nullable (nullopt): such a process then has no user name, as a fake probe's hasn't.
+    std::optional<Windows::ServiceConfigFunctions> services = std::nullopt;
+
     /// The image signature check behind the Signature column (#3070): WinVerifyTrust, embedded and through
     /// the catalogs (Windows::systemSignatureFunctions()), run on the probe's ts-sig-check worker, paced by
     /// signatureWorker. Nullable (nullopt): no signature is checked, hasSignature stays false, and a test's
@@ -171,6 +193,10 @@ struct WindowsProcessProbeFunctions
     std::optional<WindowsSignature::SignatureFunctions> signature = std::nullopt;
     // The initializer keeps the tables that leave it out free of -Wmissing-designated-field-initializers.
     WindowsSignature::WorkerOptions signatureWorker{}; // NOLINT(readability-redundant-member-init)
+
+    /// Where each snapshot's Memory Compression entry is published for the system probe (#5181): the
+    /// process-wide slot (Windows::sharedMemoryCompressionSlot()), or a test's. Nullable: nothing is published.
+    std::shared_ptr<Windows::MemoryCompressionSlot> memoryCompression = nullptr;
 };
 
 /// A process's executable path and the publisher named in it, which can't change while the process
@@ -219,12 +245,11 @@ void hungWindowProcesses(std::span<const Windows::TopLevelWindow> windows, std::
 /// Windows implementation of IProcessProbe.
 /// Uses a single bulk NtQuerySystemInformation(SystemProcessInformation) snapshot per sample
 /// (PIDs, names, CPU times, memory, I/O, handle/thread counts, thread states), plus TTL-cached
-/// per-process details (owner, command line, classification, priority) refreshed via short-lived
-/// handles. What can't change while a process runs (its architecture, image path and publisher) is
-/// read once per {pid, start time}. The image's Authenticode signature (#3070) is checked on the probe's
-/// own worker (WindowsSignatureWorker.h), never in a sample: a process is listed at once, its signature
-/// not checked yet until the worker answers on a later sample.
-/// Per-process power (#2587) is the CPU packages' energy from the EMI energy meters
+/// per-process details (owner, command line, classification, priority) refreshed through one handle
+/// per process, opened and confirmed once and kept while the snapshot lists it (#5179). What can't change while a process runs (its
+/// architecture, image path and publisher) is read once per {pid, start time}. The image's Authenticode signature (#3070) is checked on the
+/// probe's own worker (WindowsSignatureWorker.h), never in a sample: a process is listed at once, its signature not checked yet until the
+/// worker answers on a later sample. Per-process power (#2587) is the CPU packages' energy from the EMI energy meters
 /// (WindowsEnergyMeter.h), read raw each sample by readPackageEnergy() and shared out by CPU time
 /// in Domain, as Linux's RAPL counter is. The meters are enumerated and opened once, on the
 /// ts-emi-open worker started at construction (SetupAPI can stall on a slow ACPI call, so never on
@@ -271,6 +296,14 @@ class WindowsProcessProbe : public IProcessProbe
     /// The opt-in UDP collector (#1492), which App starts and stops; may be null.
     void setUdpTrafficCollector(const std::shared_ptr<IUdpTrafficCollector>& collector) override;
 
+    /// Test and benchmark seam (#4281): blocks until the probe's start-up workers, the app-name lookup (#3718)
+    /// and the signature checker (#3070), have an empty queue and no lookup in progress, or @p timeout (shared
+    /// by both) runs out. True when both were idle. A worker the probe doesn't have counts as idle, so it
+    /// returns at once then. Only waits, never starts work: the app names are first asked for by the second
+    /// enumerate() (#3714), so a caller that wants steady state enumerates twice first. Never call it from
+    /// the UI thread; the app doesn't.
+    [[nodiscard]] bool waitForStartupWorkersIdle(std::chrono::milliseconds timeout);
+
   private:
     /// The UDP collector, if one is set (#1492).
     [[nodiscard]] std::shared_ptr<IUdpTrafficCollector> udpCollector() const;
@@ -297,6 +330,7 @@ class WindowsProcessProbe : public IProcessProbe
     // so the tracker is mutable and guarded: one lock covers both table walks and the prune.
     mutable std::mutex m_EStatsEnableMutex;
     mutable EStatsEnableTracker m_EStatsEnabled; // Guarded by m_EStatsEnableMutex
+    mutable std::vector<std::byte> m_TcpTable;   // Reused by each walk, as it grows to fit; guarded by m_EStatsEnableMutex
 
     // Resolved by detectNetworkCounters(). A null IPv6 pair skips IPv6 (#1100).
     WindowsProcessProbeFunctions::TcpEStats m_EStats;
@@ -328,7 +362,18 @@ class WindowsProcessProbe : public IProcessProbe
         std::string name; // Cached UTF-8 conversion of the image name (immutable per process)
         std::string user;
         std::string userDomain;
+        bool userInferred = false; // user was worked out (#4786), not read from the process
+        // The token gave the owner's SID, kept in ownerSidKey (#5180): the SID is final, as a primary token's user can't
+        // change, so the token isn't read again; later heavy refreshes name the SID through m_AccountNames. A failed read,
+        // or an owner only worked out, leaves it false and the next heavy refresh reads the token.
+        bool ownerRead = false;
+        int ownerLooks = 0; // How often inferOwner() has looked for it
+        std::chrono::steady_clock::time_point nextOwnerLook;
+        std::string ownerSidKey; // AccountNameCache::keyOf() of the owner's SID, once ownerRead (#5180)
         std::string command;
+        // When the command line is next read (#5180): at once for a process first seen, then
+        // PROCESS_COMMAND_LINE_REFRESH_SECONDS after each read that succeeds. A failed one waits for the next heavy refresh.
+        std::chrono::steady_clock::time_point nextCommandLineRead;
         std::string status;
         ProcessImage image; // Image path and publisher (#2982): read once, with the first heavy read that succeeds
         std::string processType;
@@ -337,19 +382,26 @@ class WindowsProcessProbe : public IProcessProbe
         std::optional<SharedSignatureCheck> signature; // shared with the counters each sample hands out (#3244)
         bool architectureRead = false;                 // Whether architecture above was read (with the first handle opened)
         bool signatureRequested = false;               // Whether the worker was asked to check the image (#3070)
+        bool openRefused = false;                      // The last open was refused, so its image path is unknown (#5169)
+        bool pathUnread = false;                       // The last heavy read opened it but Windows wouldn't name its image (#5169)
         std::optional<std::int32_t> gdiObjectCount;    // GetGuiResources (light TTL, #1156)
         std::optional<IoPriority> ioPriority;          // The I/O priority hint (light TTL, #3563)
         // SignatureWorker::keyFor() of the image and process, made when the check is asked for and passed to every
         // find() until the answer is in, then freed (#4276): no sample makes it again.
         std::string signatureKey;
         // The app it belongs to (#3457): the package read once, with the first handle; an unpackaged process's
-        // window AppUserModelID looked for on the heavy TTL until one is found (lookForWindowAppIds()).
+        // window AppUserModelID looked for until one is found, backing off after each look that finds none (#5180,
+        // lookForWindowAppIds()).
         std::string packageFamily;
         std::string appUserModelId;
         std::string appName;
         bool packageRead = false;                                  // Whether the package was read
         bool appNameRead = false;                                  // Whether appUserModelId was named (an empty name is asked again)
+        int windowAppIdMisses = 0;                                 // Looks in a row that found no ID since the last new window (#5180)
         std::chrono::steady_clock::time_point nextWindowAppIdLook; // When its windows are next looked at
+        // The most windows the lookup reads (visible, unowned, answering) it has shown since its back-off last started
+        // over (#5180): only more than that starts it over again, so a popup that comes and goes doesn't.
+        std::size_t idWindowsHighWater = 0;
 
         /// Take @p id as the process's AppUserModelID; a different one than before drops the name read for the
         /// old one, so the name follows the ID (updateAppIdentity() reads it again).
@@ -371,11 +423,23 @@ class WindowsProcessProbe : public IProcessProbe
         std::chrono::steady_clock::time_point nextLightRefresh;
         std::chrono::steady_clock::time_point nextHeavyRefresh;
         std::uint64_t generation = 0;
+        // The process's handle (#5179): opened with PROCESS_QUERY_LIMITED_INFORMATION and confirmed by its start time
+        // (#4183) once, then kept for every later light and heavy read while the snapshot lists the process. Closed
+        // when the entry is erased (the process left the snapshot) or the probe is destroyed. Swapped once for a
+        // PROCESS_QUERY_INFORMATION handle where the limited one can't answer GetGuiResources.
+        Windows::InjectableHandle handle;
+        bool handleIsFuller = false;    // handle was opened with PROCESS_QUERY_INFORMATION, for GetGuiResources (#5179)
+        bool limitedRefusesGdi = false; // GetGuiResources refused the PROCESS_QUERY_LIMITED_INFORMATION handle (#5179)
+        bool exited = false;            // The kept handle saw the process exit: nothing more is read of it (#5179)
+        bool heavyPhased = false;       // Its second heavy refresh was put at its place in the TTL (heavyRefreshPhase(), #5180)
+        // When a refused PROCESS_QUERY_INFORMATION open (for GetGuiResources) may be tried again (#5179)
+        std::chrono::steady_clock::time_point nextFullerOpen;
     };
 
     /// Fill @p counters' signature from @p cache, asking the signature worker for it while it isn't in yet
     /// (#3070): once the image path is read, the first call requests the check, later ones take the answer
-    /// when the worker has it. No-op without a worker, or before the path is known.
+    /// when the worker has it. No-op without a worker, or before the path is known; a process whose open or path
+    /// Windows refused is Unknown, with SIGNATURE_PATH_REFUSED_NOTE (#5169), never left "not checked yet".
     void updateSignature(DetailCacheEntry& cache, ProcessCounters& counters);
 
     /// Fill @p counters' app from @p cache (#3457), reading the package with @p hProcess the first time one
@@ -383,7 +447,10 @@ class WindowsProcessProbe : public IProcessProbe
     void updateAppIdentity(DetailCacheEntry& cache, ProcessCounters& counters, HANDLE hProcess);
 
     /// One window walk for the processes seen last sample that are unpackaged, have no AppUserModelID yet,
-    /// and are due to be looked for (#3457); found IDs go into their cache entries. No walk when none is due.
+    /// and are due to be looked for (#3457); found IDs go into their cache entries. No walk when none is due. One that
+    /// finds none waits a heavy TTL, then WINDOW_APP_ID_SECOND_RETRY_SECONDS, then WINDOW_APP_ID_LATER_RETRY_SECONDS each
+    /// time, until the process shows more of the windows the lookup reads (visible, unowned, answering) than it has since its
+    /// back-off last started over, which makes it due again (#5180).
     void lookForWindowAppIds(std::chrono::steady_clock::time_point now);
 
     /// Refresh TTL-cached details for a single process (opens a handle only when a TTL expired, or
@@ -397,6 +464,18 @@ class WindowsProcessProbe : public IProcessProbe
                                          std::wstring_view imageName,
                                          std::int32_t basePriority,
                                          std::span<const std::byte> threadRecords);
+
+    /// Works out the account of @p entry's process when it couldn't be read (#4786, WindowsInferredOwner.h), and keeps
+    /// it in the detail cache. One it can't name is looked at in its first samples, as a service may be listed a moment
+    /// after its process starts, then every OPEN_REFUSED_RETRY_SECONDS. @p snapshot is the list @p entry is in.
+    void inferOwner(const Windows::ProcessSnapshotEntry& entry, std::span<const std::byte> snapshot, ProcessCounters& counters);
+    /// The account the SID whose AccountNameCache::keyOf() is @p sidKey names, through m_AccountNames (#5180): the cached
+    /// name while it is fresh, else accountOfSid()'s lookup; nullopt without one.
+    [[nodiscard]] std::optional<AccountName> accountOfSidKey(const std::string& sidKey, std::chrono::steady_clock::time_point now);
+    /// The account @p sid names, through m_AccountNames; nullopt without one.
+    [[nodiscard]] std::optional<AccountName> accountOfSid(const std::vector<std::byte>& sid, std::chrono::steady_clock::time_point now);
+    /// The SID of the account called @p name, through m_AccountSids; empty when it can't be found.
+    [[nodiscard]] std::vector<std::byte> sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now);
 
     /// The process's CPU affinity, numbered as the per-core CPU figures are (#1247). One processor
     /// group: GetProcessAffinityMask, as ever. Several: GetProcessGroupAffinity's groups with
@@ -423,13 +502,19 @@ class WindowsProcessProbe : public IProcessProbe
     /// Walk one address family's TCP table, appending each ESTABLISHED connection's EStats read to
     /// reads and tallying the Set/Get results into counts (debug line and #1161 detection).
     /// Returns false if the table could not be read this time: the walk is then incomplete
-    /// (#1256). A family whose EStats functions are unavailable is not walked and returns true.
+    /// (#1256). A family whose EStats functions are unavailable is not walked and returns true, as does
+    /// one this machine doesn't run (#4377).
     /// @param enabled The enable tracker (#1418), passed in so the caller's m_EStatsEnableMutex
     ///                lock visibly covers every use of it.
-    [[nodiscard]] bool
-    collectTcp4Reads(EStatsEnableTracker& enabled, std::vector<EStatsConnectionRead>& reads, EStatsSampleCounts& counts) const;
-    [[nodiscard]] bool
-    collectTcp6Reads(EStatsEnableTracker& enabled, std::vector<EStatsConnectionRead>& reads, EStatsSampleCounts& counts) const;
+    /// @param table The buffer the table is copied into (m_TcpTable), passed in for the same reason.
+    [[nodiscard]] bool collectTcp4Reads(EStatsEnableTracker& enabled,
+                                        std::vector<std::byte>& table,
+                                        std::vector<EStatsConnectionRead>& reads,
+                                        EStatsSampleCounts& counts) const;
+    [[nodiscard]] bool collectTcp6Reads(EStatsEnableTracker& enabled,
+                                        std::vector<std::byte>& table,
+                                        std::vector<EStatsConnectionRead>& reads,
+                                        EStatsSampleCounts& counts) const;
 
     /// Log the periodic EStats debug line and, until a real sample has, decide whether EStats
     /// works (#1161). Returns false if this sample proved it unusable (network counters now off).
@@ -449,12 +534,24 @@ class WindowsProcessProbe : public IProcessProbe
     std::vector<Windows::TopLevelWindow> m_Windows; // This sample's visible top-level windows (#3705); reused
     std::vector<std::uint32_t> m_HungWindowPids;    // This sample's processes with a hung window (#3084), sorted; reused
     AccountNameCache m_AccountNames;                // Owners' account names by SID, for the heavy reads (#2982)
+    // The accounts of the processes that host services (#4786); empty without the calls.
+    std::optional<Windows::ServiceHostAccounts> m_ServiceAccounts;
+    std::optional<std::wstring> m_KernelSystemDirectory; // Read once, when inferOwner() first needs it
+    /// The services' configured accounts already looked up. One that wasn't found isn't looked up again for
+    /// OPEN_REFUSED_RETRY_SECONDS, however many processes have it: an unreachable domain controller takes seconds.
+    struct AccountSid
+    {
+        std::vector<std::byte> sid;
+        std::chrono::steady_clock::time_point retry;
+    };
+    std::unordered_map<std::wstring, AccountSid> m_AccountSids;
     // The Start menu's names by AppUserModelID (#3457), looked up on a worker of their own (#3718); null without
     // the call. m_AskAppNames is false on the first sample, which asks for none (#3714).
     std::unique_ptr<Domain::KeyedLookup<std::string>> m_AppNameLookup;
     bool m_AskAppNames = false;
     std::vector<std::uint32_t> m_WindowAppIdPids;     // lookForWindowAppIds()' processes; reused
     std::vector<Windows::WindowAppId> m_WindowAppIds; // and what their windows set; reused
+    std::vector<std::uint32_t> m_WindowPids;          // The processes of this sample's windows, sorted (#5180); reused
 
     // The EMI package energy meters (#2587). The opener thread stores the opened meter under the
     // mutex and then raises m_HasPackageEnergy; readPackageEnergy() (const, on the sampler thread)

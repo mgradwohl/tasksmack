@@ -106,7 +106,7 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
     int length = 0;
     if (v6)
     {
-        auto* in6 = reinterpret_cast<sockaddr_in6*>(&address); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+        auto* in6 = reinterpret_cast<sockaddr_in6*>(&address); // sockaddr API
         in6->sin6_family = AF_INET6;
         in6->sin6_port = ::htons(resolver.port);
         if (::inet_pton(AF_INET6, resolver.address.c_str(), &in6->sin6_addr) != 1)
@@ -118,7 +118,7 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
     }
     else
     {
-        auto* in4 = reinterpret_cast<sockaddr_in*>(&address); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+        auto* in4 = reinterpret_cast<sockaddr_in*>(&address); // sockaddr API
         in4->sin_family = AF_INET;
         in4->sin_port = ::htons(resolver.port);
         if (::inet_pton(AF_INET, resolver.address.c_str(), &in4->sin_addr) != 1)
@@ -142,13 +142,13 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
         query.fail(Detail::networkError(::WSAGetLastError(), v6));
         return;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+    // sockaddr API
     if (::connect(query.socket, reinterpret_cast<const sockaddr*>(&address), length) != 0)
     {
         query.fail(Detail::networkError(::WSAGetLastError(), v6));
         return;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): Winsock takes char buffers
+    // Winsock takes char buffers
     if (::send(query.socket, reinterpret_cast<const char*>(query.sent.data()), static_cast<int>(query.sent.size()), 0) == SOCKET_ERROR)
     {
         query.fail(Detail::networkError(::WSAGetLastError(), v6));
@@ -175,7 +175,7 @@ void receive(Query& query, bool v6)
     std::array<std::uint8_t, 1500> buffer{};
     while (!query.done)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): Winsock takes char buffers
+        // Winsock takes char buffers
         const int received = ::recv(query.socket, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0);
         if (received == SOCKET_ERROR)
         {

@@ -54,7 +54,7 @@ ProcessActionResult closeTcpConnectionOf(const TcpCloseFunctions& fns, std::int3
             held = row;
         }
     };
-    forEachSocketRow<MIB_TCPTABLE_OWNER_PID, MIB_TCPROW_OWNER_PID>(buffer, onRow);
+    forEachSocketRow<MIB_TCPTABLE_OWNER_PID, MIB_TCPROW_OWNER_PID>(copy.bytes, onRow);
     if (!held.has_value())
     {
         return ProcessActionResult::error(std::format("PID {} no longer holds this connection", pid));
