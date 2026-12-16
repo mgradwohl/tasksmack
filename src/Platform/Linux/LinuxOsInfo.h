@@ -162,6 +162,37 @@ struct OsRelease
     return text;
 }
 
+/// A sysfs hex id ("0x8086", "046d", "0x030000"); 0 when unparsable.
+[[nodiscard]] inline std::uint32_t hexValue(std::string_view text) noexcept
+{
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+    {
+        text.remove_prefix(1);
+    }
+    if (text.starts_with("0x") || text.starts_with("0X"))
+    {
+        text.remove_prefix(2);
+    }
+    std::uint32_t value = 0;
+    static_cast<void>(std::from_chars(text.data(), text.data() + text.size(), value, 16)); // stops at the newline
+    return value;
+}
+
+/// The first of /usr/share/hwdata, /usr/share/misc and /usr/share that has @p fileName ("pci.ids");
+/// empty when none does.
+[[nodiscard]] inline std::string readIdsFile(const std::filesystem::path& root, std::string_view fileName)
+{
+    for (const char* dir : {"usr/share/hwdata", "usr/share/misc", "usr/share"})
+    {
+        std::string text = readFile(root / dir / fileName);
+        if (!text.empty())
+        {
+            return text;
+        }
+    }
+    return {};
+}
+
 /// The hypervisor hint, all unprivileged: the DMI system vendor and product names known hypervisors
 /// set, then WSL's kernel release (WSL 2 is a Hyper-V VM without DMI, #2004), then the CPU's hypervisor
 /// flag (a VM of no hypervisor named above). Empty when none is detected. WSL 1, which is not a VM, is

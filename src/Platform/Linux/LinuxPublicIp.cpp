@@ -1,5 +1,6 @@
 #include "LinuxPublicIp.h"
 
+#include "ErrnoText.h"
 #include "Platform/DnsMessage.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/PublicIpLookup.h"
@@ -49,11 +50,6 @@ struct Query : PublicIpLookup::Outcome
     }
 };
 
-[[nodiscard]] std::string errnoText(int errorNumber)
-{
-    return std::strerror(errorNumber); // NOLINT(concurrency-mt-unsafe): read from one thread at a time
-}
-
 /// Opens a UDP socket connected to @p resolver (so only its replies arrive) and sends @p query a
 /// query for @p name. Sets query.done with a reason on failure.
 void start(Query& query, const Resolver& resolver, const std::string& name, DnsMessage::RecordType type, std::uint16_t id)
@@ -70,7 +66,7 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
     socklen_t length = 0;
     if (v6)
     {
-        auto* in6 = reinterpret_cast<sockaddr_in6*>(&address); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+        auto* in6 = reinterpret_cast<sockaddr_in6*>(&address); // sockaddr API
         in6->sin6_family = AF_INET6;
         in6->sin6_port = htons(resolver.port);
         if (::inet_pton(AF_INET6, resolver.address.c_str(), &in6->sin6_addr) != 1)
@@ -82,7 +78,7 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
     }
     else
     {
-        auto* in4 = reinterpret_cast<sockaddr_in*>(&address); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+        auto* in4 = reinterpret_cast<sockaddr_in*>(&address); // sockaddr API
         in4->sin_family = AF_INET;
         in4->sin_port = htons(resolver.port);
         if (::inet_pton(AF_INET, resolver.address.c_str(), &in4->sin_addr) != 1)
@@ -99,7 +95,7 @@ void start(Query& query, const Resolver& resolver, const std::string& name, DnsM
         query.fail(Detail::networkError(errno, v6));
         return;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): sockaddr API
+    // sockaddr API
     if (::connect(query.fd, reinterpret_cast<const sockaddr*>(&address), length) != 0)
     {
         query.fail(Detail::networkError(errno, v6));
@@ -162,7 +158,7 @@ std::string Detail::networkError(int errorNumber, bool v6)
     case ECONNREFUSED:
         return "The resolver refused the query";
     default:
-        return std::format("Couldn't reach the resolver: {}", errnoText(errorNumber));
+        return std::format("Couldn't reach the resolver: {}", Posix::errnoText(errorNumber));
     }
 }
 

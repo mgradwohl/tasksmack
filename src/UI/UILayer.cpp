@@ -2,6 +2,7 @@
 
 #include "Core/Application.h"
 #include "Core/ConfigDirOverride.h"
+#include "Core/ErrorCodeText.h"
 #include "Core/Event.h"
 #include "Core/Layer.h"
 #include "Core/ResizePerfOperation.h"
@@ -146,23 +147,36 @@ void UILayer::onAttach()
         // directory from throwing out of onAttach.
         const auto userThemesDir = Core::Application::get().paths().userConfigDir() / "themes";
         std::error_code ec;
-        // A hand-off session never falls through to the path below: readHandedOverFiles() answers for it, an error
-        // once its folder is no longer held.
-        if (auto handedOver = Core::ConfigDirOverride::readHandedOverFiles("themes", ".toml"); handedOver.has_value())
+        Theme::get().clearLoadProblems(userThemesDir); // what this load finds, for Settings (#5124)
+        // A hand-off session never falls through to the path below: readHandedOverFilesWithSkips() answers for it, an
+        // error once its folder is no longer held.
+        if (auto handedOver = Core::ConfigDirOverride::readHandedOverFilesWithSkips("themes", ".toml"); handedOver.has_value())
         {
             // A handed-over config folder's themes (#3774): listed and read through the folder held, never by path.
             if (!handedOver->has_value())
             {
                 spdlog::warn("Skipping user themes in {}: {}", Core::pathToUtf8(userThemesDir), handedOver->error());
+                Theme::get().noteLoadProblem(userThemesDir, ThemeLoader::folderProblemText(handedOver->error())); // #5124
             }
-            else if (!(*handedOver)->empty())
+            else
             {
-                std::vector<Theme::ThemeSource> sources;
-                for (Core::ConfigDirOverride::HandedOverFile& file : **handedOver)
+                if (!(*handedOver)->files.empty())
                 {
-                    sources.push_back(Theme::ThemeSource{.path = std::move(file.path), .text = std::move(file.text)});
+                    std::vector<Theme::ThemeSource> sources;
+                    for (Core::ConfigDirOverride::HandedOverFile& file : (*handedOver)->files)
+                    {
+                        sources.push_back(Theme::ThemeSource{.path = std::move(file.path), .text = std::move(file.text)});
+                    }
+                    Theme::get().loadThemes(sources, userThemesDir);
                 }
-                Theme::get().loadThemes(sources, userThemesDir);
+                // The files the held folder refused (a link, a hard link), said in Settings too (#5124).
+                for (const Core::ConfigDirOverride::HandedOverSkip& skipped : (*handedOver)->skipped)
+                {
+                    Theme::get().noteLoadProblem(
+                        userThemesDir,
+                        ThemeLoader::problemText(
+                            {.path = skipped.path, .kind = ThemeLoadProblem::Kind::Unreadable, .reason = skipped.reason}));
+                }
             }
         }
         else if (std::filesystem::is_directory(userThemesDir, ec))
@@ -174,6 +188,7 @@ void UILayer::onAttach()
             // An absent directory is normal and stays quiet; anything else (permissions, a
             // symlink loop) would otherwise drop the user's themes without a word.
             spdlog::warn("{}", ThemeLoader::userThemesSkippedMessage(userThemesDir, ec));
+            Theme::get().noteLoadProblem(userThemesDir, ThemeLoader::folderProblemText(Core::errorCodeText(ec))); // #5124
         }
 
         // Apply default/fallback theme colors (user config will override later)
@@ -248,7 +263,6 @@ void UILayer::onDetach()
     ImGui::DestroyContext();
 }
 
-// LCOV_EXCL_START - runs only after a GPU reset, which no test can cause (#3484)
 void UILayer::onGraphicsContextLost()
 {
     // The renderer's shader, buffers and textures were in the lost context. Shutting it down marks
@@ -263,25 +277,28 @@ void UILayer::onGraphicsContextLost()
 void UILayer::onGraphicsContextRestored()
 {
     if (!ImGui_ImplOpenGL3_Init("#version 330 core"))
+    // LCOV_EXCL_START - needs a replacement context without OpenGL 3, which recreateGLContext() already refuses (#4355)
     {
         // Init fails only without OpenGL 3, which the replacement context has, as the first one did.
         throw std::runtime_error("Failed to initialize the ImGui OpenGL 3 renderer backend on the new context");
     }
+    // LCOV_EXCL_STOP
     // Running from here on, so a failure below leaves it for onGraphicsContextLost() to shut down.
     m_RendererReady = true;
     // Init() makes no GL objects; NewFrame() would make them and only assert on a failure. Made here,
     // a shader that won't compile or link on the new context fails the replacement instead (#3484).
     if (!ImGui_ImplOpenGL3_CreateDeviceObjects())
+    // LCOV_EXCL_START - needs a driver that can't compile or link the renderer's shader on the new context (#4355)
     {
         throw std::runtime_error("The ImGui OpenGL 3 renderer's shaders or buffers could not be made on the new context");
     }
+    // LCOV_EXCL_STOP
     // The viewport belongs to the context too.
     if (m_CachedPixelW > 0 && m_CachedPixelH > 0)
     {
         glViewport(0, 0, m_CachedPixelW, m_CachedPixelH);
     }
 }
-// LCOV_EXCL_STOP
 
 void UILayer::onRender()
 {
@@ -474,7 +491,7 @@ void UILayer::endFrame()
         {
             drawCalls += cmdList->CmdBuffer.Size;
         }
-        RenderMetrics::get().recordFrameDrawData(drawCalls, drawData->CmdListsCount);
+        RenderMetrics::get().recordFrameDrawData(drawCalls, drawData->CmdLists.Size);
     }
 }
 

@@ -182,7 +182,7 @@ inline void drawVerticalBarWithValue(const char* id,
         const ImVec2 filledMin(barPos.x, barEnd.y - filledH);
         const float clampedFilledH = std::max(filledH, MIN_BAR_FILL_HEIGHT);
         const ImVec2 visibleMin(barPos.x, barEnd.y - clampedFilledH);
-        dl->AddRectFilled(visibleMin, barEnd, barCol, style.FrameRounding, ImDrawFlags_RoundCornersBottom);
+        dl->AddRectFilled(visibleMin, barEnd, barCol, style.FrameRounding, ImDrawFlags_RoundBottom);
     }
 
     float textY = barEnd.y + style.ItemInnerSpacing.y;

@@ -111,6 +111,20 @@ struct HandedOverFile
     std::string text;
 };
 
+/// A file readHandedOverFilesWithSkips() listed but couldn't read, and why (#5124).
+struct HandedOverSkip
+{
+    std::filesystem::path path; ///< Its full path, as HandedOverFile's
+    std::string reason;         ///< The held folder's reason: "it is hard-linked"
+};
+
+/// What readHandedOverFilesWithSkips() read, and what it skipped.
+struct HandedOverFiles
+{
+    std::vector<HandedOverFile> files;
+    std::vector<HandedOverSkip> skipped;
+};
+
 /// The plain files in folder @p folder of the held handed-over folder whose names end in @p extension, each listed
 /// and read through it (#3774), relative to the folder held: the user themes, for the UI, which uses no Platform
 /// type. nullopt only when nothing was handed over (read by path then, if at all); an error when the folder can't be
@@ -118,6 +132,11 @@ struct HandedOverFile
 /// read (a link, a hard link) is skipped, and logged.
 [[nodiscard]] std::optional<std::expected<std::vector<HandedOverFile>, std::string>>
 readHandedOverFiles(const std::filesystem::path& folder, std::string_view extension);
+
+/// As readHandedOverFiles(), with each file it skipped and why, so the user can be told (#5124). One gone since the
+/// listing isn't skipped: it's simply not there.
+[[nodiscard]] std::optional<std::expected<HandedOverFiles, std::string>> readHandedOverFilesWithSkips(const std::filesystem::path& folder,
+                                                                                                      std::string_view extension);
 
 /// Whether an elevated restart handed a folder over (adoptHandedOver()) that is no longer held, or was never given
 /// one: such a hand-off fails closed, and UserConfig neither reads nor saves there. False with no hand-off. A root

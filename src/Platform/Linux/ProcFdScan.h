@@ -88,7 +88,7 @@ template<std::invocable<std::uint64_t> OnSocket> [[nodiscard]] FdScan scanFds(in
     FdScan scan;
     // An FdGuard, so the descriptor can't leak if onSocket throws (e.g. std::bad_alloc on a map
     // rehash, #772).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const Posix::FdGuard fdDir(::openat(pidDirFd, "fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (fdDir.get() == -1)
     {

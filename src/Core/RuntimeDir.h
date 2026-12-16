@@ -146,7 +146,7 @@ namespace Core::RuntimeDir
         return std::nullopt;
     }
     const std::filesystem::path entry = dir / std::string(display);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int pathFd = ::open(entry.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
     if (pathFd < 0)
     {
@@ -163,7 +163,7 @@ namespace Core::RuntimeDir
         static_assert(sizeof(address.sun_path) > 32, "room for /proc/self/fd/<n>");
         std::ranges::copy(viaDescriptor, std::begin(address.sun_path));
         const int socketFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0); // libwayland keeps it CLOEXEC too
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - the sockets API takes a generic sockaddr
+        // the sockets API takes a generic sockaddr
         if (socketFd >= 0 && ::connect(socketFd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0)
         {
             connected = socketFd;

@@ -6,13 +6,23 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <vector>
 
 namespace UI
 {
 
+/// A decoded image: 8-bit RGBA rows, top first. Kept by a layer, it makes the texture again after a GPU reset with no
+/// file read on the UI thread (#5039).
+struct Image
+{
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> rgba; ///< width * height * 4 bytes; empty: no image
+};
+
 /// RAII wrapper for OpenGL texture resources.
 /// Move-only type that automatically releases the texture on destruction.
-/// Typical usage: auto tex = loadTexture("path/to/icon.png"); ImGui::Image(tex.textureId(), tex.size());
+/// Typical usage: auto tex = uploadTexture(decodeImage("path/to/icon.png")); ImGui::Image(tex.textureId(), tex.size());
 /// Default-constructed instances are invalid (valid() returns false).
 /// After a GPU reset replaces the OpenGL context (Core::graphicsContextGeneration() moves on, #3484)
 /// a texture made in the old context is invalid too: it draws as no texture, and is not deleted, as
@@ -62,13 +72,15 @@ class Texture
     std::uint64_t m_ContextGeneration = 0; // Core::graphicsContextGeneration() m_Id was made in
 
     friend class TextureLoader;
-    friend auto loadTexture(const std::filesystem::path& path) -> Texture;
+    friend auto uploadTexture(const Image& image) -> Texture;
 };
 
-/// Loads an image file into an OpenGL texture.
-/// Supports common formats via stb_image (PNG, JPEG, BMP, TGA, etc.).
-/// Returns an invalid Texture (valid() == false) if the file cannot be loaded.
+/// Reads and decodes a PNG file. An empty image if it can't be.
+[[nodiscard]] auto decodeImage(const std::filesystem::path& path) -> Image;
+
+/// Makes an OpenGL texture of @p image in the current context.
+/// Returns an invalid Texture (valid() == false) for an empty image, or if there is no texture to be had.
 /// The returned Texture owns the OpenGL resource and will release it on destruction.
-[[nodiscard]] auto loadTexture(const std::filesystem::path& path) -> Texture;
+[[nodiscard]] auto uploadTexture(const Image& image) -> Texture;
 
 } // namespace UI

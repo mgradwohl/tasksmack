@@ -20,19 +20,19 @@ namespace Platform
 LinuxGPUProbe::LinuxGPUProbe(const std::string& drmBasePath, const std::string& pciDevicesRoot, std::string accelClassRoot)
     : LinuxGPUProbe(std::make_unique<DRMGPUProbe>(drmBasePath),
                     std::make_unique<DRMGPUProbe>(
-                        drmBasePath, DRMGPUProbe::VramQuery{}, "/proc", DRMGPUProbe::MonotonicClock{}, DRMGPUProbe::CardKind::AmdClients),
+                        drmBasePath, DRMGPUProbe::VramQuery{}, "/proc", DRMGPUProbe::MonotonicClock{}, DRMGPUProbe::CardKind::Amd),
                     pciDevicesRoot,
                     std::move(accelClassRoot))
 {}
 
 LinuxGPUProbe::LinuxGPUProbe(std::unique_ptr<DRMGPUProbe> drmProbe,
-                             std::unique_ptr<DRMGPUProbe> amdClientsProbe,
+                             std::unique_ptr<DRMGPUProbe> amdProbe,
                              const std::string& pciDevicesRoot,
                              std::string accelClassRoot)
     : m_NVMLProbe(std::make_unique<NVMLGPUProbe>(pciDevicesRoot)),
       m_DRMProbe(std::move(drmProbe)),
       m_ROCmProbe(std::make_unique<ROCmGPUProbe>(pciDevicesRoot)),
-      m_AmdClientsProbe(std::move(amdClientsProbe)),
+      m_AmdProbe(std::move(amdProbe)),
       m_AccelProbe(std::make_unique<AccelNpuProbe>(std::move(accelClassRoot)))
 {
     shareRocmIds();
@@ -48,6 +48,10 @@ LinuxGPUProbe::LinuxGPUProbe(std::unique_ptr<DRMGPUProbe> drmProbe,
     if (m_ROCmProbe->isAvailable())
     {
         probes.emplace_back("ROCm");
+    }
+    if (amdSysfsActive())
+    {
+        probes.emplace_back("amdgpu sysfs");
     }
     if (m_AccelProbe->isAvailable())
     {
@@ -69,16 +73,32 @@ LinuxGPUProbe::LinuxGPUProbe(std::unique_ptr<DRMGPUProbe> drmProbe,
 
 LinuxGPUProbe::~LinuxGPUProbe() = default;
 
+bool LinuxGPUProbe::rocmAvailable() const
+{
+    return m_ROCmProbe && m_ROCmProbe->isAvailable();
+}
+
 bool LinuxGPUProbe::amdClientsActive() const
 {
-    return m_AmdClientsProbe && m_AmdClientsProbe->isAvailable() && m_ROCmProbe && m_ROCmProbe->isAvailable();
+    return m_AmdProbe && m_AmdProbe->isAvailable() && rocmAvailable();
+}
+
+bool LinuxGPUProbe::amdSysfsActive() const
+{
+    return m_AmdProbe && m_AmdProbe->isAvailable() && !rocmAvailable();
 }
 
 void LinuxGPUProbe::shareRocmIds()
 {
-    if (m_AmdClientsProbe && m_ROCmProbe)
+    if (!m_AmdProbe)
     {
-        m_AmdClientsProbe->setClientGpuIds(m_ROCmProbe->gpuIdsByPciAddress());
+        return;
+    }
+    m_AmdListedByRocm = rocmAvailable();
+    m_AmdProbe->setRocmListsCards(m_AmdListedByRocm);
+    if (m_ROCmProbe)
+    {
+        m_AmdProbe->setClientGpuIds(m_ROCmProbe->gpuIdsByPciAddress());
     }
 }
 
@@ -106,6 +126,12 @@ std::vector<GPUInfo> LinuxGPUProbe::enumerateGPUs()
         auto rocmGPUs = m_ROCmProbe->enumerateGPUs();
         gpus.insert(gpus.end(), rocmGPUs.begin(), rocmGPUs.end());
         shareRocmIds();
+    }
+    else if (amdSysfsActive())
+    {
+        // No ROCm SMI: the amdgpu cards from sysfs, as the Intel ones are (#4886)
+        auto amdGPUs = m_AmdProbe->enumerateGPUs();
+        gpus.insert(gpus.end(), amdGPUs.begin(), amdGPUs.end());
     }
 
     // NPUs and compute accelerators, from the accel subsystem (#1827). Listed even when none is now:
@@ -151,7 +177,13 @@ std::vector<GPUCounters> LinuxGPUProbe::readGPUCounters()
     // The amdgpu cards' clients, read now for readProcessGPUCounters(); ROCm reports the cards (#2589).
     if (amdClientsActive())
     {
-        static_cast<void>(m_AmdClientsProbe->readGPUCounters());
+        static_cast<void>(m_AmdProbe->readGPUCounters());
+    }
+    // Without ROCm SMI, the cards' sensors from sysfs, and their clients with them (#4886).
+    else if (amdSysfsActive())
+    {
+        auto amdCounters = m_AmdProbe->readGPUCounters();
+        counters.insert(counters.end(), amdCounters.begin(), amdCounters.end());
     }
 
     // NPU busy time (#1827)
@@ -184,10 +216,10 @@ std::vector<ProcessGPUCounters> LinuxGPUProbe::readProcessGPUCounters()
     }
 
     // Phase 6: AMD per-process metrics: ROCm SMI has none, so they come from the amdgpu cards' DRM
-    // clients, under ROCm's GPU ids (#2589)
-    if (amdClientsActive())
+    // clients, under ROCm's GPU ids (#2589), or the cards' own without ROCm SMI (#4886)
+    if (amdClientsActive() || amdSysfsActive())
     {
-        auto amdCounters = m_AmdClientsProbe->readProcessGPUCounters();
+        auto amdCounters = m_AmdProbe->readProcessGPUCounters();
         counters.insert(counters.end(), amdCounters.begin(), amdCounters.end());
     }
 
@@ -207,14 +239,21 @@ bool LinuxGPUProbe::rescanGPUs(GPURescan depth)
     const bool nvmlChanged = m_NVMLProbe && m_NVMLProbe->rescanGPUs(depth);
     const bool drmChanged = m_DRMProbe && m_DRMProbe->rescanGPUs(depth);
     const bool rocmChanged = m_ROCmProbe && m_ROCmProbe->rescanGPUs(depth);
-    // Its cards are ROCm's, which reports a change in them; this only finds their clients again.
-    if (m_AmdClientsProbe)
+    // While ROCm SMI runs its cards are ROCm's, which reports a change in them, and this only finds their
+    // clients again; without it the cards are this probe's own (#4886). ROCm SMI starting or stopping
+    // moves the cards from one to the other: a change, whether or not ROCm's own rescan reports one
+    // (a restart that fails while the card is still bound reports none).
+    bool amdChanged = false;
+    if (m_AmdProbe)
     {
-        static_cast<void>(m_AmdClientsProbe->rescanGPUs(depth));
+        const bool cardsChanged = m_AmdProbe->rescanGPUs(depth);
+        const bool listedByRocmBefore = m_AmdListedByRocm;
         shareRocmIds();
+        const bool ownerChanged = listedByRocmBefore != m_AmdListedByRocm && m_AmdProbe->isAvailable();
+        amdChanged = (cardsChanged && !m_AmdListedByRocm) || ownerChanged;
     }
     const bool accelChanged = m_AccelProbe && m_AccelProbe->rescanGPUs(depth);
-    return nvmlChanged || drmChanged || rocmChanged || accelChanged;
+    return nvmlChanged || drmChanged || rocmChanged || amdChanged || accelChanged;
 }
 
 GPUCapabilities LinuxGPUProbe::capabilities() const
@@ -271,9 +310,21 @@ GPUCapabilities LinuxGPUProbe::capabilities() const
     // AMD per process, from the amdgpu cards' DRM clients (#2589)
     if (amdClientsActive())
     {
-        const GPUCapabilities clientCaps = m_AmdClientsProbe->capabilities();
+        const GPUCapabilities clientCaps = m_AmdProbe->capabilities();
         caps.hasPerProcessMetrics = caps.hasPerProcessMetrics || clientCaps.hasPerProcessMetrics;
         caps.hasPerProcessUtilization = caps.hasPerProcessUtilization || clientCaps.hasPerProcessUtilization;
+    }
+    // AMD from sysfs, without ROCm SMI (#4886)
+    else if (amdSysfsActive())
+    {
+        const GPUCapabilities amdCaps = m_AmdProbe->capabilities();
+        caps.hasTemperature = caps.hasTemperature || amdCaps.hasTemperature;
+        caps.hasPowerMetrics = caps.hasPowerMetrics || amdCaps.hasPowerMetrics;
+        caps.hasClockSpeeds = caps.hasClockSpeeds || amdCaps.hasClockSpeeds;
+        caps.hasFanSpeed = caps.hasFanSpeed || amdCaps.hasFanSpeed;
+        caps.hasPerProcessMetrics = caps.hasPerProcessMetrics || amdCaps.hasPerProcessMetrics;
+        caps.hasPerProcessUtilization = caps.hasPerProcessUtilization || amdCaps.hasPerProcessUtilization;
+        caps.supportsMultiGPU = caps.supportsMultiGPU || amdCaps.supportsMultiGPU;
     }
 
     // The accel devices add per-process NPU memory, apart from the GPUs' per-process data, and no sensor

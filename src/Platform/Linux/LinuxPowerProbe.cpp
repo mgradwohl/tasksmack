@@ -231,13 +231,17 @@ std::optional<LinuxPowerProbe::PackReading> LinuxPowerProbe::readPack(const std:
     if (Fs::exists(batteryPath + "/energy_now"))
     {
         pack.unit = CapacityUnit::WattHours;
-        pack.now = static_cast<double>(readSysfsUInt64(batteryPath + "/energy_now")) / 1000000.0; // µWh to Wh
+        const auto nowUwh = findSysfsUInt64(batteryPath + "/energy_now");
+        counters.gaveCharge = nowUwh.has_value();
+        pack.now = static_cast<double>(nowUwh.value_or(0)) / 1000000.0; // µWh to Wh
         pack.full = static_cast<double>(readSysfsUInt64(batteryPath + "/energy_full")) / 1000000.0;
         pack.design = static_cast<double>(readSysfsUInt64(batteryPath + "/energy_full_design")) / 1000000.0;
     }
     else if (Fs::exists(batteryPath + "/charge_now"))
     {
-        pack.now = static_cast<double>(readSysfsUInt64(batteryPath + "/charge_now"));
+        const auto nowUah = findSysfsUInt64(batteryPath + "/charge_now");
+        counters.gaveCharge = nowUah.has_value();
+        pack.now = static_cast<double>(nowUah.value_or(0));
         pack.full = static_cast<double>(readSysfsUInt64(batteryPath + "/charge_full"));
         pack.design = static_cast<double>(readSysfsUInt64(batteryPath + "/charge_full_design"));
         pack.unit = CapacityUnit::MicroAmpHours;
@@ -271,23 +275,31 @@ std::optional<LinuxPowerProbe::PackReading> LinuxPowerProbe::readPack(const std:
     // drivers report discharge as negative (#1158), so the sign comes from the battery state instead.
     if (Fs::exists(batteryPath + "/power_now"))
     {
-        counters.powerNowW = static_cast<double>(magnitude(readSysfsInt64(batteryPath + "/power_now"))) / 1000000.0; // µW to W
+        const auto powerUw = findSysfsInt64(batteryPath + "/power_now");
+        counters.gaveRate = powerUw.has_value();
+        counters.powerNowW = static_cast<double>(magnitude(powerUw.value_or(0))) / 1000000.0; // µW to W
         pack.hasPowerRate = true;
     }
     else if (Fs::exists(batteryPath + "/current_now") && voltageUv > 0)
     {
         // µA * µV = pW, then to W; doubles so the product can't overflow
-        counters.powerNowW =
-            (static_cast<double>(magnitude(readSysfsInt64(batteryPath + "/current_now"))) * static_cast<double>(voltageUv)) /
-            1000000000000.0;
+        const auto currentUa = findSysfsInt64(batteryPath + "/current_now");
+        counters.gaveRate = currentUa.has_value();
+        counters.powerNowW = (static_cast<double>(magnitude(currentUa.value_or(0))) * static_cast<double>(voltageUv)) / 1000000000000.0;
         pack.hasPowerRate = true;
     }
     if (counters.state == BatteryState::Charging)
     {
         counters.powerNowW = -counters.powerNowW; // Power going in
     }
+    counters.rateDirectionKnown =
+        counters.gaveRate && (counters.state == BatteryState::Charging || counters.state == BatteryState::Discharging);
 
     counters.voltageNowMv = voltageUv / 1000; // µV to mV
+    if (counters.voltageNowMv > 0)
+    {
+        counters.voltageBattery = Fs::path(batteryPath).filename().string();
+    }
     counters.technology = readSysfsFile(batteryPath + "/technology");
     counters.model = readSysfsFile(batteryPath + "/model_name");
     counters.manufacturer = readSysfsFile(batteryPath + "/manufacturer");
@@ -302,8 +314,8 @@ std::optional<LinuxPowerProbe::PackReading> LinuxPowerProbe::readPack(const std:
 /// - Charge: the energy-weighted percentage, sum(now) / sum(full), when every pack gives its
 ///   capacities in the same unit and every pack reports a full capacity (#2409); one pack's own
 ///   `capacity`; otherwise unavailable rather than an unweighted average or one inflated by a pack
-///   whose charge counts but whose capacity doesn't. The charge-now Wh and the time estimates follow
-///   the same rule.
+///   whose charge counts but whose capacity doesn't. The time estimates follow the same rule; the
+///   charge-now Wh needs only every pack's charge in Wh (#4054).
 /// - Design, full charge and health: combinePackCapacities() (Platform/BatteryCapacity.h), the rule
 ///   Windows uses too (#2409), under the same unit rule: the sums over the packs that report both,
 ///   and health from those sums, rounded and capped at 100. The Wh figures need Wh; health also
@@ -336,7 +348,11 @@ PowerCounters LinuxPowerProbe::combinePacks(const std::vector<PackReading>& pack
     // The first pack's that reports a voltage (#4054): a first pack without voltage_now mustn't read as 0 V while
     // hasVoltage, which covers every pack, is on.
     const auto voltaged = std::ranges::find_if(packs, [](const PackReading& p) { return p.counters.voltageNowMv != 0; });
-    counters.voltageNowMv = (voltaged != packs.end()) ? voltaged->counters.voltageNowMv : 0;
+    if (voltaged != packs.end())
+    {
+        counters.voltageNowMv = voltaged->counters.voltageNowMv;
+        counters.voltageBattery = voltaged->counters.voltageBattery;
+    }
     counters.technology = first.counters.technology;
     counters.model = first.counters.model;
     counters.manufacturer = first.counters.manufacturer;
@@ -424,13 +440,23 @@ PowerCounters LinuxPowerProbe::combinePacks(const std::vector<PackReading>& pack
         counters.healthPercent = batteryHealthPercent(first.healthFull, first.healthDesign);
     }
 
-    const bool wattHours = chargeInWattHours(packs);
-    if (wattHours)
+    // What's left adds up from the charges alone: unlike the percentage, it needs no pack's full capacity (#4054)
+    if (sharedUnit && unit == CapacityUnit::WattHours)
     {
         counters.chargeNowWh = now;
+        counters.gaveCharge = std::ranges::all_of(packs, [](const PackReading& p) { return p.counters.gaveCharge; });
     }
+    // The net rate counts only when every pack gave one. A rate with no direction leaves the net's direction unknown,
+    // and beside another pack's rate its size too: the two may add up or cancel out (#4054).
+    const auto flowing = std::ranges::count_if(packs, [](const PackReading& p) { return std::abs(p.counters.powerNowW) > 0.0; });
+    const bool undirected = std::ranges::any_of(
+        packs, [](const PackReading& p) { return std::abs(p.counters.powerNowW) > 0.0 && !p.counters.rateDirectionKnown; });
+    counters.gaveRate =
+        std::ranges::all_of(packs, [](const PackReading& p) { return p.counters.gaveRate; }) && (!undirected || flowing <= 1);
+    counters.rateDirectionKnown = counters.gaveRate && !undirected;
 
     // Time remaining from the combined figures (rough)
+    const bool wattHours = chargeInWattHours(packs);
     if (wattHours && counters.powerNowW > 0.1 && now > 0.0)
     {
         counters.timeToEmptySec = static_cast<std::uint64_t>((now / counters.powerNowW) * 3600.0);
@@ -479,30 +505,27 @@ std::string LinuxPowerProbe::readSysfsFile(const std::string& path)
 
 std::uint64_t LinuxPowerProbe::readSysfsUInt64(const std::string& path, std::uint64_t fallback)
 {
+    return findSysfsUInt64(path).value_or(fallback);
+}
+
+std::optional<std::uint64_t> LinuxPowerProbe::findSysfsUInt64(const std::string& path)
+{
     const auto str = readSysfsFile(path);
-    if (str.empty())
-    {
-        return fallback;
-    }
-
     std::uint64_t value = 0;
-    const auto result = std::from_chars(str.data(), str.data() + str.size(), value);
-    if (result.ec != std::errc{})
+    if (std::from_chars(str.data(), str.data() + str.size(), value).ec != std::errc{})
     {
-        return fallback;
+        return std::nullopt; // An empty file too: from_chars fails without a digit
     }
-
     return value;
 }
 
-std::int64_t LinuxPowerProbe::readSysfsInt64(const std::string& path, std::int64_t fallback)
+std::optional<std::int64_t> LinuxPowerProbe::findSysfsInt64(const std::string& path)
 {
     const auto str = readSysfsFile(path);
     std::int64_t value = 0;
-    const auto result = std::from_chars(str.data(), str.data() + str.size(), value);
-    if (str.empty() || result.ec != std::errc{})
+    if (std::from_chars(str.data(), str.data() + str.size(), value).ec != std::errc{})
     {
-        return fallback;
+        return std::nullopt; // An empty file too: from_chars fails without a digit
     }
     return value;
 }

@@ -28,7 +28,9 @@ enum class EventType : uint8_t
     CheckForUpdates,
     UpdateCheckStatus,
     OpenUpdatePage,
-    AppExiting, // #4590
+    AppExiting,               // #4590
+    UdpCountingStatusChanged, // #3366, #4603
+    OpenAlerts,               // #5170
 };
 
 /// Macro to implement event type boilerplate

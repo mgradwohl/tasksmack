@@ -1,18 +1,28 @@
 #pragma once
 
-// Only compile on Linux with required headers
-#if defined(__linux__) && __has_include(<linux/inet_diag.h>) && __has_include(<linux/sock_diag.h>)
+// The kernel's INET_DIAG netlink headers (#4395): every Linux toolchain TaskSmack supports has them
+// (linux-libc-dev on Debian and Ubuntu, kernel-headers on Fedora), so a build without them is an error
+// rather than a configuration with no per-process network counters. Empty elsewhere, so Windows clangd
+// can still parse a file that includes it.
+#if defined(__linux__)
 
+#if !__has_include(<linux/inet_diag.h>) || !__has_include(<linux/sock_diag.h>)
+#error "TaskSmack needs the Linux kernel headers linux/inet_diag.h and linux/sock_diag.h (linux-libc-dev / kernel-headers)"
+#endif
+
+#include "Domain/ThreadSafety.h"
 #include "InetSocketTable.h"
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Platform
@@ -21,7 +31,7 @@ namespace Platform
 /// Default TTL for socket stats cache (500ms balances freshness vs. CPU cost)
 /// Network stats don't need to be as fresh as CPU/memory metrics.
 ///
-/// This default can be overridden at runtime via LinuxProcessProbe::setSocketStatsCacheTtl()
+/// This default can be overridden at runtime via LinuxProcessProbe::setSocketStatsCacheTtl() (which sets it on the one instance)
 /// or via user config [sampling] socket_stats_cache_ttl_ms setting.
 /// See Domain/SamplingConfig.h SOCKET_STATS_CACHE_TTL_MS_* constants.
 inline constexpr auto DEFAULT_SOCKET_STATS_CACHE_TTL = std::chrono::milliseconds(500);
@@ -130,12 +140,8 @@ class NetlinkSocketStats
     /// and is not cached, so a caller can tell it from a complete reading with no sockets.
     /// @param sampledAt If non-null, receives when the returned data was read from the kernel
     ///                  (the original query time for a cache hit).
-    [[nodiscard]] std::vector<SocketStats> queryAllSockets(std::chrono::steady_clock::time_point* sampledAt = nullptr);
-
-    /// Force a fresh kernel query, completely bypassing the cache.
-    /// This does NOT update the internal cache; subsequent queryAllSockets() calls
-    /// will still use the existing cached data until TTL expires. Empty if the dump failed.
-    [[nodiscard]] std::vector<SocketStats> queryAllSocketsUncached();
+    [[nodiscard]] std::vector<SocketStats> queryAllSockets(std::chrono::steady_clock::time_point* sampledAt = nullptr)
+        TS_EXCLUDES(m_SocketMutex);
 
     /// Check if Netlink INET_DIAG is available and functional
     [[nodiscard]] bool isAvailable() const noexcept
@@ -143,33 +149,41 @@ class NetlinkSocketStats
         return m_Available;
     }
 
-    /// Get the configured cache TTL
-    [[nodiscard]] std::chrono::milliseconds cacheTtl() const noexcept
+    /// The cache TTL, and a new one (from Settings' socket_stats_cache_ttl_ms, #4392): the next query uses it.
+    [[nodiscard]] std::chrono::milliseconds cacheTtl() const TS_EXCLUDES(m_SocketMutex);
+    void setCacheTtl(std::chrono::milliseconds cacheTtl) TS_EXCLUDES(m_SocketMutex);
+
+    /// Tests only: drop the cached reading, so the next query hits the kernel (or the scripted transport).
+    void invalidateCacheForTesting() noexcept TS_EXCLUDES(m_SocketMutex);
+
+    /// What reads the time, so a test steps a fake clock past the TTL instead of sleeping (#4394).
+    using SteadyClock = std::function<std::chrono::steady_clock::time_point()>;
+    /// Test seam: read the time from `clock` (empty: steady_clock), from the next query on.
+    void setClockForTesting(SteadyClock clock) TS_EXCLUDES(m_SocketMutex)
     {
-        return m_CacheTtl;
+        const std::scoped_lock lock(m_SocketMutex);
+        m_Clock = std::move(clock);
     }
 
-    /// Invalidate the cache (next query will hit the kernel)
-    void invalidateCache() noexcept;
-
   private:
-    std::unique_ptr<INetlinkTransport> m_Transport; // Netlink socket (null when unavailable)
-    bool m_Available = false;                       // Whether INET_DIAG is functional
-    mutable std::mutex m_SocketMutex;               // Protects socket operations and cache state for thread safety
-    std::uint32_t m_NextSequence = 1;               // nlmsg_seq of the next dump request (guarded by m_SocketMutex)
+    std::unique_ptr<INetlinkTransport> m_Transport TS_PT_GUARDED_BY(m_SocketMutex); // set once by the constructor (null when unavailable)
+    bool m_Available = false;                                                       // Whether INET_DIAG is functional
+    mutable std::mutex m_SocketMutex;                                               // socket operations and the cache
+    std::uint32_t m_NextSequence TS_GUARDED_BY(m_SocketMutex) = 1;                  // nlmsg_seq of the next dump request
 
     // Cache state
-    std::chrono::milliseconds m_CacheTtl;                   // Cache time-to-live
-    std::chrono::steady_clock::time_point m_LastQueryTime;  // When cache was last populated
-    std::vector<SocketStats> m_CachedResults;               // Cached socket stats
-    std::chrono::steady_clock::time_point m_LastSampleTime; // When the last kernel query ran (even with TTL 0)
+    std::chrono::milliseconds m_CacheTtl TS_GUARDED_BY(m_SocketMutex);                   // Cache time-to-live
+    std::chrono::steady_clock::time_point m_LastQueryTime TS_GUARDED_BY(m_SocketMutex);  // When cache was last populated
+    std::vector<SocketStats> m_CachedResults TS_GUARDED_BY(m_SocketMutex);               // Cached socket stats
+    std::chrono::steady_clock::time_point m_LastSampleTime TS_GUARDED_BY(m_SocketMutex); // When the last kernel query ran (even with TTL 0)
+    SteadyClock m_Clock TS_GUARDED_BY(m_SocketMutex);                                    // See setClockForTesting(); empty: steady_clock
 
     /// Dump every TCP socket (IPv4 and IPv6) into `results`. False if a dump timed out or failed
     /// mid-way (`results` then holds a partial reading the caller must not use).
-    [[nodiscard]] bool queryTcpSockets(std::vector<SocketStats>& results);
+    [[nodiscard]] bool queryTcpSockets(std::vector<SocketStats>& results) TS_REQUIRES(m_SocketMutex);
 
     /// One INET_DIAG dump for `protocol` and address `family`; see queryTcpSockets().
-    [[nodiscard]] bool queryDump(int protocol, int family, std::vector<SocketStats>& results);
+    [[nodiscard]] bool queryDump(int protocol, int family, std::vector<SocketStats>& results) TS_REQUIRES(m_SocketMutex);
 };
 
 /// The process holding a socket when the inode-to-PID map was built.
@@ -200,4 +214,4 @@ void addSocketOwner(std::unordered_map<std::uint64_t, SocketOwner>& inodeToPid, 
 
 } // namespace Platform
 
-#endif // __linux__ && headers available
+#endif // __linux__

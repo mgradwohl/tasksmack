@@ -199,7 +199,7 @@ SystemDiskCounters LinuxDiskProbe::read()
         uint64_t writesMerged = 0; // Not used but must be read
         uint64_t sectorsWritten = 0;
         uint64_t timeWriting = 0;
-        uint64_t ioInProgress = 0;
+        uint64_t ioInProgress = 0; // read past: the field before timeIo, not kept (#4433)
         uint64_t timeIo = 0;
         uint64_t weightedTimeIo = 0;
 
@@ -220,7 +220,6 @@ SystemDiskCounters LinuxDiskProbe::read()
         disk.writesCompleted = writesCompleted;
         disk.writeSectors = sectorsWritten;
         disk.writeTimeMs = timeWriting;
-        disk.ioInProgressMs = ioInProgress;
         disk.ioTimeMs = timeIo;
         disk.weightedIoTimeMs = weightedTimeIo;
         disk.sectorSize = 512; // Linux typically reports in 512-byte sectors

@@ -296,13 +296,12 @@ bool NVMLGPUProbe::Impl::loadSymbols()
     LOAD_NVML_FUNC_OPTIONAL(nvmlDeviceGetDecoderUtilization);
     // Without it the probe reports no per-process utilization (#2589).
     LOAD_NVML_FUNC_OPTIONAL(nvmlDeviceGetProcessUtilization);
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast) - dlsym returns void* by POSIX definition
+    // dlsym returns void* by POSIX definition
     nvmlDeviceGetPciInfo = reinterpret_cast<decltype(nvmlDeviceGetPciInfo)>(dlsym(nvmlHandle, "nvmlDeviceGetPciInfo_v3"));
     if (nvmlDeviceGetPciInfo == nullptr)
     {
         nvmlDeviceGetPciInfo = reinterpret_cast<decltype(nvmlDeviceGetPciInfo)>(dlsym(nvmlHandle, "nvmlDeviceGetPciInfo_v2"));
     }
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
     computeProcesses = loadRunningProcessesQuery("nvmlDeviceGetComputeRunningProcesses");
     graphicsProcesses = loadRunningProcessesQuery("nvmlDeviceGetGraphicsRunningProcesses");
     if (computeProcesses.fn == nullptr || graphicsProcesses.fn == nullptr)
@@ -386,7 +385,7 @@ NVMLGPUProbe::Impl::Device NVMLGPUProbe::Impl::describe(nvmlDevice_t handle, std
     nvmlPciInfo_t pci{};
     if (nvmlDeviceGetPciInfo != nullptr && nvmlDeviceGetPciInfo(handle, &pci) == NVML_SUCCESS)
     {
-        device.pciLocation = PciLocation{.bus = pci.bus, .device = pci.device, .function = NVML::pciFunction(pci)};
+        device.pciLocation = PciLocation{.bus = pci.bus, .device = pci.device, .function = NVML::pciFunction(pci), .domain = pci.domain};
         device.pciDeviceId = pci.pciDeviceId;
         device.pciAddress = NVMLGPUProbeMath::sysfsPciAddress(pci);
         device.sysfsPath = pciDevicesRoot + "/" + device.pciAddress;
@@ -400,14 +399,16 @@ void NVMLGPUProbe::Impl::applySysfsPciIdentity(Device& device, const std::string
     device.sysfsPath = pciDevicesRoot + "/" + address;
     if (const auto fields = NVMLGPUProbeMath::parsePciAddress(address))
     {
-        device.pciLocation = PciLocation{.bus = fields->bus, .device = fields->device, .function = fields->function};
+        device.pciLocation =
+            PciLocation{.bus = fields->bus, .device = fields->device, .function = fields->function, .domain = fields->domain};
     }
     // sysfs caches the PCI ids; NVML encodes pciDeviceId as (device id << 16) | vendor id.
-    std::uint32_t deviceId = 0;
-    if (PciDisplayDevices::readHexAttribute(std::filesystem::path(device.sysfsPath) / "device", deviceId))
+    if (const std::optional<std::uint32_t> deviceId =
+            PciDisplayDevices::readHexAttribute(std::filesystem::path(device.sysfsPath) / "device");
+        deviceId.has_value())
     {
         constexpr unsigned DEVICE_ID_SHIFT = 16U;
-        device.pciDeviceId = (deviceId << DEVICE_ID_SHIFT) | PciDisplayDevices::PCI_VENDOR_NVIDIA;
+        device.pciDeviceId = (*deviceId << DEVICE_ID_SHIFT) | PciDisplayDevices::PCI_VENDOR_NVIDIA;
     }
 }
 
@@ -645,7 +646,6 @@ NVMLGPUProbe::Impl::RunningProcessesQuery NVMLGPUProbe::Impl::loadRunningProcess
     }
     spdlog::debug("NVMLGPUProbe: using {} ({}-byte entries)", symbol.name, symbol.entrySize);
     // dlsym returns void* by POSIX definition; the cast to the known NVML signature is required.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     return {.fn = reinterpret_cast<RunningProcessesFn>(symbol.address), .entrySize = symbol.entrySize};
 }
 
@@ -792,7 +792,7 @@ std::vector<GPUCounters> NVMLGPUProbe::readGPUCounters()
             counter.memoryUsedBytes = memInfo.used;
             counter.memoryTotalBytes = memInfo.total;
             dev.lastMemoryTotalBytes = memInfo.total;
-            // Note: memoryUtilPercent is computed in Domain layer from raw bytes
+            // Note: memoryUsedPercent is computed in Domain layer from raw bytes
         }
         else
         {

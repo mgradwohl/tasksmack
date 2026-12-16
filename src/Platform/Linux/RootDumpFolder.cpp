@@ -60,7 +60,7 @@ class Descriptor
 
 std::optional<std::string> makePrivateFolder(const std::filesystem::path& parent, std::string_view name, uid_t owner)
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const Descriptor parentFd(::open(parent.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (parentFd.get() < 0)
     {
@@ -77,7 +77,7 @@ std::optional<std::string> makePrivateFolder(const std::filesystem::path& parent
         return std::format("couldn't make {}: {}", (parent / folderName).string(), std::generic_category().message(errno));
     }
     // A link, or anything but a folder, at that name is refused, never followed (ELOOP, ENOTDIR).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const Descriptor folder(::openat(parentFd.get(), folderName.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (folder.get() < 0)
     {

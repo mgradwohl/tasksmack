@@ -40,26 +40,6 @@ namespace
 
 } // namespace
 
-std::string_view tabId(Tab tab) noexcept
-{
-    switch (tab)
-    {
-    case Tab::SystemOverview:
-        return "SystemOverview";
-    case Tab::Processes:
-        return "Processes";
-    case Tab::ProcessDetails:
-        return "ProcessDetails";
-    case Tab::Services:
-        return "Services";
-    case Tab::Startup:
-        return "Startup";
-    case Tab::SystemInfo:
-        return "SystemInfo";
-    }
-    return "SystemOverview";
-}
-
 std::vector<Segment> allocateFrames(int totalFrames, std::span<const Workload> workloads)
 {
     std::int64_t weightSum = 0;

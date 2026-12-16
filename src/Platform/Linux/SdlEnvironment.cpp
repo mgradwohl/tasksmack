@@ -58,7 +58,7 @@ std::vector<std::string> sdlVariableNames(const char* const* environment)
     {
         return names;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic) - environ is a null-terminated array, as POSIX gives it
+    // environ is a null-terminated array, as POSIX gives it
     for (const char* const* entry = environment; *entry != nullptr; ++entry)
     {
         const std::string_view text(*entry);
@@ -101,8 +101,7 @@ void removeForThisProcess(bool remove)
         return;
     }
     // As it started (#4651), for the programs started as this same user with no capabilities: copied before any unsetenv.
-    for (char** entry = environ; entry != nullptr && *entry != nullptr;
-         ++entry) // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic) - environ is a null-terminated C array
+    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) // environ is a null-terminated C array
     {
         startingEnvironment().emplace_back(*entry);
     }

@@ -1,6 +1,7 @@
 #include "LinuxStartup.h"
 
 #include "Domain/SamplingConfig.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/IServiceActions.h"
 #include "Platform/IStartupActions.h"
 #include "Platform/IStartupProbe.h"
@@ -18,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -201,10 +203,10 @@ constexpr std::uintmax_t STARTUP_MAX_FILE_BYTES = std::uintmax_t{64} * 1024U;
 }
 
 /// Writes @p text to @p path through a staging file renamed over it, so a failure leaves the old file, and nothing
-/// planted beside it is followed (ReplaceFile, #3771). A replaced file keeps its permissions.
-[[nodiscard]] bool writeFile(const std::filesystem::path& path, const std::string& text)
+/// planted beside it is followed (ReplaceFile, #3771). A replaced file keeps its permissions. Why not, when it fails.
+[[nodiscard]] std::expected<void, std::string> writeFile(const std::filesystem::path& path, const std::string& text)
 {
-    return ReplaceFile::replace(path, text).empty();
+    return ReplaceFile::replace(path, text);
 }
 
 /// Why a systemd user unit enabled for every user (/etc/systemd/user) can't be switched here, and how an
@@ -471,8 +473,8 @@ CronSources cronSources()
     struct Cache
     {
         std::mutex mutex;
-        std::optional<std::chrono::steady_clock::time_point> readAt;
-        std::optional<std::string> text;
+        std::optional<std::chrono::steady_clock::time_point> readAt TS_GUARDED_BY(mutex);
+        std::optional<std::string> text TS_GUARDED_BY(mutex);
         std::optional<std::string> crontab;                  ///< The crontab to run, set once below
         std::optional<std::vector<std::string>> environment; ///< As root, the environment it gets
     };
@@ -992,9 +994,10 @@ StartupActionResult LinuxStartupActions::setEnabled(const StartupEntry& entry, b
     {
         return StartupActionResult::failed(std::format("{} couldn't be made: {}", m_Dirs.user.string(), ec.message()));
     }
-    if (!writeFile(userFile, *switched))
+    if (const std::expected<void, std::string> written = writeFile(userFile, *switched); !written.has_value())
     {
-        return StartupActionResult::failed(std::format("{} couldn't be written", userFile.string()));
+        // The reason too (#4432): "No space left on device" says what to do about it.
+        return StartupActionResult::failed(std::format("{} couldn't be written: {}", userFile.string(), written.error()));
     }
     return StartupActionResult::succeeded();
 }

@@ -439,6 +439,26 @@ template<typename... Args> [[nodiscard]] std::string formatShort(std::format_str
                        localTm.tm_sec);
 }
 
+/// Seconds from @p now to the next local midnight, 1 or more; 0 when the local time can't be read. A cache of text that
+/// formatEpochDateTimeShort() made (it says "Yesterday" and dates by the day it is called) is good until then (#4382).
+/// A day with a clock change is an hour longer or shorter than this says; callers that keep it re-ask well before.
+[[nodiscard]] inline auto secondsUntilLocalMidnight(std::time_t now) -> std::int64_t
+{
+    std::tm localTm{};
+#ifdef _WIN32
+    if (localtime_s(&localTm, &now) != 0)
+    {
+        return 0;
+    }
+#else
+    if (localtime_r(&now, &localTm) == nullptr)
+    {
+        return 0;
+    }
+#endif
+    return ((23 - localTm.tm_hour) * 3600) + ((59 - localTm.tm_min) * 60) + (60 - localTm.tm_sec);
+}
+
 /// Format Unix epoch timestamp to a shorter format for table display.
 /// Shows "HH:MM:SS" if today, "Yesterday HH:MM" if yesterday, else "MMM DD HH:MM".
 /// Returns "-" if epochSeconds is 0 or conversion fails.
@@ -587,7 +607,9 @@ inline constexpr std::array<const ByteUnit*, 5> BYTE_UNITS = {&BYTE_UNIT_TB, &BY
 [[nodiscard]] inline auto chooseByteUnit(double bytes) -> ByteUnit
 {
     const ByteUnit& unit = byteUnitFor(bytes);
-    if (&unit != &BYTE_UNIT_TB && roundHalfAwayFromZero(std::abs(bytes) / unit.scale, unit.decimals) >= 1024.0)
+    // Below 1023 nothing rounds up to 1024 at any decimals, so the rounding is skipped for almost every value (#4945).
+    const double scaled = std::abs(bytes) / unit.scale;
+    if (&unit != &BYTE_UNIT_TB && scaled >= 1023.0 && roundHalfAwayFromZero(scaled, unit.decimals) >= 1024.0)
     {
         for (std::size_t i = 1; i < BYTE_UNITS.size(); ++i)
         {
@@ -615,7 +637,11 @@ inline constexpr std::array<const ByteUnit*, 5> BYTE_UNITS = {&BYTE_UNIT_TB, &BY
 /// binary-exact 3.25 MB read "3.2 MB" in a tooltip beside "3.3 MB" in the table (#1202).
 [[nodiscard]] inline auto roundHalfAwayFromZero(double value, int decimals) -> double
 {
-    const double factor = std::pow(10.0, decimals);
+    // The powers the formatters use, from a table: each is an exact double, the value std::pow() returns, without
+    // its cost in every unit decision of every row (#4945: since #4588 that made the process table ~1.8x on some CPUs).
+    constexpr std::array<double, 7> POWERS_OF_TEN = {1.0, 10.0, 100.0, 1'000.0, 10'000.0, 100'000.0, 1'000'000.0};
+    const double factor = decimals >= 0 && std::cmp_less(decimals, POWERS_OF_TEN.size()) ? POWERS_OF_TEN[static_cast<std::size_t>(decimals)]
+                                                                                         : std::pow(10.0, decimals);
     const double rounded = std::round(value * factor) / factor;
     return std::isfinite(rounded) ? rounded : value;
 }
@@ -758,8 +784,9 @@ struct AlignedBytesParts
 /// std::format overhead and heap allocations. Use for high-frequency rendering.
 [[nodiscard]] inline auto splitBytesForAlignmentFast(double bytes, ByteUnit unit) -> AlignedBytesParts
 {
-    // Clamp negative values to 0 (bytes should never be negative in practice)
-    bytes = std::max(0.0, bytes);
+    // Clamp negative values to 0 (bytes should never be negative in practice). A value that isn't finite
+    // reads 0 too: converting NaN or infinity to an integer is undefined (#4407).
+    bytes = std::isfinite(bytes) ? std::max(0.0, bytes) : 0.0;
 
     const double value = bytes / unit.scale;
     auto wholeValue = static_cast<std::int64_t>(value);
@@ -813,8 +840,14 @@ struct AlignedBytesParts
 }
 
 /// Split a byte value into parts for decimal-aligned rendering
+/// A value that isn't finite reads 0, as in splitBytesForAlignmentFast().
 [[nodiscard]] inline auto splitBytesForAlignment(double bytes, ByteUnit unit) -> AlignedNumericParts
 {
+    // Converting NaN or infinity to an integer is undefined (#4407).
+    if (!std::isfinite(bytes))
+    {
+        bytes = 0.0;
+    }
     const double value = bytes / unit.scale;
     auto wholeValue = static_cast<std::int64_t>(value);
 
@@ -848,11 +881,13 @@ struct AlignedBytesParts
 }
 
 /// Split a percentage value (0-100) into parts for decimal-aligned rendering
-/// Zero-allocation fast path for percentages in the 0-100 range (typical CPU%, MEM%)
+/// Zero-allocation fast path for percentages in the 0-100 range (typical CPU%, MEM%). NaN reads 0,
+/// +inf 100 and -inf 0, as clampPercent() reads them.
 [[nodiscard]] inline auto splitPercentForAlignment(double percent) -> AlignedPercentParts
 {
-    // Clamp to valid percentage range
-    percent = std::clamp(percent, 0.0, 100.0);
+    // Clamp to valid percentage range. clampPercent(), not std::clamp, which requires ordered arguments:
+    // NaN isn't, and a NaN cast to int below is undefined (#1148, #4407).
+    percent = Domain::Numeric::clampPercent(percent);
 
     auto wholeValue = static_cast<int>(percent);
 
@@ -939,10 +974,12 @@ struct PowerUnit
     return {.scale = 1'000'000.0, .suffix = "µW"};
 }
 
-/// Split a power value (watts) into parts for decimal-aligned rendering
+/// Split a power value (watts) into parts for decimal-aligned rendering. Zero, a negative value and one
+/// that isn't finite all read "0.0 W".
 [[nodiscard]] inline auto splitPowerForAlignment(double watts) -> AlignedNumericParts
 {
-    if (watts <= 0.0)
+    // Converting NaN or infinity to an integer below is undefined (#4407).
+    if (!std::isfinite(watts) || watts <= 0.0)
     {
         return {.wholePart = std::string{'0', getLocaleDecimalPoint()}, .decimalPart = "0", .unitPart = " W"};
     }

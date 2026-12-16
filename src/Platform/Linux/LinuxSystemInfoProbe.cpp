@@ -1,5 +1,6 @@
 #include "LinuxSystemInfoProbe.h"
 
+#include "Domain/SamplingConfig.h"
 #include "LinuxBootTimes.h"
 #include "LinuxCommitPaging.h"
 #include "LinuxCoredumps.h"
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 // NOLINTNEXTLINE(misc-include-cleaner) - cstdlib provides secure_getenv when _GNU_SOURCE is defined
 #include <cstdlib>
@@ -87,7 +89,7 @@ namespace
         AdapterAddress address;
         if (entry->ifa_addr->sa_family == AF_INET)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - getifaddrs() hands sockaddr_in as sockaddr
+            // getifaddrs() hands sockaddr_in as sockaddr
             const auto* in = reinterpret_cast<const sockaddr_in*>(entry->ifa_addr);
             if (::inet_ntop(AF_INET, &in->sin_addr, text.data(), text.size()) == nullptr)
             {
@@ -95,14 +97,14 @@ namespace
             }
             if (entry->ifa_netmask != nullptr)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - as above
+                // as above
                 const auto* mask = reinterpret_cast<const sockaddr_in*>(entry->ifa_netmask);
                 address.prefix = static_cast<std::uint32_t>(std::popcount(mask->sin_addr.s_addr));
             }
         }
         else if (entry->ifa_addr->sa_family == AF_INET6)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - getifaddrs() hands sockaddr_in6 as sockaddr
+            // getifaddrs() hands sockaddr_in6 as sockaddr
             const auto* in6 = reinterpret_cast<const sockaddr_in6*>(entry->ifa_addr);
             if (::inet_ntop(AF_INET6, &in6->sin6_addr, text.data(), text.size()) == nullptr)
             {
@@ -111,7 +113,7 @@ namespace
             address.v6 = true;
             if (entry->ifa_netmask != nullptr)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - as above
+                // as above
                 const auto* mask = reinterpret_cast<const sockaddr_in6*>(entry->ifa_netmask);
                 for (const std::uint8_t byte : mask->sin6_addr.s6_addr)
                 {
@@ -231,7 +233,17 @@ PlatformSecurityInfo LinuxSystemInfoProbe::readPlatformSecurity()
 SensorsInfo LinuxSystemInfoProbe::readSensors()
 {
     SensorsInfo info;
-    LinuxSensors::readSensorFacts(m_Root, info);
+    const auto now = std::chrono::steady_clock::now();
+    bool listed = false;
+    const auto chipDirs = LinuxSensors::hwmonChipDirs(m_Root, listed);
+    if (!m_SensorLinks.has_value() ||
+        now - m_SensorLinksReadAt >= std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS) ||
+        !LinuxSensors::linksCover(*m_SensorLinks, chipDirs))
+    {
+        m_SensorLinks = LinuxSensors::readSensorLinkFacts(m_Root);
+        m_SensorLinksReadAt = now;
+    }
+    LinuxSensors::readSensorFacts(m_Root, info, *m_SensorLinks);
     return info;
 }
 

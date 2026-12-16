@@ -1,5 +1,6 @@
 // NetworkManager over D-Bus: each Wi-Fi adapter's link and each adapter's IPv4 DHCP lease. Split out of SystemdBus.cpp (#2171).
 
+#include "ErrnoText.h"
 #include "Platform/Linux/LinuxNetworkAdapters.h"
 #include "Platform/Linux/SystemdBus.h"
 
@@ -84,8 +85,7 @@ struct NetworkManagerSession
             opened = true;
             if (const int result = openSystemBus(bus); result < 0)
             {
-                stopped = std::string("The system bus couldn't be reached: ") +
-                          std::strerror(-result); // NOLINT(concurrency-mt-unsafe) - one reader thread
+                stopped = std::string("The system bus couldn't be reached: ") + Posix::errnoText(-result);
             }
         }
         return stopped;

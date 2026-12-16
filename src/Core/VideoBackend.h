@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Domain/ThreadSafety.h"
+
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -34,28 +36,28 @@ class VideoBackend
 
     /// Detect the current video backend and return its capabilities.
     /// This is typically called once at startup and cached.
-    static void initialize();
+    static void initialize() TS_EXCLUDES(s_Mutex);
 
     /// Return true if the current backend is native Wayland (not XWayland).
-    [[nodiscard]] static bool isWayland() noexcept;
+    [[nodiscard]] static bool isWayland() noexcept TS_EXCLUDES(s_Mutex);
 
     /// Return true if the current backend is X11.
-    [[nodiscard]] static bool isX11() noexcept;
+    [[nodiscard]] static bool isX11() noexcept TS_EXCLUDES(s_Mutex);
 
     /// Return true if the current backend is XWayland (X11 compatibility layer on Wayland).
-    [[nodiscard]] static bool isXWaylandFallback() noexcept;
+    [[nodiscard]] static bool isXWaylandFallback() noexcept TS_EXCLUDES(s_Mutex);
 
     /// Return true if the current backend is Windows.
-    [[nodiscard]] static bool isWindows() noexcept;
+    [[nodiscard]] static bool isWindows() noexcept TS_EXCLUDES(s_Mutex);
 
     /// Return true if the current backend supports client-side positioning for maximize/restore.
     /// On native Wayland, this returns false; prefer compositor maximize/restore.
     /// On X11, XWayland, and Windows, this returns true.
-    [[nodiscard]] static bool supportsClientSideMaximize() noexcept;
+    [[nodiscard]] static bool supportsClientSideMaximize() noexcept TS_EXCLUDES(s_Mutex);
 
     /// Return true if the current backend supports global mouse state queries.
     /// Used for drag/resize operations; on Wayland this may be unreliable.
-    [[nodiscard]] static bool supportsGlobalMouseState() noexcept;
+    [[nodiscard]] static bool supportsGlobalMouseState() noexcept TS_EXCLUDES(s_Mutex);
 
     /// Pure policy, table-testable like classifyBackend(): whether @p backend runs a title-bar drag
     /// itself once the window's hit test answers SDL_HITTEST_DRAGGABLE. Native Wayland does
@@ -79,10 +81,10 @@ class VideoBackend
     }
 
     /// usesSystemDrag() for the detected backend.
-    [[nodiscard]] static bool usesSystemDrag() noexcept;
+    [[nodiscard]] static bool usesSystemDrag() noexcept TS_EXCLUDES(s_Mutex);
 
     /// usesSystemResize() for the detected backend.
-    [[nodiscard]] static bool usesSystemResize() noexcept;
+    [[nodiscard]] static bool usesSystemResize() noexcept TS_EXCLUDES(s_Mutex);
 
     /// Pure policy: should the window use the custom borderless title bar (true), or native
     /// OS/compositor decorations (false)? Parameterized rather than reading live isWayland()
@@ -98,13 +100,13 @@ class VideoBackend
     /// Window::supportsPositioning()) are themselves noexcept, so an escaping std::bad_alloc
     /// here would std::terminate() the process for a best-effort query -- the implementation
     /// catches internally and degrades to an empty string instead.
-    [[nodiscard]] static std::string driverName() noexcept;
+    [[nodiscard]] static std::string driverName() noexcept TS_EXCLUDES(s_Mutex);
 
     /// Test-only: clear the cached backend so the next initialize() call re-detects from the
     /// live SDL state instead of being a no-op. Without this, a test that forces a specific
     /// SDL_HINT_VIDEO_DRIVER and constructs a second Application/Window in the same test
     /// binary would silently observe whichever backend the first initialize() call detected.
-    static void resetForTesting() noexcept;
+    static void resetForTesting() noexcept TS_EXCLUDES(s_Mutex);
 
   private:
     /// Detect the backend from the SDL video driver name and environment.
@@ -115,14 +117,14 @@ class VideoBackend
     // constructor); the mutex makes that an actual guarantee rather than a hazard waiting for
     // a future caller (e.g. a background-sampler-thread probe) to violate it.
     static std::mutex s_Mutex;
-    static Backend s_Backend;
-    static bool s_Initialized;
+    static Backend s_Backend TS_GUARDED_BY(s_Mutex);
+    static bool s_Initialized TS_GUARDED_BY(s_Mutex);
     // Owning storage, not a view: SDL_GetCurrentVideoDriver()'s returned pointer is only valid
     // until SDL_Quit(), and nothing in production code re-detects or clears this around that
     // call, so a std::string_view here could dangle after shutdown in any process with more
     // than one Application/Window lifecycle (the test suite already exercises that via the
     // stack-allocated Application path) -- #780.
-    static std::string s_DriverName;
+    static std::string s_DriverName TS_GUARDED_BY(s_Mutex);
 };
 
 } // namespace Core

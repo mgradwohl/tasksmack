@@ -26,6 +26,7 @@
 // history preloaded. The probe set is chosen per process (TASKSMACK_SYNTHETIC is read once), so the
 // PGO scripts run the driver twice, once each way, and merge both profiles.
 
+#include "App/MainTabId.h"
 #include "Domain/ProcessSnapshot.h"
 
 #include <array>
@@ -39,16 +40,9 @@
 namespace Training
 {
 
-/// The main tabs, by the registered ids ShellLayer gives them (its PanelTabs eventName).
-enum class Tab : std::uint8_t
-{
-    SystemOverview,
-    Processes,
-    ProcessDetails,
-    Services,
-    Startup,
-    SystemInfo,
-};
+/// The main tab a workload shows: the shell's own (#4413), named by App::mainTabName(). The plan has no
+/// Connections workload.
+using Tab = App::MainTab;
 
 /// The Process Details sub-tab a workload shows (SelectOverride::DetailsTab, without App's header).
 enum class DetailsView : std::uint8_t
@@ -81,9 +75,6 @@ inline constexpr std::array<Workload, 9> WORKLOADS{
         {.name = "system", .tab = Tab::SystemInfo, .weight = 8},
     },
 };
-
-/// The registered id of @p tab ("SystemOverview", "Processes", ...), as ActiveTabChangedEvent carries it.
-[[nodiscard]] std::string_view tabId(Tab tab) noexcept;
 
 /// One workload's turn: @p frames frames of it.
 struct Segment

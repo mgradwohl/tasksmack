@@ -5,10 +5,10 @@
 #if defined(__linux__) && __has_include(<dirent.h>) && __has_include(<pwd.h>) && __has_include(<unistd.h>)
 
 #include "Domain/SamplingConfig.h"
+#include "Domain/ThreadSafety.h"
 #include "LinuxProcessProbe.h"
 #include "NetlinkSocketStats.h"
 #include "Platform/IUdpTrafficCollector.h"
-#include "Platform/PlatformConfig.h"
 #include "Platform/ProcessTypes.h"
 #include "Platform/UdpTrafficSamples.h"
 
@@ -30,17 +30,13 @@
 namespace Platform
 {
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 SocketTrafficReading LinuxProcessProbe::readSocketTraffic() const
 {
     if (!m_HasNetworkCounters)
     {
         return {};
     }
-    // Copy out a stable local reference: if setSocketStatsCacheTtl() swaps m_SocketStats
-    // concurrently, this call keeps using the instance it started with (kept alive by
-    // this shared_ptr) rather than racing the reassignment.
-    const auto stats = socketStats();
+    NetlinkSocketStats* const stats = socketStats();
     if (!stats)
     {
         return {};
@@ -103,7 +99,7 @@ SocketTrafficReading LinuxProcessProbe::readSocketTraffic() const
         // The rebuild may land on a cached socket query (same sampledAt): the reading then differs
         // from the last only in ownership, which Domain still applies (SocketTrafficAccumulator).
         unownedSinceBuild = std::ranges::any_of(sockets,
-                                                [&](const SocketStats& socket)
+                                                [&](const SocketStats& socket) TS_REQUIRES(m_UnownedSocketsMutex)
                                                 {
                                                     if (ownerOf(snapshot.map.get(), socket.inode).pid != 0)
                                                     {
@@ -189,7 +185,7 @@ std::pair<LinuxProcessProbe::InodeToPidSnapshot, bool> LinuxProcessProbe::claimI
     // thread rebuilds per TTL window while all others continue using the previous shared_ptr
     // snapshot (see #460).
     const std::scoped_lock lock{m_InodePidCacheMutex};
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = clockNow();
     // However the map got stale, never scan more often than the early-rebuild interval: an empty
     // scan backdates m_InodeToPidCacheTime for a quick retry, and that retry must not combine
     // with an early rebuild into two scans per reading.
@@ -213,7 +209,7 @@ LinuxProcessProbe::InodeToPidSnapshot LinuxProcessProbe::publishInodeToPidMap(In
     if (map)
     {
         m_InodeToPidCache = std::move(map);
-        m_InodeToPidCacheTime = std::chrono::steady_clock::now();
+        m_InodeToPidCacheTime = clockNow();
     }
     else
     {
@@ -222,7 +218,7 @@ LinuxProcessProbe::InodeToPidSnapshot LinuxProcessProbe::publishInodeToPidMap(In
         // (still no sooner than m_InodeMapEarlyRebuildInterval after this attempt).
         constexpr auto EMPTY_REBUILD_RETRY_MS = std::chrono::milliseconds{100};
         const auto retryDelay = std::min(EMPTY_REBUILD_RETRY_MS, m_InodeMapTtl);
-        m_InodeToPidCacheTime = std::chrono::steady_clock::now() - (m_InodeMapTtl - retryDelay);
+        m_InodeToPidCacheTime = clockNow() - (m_InodeMapTtl - retryDelay);
         // The scan still tried to resolve every socket unowned before it: advance builtAt so
         // those sockets don't count as opened since the build and trigger an early rebuild
         // every interval (#1259).
@@ -242,15 +238,13 @@ LinuxProcessProbe::InodeToPidSnapshot LinuxProcessProbe::currentInodeToPidMap(st
         return snapshot;
     }
     // Build the map outside the lock; concurrent threads keep using the old snapshot.
-    const auto scanStart = std::chrono::steady_clock::now();
+    const auto scanStart = clockNow();
     if (m_InodeMapScanHook)
     {
         m_InodeMapScanHook();
     }
     return publishInodeToPidMap(buildInodeToPidMap(m_ProcRoot), scanStart);
 }
-
-#endif // TASKSMACK_HAS_NETLINK_SOCKET_STATS
 
 } // namespace Platform
 

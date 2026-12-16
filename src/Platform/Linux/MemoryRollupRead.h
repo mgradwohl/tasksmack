@@ -38,7 +38,7 @@ readMemoryRollupAt(const std::filesystem::path& procRoot, std::int32_t pid, std:
     // One open of the process's directory for both reads: the descriptor stays bound to the process it
     // was opened for, so once stat confirms that is the expected one (not a later process given the
     // same PID), smaps_rollup read through it can't be another's -- a process gone since reads empty.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const Posix::FdGuard pidDirFd(::open((procRoot / std::to_string(pid)).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (pidDirFd.get() < 0)
     {
@@ -55,7 +55,7 @@ readMemoryRollupAt(const std::filesystem::path& procRoot, std::int32_t pid, std:
     if (text.empty())
     {
         // Why: the kernel refuses another user's smaps_rollup at open() without ptrace read access.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         const Posix::FdGuard probe(::openat(pidDirFd.get(), "smaps_rollup", O_RDONLY | O_CLOEXEC));
         const bool refused = probe.get() < 0 && (errno == EACCES || errno == EPERM);
         return std::unexpected(refused ? MemoryRollupFailure::PermissionDenied : MemoryRollupFailure::Unavailable);

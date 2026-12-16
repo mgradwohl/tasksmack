@@ -6,6 +6,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -172,6 +173,12 @@ void LinuxUdpTrafficCollector::publishProblem()
 {
     const std::scoped_lock lock(m_StatusMutex);
     m_StatusProblem = m_Problem;
+    m_StatusVersion.fetch_add(1, std::memory_order_release);
+}
+
+std::uint64_t LinuxUdpTrafficCollector::problemVersion() const noexcept
+{
+    return m_StatusVersion.load(std::memory_order_acquire);
 }
 
 bool LinuxUdpTrafficCollector::unsupported() const

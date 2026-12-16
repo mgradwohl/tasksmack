@@ -58,33 +58,6 @@ using Posix::FdGuard;
     return tid;
 }
 
-/// Owns a DIR*.
-class DirGuard
-{
-  public:
-    explicit DirGuard(DIR* dir) noexcept : m_Dir(dir)
-    {}
-    ~DirGuard()
-    {
-        if (m_Dir != nullptr)
-        {
-            ::closedir(m_Dir);
-        }
-    }
-    DirGuard(const DirGuard&) = delete;
-    DirGuard& operator=(const DirGuard&) = delete;
-    DirGuard(DirGuard&&) = delete;
-    DirGuard& operator=(DirGuard&&) = delete;
-
-    [[nodiscard]] DIR* get() const noexcept
-    {
-        return m_Dir;
-    }
-
-  private:
-    DIR* m_Dir = nullptr;
-};
-
 } // namespace
 
 bool LinuxProcessThreadsReader::hasThreads() const
@@ -106,7 +79,7 @@ ThreadsReadResult LinuxProcessThreadsReader::readThreads(const ProcessTarget& ta
 
     // One handle on the process's /proc directory, which keeps naming this process once open.
     const std::string dirPath = m_ProcRoot + "/" + std::to_string(target.pid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const FdGuard dir(::open(dirPath.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (dir.get() < 0)
     {
@@ -116,14 +89,14 @@ ThreadsReadResult LinuxProcessThreadsReader::readThreads(const ProcessTarget& ta
     {
         return threadsFailure(ESRCH); // gone, or the PID now names another process
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int taskFd = ::openat(dir.get(), "task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (taskFd < 0)
     {
         return threadsFailure(errno);
     }
     // fdopendir() takes the descriptor over: closedir() closes it.
-    const DirGuard task(::fdopendir(taskFd));
+    const Posix::DirGuard task(::fdopendir(taskFd));
     if (task.get() == nullptr)
     {
         const int err = errno;

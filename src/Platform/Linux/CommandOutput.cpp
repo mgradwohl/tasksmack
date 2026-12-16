@@ -1,25 +1,21 @@
 #include "CommandOutput.h"
 
 #include "PosixGuards.h"
+#include "PosixSpawn.h"
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cerrno>
-#include <charconv>
 #include <chrono>
 #include <cstddef>
-#include <filesystem>
 #include <optional>
 #include <string>
-#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include <fcntl.h>
-#include <features.h>
-#include <signal.h> // NOLINT(modernize-deprecated-headers) - POSIX sigemptyset, sigaddset and kill, which <csignal> lacks
+#include <signal.h> // NOLINT(modernize-deprecated-headers) - POSIX sigemptyset and sigaddset, which <csignal> lacks
 #include <spawn.h>
 #include <sys/poll.h>
 #include <sys/types.h> // NOLINT(misc-include-cleaner) - pid_t; clang-tidy 23 maps it to no header
@@ -37,115 +33,6 @@ namespace
 
 /// How often a child that has closed its output is checked for having exited, until the deadline.
 constexpr std::chrono::milliseconds EXIT_POLL_STEP{5};
-
-/// Whether a test asked for the listed closes even where posix_spawn_file_actions_addclosefrom_np() is there.
-[[nodiscard]] std::atomic<bool>& listedClosesForTesting() noexcept
-{
-    static std::atomic<bool> on{false};
-    return on;
-}
-
-/// Every descriptor above STDERR_FILENO this process has open now, from /proc/self/fd: what the child would inherit
-/// of those opened without O_CLOEXEC (#3762: libbpf's or sd-bus's, as root ones only root could open). Empty when
-/// /proc can't be read. A descriptor another thread opens after the listing isn't in it, and one it closes since is
-/// harmless: glibc's posix_spawn ignores a close of a descriptor that is no longer open.
-[[nodiscard]] std::vector<int> openDescriptorsAboveStderr()
-{
-    std::vector<int> fds;
-    std::error_code ec;
-    for (std::filesystem::directory_iterator entry("/proc/self/fd", ec), end; !ec && entry != end; entry.increment(ec))
-    {
-        const std::string name = entry->path().filename().string();
-        int fd = -1;
-        const auto [last, error] = std::from_chars(name.data(), name.data() + name.size(), fd);
-        if (error == std::errc{} && last == name.data() + name.size() && fd > STDERR_FILENO)
-        {
-            fds.push_back(fd); // the listing's own descriptor too, which is closed by then: harmless, as above
-        }
-    }
-    return fds;
-}
-
-/// Closes in the child every descriptor of TaskSmack's above stderr: with posix_spawn_file_actions_addclosefrom_np()
-/// where glibc has it (2.34 and later), else one close per descriptor /proc/self/fd lists (#3762).
-void addCloseEverythingAboveStderr(posix_spawn_file_actions_t* actions)
-{
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
-    if (!listedClosesForTesting().load(std::memory_order_relaxed))
-    {
-        ::posix_spawn_file_actions_addclosefrom_np(actions, STDERR_FILENO + 1);
-        return;
-    }
-#endif
-    for (const int fd : openDescriptorsAboveStderr())
-    {
-        ::posix_spawn_file_actions_addclose(actions, fd);
-    }
-}
-
-/// posix_spawn's file actions, destroyed on every path once initialised (an allocation below may throw).
-class SpawnFileActions
-{
-  public:
-    SpawnFileActions() noexcept : m_Ready(::posix_spawn_file_actions_init(&m_Actions) == 0)
-    {}
-    ~SpawnFileActions()
-    {
-        if (m_Ready)
-        {
-            ::posix_spawn_file_actions_destroy(&m_Actions);
-        }
-    }
-    SpawnFileActions(const SpawnFileActions&) = delete;
-    SpawnFileActions& operator=(const SpawnFileActions&) = delete;
-    SpawnFileActions(SpawnFileActions&&) = delete;
-    SpawnFileActions& operator=(SpawnFileActions&&) = delete;
-
-    [[nodiscard]] bool ready() const noexcept
-    {
-        return m_Ready;
-    }
-    [[nodiscard]] posix_spawn_file_actions_t* get() noexcept
-    {
-        return &m_Actions;
-    }
-
-  private:
-    posix_spawn_file_actions_t m_Actions{};
-    bool m_Ready;
-};
-
-/// posix_spawn's attributes, destroyed on every path once initialised.
-class SpawnAttributes
-{
-  public:
-    SpawnAttributes() noexcept : m_Ready(::posix_spawnattr_init(&m_Attributes) == 0)
-    {}
-    ~SpawnAttributes()
-    {
-        if (m_Ready)
-        {
-            ::posix_spawnattr_destroy(&m_Attributes);
-        }
-    }
-    SpawnAttributes(const SpawnAttributes&) = delete;
-    SpawnAttributes& operator=(const SpawnAttributes&) = delete;
-    SpawnAttributes(SpawnAttributes&&) = delete;
-    SpawnAttributes& operator=(SpawnAttributes&&) = delete;
-
-    [[nodiscard]] bool ready() const noexcept
-    {
-        return m_Ready;
-    }
-    [[nodiscard]] posix_spawnattr_t* get() noexcept
-    {
-        return &m_Attributes;
-    }
-
-  private:
-    posix_spawnattr_t m_Attributes{};
-    bool m_Ready;
-};
 
 /// Waits for @p child without blocking. Sets @p reaped and returns its status once it has exited; returns nullopt
 /// while it still runs. A failed wait (ECHILD: nothing left to wait for) sets @p reaped with no status.
@@ -173,43 +60,6 @@ class SpawnAttributes
         }
     }
 }
-
-/// Owns a spawned child until it is reaped: on any early exit, an exception included, kills it (SIGKILL) and reaps
-/// it, so no process is left running unwatched and no zombie stays behind.
-class ChildGuard
-{
-  public:
-    explicit ChildGuard(pid_t child) noexcept : m_Child(child)
-    {}
-    ~ChildGuard()
-    {
-        if (m_Child > 0)
-        {
-            ::kill(m_Child, SIGKILL);
-            int status = 0;
-            while (::waitpid(m_Child, &status, 0) < 0 && errno == EINTR)
-            {
-            }
-        }
-    }
-    ChildGuard(const ChildGuard&) = delete;
-    ChildGuard& operator=(const ChildGuard&) = delete;
-    ChildGuard(ChildGuard&&) = delete;
-    ChildGuard& operator=(ChildGuard&&) = delete;
-
-    [[nodiscard]] pid_t get() const noexcept
-    {
-        return m_Child;
-    }
-    /// It has been reaped: nothing left to do.
-    void release() noexcept
-    {
-        m_Child = -1;
-    }
-
-  private:
-    pid_t m_Child; // NOLINT(misc-include-cleaner) - from <sys/types.h>, which clang-tidy 23 doesn't map
-};
 
 } // namespace
 
@@ -249,8 +99,8 @@ CommandOutput runForOutput(const std::vector<std::string>& argv,
     const Posix::FdGuard readEnd(pipeFds[0]);
     Posix::FdGuard writeEnd(pipeFds[1]);
 
-    SpawnFileActions actions;
-    SpawnAttributes attributes;
+    Posix::SpawnFileActions actions;
+    Posix::SpawnAttributes attributes;
     if (!actions.ready() || !attributes.ready())
     {
         return result;
@@ -258,7 +108,7 @@ CommandOutput runForOutput(const std::vector<std::string>& argv,
     ::posix_spawn_file_actions_addopen(actions.get(), STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     ::posix_spawn_file_actions_adddup2(actions.get(), writeEnd.get(), STDOUT_FILENO);
     ::posix_spawn_file_actions_addopen(actions.get(), STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-    addCloseEverythingAboveStderr(actions.get()); // nothing else of TaskSmack's
+    Posix::addCloseEverythingAboveStderr(actions.get()); // nothing else of TaskSmack's
     // An empty signal mask and default dispositions, whatever this thread blocks or ignores.
     sigset_t signals{}; // NOLINT(misc-include-cleaner) - sigset_t is provided by <signal.h>
     sigemptyset(&signals);
@@ -277,7 +127,7 @@ CommandOutput runForOutput(const std::vector<std::string>& argv,
     {
         return result;
     }
-    ChildGuard child(spawnedChild); // from here, every way out kills and reaps it unless it was reaped below
+    Posix::ChildGuard child(spawnedChild); // from here, every way out kills and reaps it unless it was reaped below
     result.started = true;
 
     const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -354,7 +204,7 @@ namespace Detail
 
 void useListedClosesForTesting(bool on) noexcept
 {
-    listedClosesForTesting().store(on, std::memory_order_relaxed);
+    Posix::useListedClosesForTesting(on);
 }
 
 } // namespace Detail

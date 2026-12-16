@@ -1,6 +1,7 @@
 #include "LinuxProcessActions.h"
 
 #include "DetachedSpawn.h"
+#include "ErrnoText.h"
 #include "FileManagerReveal.h"
 #include "LinuxCoreDump.h"
 #include "LinuxProcessActionsDetail.h"
@@ -9,6 +10,7 @@
 #include "Platform/IProcessActions.h"
 #include "Platform/Sha256.h"
 #include "PosixGuards.h"
+#include "PosixSpawn.h"
 #include "ProcParsing.h"
 #include "ProcPrivileges.h"
 #include "RootDumpFolder.h"
@@ -54,7 +56,6 @@
 #endif
 
 #include <fcntl.h>
-#include <features.h>
 
 // NOLINTNEXTLINE(modernize-deprecated-headers) - POSIX signal.h provides kill() function, csignal does not
 #include <signal.h>
@@ -75,10 +76,11 @@ namespace Platform
 namespace
 {
 
-using LinuxProcessDetail::openPidfd;
-using LinuxProcessDetail::PidfdOpen;
+using LinuxProcessDetail::openVerifiedTarget;
 using LinuxProcessDetail::readSmallFile;
+using LinuxProcessDetail::runCancellable;
 using LinuxProcessDetail::sendThroughPidfd;
+using LinuxProcessDetail::ToolRun;
 using LinuxProcessDetail::verifyIdentity;
 using Posix::FdGuard;
 
@@ -193,16 +195,6 @@ void waitForDumperToDetach(const LinuxProcessSyscalls& syscalls, std::int32_t pi
     }
 }
 
-/// How a tool run by runCancellable() ended.
-struct ToolRun
-{
-    std::error_code spawnError; ///< Set when it couldn't be started.
-    bool cancelled = false;     ///< Killed because the stop token was requested.
-    std::error_code waitError;  ///< Set when waiting on it failed, so it was killed (#2148, #2751).
-    int exitStatus = -1;        ///< Its exit status when it exited on its own; -1 when a signal ended it.
-    std::string stderrText;     ///< The last of what it wrote on stderr (MAX_STDERR_KEPT bytes at most).
-};
-
 constexpr std::size_t MAX_STDERR_KEPT = 4096;
 constexpr int TOOL_POLL_MS = 50;
 
@@ -223,11 +215,12 @@ bool readAvailable(int fd, std::string& text)
     return true;
 }
 
-/// Runs @p argv in a process group of its own, stdin and stdout on /dev/null and stderr kept, until it
-/// exits or @p stopToken is requested; then the whole group is killed (gcore runs gdb under it) and
-/// reaped, waited on through @p syscalls. Blocking: called on createDump()'s worker thread.
-[[nodiscard]] ToolRun
-runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::string>& argv, const std::stop_token& stopToken)
+} // namespace
+
+namespace LinuxProcessDetail
+{
+
+ToolRun runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::string>& argv, const std::stop_token& stopToken)
 {
     ToolRun run;
     std::array<int, 2> pipeFds{-1, -1};
@@ -239,27 +232,29 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
     const FdGuard readEnd(pipeFds[0]);
     FdGuard writeEnd(pipeFds[1]);
 
-    posix_spawn_file_actions_t actions{};
-    posix_spawnattr_t attributes{};
-    ::posix_spawn_file_actions_init(&actions);
-    ::posix_spawnattr_init(&attributes);
-    ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-    ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-    ::posix_spawn_file_actions_adddup2(&actions, writeEnd.get(), STDERR_FILENO);
-#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    // Owned from here (#4402): every allocation below can throw, and none leaks them.
+    Posix::SpawnFileActions actions;
+    Posix::SpawnAttributes attributes;
+    if (!actions.ready() || !attributes.ready())
+    {
+        run.spawnError = std::make_error_code(std::errc::not_enough_memory); // the only way either init fails
+        return run;
+    }
+    ::posix_spawn_file_actions_addopen(actions.get(), STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    ::posix_spawn_file_actions_addopen(actions.get(), STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    ::posix_spawn_file_actions_adddup2(actions.get(), writeEnd.get(), STDERR_FILENO);
     // Nothing else of TaskSmack's: a descriptor a driver or library opened without close-on-exec would
     // otherwise pass into gcore and the gdb it runs, which ptraces another process (#2148).
-    ::posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
-#endif
+    Posix::addCloseEverythingAboveStderr(actions.get());
     // Its own process group, so a cancel reaches the gdb gcore runs; an empty signal mask and default
     // dispositions, whatever this thread blocks or ignores.
     sigset_t signals{}; // NOLINT(misc-include-cleaner) - sigset_t is provided by <signal.h>
     sigemptyset(&signals);
-    ::posix_spawnattr_setsigmask(&attributes, &signals);
+    ::posix_spawnattr_setsigmask(attributes.get(), &signals);
     sigaddset(&signals, SIGPIPE);
-    ::posix_spawnattr_setsigdefault(&attributes, &signals);
-    ::posix_spawnattr_setpgroup(&attributes, 0);
-    ::posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    ::posix_spawnattr_setsigdefault(attributes.get(), &signals);
+    ::posix_spawnattr_setpgroup(attributes.get(), 0);
+    ::posix_spawnattr_setflags(attributes.get(), POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
 
     std::vector<char*> args;
     args.reserve(argv.size() + 1);
@@ -283,11 +278,9 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
         }
         envPointers.push_back(nullptr);
     }
-    pid_t child = -1; // NOLINT(misc-include-cleaner) - from <sys/types.h>, which clang-tidy 23 doesn't map
-    const int spawned =
-        ::posix_spawn(&child, argv.front().c_str(), &actions, &attributes, args.data(), root ? envPointers.data() : environ);
-    ::posix_spawn_file_actions_destroy(&actions);
-    ::posix_spawnattr_destroy(&attributes);
+    pid_t spawnedChild = -1; // NOLINT(misc-include-cleaner) - from <sys/types.h>, which clang-tidy 23 doesn't map
+    const int spawned = ::posix_spawn(
+        &spawnedChild, argv.front().c_str(), actions.get(), attributes.get(), args.data(), root ? envPointers.data() : environ);
     {
         const FdGuard closing(std::move(writeEnd)); // Only the child writes: end of file once it is gone.
     }
@@ -296,6 +289,9 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
         run.spawnError = std::error_code(spawned, std::generic_category());
         return run;
     }
+    // From here every way out, an exception included (the stderr kept below grows), kills its whole group and reaps it
+    // unless it was reaped below: gdb may be attached to the target, which would stay stopped (#2148, #4402).
+    Posix::ChildGuard child(spawnedChild, Posix::ChildGuard::Kill::Group, syscalls.waitPid);
 
     for (;;)
     {
@@ -306,9 +302,10 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
         }
         int status = 0;
         // NOLINTNEXTLINE(misc-include-cleaner) - WNOHANG is provided by <sys/wait.h>
-        const pid_t waited = syscalls.waitPid(child, &status, WNOHANG);
-        if (waited == child)
+        const pid_t waited = syscalls.waitPid(child.get(), &status, WNOHANG);
+        if (waited == child.get())
         {
+            child.release();
             // Whatever it wrote last, up to the end of the pipe (or until nothing more is ready).
             pollfd rest{.fd = readEnd.get(), .events = POLLIN, .revents = 0};
             while (::poll(&rest, 1, 0) > 0 && readAvailable(readEnd.get(), run.stderrText))
@@ -321,24 +318,22 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
         if (waited < 0 && errno != EINTR)
         {
             run.waitError = std::error_code(errno, std::generic_category());
-            // Not left running: gdb may be attached to the target, which would stay stopped (#2148).
-            ::kill(-child, SIGKILL);
-            while (syscalls.waitPid(child, &status, 0) < 0 && errno == EINTR)
-            {
-            }
+            child.killAndReap(); // not left running: gdb may be attached to the target
             return run;
         }
         if (stopToken.stop_requested())
         {
-            ::kill(-child, SIGKILL);
-            while (syscalls.waitPid(child, &status, 0) < 0 && errno == EINTR)
-            {
-            }
+            child.killAndReap();
             run.cancelled = true;
             return run;
         }
     }
 }
+
+} // namespace LinuxProcessDetail
+
+namespace
+{
 
 /// Where /proc/<pid>/exe points, or the errno readlink gave (#3064).
 [[nodiscard]] std::expected<std::string, int> executableLinkFromProc(std::int32_t pid)
@@ -436,8 +431,7 @@ runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<std::stri
     int result = sd_bus_open_user(bus.out());
     if (result < 0)
     {
-        spdlog::debug("Open file location: no session bus ({})",
-                      std::strerror(-result)); // NOLINT(concurrency-mt-unsafe) - one worker thread
+        spdlog::debug("Open file location: no session bus ({})", Posix::errnoText(-result));
         return false;
     }
     (void) sd_bus_set_method_call_timeout(bus.get(), SystemdBus::CALL_TIMEOUT_USEC);
@@ -600,19 +594,13 @@ ProcessActionResult LinuxProcessActions::launchSyscallTrace(const ProcessTarget&
     // moment later -- it has no pidfd form -- so a target that exits in that instant and whose PID is
     // reused at once could still be the one traced; tracing only observes, and strace names the
     // process it attached to.
-    const PidfdOpen opened = openPidfd(syscalls(), target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(syscalls(), target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Not tracing PID {}: {}", target.pid, opened.refusal);
-        return ProcessActionResult::error(opened.refusal);
+        spdlog::warn("Not tracing PID {}: {}", target.pid, verified.error().errorMessage);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        spdlog::warn("Not tracing PID {}: {}", target.pid, identity.errorMessage);
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
 
     const SyscallTrace::PtraceContext context = syscalls().ptraceContext(target.pid, m_TraceTools.tracerPath);
     if (const std::optional<std::string> refusal = SyscallTrace::ptraceRefusal(target.pid, context))
@@ -657,16 +645,12 @@ std::expected<std::string, std::string> LinuxProcessActions::imageSha256(const P
     }
     // The identity check every action makes, then the read, then the pidfd asked whether the process survived
     // it: if it did, its PID never changed hands, so /proc/<pid>/exe opened its own image.
-    const PidfdOpen opened = openPidfd(syscalls(), target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(syscalls(), target);
+    if (!verified.has_value())
     {
-        return std::unexpected(opened.refusal);
+        return std::unexpected(std::move(verified.error().errorMessage));
     }
-    const FdGuard pidfd(opened.fd);
-    if (ProcessActionResult identity = verifyIdentity(target); !identity.success)
-    {
-        return std::unexpected(std::move(identity.errorMessage));
-    }
+    const FdGuard pidfd = std::move(*verified);
     const std::filesystem::path image = std::filesystem::path("/proc") / std::to_string(target.pid) / "exe";
     // A kernel thread has no image: PF_KTHREAD in its stat, which anyone can read. Not by the exe link, whose check a
     // standard user fails with EACCES for a kernel thread and another user's process alike (#3723); another user's
@@ -680,7 +664,7 @@ std::expected<std::string, std::string> LinuxProcessActions::imageSha256(const P
     // Another user's image is told by the open's errno (#3857), not by hashFile()'s message, which is strerror's text
     // in the session's language: a German one never matched "Permission denied". A process that exits meanwhile is
     // caught by the poll below either way.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const int probe = ::open(image.c_str(), O_RDONLY | O_CLOEXEC);
     const int probeError = errno;
     const FdGuard probeGuard(probe);
@@ -718,17 +702,12 @@ ProcessActionResult LinuxProcessActions::openFileLocation(const ProcessTarget& t
     }
     // The identity check every action makes, then the link read, then the pidfd asked whether the
     // process survived the read: if it did, its PID never changed hands, so the link was its own.
-    const PidfdOpen opened = openPidfd(syscalls(), target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(syscalls(), target);
+    if (!verified.has_value())
     {
-        return ProcessActionResult::error(opened.refusal);
+        return std::move(verified.error());
     }
-    const FdGuard pidfd(opened.fd);
-    ProcessActionResult identity = verifyIdentity(target);
-    if (!identity.success)
-    {
-        return identity;
-    }
+    const FdGuard pidfd = std::move(*verified);
     const std::expected<std::string, int> link = syscalls().executableLink(target.pid);
     // The link's text is the path in the process's mount namespace (#4397): check that it names the running file here
     // too, before the pidfd says the process lasted. A deleted or replaced file can't be compared, so its path counts
@@ -868,18 +847,13 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // The identity check every action makes. gcore then attaches by PID -- it has no pidfd form -- so, as
     // with strace, a target that exits in that instant and whose PID is reused at once could be the one
     // dumped; the core names the process it was taken from.
-    const PidfdOpen opened = openPidfd(syscalls(), target.pid);
-    if (opened.fd < 0)
+    std::expected<FdGuard, ProcessActionResult> verified = openVerifiedTarget(syscalls(), target);
+    if (!verified.has_value())
     {
-        spdlog::warn("Not dumping PID {}: {}", target.pid, opened.refusal);
-        return std::unexpected(opened.refusal);
+        spdlog::warn("Not dumping PID {}: {}", target.pid, verified.error().errorMessage);
+        return std::unexpected(verified.error().errorMessage);
     }
-    const FdGuard pidfd(opened.fd);
-    if (const ProcessActionResult identity = verifyIdentity(target); !identity.success)
-    {
-        spdlog::warn("Not dumping PID {}: {}", target.pid, identity.errorMessage);
-        return std::unexpected(identity.errorMessage);
-    }
+    const FdGuard pidfd = std::move(*verified);
     if (const std::optional<std::string> refusal = SyscallTrace::ptraceRefusal(
             target.pid, syscalls().ptraceContext(target.pid, LinuxCoreDump::gcoreDebuggerPath(gcore)), SyscallTrace::GCORE_TOOL))
     {
@@ -921,7 +895,7 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     for (int attempt = 1; attempt <= LinuxCoreDump::MAX_NAME_ATTEMPTS && file.empty(); ++attempt)
     {
         std::filesystem::path candidate = directory / LinuxCoreDump::dumpFileName(comm, target.pid, local, attempt);
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const int reserved = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if (reserved >= 0)
         {
@@ -938,36 +912,60 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     {
         return std::unexpected(std::format("Couldn't find a free name for the dump file in {}", directory.string()));
     }
-    // Every way out but success gives the reserved name back.
-    const auto releaseName = [&file]
+    // Every way out but success gives the reserved name back and removes gdb's working file, a throw included (#4931):
+    // one before gcore starts (building its command line allocates) left the empty placeholder in the folder.
+    struct ReservedFiles
     {
-        std::error_code removeError;
-        std::filesystem::remove(file, removeError);
+        const std::filesystem::path* file; // not a copy: making the guard must not allocate, so it can't throw
+        std::filesystem::path written;     // set once it's named, below; cleared when the file there isn't this dump's
+        bool published = false;            // the dump was renamed over the placeholder: keep it
+
+        explicit ReservedFiles(const std::filesystem::path& reservedFile) noexcept : file(&reservedFile)
+        {}
+        ReservedFiles(const ReservedFiles&) = delete;
+        ReservedFiles& operator=(const ReservedFiles&) = delete;
+        ReservedFiles(ReservedFiles&&) = delete;
+        ReservedFiles& operator=(ReservedFiles&&) = delete;
+        ~ReservedFiles()
+        {
+            if (published)
+            {
+                return;
+            }
+            std::error_code removeError;
+            if (!written.empty())
+            {
+                std::filesystem::remove(written, removeError);
+            }
+            std::filesystem::remove(*file, removeError);
+        }
     };
+    ReservedFiles reserved(file);
 
     // gcore writes "<prefix>.<pid>"; the prefix marks it partial until it is renamed into place.
     const std::filesystem::path prefix = file.string() + ".partial";
-    const std::filesystem::path written = LinuxCoreDump::gcoreOutputFile(prefix, target.pid);
+    reserved.written = LinuxCoreDump::gcoreOutputFile(prefix, target.pid);
+    const std::filesystem::path& written = reserved.written;
     struct stat workingFile = {}; // its identity, to know it's still this file after gdb (the second #4177 review)
     // gdb's file, made first by this process: owner-only from the start (#4175), so no one opens it mid-write and keeps
     // reading, and the name reserved (O_EXCL, O_NOFOLLOW) against a link planted where gdb writes by path (#4176). gdb
     // writes into it (fopen "w" truncates an empty file, and bfd doesn't remove one first).
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const int partial = ::open(written.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if (partial < 0)
         {
             const int error = errno;
-            releaseName();
+            // Not this dump's file: taken from the guard first, so it never removes whatever is at that name, even if
+            // the message below throws
+            const std::filesystem::path taken = std::exchange(reserved.written, {});
             return std::unexpected(
-                std::format("Couldn't make the dump's working file {}: {}", written.string(), std::system_category().message(error)));
+                std::format("Couldn't make the dump's working file {}: {}", taken.string(), std::system_category().message(error)));
         }
         if (::fstat(partial, &workingFile) != 0)
         {
             const int error = errno;
             ::close(partial);
-            std::filesystem::remove(written, ec);
-            releaseName();
             return std::unexpected(
                 std::format("Couldn't read the dump's working file {}: {}", written.string(), std::system_category().message(error)));
         }
@@ -979,30 +977,40 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // Under umask 077, so a file gdb makes anew (one swapped out of a shared folder: bfd recreates a non-empty one) is
     // owner-only too (the second #4177 review). Process-wide for the run, which only narrows what anything else makes;
     // counted, so two dumps at once (the Processes panel's and Process Details') neither undo nor keep it (#4258).
-    const ToolRun run = [&]
+    // gdb was killed while attached (cancelled, TaskSmack lost track of gcore and killed it, #2751, or an exception
+    // while it ran, #4402): the kernel detaches it, but a process its attach stopped may stay stopped. Killing gcore's
+    // group doesn't wait for gdb (gcore's child) to exit, and until it has, the process shows 't' and its stop is still
+    // to come (#2122): wait for gdb to let go first. One that was running before is then woken, through the pidfd, so
+    // it is still the target.
+    const auto wakeTargetGdbLeftStopped = [&]
     {
-        const LinuxCoreDump::OwnerOnlyUmask ownerOnly;
-        return runCancellable(syscalls(), LinuxCoreDump::gcoreArgv(gcore, prefix.string(), target.pid), stopToken);
-    }();
-    if (run.spawnError)
-    {
-        std::filesystem::remove(written, ec);
-        releaseName();
-        return std::unexpected(std::format("Couldn't start {}: {}", gcore, run.spawnError.message()));
-    }
-    if (run.cancelled || run.waitError)
-    {
-        std::filesystem::remove(written, ec);
-        releaseName();
-        // gdb was killed while attached (cancelled, or TaskSmack lost track of gcore and killed it, #2751):
-        // the kernel detaches it, but a process its attach stopped may stay stopped. Killing gcore's group doesn't wait for gdb (gcore's
-        // child) to exit, and until it has, the process shows 't' and its stop is still to come (#2122): wait for gdb to let go first. One
-        // that was running before is then woken, through the pidfd, so it is still the target.
         waitForDumperToDetach(syscalls(), target.pid, tracerBefore);
         if (!wasStopped && processIsStopped(syscalls(), target.pid))
         {
             static_cast<void>(sendThroughPidfd(syscalls(), pidfd, SIGCONT));
         }
+    };
+    ToolRun run;
+    try
+    {
+        const LinuxCoreDump::OwnerOnlyUmask ownerOnly;
+        run = runCancellable(syscalls(), LinuxCoreDump::gcoreArgv(gcore, prefix.string(), target.pid), stopToken);
+    }
+    catch (...)
+    {
+        // runCancellable() killed and reaped gcore's group on the way out; the target is put back as a cancel puts it,
+        // and the exception goes on (the guard removes the files). Should the wake throw too (it allocates), that one
+        // goes on instead.
+        wakeTargetGdbLeftStopped();
+        throw;
+    }
+    if (run.spawnError)
+    {
+        return std::unexpected(std::format("Couldn't start {}: {}", gcore, run.spawnError.message()));
+    }
+    if (run.cancelled || run.waitError)
+    {
+        wakeTargetGdbLeftStopped();
         if (run.waitError)
         {
             // TaskSmack's failure, not gcore's: say so rather than "gcore failed".
@@ -1017,8 +1025,6 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // The working file was made empty above (#4176): a core is one gdb wrote into, not merely one that exists.
     if (run.exitStatus != 0 || !std::filesystem::exists(written, ec) || std::filesystem::file_size(written, ec) == 0 || ec)
     {
-        std::filesystem::remove(written, ec);
-        releaseName();
         std::string message = LinuxCoreDump::gcoreFailureMessage(target.pid, run.exitStatus, run.stderrText);
         spdlog::warn("Dump of PID {} failed: {}", target.pid, message);
         return std::unexpected(std::move(message));
@@ -1027,15 +1033,23 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // Still the file made above, this account's, opened without following a link (a shared folder's member could swap
     // one in), and made owner-only through that descriptor before it's published (#4175, the second #4177 review).
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+        // POSIX open() is variadic
         const int finished = ::open(written.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        const int openError = errno;
         struct stat current = {};
+        const bool opened = finished >= 0 && ::fstat(finished, &current) == 0;
+        if (!opened && ::lstat(written.c_str(), &current) != 0)
+        {
+            current = {}; // nothing at that name
+        }
+        // Whether the name still holds the file made above, asked apart from whether it could be made private (#4931
+        // review): one that is still ours stays the guard's to remove whatever fails next, so no core is left behind.
+        const bool ours = S_ISREG(current.st_mode) && current.st_dev == workingFile.st_dev && current.st_ino == workingFile.st_ino &&
+                          current.st_uid == ::geteuid();
         // And owner-only as the filesystem now says (#4648): one that ignores the fchmod (cifs without unix extensions)
         // returns 0 and leaves the file readable by everyone, with the process's memory in it.
-        const bool same = finished >= 0 && ::fstat(finished, &current) == 0 && S_ISREG(current.st_mode) &&
-                          current.st_dev == workingFile.st_dev && current.st_ino == workingFile.st_ino && current.st_uid == ::geteuid() &&
-                          ::fchmod(finished, S_IRUSR | S_IWUSR) == 0;
-        const int error = errno;
+        const bool same = opened && ours && ::fchmod(finished, S_IRUSR | S_IWUSR) == 0;
+        const int error = opened ? errno : openError;
         struct stat made = {};
         const bool ownerOnly = same && ::fstat(finished, &made) == 0 && (made.st_mode & static_cast<mode_t>(S_IRWXG | S_IRWXO)) == 0;
         if (finished >= 0)
@@ -1047,8 +1061,6 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
             if (::geteuid() == 0)
             {
                 // Root writes into a folder only root may change (#4176), so its dump is never left for others to read.
-                std::filesystem::remove(written, ec);
-                releaseName();
                 std::string message = std::format("Couldn't make the dump file {} private: its filesystem keeps it readable by "
                                                   "others (it ignores Linux permissions), so it was removed. TaskSmack runs as root: "
                                                   "choose a folder on a drive that keeps Linux permissions",
@@ -1062,32 +1074,42 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
                 "The dump of PID {} at {} is readable by others: its filesystem ignores Linux permissions", target.pid, file.string());
             permissionsIgnored = true;
         }
+        if (!same && ours)
+        {
+            // The file made above, which couldn't be reopened or made private: the guard removes it with the reserved name.
+            return std::unexpected(std::format(
+                "Couldn't make the dump file {} private, so it was removed: {}", file.string(), std::system_category().message(error)));
+        }
         if (!same)
         {
-            std::filesystem::remove(written, ec);
-            releaseName();
+            // Whatever is at that name now isn't the file made above (a shared folder's member could have swapped one
+            // in): the guard leaves it alone and gives back only the reserved name
+            const std::filesystem::path taken = std::exchange(reserved.written, {});
             return std::unexpected(std::format("Couldn't make the dump file {} private: it isn't the file TaskSmack made for it ({})",
-                                               written.string(),
+                                               taken.string(),
                                                std::system_category().message(error)));
         }
     }
-    // Over the placeholder reserved above, which only this dump made.
-    std::filesystem::rename(written, file, ec);
-    if (ec)
-    {
-        std::filesystem::remove(written, ec);
-        releaseName();
-        return std::unexpected(std::format("Couldn't name the dump file {}: {}", file.string(), ec.message()));
-    }
-    const std::uintmax_t size = std::filesystem::file_size(file, ec);
-    spdlog::info("Wrote a dump of PID {} to {}", target.pid, file.string());
-    return ProcessDump{
+    // The result is built before the rename, so nothing after it can throw (#4931): a dump on disk is always one the
+    // caller is told about.
+    const std::uintmax_t size = std::filesystem::file_size(written, ec);
+    ProcessDump result{
         .file = file,
         .sizeBytes = ec ? 0 : static_cast<std::uint64_t>(size),
         .note = permissionsIgnored ? std::string(LinuxCoreDump::PERMISSIONS_IGNORED_NOTE) : std::string{},
         .fromSnapshot = false,
         .liveReason = LinuxCoreDump::LIVE_REASON,
     };
+    // Over the placeholder reserved above, which only this dump made.
+    std::filesystem::rename(written, file, ec);
+    if (ec)
+    {
+        return std::unexpected(std::format("Couldn't name the dump file {}: {}", file.string(), ec.message()));
+    }
+    reserved.published = true;
+    // native(), not string(): a copy made here could throw after the dump is published (spdlog catches its own errors)
+    spdlog::info("Wrote a dump of PID {} to {}", target.pid, file.native());
+    return result;
 }
 
 DumpFolderCheck LinuxProcessActions::dumpFolderAccess(const std::filesystem::path& directory)

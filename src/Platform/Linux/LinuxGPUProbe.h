@@ -18,7 +18,7 @@ class ROCmGPUProbe;
 /// Composite Linux GPU probe that delegates to vendor-specific probes.
 /// Phase 4: Uses NVML for NVIDIA GPUs
 /// Phase 5: Uses DRM for Intel GPUs
-/// Phase 6: Uses ROCm for AMD GPUs
+/// Phase 6: Uses ROCm for AMD GPUs, or DRM's amdgpu sysfs where ROCm SMI isn't installed (#4886)
 class LinuxGPUProbe : public IGPUProbe
 {
   public:
@@ -29,11 +29,11 @@ class LinuxGPUProbe : public IGPUProbe
     explicit LinuxGPUProbe(const std::string& drmBasePath = "/sys/class/drm",
                            const std::string& pciDevicesRoot = "/sys/bus/pci/devices",
                            std::string accelClassRoot = "/sys/class/accel");
-    /// The same, with @p drmProbe as the Intel DRM probe and @p amdClientsProbe as the one reading the
-    /// amdgpu cards' clients: tests hand them a fake sysfs and /proc tree, so their per-process figures can
-    /// be checked through the composite (#2892, #2589).
+    /// The same, with @p drmProbe as the Intel DRM probe and @p amdProbe as the amdgpu one (CardKind::Amd):
+    /// tests hand them a fake sysfs and /proc tree, so their figures can be checked through the
+    /// composite (#2892, #2589, #4886).
     LinuxGPUProbe(std::unique_ptr<DRMGPUProbe> drmProbe,
-                  std::unique_ptr<DRMGPUProbe> amdClientsProbe,
+                  std::unique_ptr<DRMGPUProbe> amdProbe,
                   const std::string& pciDevicesRoot,
                   std::string accelClassRoot);
     ~LinuxGPUProbe() override;
@@ -56,13 +56,21 @@ class LinuxGPUProbe : public IGPUProbe
     std::unique_ptr<NVMLGPUProbe> m_NVMLProbe;
     std::unique_ptr<DRMGPUProbe> m_DRMProbe;
     std::unique_ptr<ROCmGPUProbe> m_ROCmProbe;
-    /// The amdgpu cards' DRM clients, for ROCm's GPUs' per-process figures (#2589): ROCm SMI has none.
-    /// Used only while ROCm SMI runs, since its processes carry ROCm's GPU ids.
-    std::unique_ptr<DRMGPUProbe> m_AmdClientsProbe;
+    /// The amdgpu cards. While ROCm SMI runs, their DRM clients only, for ROCm's GPUs' per-process
+    /// figures (#2589): ROCm SMI has none, and its processes carry ROCm's GPU ids. Without ROCm SMI it
+    /// lists the cards and reads their sensors from sysfs itself (#4886), or an AMD GPU had no GPU tab.
+    std::unique_ptr<DRMGPUProbe> m_AmdProbe;
 
-    /// Whether m_AmdClientsProbe has cards and ROCm SMI ids to label them with.
+    [[nodiscard]] bool rocmAvailable() const;
+    /// Whether ROCm SMI listed the amdgpu cards when shareRocmIds() last told m_AmdProbe: a rescan that finds
+    /// it started or stopped since moves the cards between the two probes, a change GPUModel must hear of.
+    bool m_AmdListedByRocm{false};
+    /// Whether m_AmdProbe has cards and ROCm SMI ids to label their clients with.
     [[nodiscard]] bool amdClientsActive() const;
-    /// Hands m_AmdClientsProbe ROCm's ids for the cards, after ROCm (re)enumerates.
+    /// Whether m_AmdProbe has cards and lists them itself, ROCm SMI not running (#4886).
+    [[nodiscard]] bool amdSysfsActive() const;
+    /// Tells m_AmdProbe whether ROCm SMI lists the cards, and hands it ROCm's ids for them, after ROCm
+    /// (re)enumerates: ROCm SMI starting or stopping at a rescan moves the cards between the two.
     void shareRocmIds();
     std::unique_ptr<AccelNpuProbe> m_AccelProbe; // NPUs and compute accelerators (#1827)
 };

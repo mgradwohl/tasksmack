@@ -12,26 +12,21 @@
 #include "ElfArchitecture.h"
 #include "IoPriority.h"
 #include "LinuxEfficiencyMode.h"
+#include "MemoryRollupRead.h"
+#include "NetlinkSocketStats.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessProbe.h"
 #include "Platform/IUdpTrafficCollector.h"
-#include "Platform/PlatformConfig.h"
 #include "Platform/ProcessArchitecture.h"
-#include "Platform/SchedPolicy.h"
-#include "UserNameLookup.h"
-
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
-#include "NetlinkSocketStats.h"
-#endif
-
-#include "MemoryRollupRead.h"
 #include "Platform/ProcessTypes.h"
+#include "Platform/SchedPolicy.h"
 #include "PosixGuards.h"
 #include "ProcFdScan.h"
 #include "ProcIoParser.h"
 #include "ProcParsing.h"
 #include "ProcPrivileges.h"
 #include "ProcessName.h"
+#include "UserNameLookup.h"
 
 #include <spdlog/spdlog.h>
 
@@ -247,10 +242,8 @@ LinuxProcessProbe::LinuxProcessProbe(std::filesystem::path procRoot,
     // This process's network namespace ("net:[4026531840]"), which the socket dump sees (#2398)
     std::error_code nsEc;
     m_OwnNetNamespace = std::filesystem::read_symlink(m_ProcRoot / "self/ns/net", nsEc).string();
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     m_InodeMapEarlyRebuildInterval = std::chrono::milliseconds{Domain::Sampling::INODE_PID_CACHE_EARLY_REBUILD_MS};
     m_InodeMapTtl = std::chrono::milliseconds{Domain::Sampling::INODE_PID_CACHE_TTL_MS};
-#endif
     if (m_TicksPerSecond <= 0)
     {
         // /proc process times are typically reported in user-space clock ticks (USER_HZ),
@@ -294,11 +287,9 @@ LinuxProcessProbe::LinuxProcessProbe(std::filesystem::path procRoot,
         spdlog::debug("Power monitoring not available (RAPL not found)");
     }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     // Initialize per-process network monitoring via Netlink INET_DIAG
-    auto initialSocketStats = std::make_shared<NetlinkSocketStats>();
-    m_HasNetworkCounters = initialSocketStats->isAvailable();
-    m_SocketStats = std::move(initialSocketStats); // no lock needed: not yet shared across threads
+    m_SocketStats = std::make_shared<NetlinkSocketStats>();
+    m_HasNetworkCounters = m_SocketStats->isAvailable();
     if (m_HasNetworkCounters)
     {
         spdlog::info("Per-process network monitoring available via Netlink INET_DIAG");
@@ -307,40 +298,27 @@ LinuxProcessProbe::LinuxProcessProbe(std::filesystem::path procRoot,
     {
         spdlog::debug("Per-process network monitoring not available");
     }
-#endif
 }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 void LinuxProcessProbe::setSocketStatsCacheTtl(std::chrono::milliseconds ttlMs)
 {
-    // Construct the replacement before taking the lock (socket creation, not the shared
-    // state, is the expensive part); only the swap itself needs to be guarded.
-    auto newSocketStats = std::make_shared<NetlinkSocketStats>(ttlMs);
-
-    const std::scoped_lock lock(m_SocketStatsMutex);
+    // The one instance takes the new TTL under its own lock (#4392): no second netlink socket, no second warm-up dump.
     if (m_SocketStats)
     {
-        // Swap under the lock: a concurrent enumerate() on the sampler thread either sees
-        // the old or the new NetlinkSocketStats in full via socketStats(), and the old one
-        // stays alive (via shared_ptr refcounting) until any in-flight call using it
-        // returns, instead of being destroyed out from under it.
-        m_SocketStats = std::move(newSocketStats);
+        m_SocketStats->setCacheTtl(ttlMs);
     }
 }
 
 void LinuxProcessProbe::setSocketStatsForTesting(std::shared_ptr<NetlinkSocketStats> socketStats)
 {
     m_HasNetworkCounters = socketStats != nullptr && socketStats->isAvailable();
-    const std::scoped_lock lock(m_SocketStatsMutex);
     m_SocketStats = std::move(socketStats);
 }
 
-std::shared_ptr<NetlinkSocketStats> LinuxProcessProbe::socketStats() const
+NetlinkSocketStats* LinuxProcessProbe::socketStats() const noexcept
 {
-    const std::scoped_lock lock(m_SocketStatsMutex);
-    return m_SocketStats;
+    return m_SocketStats.get();
 }
-#endif
 
 std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
 {
@@ -349,7 +327,7 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
     // Reserving a fixed constant (e.g. 500) wastes memory on light systems
     // and still reallocates on busy ones. Let the allocator manage growth.
 
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = clockNow();
 
     // Once per sample: Cpus_allowed_list is the task's raw mask, which still names CPUs that are
     // possible but offline; the sched_getaffinity() it replaced ANDed it with the active CPUs (#1384).
@@ -377,14 +355,10 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
     // Freeze states and containers by /proc/[pid]/cgroup contents, for this pass only (see readCgroupFacts()).
     FactsByCgroup factsByCgroup;
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     // Whether this pass also rebuilds the socket inode-to-PID map (#1426): due every m_InodeMapTtl, it
     // is built from the same /proc/[pid]/fd walk that counts the FDs, instead of readSocketTraffic()
     // walking every fd directory a second time.
     const bool rebuildInodeMap = m_HasNetworkCounters && claimInodeMapRebuild(m_InodeMapTtl).second;
-#else
-    constexpr bool rebuildInodeMap = false;
-#endif
 
     // Every read of a process goes through one handle on its /proc/[pid] directory: one path lookup per
     // file rather than a walk from the root, and all of a process's fields come from that process even
@@ -411,7 +385,7 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
         {
             continue;
         }
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         const FdGuard pidDirFd(::openat(procDirFd, entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (pidDirFd.get() == -1)
         {
@@ -480,7 +454,6 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
     // from theirs (#1119).
     m_TotalCpuTimeAtEnumerate.store(readTotalCpuTime(), std::memory_order_relaxed);
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     if (rebuildInodeMap)
     {
         // The FD counts and the inode-to-PID map from one walk of every /proc/[pid]/fd (#1426). After
@@ -488,7 +461,6 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
         // rebuild samples only that would stretch the interval the total is read over (#1119).
         rebuildInodeMapWithFdCounts(procDirFd, processes);
     }
-#endif
 
     if (m_EnumerateTailHook)
     {
@@ -504,14 +476,9 @@ ProcessCapabilities LinuxProcessProbe::capabilities() const
     std::call_once(m_IoCountersCheckFlag,
                    [this] { m_IoCountersAvailable.store(checkIoCountersAvailability(m_ProcRoot), std::memory_order_release); });
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
     const bool hasNetworkCounters = m_HasNetworkCounters;
     const std::shared_ptr<IUdpTrafficCollector> udp = udpCollector();
     const bool udpDelivering = udp != nullptr && udp->isDelivering(); // #3366
-#else
-    const bool hasNetworkCounters = false;
-    const bool udpDelivering = false; // no socket readings to add UDP to
-#endif
 
     // Missing privileges (#2303): reading other users' FD counts, I/O and network attribution needs
     // CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE; signalling them CAP_KILL; raising priority, the Realtime
@@ -885,7 +852,7 @@ void LinuxProcessProbe::readIoPriority(int pidDirFd, std::int32_t pid, ProcessCo
     else
     {
 #ifdef SYS_ioprio_get
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,misc-include-cleaner) - syscall(2) is variadic; SYS_ioprio_get as above
+        // NOLINTNEXTLINE(misc-include-cleaner) - syscall(2) is variadic; SYS_ioprio_get as above
         value = static_cast<int>(::syscall(SYS_ioprio_get, IoPrio::WHO_PROCESS, pid));
 #endif
     }
@@ -993,7 +960,7 @@ std::string LinuxProcessProbe::readExecutableArchitecture(int pidDirFd, ProcessA
     // Opening exe needs the same access as reading the link (ptrace read access): another user's process,
     // without CAP_SYS_PTRACE, and a kernel thread, which has none, are unknown. Non-blocking, and only the
     // header's first bytes are read.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const FdGuard exe(::openat(pidDirFd, "exe", O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK));
     if (exe.get() == -1)
     {
@@ -1030,7 +997,7 @@ std::optional<std::vector<char>> LinuxProcessProbe::readCmdline(int pidDirFd)
 
     // Open once: distinguishes "unreadable" (permission denied, hidepid) from
     // "readable but empty" (kernel threads), avoiding a second open() call.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) — POSIX openat() is variadic
+    // POSIX openat() is variadic
     const int fd = ::openat(pidDirFd, "cmdline", O_RDONLY | O_CLOEXEC);
     if (fd == -1)
     {
@@ -1224,7 +1191,7 @@ bool LinuxProcessProbe::checkIoCountersAvailability(const std::filesystem::path&
     // Our own io file is always readable unless procfs is restricted; another user's needs
     // CAP_DAC_READ_SEARCH plus CAP_SYS_PTRACE (root with its normal capabilities; see parseProcessIo()).
     const std::string selfIoPath = (procRoot / "self" / "io").string();
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) — POSIX open() is variadic
+    // POSIX open() is variadic
     const int fd = ::open(selfIoPath.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd == -1)
     {
@@ -1462,10 +1429,9 @@ MemoryRollupRead LinuxProcessProbe::readMemoryRollup(const std::int32_t pid, con
     return Linux::readMemoryRollupAt(m_ProcRoot, pid, startTimeTicks);
 }
 
-#if TASKSMACK_HAS_NETLINK_SOCKET_STATS
 void LinuxProcessProbe::rebuildInodeMapWithFdCounts(int procDirFd, std::vector<ProcessCounters>& processes) const
 {
-    const auto scanStart = std::chrono::steady_clock::now();
+    const auto scanStart = clockNow();
     if (m_InodeMapScanHook)
     {
         m_InodeMapScanHook();
@@ -1482,7 +1448,7 @@ void LinuxProcessProbe::rebuildInodeMapWithFdCounts(int procDirFd, std::vector<P
         // the fd links and the owner's start time are read through this one handle, so a process that
         // exits and has its PID reused since the stat pass can't pair the new process's start time with
         // the old one's sockets, or the reverse -- buildInodeToPidMap()'s guarantee (#1336).
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         const FdGuard pidDirFd(::openat(procDirFd, pidName.data(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (ec != std::errc{} || pidDirFd.get() == -1)
         {
@@ -1518,7 +1484,6 @@ void LinuxProcessProbe::rebuildInodeMapWithFdCounts(int procDirFd, std::vector<P
     }
     (void) publishInodeToPidMap(std::move(inodeToPid), scanStart);
 }
-#endif // TASKSMACK_HAS_NETLINK_SOCKET_STATS
 
 } // namespace Platform
 
