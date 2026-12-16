@@ -1,6 +1,7 @@
 #include "StartupActionsView.h"
 
 #include "App/Panels/ProcessActionConfirm.h"
+#include "App/Panels/ResultLine.h"
 #include "App/SessionAccountCheck.h"
 #include "Platform/IStartupActions.h"
 #include "Platform/IStartupProbe.h"
@@ -176,24 +177,35 @@ void StartupActionsView::run(StartupActionRequest request)
 {
     m_Result = {};
     m_Running = request;
+    m_ProgressText = AutoDetail::progressText(m_Running); // once per run(), not every frame it draws (#4382)
+    ++m_ProgressTextBuilds;
     // The worker owns copies of everything it uses; nothing here is shared with it but its result. An
     // action that throws is a failed result, built on the worker (BackgroundTask, #1685, #1706).
     // A per-user entry, or one whose switch is a per-user file, waits for the account check first (#3671, #3682):
-    // another account's is never changed, even when asked for before the answer came.
+    // another account's is never changed, even when asked for before the answer came, nor is one when no answer
+    // comes in time (#5136).
     if (auto failed = m_Worker.start(
             [actions = m_Actions, account = m_Account, caps = m_Capabilities, request = std::move(request)]
             {
-                if (AutoDetail::switchIsAccounts(request.entry, caps) && account != nullptr && account->wait().otherAccount)
+                if (AutoDetail::switchIsAccounts(request.entry, caps) && account != nullptr)
                 {
-                    return Platform::StartupActionResult::failed(std::string(request.entry.scope == Platform::StartupScope::User
-                                                                                 ? AutoDetail::OTHER_ACCOUNT_REASON
-                                                                                 : AutoDetail::OTHER_ACCOUNT_SWITCH_REASON));
+                    const std::optional<Platform::SessionAccount> session = account->wait();
+                    if (!session.has_value())
+                    {
+                        return Platform::StartupActionResult::failed(std::format("{} Try again.", SessionAccountCheck::NO_ANSWER_REASON));
+                    }
+                    if (session->otherAccount)
+                    {
+                        return Platform::StartupActionResult::failed(std::string(request.entry.scope == Platform::StartupScope::User
+                                                                                     ? AutoDetail::OTHER_ACCOUNT_REASON
+                                                                                     : AutoDetail::OTHER_ACCOUNT_SWITCH_REASON));
+                    }
                 }
                 return actions->setEnabled(request.entry, request.enable);
             }))
     {
         m_Result = AutoDetail::resultMessage(m_Running, *failed);
-        m_ResultSecondsLeft = AutoDetail::RESULT_SECONDS;
+        m_ResultSecondsLeft = ResultLine::secondsFor(!m_Result.ok, AutoDetail::RESULT_SECONDS);
     }
 }
 
@@ -205,7 +217,7 @@ bool StartupActionsView::takeFinished()
         return false;
     }
     m_Result = AutoDetail::resultMessage(m_Running, *result);
-    m_ResultSecondsLeft = AutoDetail::RESULT_SECONDS;
+    m_ResultSecondsLeft = ResultLine::secondsFor(!m_Result.ok, AutoDetail::RESULT_SECONDS);
     return true;
 }
 
@@ -216,9 +228,15 @@ void StartupActionsView::tick(float deltaSeconds) noexcept
         m_ResultSecondsLeft -= deltaSeconds;
         if (m_ResultSecondsLeft <= 0.0F)
         {
-            m_Result.text.clear();
+            dismissResult();
         }
     }
+}
+
+void StartupActionsView::dismissResult() noexcept
+{
+    m_Result.text.clear();
+    m_ResultSecondsLeft = 0.0F;
 }
 
 void StartupActionsView::renderActionBar(const Platform::StartupEntry* selected)
@@ -300,15 +318,24 @@ void StartupActionsView::renderAccountNote() const
     ImGui::PopStyleColor();
 }
 
-void StartupActionsView::renderResultLine() const
+void StartupActionsView::renderResultLine()
 {
     const auto& scheme = UI::Theme::get().scheme();
     if (busy())
     {
-        ImGui::TextColored(scheme.textMuted, "%s", AutoDetail::progressText(m_Running).c_str());
+        ImGui::TextColored(scheme.textMuted, "%s", m_ProgressText.c_str());
     }
     else if (!m_Result.text.empty())
     {
+        if (!m_Result.ok)
+        {
+            if (ResultLine::drawDismiss())
+            {
+                dismissResult();
+                return;
+            }
+            ImGui::SameLine();
+        }
         // The colour comes from the result's flag, never from its text.
         ImGui::TextColored(m_Result.ok ? scheme.textSuccess : scheme.textError, "%s", m_Result.text.c_str());
     }

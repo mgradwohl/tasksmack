@@ -6,6 +6,9 @@
 #include "ProcessActionConfirm.h"
 #include "ProcessDetailsPanel_ActionHelpers.h"
 #include "RefusalOffer.h"
+#include "ResultLine.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "ThreadActionControl.h"
 #include "UI/CellText.h"
 #include "UI/FrameOutline.h"
@@ -43,10 +46,12 @@ void ProcessThreadsView::render(bool hasThreads)
     // The count, formatted only when it changes; the ### keeps the header's ID (and its open state).
     const bool listed = m_HasRead && m_Status == Platform::ThreadsReadStatus::Ok;
     // Collapsed by default: nothing is read until it is opened.
+    SectionCopyButton::allowOverNextHeader();
     if (!ImGui::CollapsingHeader(m_Header.label(listed, m_Rows.size(), ICON_FA_LIST "  Threads", "###ProcessThreads")))
     {
         return;
     }
+    SectionCopyButton::renderOverHeader("Threads", !m_Rows.empty(), [this] { return copyText(); });
     markDrawnOpen();
     renderActionResult();
 
@@ -233,6 +238,15 @@ void ProcessThreadsView::renderActionResult()
     {
         return;
     }
+    if (result.failed())
+    {
+        if (ResultLine::drawDismiss())
+        {
+            m_ActionControl.dismissResult();
+            return;
+        }
+        ImGui::SameLine();
+    }
     // The colour comes from the result's flag, not its text (#1203).
     ImGui::PushStyleColor(ImGuiCol_Text, result.ok ? scheme.textSuccess : scheme.textError);
     ImGui::TextWrapped("%s", result.text.c_str());
@@ -275,6 +289,17 @@ void ProcessThreadsView::renderConfirmation(Platform::IProcessActions* actions, 
         }
         break;
     }
+}
+
+std::string ProcessThreadsView::copyText() const
+{
+    std::string text;
+    SectionCopyText::appendLine(text, {"TID", "NAME", "STATE", "CPU %", "CPU TIME", m_WindowsPriorities ? "PRIORITY" : "NICE", "STARTED"});
+    for (const Row& row : m_Rows)
+    {
+        SectionCopyText::appendLine(text, {row.tid, row.thread.name, row.state, row.cpu, row.cpuTime, row.nice, row.started});
+    }
+    return text;
 }
 
 } // namespace App

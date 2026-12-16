@@ -2,6 +2,7 @@
 
 #include "App/Panels/NetInterfaceUtils.h"
 #include "App/Panels/StorageSection.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/StorageModel.h"
 #include "Domain/SystemModel.h"
 #include "Domain/SystemSnapshot.h"
@@ -69,6 +70,10 @@ struct FrameCache
     std::vector<StatusRowText> statusRowText;
 };
 
+/// The Interface Status card as its Copy button copies it (#4033): the column names, then a line per interface
+/// listed, with its type in words.
+[[nodiscard]] std::string interfaceStatusText(const FrameCache& cache);
+
 /// Context struct containing all state needed to render network/disk sections.
 /// This allows the render functions to be extracted from SystemMetricsPanel
 /// without requiring access to private members.
@@ -122,6 +127,10 @@ struct RenderContext
     // Kept across frames by the caller so drawing allocates nothing (#1171). Null: a fresh one for the
     // frame, which draws the same but rebuilds everything.
     FrameCache* cache = nullptr;
+
+    // The disks' temperatures (#4876), drawn on the disk charts; null before the first sensor read.
+    const Domain::SensorHomes* sensorHomes = nullptr;
+    std::uint64_t sensorDataGeneration = 0;
 };
 
 /// Render the Disk I/O section with history chart.

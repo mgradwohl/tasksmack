@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -58,6 +59,10 @@ float layOutRows(std::span<const CpuDetailsText::Row> rows, std::uint64_t rowsGe
 /// hover. `measured` holds the rows' widths between frames. Returns true when the heading was
 /// clicked: the caller flips `expanded` and keeps it.
 [[nodiscard]] bool render(const Content& content, MeasuredRows& measured);
+
+/// The block as its Copy button, shown while it is expanded, copies it (#4033): its title, the CPU model beside it,
+/// then a "label: value" line per row.
+[[nodiscard]] std::string copyText(const Content& content);
 
 /// The rows alone, as render() lays them out, in the table `tableId`: shared with the Battery
 /// details beneath the Overview's Battery chart (#1523). `rowsGeneration` changes whenever `rows`

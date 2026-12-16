@@ -44,6 +44,10 @@ inline constexpr const char* VIRUSTOTAL_KEY_NOTE =
     "For Look up on VirusTotal: sends only an executable's SHA-256. A free key is at virustotal.com.";
 /// Room for a key (64) plus stray spaces a paste brings, which are trimmed.
 inline constexpr std::size_t VIRUSTOTAL_KEY_BUFFER = 96;
+/// Why Check now is disabled (#4757), as its tooltip says.
+inline constexpr const char* CHECK_NOW_NEEDS_DAILY =
+    "Tick \"Check for updates daily\" first: TaskSmack contacts GitHub only while it is ticked";
+inline constexpr const char* CHECK_NOW_RUNNING = "A check is already running";
 inline constexpr const char* CHECK_NOW_LABEL = ICON_FA_ARROWS_ROTATE "  Check now";
 // Start at sign-in (#3093, part 2): shown where it is offered (Windows and Linux).
 inline constexpr const char* START_AT_LOGIN_LABEL = "Start TaskSmack when I sign in";
@@ -107,6 +111,9 @@ struct State
     /// Set by SettingsLayer from UserConfig::fileProblem() (#4318): why config.toml couldn't be used, said in the
     /// warning colour above Edit Config File, which opens it to fix; empty for none.
     std::string configProblem;
+    /// Set by SettingsLayer on open from UI::Theme::loadProblems() (#5124): each theme file that couldn't be loaded,
+    /// and why, said in the warning colour above Open Themes Folder, which opens the folder to fix it.
+    std::vector<std::string> themeProblems;
 
     // Previews for stored values that aren't among the options ("Custom (750 ms)"), built on open.
     std::string customThemePreview;

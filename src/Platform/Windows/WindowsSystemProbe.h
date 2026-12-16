@@ -27,6 +27,7 @@
 #include <psapi.h> // PERFORMANCE_INFORMATION
 // clang-format on
 
+#include "Platform/Windows/WindowsMemoryCompressionSlot.h"
 #include "Platform/Windows/WindowsNtQuery.h"
 
 // MIB_IF_TABLE2 and MIB_IF_ROW2 (netioapi.h), declared here so this header needn't pull in winsock2.h and iphlpapi.h.
@@ -118,6 +119,11 @@ struct WindowsSystemProbeFunctions
     /// The monotonic clock: read()'s sub-read timing (#2731) and the network adapter cache's retry and
     /// backstop times. A test's fake clock stands still or jumps.
     std::chrono::steady_clock::time_point (*now)() noexcept = nullptr;
+
+    /// The Memory Compression reading the process sampler publishes (#5181): the process-wide slot
+    /// (Windows::sharedMemoryCompressionSlot()), or a test's. Nullable: each sample then reads the process's
+    /// session list itself, as it does whenever the slot's reading isn't fresh.
+    std::shared_ptr<Windows::MemoryCompressionSlot> memoryCompression = nullptr;
 };
 
 /// How long WindowsSystemProbe::read() spent in its sub-reads (#2731): the slowest one, by name, and
@@ -155,7 +161,7 @@ class WindowsSystemProbe : public ISystemProbe
     /// As above, making every CPU, topology, memory and network call through @p functions (tests, #1719).
     WindowsSystemProbe(std::uint64_t baseCpuMHz,
                        std::unique_ptr<ProcessorPerformanceCounter> processorPerformance,
-                       const WindowsSystemProbeFunctions& functions);
+                       WindowsSystemProbeFunctions functions);
     ~WindowsSystemProbe() override;
 
     /// The real calls: the Win32 APIs themselves, and ntdll's exports resolved once.
@@ -207,13 +213,17 @@ class WindowsSystemProbe : public ISystemProbe
     void readPerCoreCpuCounters(SystemCounters& counters) const;
     void readMemoryCounters(SystemCounters& counters) const;
     /// Compressed memory (#3363): the "Memory Compression" process's working set; not set when the
-    /// process isn't there (compression is off) or the query fails. Once a whole SystemProcessInformation
-    /// snapshot has found the process, each sample reads only its session's process list
-    /// (SystemSessionProcessInformation) for that process id (#3483); the whole snapshot is taken again
-    /// only when the process is gone from it, and, while none is known, no more than every
-    /// MEMORY_COMPRESSION_SEARCH_INTERVAL_SECONDS.
+    /// process isn't there (compression is off) or the query fails. The process sampler's reading
+    /// (m_Fns.memoryCompression, #5181) while it is no older than MEMORY_COMPRESSION_SHARED_MAX_AGE_INTERVALS
+    /// of this probe's own interval between reads; otherwise, and on the first read, which has no interval
+    /// yet, readOwnMemoryCompression().
     void readMemoryCompression(SystemCounters& counters);
-    /// The whole-snapshot search readMemoryCompression() makes: the process's working set into
+    /// The probe's own read: once a whole SystemProcessInformation snapshot has found the process, only
+    /// its session's process list (SystemSessionProcessInformation) for that process id (#3483); the whole
+    /// snapshot is taken again only when the process is gone from it, and, while none is known, no more
+    /// than every MEMORY_COMPRESSION_SEARCH_INTERVAL_SECONDS.
+    void readOwnMemoryCompression(SystemCounters& counters, std::chrono::steady_clock::time_point now);
+    /// The whole-snapshot search readOwnMemoryCompression() makes: the process's working set into
     /// @p counters and its id and session into m_MemoryCompression, or, when there is none or the query
     /// fails, neither, and the next search scheduled.
     void searchMemoryCompression(SystemCounters& counters, std::chrono::steady_clock::time_point now);
@@ -279,10 +289,17 @@ class WindowsSystemProbe : public ISystemProbe
     // a failed one (#3713). Sampler thread only.
     std::chrono::steady_clock::time_point m_InterfacesListedAt;
     bool m_InterfacesListed = false;
-    // The process list readMemoryCompression() reads (#3363): the whole SystemProcessInformation snapshot
+    // The process list readOwnMemoryCompression() reads (#3363): the whole SystemProcessInformation snapshot
     // when it searches, else the Memory Compression process's session's (#3483). Kept between samples so
-    // it isn't allocated again once grown. Sampler thread only.
+    // it isn't allocated again once grown, and freed once the process sampler's reading has been used for a while (#5181).
+    // Sampler thread only.
     std::vector<std::byte> m_ProcessSnapshot;
+    // When readMemoryCompression() last ran, which times this probe's own interval (#5181); nullopt before
+    // the first read(). Sampler thread only.
+    std::optional<std::chrono::steady_clock::time_point> m_LastCompressionRead;
+    // How many samples in a row have used the process sampler's reading (#5181): m_ProcessSnapshot is freed
+    // at MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE. Sampler thread only.
+    int m_FreshCompressionReadings = 0;
     // The Memory Compression process the last search found (#3483): its id and session, which each sample
     // reads; nullopt while none is known. Sampler thread only.
     struct MemoryCompressionTarget

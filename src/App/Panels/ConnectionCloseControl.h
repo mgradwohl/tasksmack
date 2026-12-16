@@ -15,6 +15,7 @@
 #include "App/Panels/ProcessActionRun.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/IProcessConnections.h"
 
@@ -43,6 +44,15 @@ namespace App
 class ConnectionCloseControl
 {
   public:
+    ConnectionCloseControl() = default;
+    ~ConnectionCloseControl() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ConnectionCloseControl(const ConnectionCloseControl&) = delete;
+    ConnectionCloseControl& operator=(const ConnectionCloseControl&) = delete;
+    ConnectionCloseControl(ConnectionCloseControl&&) = delete;
+    ConnectionCloseControl& operator=(ConnectionCloseControl&&) = delete;
+
     /// The row menu's "Close connection..." on @p row: the confirm opens, naming it. Ignored while a close
     /// runs, or for a socket that can't be closed (closeConnectionRefusal(), with @p key, #3358).
     void request(const ConnectionRow& row, Platform::ConnectionCloseKey key = Platform::ConnectionCloseKey::SocketInode)
@@ -169,6 +179,21 @@ class ConnectionCloseControl
             [this](const Platform::ProcessActionResult& result) { finish(m_RunRow, result); }));
     }
 
+    /// The panel is detaching (#4417): it lets its IProcessActions go next, and a later attach brings new ones. So the
+    /// confirm closes, a close still running is asked to stop (a UAC prompt's wait gives up) and waited for, and its
+    /// result line goes with the "Retry as administrator" that would redo it through the old actions. Afterwards
+    /// nothing here holds them, and the control is as it was before its first close.
+    void shutdown()
+    {
+        cancel();
+        m_Run.requestStop();
+        static_cast<void>(m_Run.update(/*wait=*/true)); // its finish may offer a retry: dropped just below
+        m_Offer = {};
+        m_RunRow = {};
+        m_Result = {};
+        m_Closed = false;
+    }
+
     /// Each frame: a finished close's result goes to the line, and the line goes after a while. @p wait
     /// blocks until a running close finishes (the tests' way to take it in).
     void update(float deltaSeconds, bool wait = false)
@@ -206,7 +231,14 @@ class ConnectionCloseControl
         return std::exchange(m_Closed, false);
     }
 
-    /// How long the result line stays, in seconds.
+    /// The result line's Dismiss (#4757): the line goes, with what it offered.
+    void dismissResult()
+    {
+        m_Result = {};
+        m_Offer.showLine(0.0F);
+    }
+
+    /// How long a success's result line stays, in seconds; a failure's stays (ResultLine.h, #4757).
     static constexpr float RESULT_SECONDS = 6.0F;
 
   private:
@@ -229,7 +261,7 @@ class ConnectionCloseControl
                 .text = std::format("Couldn't close {}'s connection to {}: {}", row.process, row.remote, result.errorMessage),
             };
         }
-        m_Offer.showLine(RESULT_SECONDS); // the last close's offer goes with its line
+        m_Offer.showLine(ResultLine::secondsFor(m_Result.failed(), RESULT_SECONDS)); // the last close's offer goes with its line
         m_Closed = m_Closed || result.success;
     }
 

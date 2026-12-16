@@ -57,6 +57,8 @@ inline constexpr std::string_view IO_PRIORITY_READ_THREAD_NAME = "ts-ioprio-read
 inline constexpr std::string_view ENVIRONMENT_READ_THREAD_NAME = "ts-env-read";
 /// The thread that types and names a Windows process's File handles for one read (#183).
 inline constexpr std::string_view OPEN_FILES_NAMER_THREAD_NAME = "ts-files-name";
+/// The helper availability check's thread (#4185, #5141): detached, so exit never waits for a slow folder walk.
+inline constexpr std::string_view HELPER_CHECK_THREAD_NAME = "ts-helper-check";
 /// The worker that runs one Find handles search over every process at a time (#3067), on request.
 inline constexpr std::string_view FIND_HANDLES_THREAD_NAME = "ts-find-handles";
 /// The worker that reads the System Information page's static facts (#1399), once or on Refresh.
@@ -105,6 +107,8 @@ inline constexpr std::string_view DUMP_CHECK_THREAD_NAME = "ts-dump-check";
 /// ShellExecuteW on Windows, xdg-open on Linux, either of which can wait on a shell extension, COM or
 /// the network.
 inline constexpr std::string_view SYSTEM_OPEN_THREAD_NAME = "ts-sys-open";
+/// The worker that sends an alert's desktop notification (#3078), which waits on the desktop's service.
+inline constexpr std::string_view ALERT_NOTIFY_THREAD_NAME = "ts-alert-note";
 /// The worker that runs the opt-in update check's one HTTPS request at a time (#3093).
 inline constexpr std::string_view UPDATE_CHECK_THREAD_NAME = "ts-update-check";
 /// The worker that reads and writes the sign-in entry for Settings' "Start TaskSmack when I sign in"
@@ -130,6 +134,8 @@ inline constexpr std::string_view UDP_TRACE_SWITCH_THREAD_NAME = "ts-udp-switch"
 /// The worker that reads, and changes, whether TaskSmack replaces Task Manager (#3072): a registry read,
 /// or a UAC prompt and the administrator helper's answer.
 inline constexpr std::string_view TASK_MANAGER_THREAD_NAME = "ts-taskmgr";
+/// The thread that runs the messages of an alert's notification icon on Windows (#5109), from the first notification on.
+inline constexpr std::string_view NOTIFICATION_THREAD_NAME = "ts-notify-icon";
 /// The worker that writes tasksmack-debug.log's buffered lines to disk every few seconds (#4419;
 /// App::DebugLogFile::FlushPolicy), when the log takes lines it doesn't flush as they're logged.
 inline constexpr std::string_view LOG_FLUSH_THREAD_NAME = "ts-log-flush";

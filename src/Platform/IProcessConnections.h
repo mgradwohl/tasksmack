@@ -119,10 +119,10 @@ class IProcessConnectionsReader
     virtual ~IProcessConnectionsReader() = default;
 
     IProcessConnectionsReader() = default;
-    IProcessConnectionsReader(const IProcessConnectionsReader&) = default;
-    IProcessConnectionsReader& operator=(const IProcessConnectionsReader&) = default;
-    IProcessConnectionsReader(IProcessConnectionsReader&&) = default;
-    IProcessConnectionsReader& operator=(IProcessConnectionsReader&&) = default;
+    IProcessConnectionsReader(const IProcessConnectionsReader&) = delete;
+    IProcessConnectionsReader& operator=(const IProcessConnectionsReader&) = delete;
+    IProcessConnectionsReader(IProcessConnectionsReader&&) = delete;
+    IProcessConnectionsReader& operator=(IProcessConnectionsReader&&) = delete;
 
     /// Whether this platform can list a process's sockets at all. When false the UI hides the
     /// Connections section and readConnections() only ever returns Unsupported.

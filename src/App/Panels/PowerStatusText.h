@@ -4,33 +4,35 @@
 // SystemMetricsPanel so the state-to-text mapping is unit-testable without a live ImGui context.
 
 #include "Domain/SystemSnapshot.h"
-#include "UI/ChartWidgets.h"
 #include "UI/Format.h"
 #include "UI/IconsFontAwesome6.h"
+#include "UI/NowBar.h"
 
 #include <imgui.h>
 
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 
 namespace App::Detail
 {
 
-/// Shown in place of a charge the battery didn't report (chargePercent < 0), never "-1%" (#2408)
+/// Shown in place of a charge the battery didn't report, never "-1%" (#2408)
 /// Written as escaped bytes (U+2014 EM DASH), not a literal, so an editor can't re-encode it (#2529)
 inline constexpr std::string_view NO_CHARGE_TEXT = "\xE2\x80\x94";
 
 /// The charge as "NN%", or a dash when the battery didn't report one.
-[[nodiscard]] inline std::string formatChargePercent(int chargePercent)
+[[nodiscard]] inline std::string formatChargePercent(std::optional<int> chargePercent)
 {
-    return chargePercent < 0 ? std::string(NO_CHARGE_TEXT) : std::format("{}%", chargePercent);
+    return chargePercent ? std::format("{}%", *chargePercent) : std::string(NO_CHARGE_TEXT);
 }
 
-/// The battery icon for a charge level.
-[[nodiscard]] inline const char* batteryIcon(int chargePercent)
+/// The battery icon for a charge level: an empty battery for a charge the battery didn't report.
+[[nodiscard]] inline const char* batteryIcon(std::optional<int> reported)
 {
+    const int chargePercent = reported.value_or(0);
     if (chargePercent >= 87)
     {
         return ICON_FA_BATTERY_FULL;
@@ -50,14 +52,14 @@ inline constexpr std::string_view NO_CHARGE_TEXT = "\xE2\x80\x94";
     return ICON_FA_BATTERY_EMPTY;
 }
 
-/// " (h:mm <suffix>)", or empty for an unknown (0) duration.
-[[nodiscard]] inline std::string formatBatteryDuration(std::uint64_t seconds, const char* suffix)
+/// " (h:mm <suffix>)", or empty when there's no estimate.
+[[nodiscard]] inline std::string formatBatteryDuration(std::optional<std::uint64_t> seconds, const char* suffix)
 {
-    if (seconds == 0)
+    if (!seconds)
     {
         return {};
     }
-    return std::format(" ({:d}:{:02d} {})", seconds / 3600, (seconds % 3600) / 60, suffix);
+    return std::format(" ({:d}:{:02d} {})", *seconds / 3600, (*seconds % 3600) / 60, suffix);
 }
 
 /// The right-hand Power header text for a battery-equipped machine.
@@ -68,7 +70,7 @@ inline constexpr std::string_view NO_CHARGE_TEXT = "\xE2\x80\x94";
 /// what the battery itself is doing.
 [[nodiscard]] inline std::string batteryHeaderStatus(const Domain::PowerStatus& power)
 {
-    const int charge = power.chargePercent;
+    const std::optional<int> charge = power.chargePercent;
     const std::string percent = formatChargePercent(charge);
     const std::string plug = power.isOnAc ? std::string(ICON_FA_PLUG) + " " : std::string();
 
@@ -93,12 +95,12 @@ inline constexpr std::string_view NO_CHARGE_TEXT = "\xE2\x80\x94";
 }
 
 /// The Battery bar of the Power chart's "now" column. While the battery reports no charge
-/// (chargePercent < 0) its text is a dash and the bar is drawn hatched, not at the smoothed charge,
+/// its text is a dash and the bar is drawn hatched, not at the smoothed charge,
 /// which is still easing toward the last reading and would show a stale level (#2408, #2529).
 [[nodiscard]] inline UI::Widgets::NowBar
 batteryNowBar(const Domain::PowerStatus& power, double smoothedChargePercent, std::string_view label, const ImVec4& color)
 {
-    const bool available = power.chargePercent >= 0;
+    const bool available = power.chargePercent.has_value();
     return {
         .valueText = available ? UI::Format::formatPercent(smoothedChargePercent) : std::string(NO_CHARGE_TEXT),
         .label = label,

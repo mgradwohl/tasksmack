@@ -19,7 +19,6 @@
 #include <format>
 #include <memory>
 #include <optional>
-#include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -27,9 +26,7 @@
 #include <vector>
 
 #include <dirent.h>
-#include <stdio.h> // NOLINT(modernize-deprecated-headers) - renameat is POSIX, declared only in stdio.h
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <unistd.h>
 
 // NOLINTBEGIN(misc-include-cleaner) - POSIX: include-cleaner lacks mappings for the open flags and AT_* constants
@@ -42,6 +39,15 @@ namespace App
 namespace
 {
 
+/// closedir() for a std::unique_ptr<DIR> (#4808).
+struct DirCloser
+{
+    void operator()(DIR* dir) const noexcept
+    {
+        ::closedir(dir);
+    }
+};
+
 [[nodiscard]] std::string errnoText(int error)
 {
     return std::system_category().message(error);
@@ -51,25 +57,6 @@ namespace
 [[nodiscard]] bool isPlainComponent(std::string_view name) noexcept
 {
     return !name.empty() && name != "." && name != ".." && !name.contains('/');
-}
-
-/// Writes all of @p text to @p fd, retrying a short or interrupted write; false (errno set) on failure.
-[[nodiscard]] bool writeAll(int fd, std::string_view text) noexcept
-{
-    while (!text.empty())
-    {
-        const ssize_t written = ::write(fd, text.data(), text.size()); // NOLINT(misc-include-cleaner) - ssize_t from <sys/types.h>
-        if (written < 0)
-        {
-            if (errno == EINTR)
-            {
-                continue;
-            }
-            return false;
-        }
-        text.remove_prefix(static_cast<std::size_t>(written));
-    }
-    return true;
 }
 
 } // namespace
@@ -126,7 +113,7 @@ std::expected<std::optional<LinuxHeldFolder::Parent>, std::string> LinuxHeldFold
     {
         // A link on the way is refused, never followed: O_NOFOLLOW on an O_PATH open gives the link itself, which the
         // S_ISDIR check below then refuses.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         NewFileOwner::DirectoryFd next(::openat(at(parent), part.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         if (next.get() < 0)
         {
@@ -159,7 +146,7 @@ std::expected<std::optional<std::string>, std::string> LinuxHeldFolder::readFile
     }
     const Parent& parent = **walked;
     // O_NONBLOCK: a FIFO planted here opens at once and is refused below, instead of blocking startup for ever (#4257).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const NewFileOwner::DirectoryFd file(
         ::openat(at(parent), parent.leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC));
     if (file.get() < 0)
@@ -220,79 +207,12 @@ std::expected<std::optional<std::string>, std::string> LinuxHeldFolder::readFile
     return text;
 }
 
-std::expected<void, std::string> LinuxHeldFolder::replaceFile(const std::filesystem::path& name, std::string_view contents) const
+std::expected<void, std::string> LinuxHeldFolder::replaceFile(const std::filesystem::path& name, std::string_view /*contents*/) const
 {
-    auto walked = walkTo(name);
-    if (!walked.has_value())
-    {
-        return std::unexpected(std::move(walked.error()));
-    }
-    if (!walked->has_value())
-    {
-        return std::unexpected("a folder on the way to " + name.string() + " isn't there");
-    }
-    const Parent& parent = **walked;
-    const int folder = at(parent);
-
-    // The file it replaces, if any, must be the owner's own plain file, as readFile() requires; its permissions are kept.
-    mode_t mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
-    if (struct stat existing = {}; ::fstatat(folder, parent.leaf.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0)
-    {
-        if (!S_ISREG(existing.st_mode) || existing.st_nlink != 1 || existing.st_uid != m_Owner.uid)
-        {
-            return std::unexpected(name.string() + " isn't a plain file of the folder owner's own; not replacing it");
-        }
-        mode = static_cast<mode_t>(existing.st_mode & 07777U);
-    }
-    else if (errno != ENOENT)
-    {
-        return std::unexpected(name.string() + " can't be checked: " + errnoText(errno));
-    }
-
-    // The staging file: made here exclusively, never through a link, owner-only until it is complete, and the owner's
-    // from the start, so one they move aside while it is being written was never root's.
-    std::random_device random;
-    std::string staging;
-    int fd = -1;
-    for (int attempt = 0; attempt < 8 && fd < 0; ++attempt)
-    {
-        staging = std::format(".tasksmack-{:08x}.tmp", random());
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
-        fd = ::openat(folder, staging.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
-        if (fd < 0 && errno != EEXIST)
-        {
-            break;
-        }
-    }
-    if (fd < 0)
-    {
-        return std::unexpected("couldn't create a staging file beside " + name.string() + ": " + errnoText(errno));
-    }
-    const NewFileOwner::DirectoryFd staged(fd);
-    const auto fail = [folder, &staging](std::string why) -> std::expected<void, std::string>
-    {
-        ::unlinkat(folder, staging.c_str(), 0);
-        return std::unexpected(std::move(why));
-    };
-    if (givesToOwner() && ::fchown(staged.get(), m_Owner.uid, m_Owner.gid) != 0)
-    {
-        return fail("couldn't give the new " + name.string() + " to its user: " + errnoText(errno));
-    }
-    if (!writeAll(staged.get(), contents) || ::fchmod(staged.get(), mode) != 0 || ::fsync(staged.get()) != 0)
-    {
-        return fail("couldn't write the new " + name.string() + ": " + errnoText(errno));
-    }
-    if (::renameat(folder, staging.c_str(), folder, parent.leaf.c_str()) != 0)
-    {
-        return fail("couldn't replace " + name.string() + ": " + errnoText(errno));
-    }
-    // The rename on disk too: an O_PATH descriptor can't be fsync'd, so the folder is opened for reading.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
-    if (const NewFileOwner::DirectoryFd readable(::openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)); readable.get() >= 0)
-    {
-        ::fsync(readable.get());
-    }
-    return {};
+    // One save path (#4808): UserConfig saves a held folder through posixFolderFd() (writeIntoFolderFd(), #4546), which
+    // keeps the old file's owner, mode and access control list. Nothing replaces a file here by name.
+    return std::unexpected(name.string() +
+                           " isn't replaced by name in a held folder on Linux: it is saved through the folder's descriptor");
 }
 
 std::expected<void, std::string> LinuxHeldFolder::createFolder(const std::filesystem::path& name) const
@@ -326,7 +246,7 @@ std::expected<void, std::string> LinuxHeldFolder::createFolder(const std::filesy
     }
     // Given through its own descriptor (AT_EMPTY_PATH), and only while it is still the folder this call made (root's):
     // one the user swapped in meanwhile is left alone.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     const NewFileOwner::DirectoryFd made(::openat(folder, parent.leaf.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     struct stat info = {};
     if (made.get() < 0 || ::fstat(made.get(), &info) != 0 || info.st_uid != 0)
@@ -342,11 +262,11 @@ std::expected<void, std::string> LinuxHeldFolder::createFolder(const std::filesy
 
 std::expected<std::vector<std::filesystem::path>, std::string> LinuxHeldFolder::listFiles(const std::filesystem::path& name) const
 {
-    int listed = -1;
+    NewFileOwner::DirectoryFd listed;
     if (name.empty())
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
-        listed = ::openat(m_Folder.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        // POSIX openat() is variadic
+        listed = NewFileOwner::DirectoryFd(::openat(m_Folder.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     }
     else
     {
@@ -360,33 +280,31 @@ std::expected<std::vector<std::filesystem::path>, std::string> LinuxHeldFolder::
             return std::vector<std::filesystem::path>{};
         }
         const Parent& parent = **walked;
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
-        listed = ::openat(at(parent), parent.leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (listed < 0 && errno == ENOENT)
+        // POSIX openat() is variadic
+        listed = NewFileOwner::DirectoryFd(::openat(at(parent), parent.leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (listed.get() < 0 && errno == ENOENT)
         {
             return std::vector<std::filesystem::path>{};
         }
     }
-    if (listed < 0)
+    if (listed.get() < 0)
     {
         return std::unexpected((name.empty() ? m_Path.string() : name.string()) + " can't be listed: " + errnoText(errno));
     }
-    // fdopendir() owns the descriptor from here; closedir() closes both.
-    DIR* const dir = ::fdopendir(listed);
+    // fdopendir() owns the descriptor once it succeeds; closedir() closes both (#4808: owned across the throwing calls).
+    const std::unique_ptr<DIR, DirCloser> dir(::fdopendir(listed.get()));
     if (dir == nullptr)
     {
-        const int error = errno;
-        ::close(listed);
-        return std::unexpected(name.string() + " can't be listed: " + errnoText(error));
+        return std::unexpected(name.string() + " can't be listed: " + errnoText(errno));
     }
-    const int listedFd = ::dirfd(dir);
+    static_cast<void>(listed.release());
+    const int listedFd = ::dirfd(dir.get());
     if (listedFd < 0)
     {
-        ::closedir(dir);
         return std::unexpected(name.string() + " can't be listed");
     }
     std::vector<std::filesystem::path> names;
-    for (const dirent* entry = ::readdir(dir); entry != nullptr; entry = ::readdir(dir)) // NOLINT(concurrency-mt-unsafe) - a DIR of its own
+    while (const dirent* entry = ::readdir(dir.get())) // NOLINT(concurrency-mt-unsafe) - a DIR of its own
     {
         const std::string_view entryName(static_cast<const char*>(entry->d_name));
         if (entryName == "." || entryName == "..")
@@ -399,7 +317,6 @@ std::expected<std::vector<std::filesystem::path>, std::string> LinuxHeldFolder::
             names.emplace_back(std::string(entryName));
         }
     }
-    ::closedir(dir);
     std::ranges::sort(names);
     return names;
 }
@@ -417,18 +334,17 @@ std::expected<void*, std::string> LinuxHeldFolder::openLockFile(const std::files
     }
     const Parent& parent = **walked;
     // O_CLOEXEC: a program TaskSmack starts mustn't inherit the lock. O_NOFOLLOW: never a link's target (#4156).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
-    const int fd = ::openat(at(parent), parent.leaf.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
-    if (fd < 0)
+    // POSIX openat() is variadic
+    NewFileOwner::DirectoryFd fd(::openat(at(parent), parent.leaf.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR));
+    if (fd.get() < 0)
     {
         return std::unexpected(name.string() + " can't be opened: " + errnoText(errno));
     }
     // Only a plain file with no other name: a hard link to another file planted as the lock would otherwise be locked,
     // and handed to the user below (the #4166 review).
     struct stat info = {};
-    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1)
+    if (::fstat(fd.get(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1)
     {
-        ::close(fd);
         return std::unexpected(name.string() + " isn't a plain file of its own (another name links to it); not using it as the lock");
     }
     // Root hands the user only a lock file of root's: one this run made, or one an older root run left (#2437). Another
@@ -436,18 +352,17 @@ std::expected<void*, std::string> LinuxHeldFolder::openLockFile(const std::files
     // read and change someone else's file through a sudo run.
     if (givesToOwner() && info.st_uid != m_Owner.uid && info.st_uid != 0)
     {
-        ::close(fd);
         return std::unexpected(name.string() + " belongs to another account (uid " + std::to_string(info.st_uid) +
                                "); not using it as the lock");
     }
     // The user's, whether this run made it or an older one left it root's: their next run opens it read-write (#2437).
-    if (givesToOwner() && info.st_uid != m_Owner.uid && ::fchown(fd, m_Owner.uid, m_Owner.gid) != 0)
+    if (givesToOwner() && info.st_uid != m_Owner.uid && ::fchown(fd.get(), m_Owner.uid, m_Owner.gid) != 0)
     {
         spdlog::warn("Couldn't give {} to its user: {}", (m_Path / name).string(), errnoText(errno));
     }
     // The interface's handle is a void*: the descriptor, which the caller closes.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr) - IHandedOverFolder's handle type
-    return reinterpret_cast<void*>(static_cast<std::intptr_t>(fd));
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) - IHandedOverFolder's handle type
+    return reinterpret_cast<void*>(static_cast<std::intptr_t>(fd.release()));
 }
 
 } // namespace App

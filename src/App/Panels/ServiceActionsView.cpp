@@ -2,6 +2,7 @@
 
 #include "App/Panels/ProcessActionConfirm.h"
 #include "App/Panels/RestartAsAdministratorButton.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/ServicesView.h"
 #include "Platform/AsciiCase.h"
 #include "Platform/IServiceActions.h"
@@ -335,6 +336,8 @@ void ServiceActionsView::run(ServiceActionRequest request)
 {
     m_Result = {};
     m_Running = request;
+    m_ProgressText = SvcDetail::progressText(m_Running); // once per run(), not every frame it draws (#4382)
+    ++m_ProgressTextBuilds;
     // The worker owns copies of everything it uses; it shares only its result and a new stop token's
     // state (a cancel() of an earlier action does not carry over) with this view. An action that throws
     // is a failed result, built on the worker (BackgroundTask, #1685).
@@ -342,7 +345,7 @@ void ServiceActionsView::run(ServiceActionRequest request)
                                      { return SvcDetail::dispatch(*actions, request, stopToken); }))
     {
         m_Result = SvcDetail::resultMessage(m_Running, *failed);
-        m_ResultSecondsLeft = SvcDetail::RESULT_SECONDS;
+        m_ResultSecondsLeft = ResultLine::secondsFor(!m_Result.ok, SvcDetail::RESULT_SECONDS);
     }
 }
 
@@ -357,7 +360,7 @@ bool ServiceActionsView::takeFinished()
     // Refused for want of an administrator (Windows' "Requires administrator"): Restart as administrator...
     // where TaskSmack can restart elevated (#3669). No platform offers a password-prompt retry (#3867).
     m_Result.offersRestart = RestartAsAdministrator::offersRestart(result->needsAdministrator, false, RestartAsAdministrator::offered());
-    m_ResultSecondsLeft = m_Result.offersRestart ? SvcDetail::AUTHORIZE_RESULT_SECONDS : SvcDetail::RESULT_SECONDS;
+    m_ResultSecondsLeft = ResultLine::secondsFor(!m_Result.ok, SvcDetail::RESULT_SECONDS);
     return true;
 }
 
@@ -368,9 +371,15 @@ void ServiceActionsView::tick(float deltaSeconds) noexcept
         m_ResultSecondsLeft -= deltaSeconds;
         if (m_ResultSecondsLeft <= 0.0F)
         {
-            m_Result.text.clear();
+            dismissResult();
         }
     }
+}
+
+void ServiceActionsView::dismissResult() noexcept
+{
+    m_Result.text.clear();
+    m_ResultSecondsLeft = 0.0F;
 }
 
 void ServiceActionsView::renderStartTypeItems(const Platform::ServiceInfo& service)
@@ -490,10 +499,19 @@ void ServiceActionsView::renderResultLine()
     const auto& scheme = UI::Theme::get().scheme();
     if (busy())
     {
-        ImGui::TextColored(scheme.textMuted, "%s", SvcDetail::progressText(m_Running).c_str());
+        ImGui::TextColored(scheme.textMuted, "%s", m_ProgressText.c_str());
     }
     else if (!m_Result.text.empty())
     {
+        if (!m_Result.ok)
+        {
+            if (ResultLine::drawDismiss())
+            {
+                dismissResult();
+                return;
+            }
+            ImGui::SameLine();
+        }
         // The colour comes from the result's flag, never from its text.
         ImGui::TextColored(m_Result.ok ? scheme.textSuccess : scheme.textError, "%s", m_Result.text.c_str());
         if (m_Result.offersRestart)

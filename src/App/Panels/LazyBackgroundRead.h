@@ -196,10 +196,16 @@ template<typename Result> class LazyBackgroundRead
     }
 
     /// Starts @p read(target) on a worker. The caller keeps what @p read uses alive until the read
-    /// finishes (destroying this waits for it). @return The Failed result to show when no thread could
-    /// be started (retried at the next refresh); nullopt when the read started.
+    /// finishes (destroying this waits for it). Does nothing while a read is in flight (#4416): the read
+    /// keeps the target and generation it started with, so its rows are never taken as @p target's.
+    /// Callers check due() or !inFlight() first. @return The Failed result to show when no thread could
+    /// be started (retried at the next refresh); nullopt when the read started or one was in flight.
     template<typename ReadFn> [[nodiscard]] std::optional<Result> start(const Platform::ProcessTarget& target, ReadFn read)
     {
+        if (m_Pending.busy())
+        {
+            return std::nullopt;
+        }
         m_HasRequested = true;
         m_SecondsSinceRequest = 0.0F;
         m_PendingGeneration = m_Generation;

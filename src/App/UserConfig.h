@@ -4,7 +4,9 @@
 #include "App/Panels/ProcessGrouping.h"
 #include "App/Panels/ProcessRowMeter.h"
 #include "App/ProcessColumnConfig.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/ThreadSafety.h"
 #include "Domain/UpdateCheck.h"
 #include "Platform/ThreadName.h"
 #include "UI/FontPointSize.h"
@@ -42,6 +44,24 @@ struct FileOwner;
 /// rewritten in the new format on the next save.
 inline constexpr std::int64_t CONFIG_FORMAT_VERSION = 2;
 
+/// Start at sign-in, turned on (#3276, #4415): the build that last saw it on (start_at_sign_in_seen_by,
+/// Domain::StartAtLogin::startupAction()); empty from a file older than #3276, which compares with no build.
+struct StartAtSignIn
+{
+    std::string seenBy;
+
+    [[nodiscard]] bool operator==(const StartAtSignIn&) const = default;
+};
+
+/// Where the window's top-left corner was, in screen coordinates ([window] x and y).
+struct WindowPosition
+{
+    int x = 0;
+    int y = 0;
+
+    [[nodiscard]] bool operator==(const WindowPosition&) const = default;
+};
+
 /// User configuration settings that persist across sessions
 struct UserSettings
 {
@@ -74,6 +94,11 @@ struct UserSettings
     // Sampling / refresh interval (milliseconds)
     // Applied to all background samplers (process + system) for consistent cadence.
     int refreshIntervalMs = Domain::Sampling::REFRESH_INTERVAL_DEFAULT_MS;
+
+    // The alerts (#3078), [alerts]: all off until the user turns them on.
+    Domain::AlertSettings alerts;
+    // A desktop notification when one starts, [alerts] notify.
+    bool alertNotifications = true;
 
     // Maximum duration of in-memory history buffers (seconds)
     // Controls how much timeline data is retained and shown in plots.
@@ -127,8 +152,8 @@ struct UserSettings
     // on (#1168). The default size is for 100 %; a config saved before the scale was recorded has
     // none, and its size is restored unconverted, as it always was.
     std::optional<float> windowScale = 1.0F;
-    std::optional<int> windowPosX;
-    std::optional<int> windowPosY;
+    // The window's top-left corner, both or neither (#4415): a config with only one is read as none.
+    std::optional<WindowPosition> windowPosition;
     bool windowMaximized = false;
 
     // Whether to show the reduced-privileges notice dialog on startup.
@@ -174,8 +199,7 @@ struct UserSettings
     // saw that value (start_at_sign_in_seen_by, Domain::StartAtLogin::startupAction()), and Replace Task
     // Manager (replace_task_manager; taskmgr.exe's IFEO Debugger is the setting). Each is written only while
     // it is on, so a first run's file and one that never turned them on have no [windows] table.
-    bool startAtSignIn = false;
-    std::string startAtSignInSeenBy;
+    std::optional<StartAtSignIn> startAtSignIn; ///< nullopt: off (#4415: the build is held only while it is on)
     bool replaceTaskManager = false;
 
     // Opt-in escape hatch (default off -- the custom title bar is the default
@@ -275,7 +299,7 @@ class UserConfig
     /// open or parse, which is then kept as it is while TaskSmack runs on its defaults and saves nothing over it;
     /// cleared when one reads or writes it. Display text naming the file, the line and column, and the reason; empty
     /// when there is no problem. Thread-safe: a save sets it on its worker.
-    [[nodiscard]] std::string fileProblem() const;
+    [[nodiscard]] std::string fileProblem() const TS_EXCLUDES(m_FileProblemMutex);
 
     /// Changes each time fileProblem() does, so the UI thread copies the text only then. Thread-safe.
     [[nodiscard]] std::uint64_t fileProblemVersion() const noexcept
@@ -288,12 +312,15 @@ class UserConfig
     /// m_Settings so that each test starts from a clean state without inheriting
     /// values from a previous test or the real platform config.
     /// Application code should never call this method.
-    void resetConfigPathForTesting(const std::filesystem::path& path)
+    void resetConfigPathForTesting(const std::filesystem::path& path) TS_EXCLUDES(m_WriteMutex)
     {
         flushPendingSave(); // a background save still writes to the previous path
         m_ConfigPath = path;
         m_Settings = UserSettings{};
-        m_Synced = UserSettings{};
+        {
+            const std::scoped_lock writeLock(m_WriteMutex); // m_Synced is the writes' merge base (#4346)
+            m_Synced = UserSettings{};
+        }
         m_IsLoaded = false;
         m_TempNameSource = nullptr;
         m_FailingSaveStep = SaveStep::None;
@@ -359,7 +386,7 @@ class UserConfig
     // The settings as TaskSmack last read them from, or wrote them to, the file (the merge base for
     // save(), #1122). With no readable file at startup it is the settings TaskSmack started with,
     // so a file created or repaired before the first save only gets what TaskSmack changed.
-    UserSettings m_Synced;
+    UserSettings m_Synced TS_GUARDED_BY(m_WriteMutex);
     std::function<std::uint32_t()> m_TempNameSource; // Testing only; empty means std::random_device
     SaveStep m_FailingSaveStep = SaveStep::None;     // Testing only (failSaveStepForTesting())
     int m_FailingSaveErrno = 0;
@@ -368,15 +395,20 @@ class UserConfig
 
     // fileProblem()'s text, under its own lock: the UI thread reads it while a save on the worker may set it.
     mutable std::mutex m_FileProblemMutex;
-    std::string m_FileProblem;
+    std::string m_FileProblem TS_GUARDED_BY(m_FileProblemMutex);
     std::atomic<std::uint64_t> m_FileProblemVersion = 0;
-    bool m_FileProblemIsLoads = false; // under m_FileProblemMutex: the notice says the file wasn't used (#4744)
+    bool m_FileProblemIsLoads TS_GUARDED_BY(m_FileProblemMutex) = false; // the notice says the file wasn't used (#4744)
+    bool m_FileProblemGiven TS_GUARDED_BY(m_FileProblemMutex) = false;   // this write gave its own reason (#5119)
+    bool m_WriteReadFile TS_GUARDED_BY(m_WriteMutex) = false;            // this write read the file, or found none
     /// Records @p problem (empty: none) for fileProblem(): load()'s notice for a file it couldn't use, or none once one
     /// is read or saved. The version moves only when the text changes.
-    void setFileProblem(std::string problem);
+    void setFileProblem(std::string problem) TS_EXCLUDES(m_FileProblemMutex);
     /// Records a save's refusal for fileProblem(), unless load()'s notice stands (#4744): that one already says the
     /// defaults are in use and nothing is saved over the file, which a save's reason would hide.
-    void setSaveRefusal(std::string problem);
+    void setSaveRefusal(std::string problem) TS_EXCLUDES(m_FileProblemMutex);
+    /// The notice for a save that failed without giving a reason through either of those (#5119). It replaces an earlier
+    /// save's reason, which isn't this one's, and load()'s once this save has read the file, which is then mended.
+    void setUnexplainedSaveFailure() TS_REQUIRES(m_WriteMutex) TS_EXCLUDES(m_FileProblemMutex);
 
     /// Whether @p step is the one a test made fail; sets errno to its error if so.
     [[nodiscard]] bool saveStepFails(SaveStep step) const noexcept;
@@ -400,16 +432,20 @@ class UserConfig
   private:
     /// The file write behind save() and saveInBackground(): @p settings merged into the file as it is.
     /// Logs why when it fails. Serialised by m_WriteMutex; on success @p settings becomes m_Synced.
-    [[nodiscard]] bool writeSettings(const UserSettings& settings);
+    [[nodiscard]] bool writeSettings(const UserSettings& settings) TS_EXCLUDES(m_WriteMutex);
+    /// writeSettings()'s write itself, which logs why it fails; writeSettings() tells the user (#5119).
+    [[nodiscard]] bool writeConfigFile(const UserSettings& settings) TS_REQUIRES(m_WriteMutex);
     /// writeSettings() for a config folder an elevated restart was handed and still holds (#3774): config.toml read
     /// and replaced only through @p folder, relative to the folder held. Called with m_WriteMutex held.
-    [[nodiscard]] bool writeIntoHandedOver(const Platform::IHandedOverFolder& folder, const UserSettings& settings);
+    [[nodiscard]] bool writeIntoHandedOver(const Platform::IHandedOverFolder& folder, const UserSettings& settings)
+        TS_REQUIRES(m_WriteMutex);
 #ifndef _WIN32
     /// writeSettings() run as root for a user (#4542): config.toml read and replaced only relative to @p folderFd, the
     /// config folder openDirectoryForUser() checked, never by a path a link of theirs could redirect. Its staging file
     /// is made with openat(O_EXCL | O_NOFOLLOW) and given to @p newFileOwner when the config is new; a link or hard link
     /// at config.toml is refused. Called with m_WriteMutex held.
-    [[nodiscard]] bool writeIntoFolderFd(int folderFd, const UserSettings& settings, std::optional<NewFileOwner::FileOwner> newFileOwner);
+    [[nodiscard]] bool writeIntoFolderFd(int folderFd, const UserSettings& settings, std::optional<NewFileOwner::FileOwner> newFileOwner)
+        TS_REQUIRES(m_WriteMutex);
 #endif
     /// writeSettings() as the background writer's sink, on its worker.
     [[nodiscard]] bool writeInBackground(const UserSettings& settings);
@@ -418,7 +454,7 @@ class UserConfig
 
     // Held for each file write and for load(): writes never overlap (a worker's and save()'s), and
     // m_Synced, their merge base, is read and replaced under it.
-    std::mutex m_WriteMutex;
+    std::mutex m_WriteMutex TS_ACQUIRED_BEFORE(m_FileProblemMutex);
     // Last: destroyed first, its destructor writing what is still pending while everything the sink
     // uses is alive.
     CoalescingWriter<UserSettings> m_Writer{Platform::SETTINGS_SAVE_THREAD_NAME,

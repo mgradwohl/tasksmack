@@ -28,6 +28,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
@@ -83,7 +84,7 @@ using TbsiGetDeviceInfoFn = TBS_RESULT(WINAPI*)(UINT32 size, PVOID info);
     return fn;
 }
 
-[[nodiscard]] std::optional<std::uint32_t> tpmDeviceInfo(std::uint32_t& version)
+[[nodiscard]] std::optional<TpmDeviceInfo> tpmDeviceInfo()
 {
     TbsiGetDeviceInfoFn fn = tbsiGetDeviceInfo();
     if (fn == nullptr)
@@ -91,9 +92,11 @@ using TbsiGetDeviceInfoFn = TBS_RESULT(WINAPI*)(UINT32 size, PVOID info);
         return std::nullopt;
     }
     TPM_DEVICE_INFO info{};
-    const TBS_RESULT result = fn(sizeof(info), &info);
-    version = result == TBS_SUCCESS ? info.tpmVersion : 0;
-    return result;
+    if (const TBS_RESULT result = fn(sizeof(info), &info); result != TBS_SUCCESS)
+    {
+        return TpmDeviceInfo(std::unexpected(result));
+    }
+    return TpmDeviceInfo(info.tpmVersion);
 }
 
 [[nodiscard]] std::int32_t querySystemInformation(std::uint32_t infoClass, std::span<std::byte> buffer)

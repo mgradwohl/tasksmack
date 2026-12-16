@@ -5,6 +5,7 @@
 #include "Platform/ProcessEnvironment.h"
 #include "WinString.h"
 #include "WindowsHandles.h"
+#include "WindowsNtQuery.h"
 #include "WindowsProcessActionsMath.h"
 #include "WindowsProcessIdentity.h"
 
@@ -40,9 +41,6 @@ namespace
 {
 
 // NOLINTBEGIN(misc-include-cleaner) - Windows APIs; Win32 types come from windows.h sub-headers
-
-/// ProcessBasicInformation, NtQueryInformationProcess's class 0: PROCESS_BASIC_INFORMATION.
-constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0;
 
 /// Where the fields read sit in the target, for the reader's own pointer size. winternl.h names
 /// PEB::ProcessParameters and RTL_USER_PROCESS_PARAMETERS::CommandLine; Environment follows
@@ -100,12 +98,6 @@ constexpr std::size_t READ_PAGE_BYTES = 4096;
 [[nodiscard]] EnvironmentReadResult failure(EnvironmentReadStatus status, std::string detail = {})
 {
     return {.status = status, .variables = {}, .truncated = false, .detail = std::move(detail)};
-}
-
-/// The system's message for a Win32 error code ("Only part of a ReadProcessMemory ... was completed").
-[[nodiscard]] std::string errorText(DWORD error)
-{
-    return Platform::WinString::win32ErrorText(error);
 }
 
 /// @p address in the target, as ReadProcessMemory takes it: never dereferenced here.
@@ -215,7 +207,8 @@ struct BlockRead
     {
         return failure(EnvironmentReadStatus::PermissionDenied);
     }
-    return failure(EnvironmentReadStatus::Failed, std::format("ReadProcessMemory failed on {}: {}", what, errorText(error)));
+    return failure(EnvironmentReadStatus::Failed,
+                   std::format("ReadProcessMemory failed on {}: {}", what, WinString::win32ErrorText(error)));
 }
 
 /// Whether IsWow64Process2's process machine @p machine is a 32-bit one: x86 or ARM32, which run under
@@ -245,11 +238,11 @@ enum class TargetPeb : std::uint8_t
     USHORT native = IMAGE_FILE_MACHINE_UNKNOWN;
     if (api.isWow64Process2(process, &targetMachine, &native) == 0)
     {
-        return std::unexpected("the process's architecture could not be read: " + errorText(GetLastError()));
+        return std::unexpected("the process's architecture could not be read: " + WinString::win32ErrorText(GetLastError()));
     }
     if (api.isWow64Process2(GetCurrentProcess(), &ownMachine, &native) == 0)
     {
-        return std::unexpected("TaskSmack's own architecture could not be read: " + errorText(GetLastError()));
+        return std::unexpected("TaskSmack's own architecture could not be read: " + WinString::win32ErrorText(GetLastError()));
     }
     const bool target32 = is32BitMachine(targetMachine);
     const bool own32 = !READER_IS_64_BIT || is32BitMachine(ownMachine);

@@ -228,6 +228,7 @@ UdpCollectorStartResult WindowsEtwNetCollector::start()
     }
     const std::scoped_lock problemLock(m_ProblemMutex);
     m_Problem = problem;
+    m_ProblemVersion.fetch_add(1, std::memory_order_release);
     return result;
 }
 
@@ -239,6 +240,11 @@ std::string WindowsEtwNetCollector::problem() const
     }
     const std::scoped_lock lock(m_ProblemMutex);
     return m_Problem;
+}
+
+std::uint64_t WindowsEtwNetCollector::problemVersion() const noexcept
+{
+    return m_ProblemVersion.load(std::memory_order_acquire);
 }
 
 UdpCollectorStartResult WindowsEtwNetCollector::startLocked()
@@ -282,8 +288,7 @@ UdpCollectorStartResult WindowsEtwNetCollector::startLocked()
     // event-ID filter leaves out their TCP events, which EStats already counts.
     UdpEventIdFilter filter;
     EVENT_FILTER_DESCRIPTOR filterDescriptor{};
-    filterDescriptor.Ptr = reinterpret_cast<ULONGLONG>(
-        filter.bytes.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast) - the API takes the address as an integer
+    filterDescriptor.Ptr = reinterpret_cast<ULONGLONG>(filter.bytes.data()); // the API takes the address as an integer
     filterDescriptor.Size = static_cast<ULONG>(filter.bytes.size());
     filterDescriptor.Type = EVENT_FILTER_TYPE_EVENT_ID;
     ENABLE_TRACE_PARAMETERS parameters{};
@@ -349,6 +354,7 @@ void WindowsEtwNetCollector::stop()
     stopLocked();
     const std::scoped_lock problemLock(m_ProblemMutex);
     m_Problem.clear(); // turned off: no start has failed since
+    m_ProblemVersion.fetch_add(1, std::memory_order_release);
 }
 
 void WindowsEtwNetCollector::stopLocked()

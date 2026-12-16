@@ -77,6 +77,14 @@ inline constexpr float ELEVATION_MIN_WIDTH_EM = 22.5F; // 240px
 /// Floor on the OK button's width.
 inline constexpr float ELEVATION_BUTTON_MIN_EM = 9.375F; // 100px
 
+// ---- Alerts (#3078) ----
+
+/// Width of the list of this session's alerts: four columns, two of them dates.
+inline constexpr float ALERTS_WIDTH_EM = 60.0F; // 640px
+
+/// Tallest it may be, as a share of the window's height; the list scrolls past that.
+inline constexpr float ALERTS_MAX_HEIGHT_FRACTION = 0.7F;
+
 // ---- Settings dialog (#921) ----
 
 /// Floor on the Cancel/Apply buttons' width. The dialog's columns are measured from the text they

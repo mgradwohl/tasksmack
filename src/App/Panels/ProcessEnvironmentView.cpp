@@ -2,6 +2,8 @@
 
 #include "AuthenticateToReadButton.h"
 #include "Platform/IProcessEnvironment.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "UI/FrameOutline.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
@@ -83,10 +85,12 @@ void ProcessEnvironmentView::render(bool hasEnvironment)
         return; // synthetic runs: no section at all
     }
     // Collapsed by default: nothing is read until it is opened.
+    SectionCopyButton::allowOverNextHeader();
     if (!ImGui::CollapsingHeader(ICON_FA_LIST "  Environment###ProcessEnvironment"))
     {
         return;
     }
+    SectionCopyButton::renderOverHeader("Environment", !m_Rows.empty(), [this] { return copyText(); });
     markDrawnOpen();
 
     const auto& scheme = UI::Theme::get().scheme();
@@ -192,6 +196,19 @@ void ProcessEnvironmentView::renderTable()
         }
     }
     ImGui::EndTable();
+}
+
+std::string ProcessEnvironmentView::copyText() const
+{
+    std::string text;
+    SectionCopyText::appendLine(text, {"NAME", "VALUE"});
+    for (const Row& row : m_Rows)
+    {
+        // A value the section masks is masked here too: only one the user revealed reaches the clipboard.
+        // The raw text, not the escaped one drawn, which doubles some of a Windows path's backslashes.
+        SectionCopyText::appendLine(text, {row.rawName, isMasked(row) ? Detail::MASKED_ENVIRONMENT_VALUE : std::string_view{row.rawValue}});
+    }
+    return text;
 }
 
 } // namespace App

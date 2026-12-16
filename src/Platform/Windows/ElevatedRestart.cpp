@@ -37,20 +37,6 @@ namespace Platform::Windows::ElevatedRestart
 namespace
 {
 
-/// Known folder @p id's path; nullopt when it can't be read.
-[[nodiscard]] std::optional<std::filesystem::path> knownFolder(REFKNOWNFOLDERID id)
-{
-    wchar_t* path = nullptr;
-    const HRESULT result = SHGetKnownFolderPath(id, 0, nullptr, &path);
-    // Freed whether or not the call succeeded, as SHGetKnownFolderPath's contract asks.
-    const std::unique_ptr<wchar_t, decltype(&::CoTaskMemFree)> owned(path, &::CoTaskMemFree);
-    if (FAILED(result) || owned == nullptr || owned.get()[0] == L'\0')
-    {
-        return std::nullopt;
-    }
-    return std::filesystem::path(owned.get());
-}
-
 /// @p text as one CommandLineToArgvW argument: in quotes, with the backslashes before the closing quote
 /// doubled, so a directory that ends in one ("C:\") isn't read as an escaped quote. A path holds no quotes.
 [[nodiscard]] std::wstring quotedArgument(std::wstring_view text)
@@ -104,6 +90,19 @@ namespace
 }
 
 } // namespace
+
+std::optional<std::filesystem::path> knownFolder(REFKNOWNFOLDERID id)
+{
+    wchar_t* path = nullptr;
+    const HRESULT result = SHGetKnownFolderPath(id, 0, nullptr, &path);
+    // Freed whether or not the call succeeded, as SHGetKnownFolderPath's contract asks.
+    const std::unique_ptr<wchar_t, decltype(&::CoTaskMemFree)> owned(path, &::CoTaskMemFree);
+    if (FAILED(result) || owned == nullptr || owned.get()[0] == L'\0')
+    {
+        return std::nullopt;
+    }
+    return std::filesystem::path(owned.get());
+}
 
 std::optional<DWORD> linkCountOf(const std::wstring& path)
 {
@@ -163,18 +162,20 @@ restart(const std::filesystem::path& configDir, HWND owner, const Functions& fun
     {
         return ElevatedRestartResult{.outcome = ElevatedRestartResult::Outcome::Failed, .detail = std::move(detail)};
     };
-    const std::optional<std::wstring> image = BrokerHelper::ownImage(functions.getModuleFileName);
+    const std::expected<std::wstring, DWORD> image = BrokerHelper::ownImage(functions.getModuleFileName);
     if (!image.has_value())
     {
-        return failed(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(GetLastError())));
+        return failed(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(image.error())));
     }
     if (!startTicks.has_value())
     {
-        startTicks = BrokerHelper::startTicksOf(GetCurrentProcess()); // read as the elevated copy will read it
-    }
-    if (!startTicks.has_value())
-    {
-        return failed("couldn't read TaskSmack's start time");
+        // Read as the elevated copy will read it.
+        const std::expected<std::uint64_t, DWORD> ownTicks = BrokerHelper::startTicksOf(GetCurrentProcess());
+        if (!ownTicks.has_value())
+        {
+            return failed(std::format("couldn't read TaskSmack's start time: {}", Platform::WinString::win32ErrorText(ownTicks.error())));
+        }
+        startTicks = *ownTicks;
     }
     const auto line = parameters(pid, *startTicks, configDir);
     if (!line.has_value())
@@ -230,7 +231,8 @@ HandoffWait waitForHandoff(DWORD pid,
         // account approved the prompt: its process may not open the user's.
         return openError == ERROR_INVALID_PARAMETER ? HandoffWait::NotRunning : HandoffWait::Unopenable;
     }
-    if (BrokerHelper::startTicksOf(process.get()) != std::optional<std::uint64_t>{startTicks})
+    if (const std::expected<std::uint64_t, DWORD> ticks = BrokerHelper::startTicksOf(process.get());
+        !ticks.has_value() || *ticks != startTicks)
     {
         return HandoffWait::NotThatProcess; // the PID was reused, or isn't the one that restarted this copy
     }

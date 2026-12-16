@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IElevatedRestart.h"
 #include "Platform/IGPUProbe.h"
@@ -53,6 +54,12 @@ namespace Platform
 
 /// Creates the platform-appropriate IProcessActions implementation.
 [[nodiscard]] std::unique_ptr<IProcessActions> makeProcessActions();
+
+/// Starts, on a worker, the check makePrivilegedBroker() needs the answer of (#4185): whether the helper can serve
+/// this copy, which opens its files and every folder above them. main calls it early, so that the check runs while
+/// the window is made rather than after it. Without it, the first makePrivilegedBroker() starts it and waits. Windows
+/// only: nothing on Linux, which has no helper.
+void beginPrivilegedBrokerCheck();
 
 /// The privileged broker (#2307, #2308): Windows only, TaskSmackHelper.exe started through UAC
 /// (#2550), where it is beside TaskSmack.exe in an install only an administrator can change and
@@ -113,6 +120,10 @@ namespace Platform
 
 /// Creates the platform-appropriate ISystemProbe implementation.
 [[nodiscard]] std::unique_ptr<ISystemProbe> makeSystemProbe();
+
+/// Creates the sender of desktop notifications (#3078): org.freedesktop.Notifications on Linux, the
+/// notification area on Windows.
+[[nodiscard]] std::unique_ptr<IDesktopNotifier> makeDesktopNotifier();
 
 /// Creates the platform-appropriate IDiskProbe implementation.
 [[nodiscard]] std::unique_ptr<IDiskProbe> makeDiskProbe();

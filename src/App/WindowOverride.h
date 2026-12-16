@@ -194,8 +194,7 @@ inline void captureWindowGeometry(UserSettings& settings, const CapturedWindow& 
         settings.windowScale = captured.normalScale > 0.0F ? std::optional<float>{captured.normalScale} : std::nullopt;
         if (captured.canPosition)
         {
-            settings.windowPosX = captured.normal->x;
-            settings.windowPosY = captured.normal->y;
+            settings.windowPosition = WindowPosition{.x = captured.normal->x, .y = captured.normal->y};
         }
     }
     settings.windowMaximized = captured.maximized;

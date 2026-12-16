@@ -50,13 +50,14 @@ Action render(const Input& input)
     ImGui::SetNextWindowViewport(viewport->ID);
 
     // When native OS decorations replace the custom title bar (see #745), TitleBarLayer is
-    // skipped and this status bar becomes the only place Settings/Help can be reached -- keep
-    // it keyboard-navigable in that mode so those buttons stay reachable without a mouse.
+    // skipped and this status bar becomes the only place Settings/Alerts/Help can be reached -- keep
+    // it keyboard-navigable in that mode so those buttons stay reachable without a mouse. And while the alerts'
+    // button is there (#3078): it is the only way to their list.
     const bool showStatusBarControls = input.showControls;
     Action action = Action::None;
     ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollWithMouse |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus;
-    if (!showStatusBarControls)
+    if (!showStatusBarControls && input.alerts == nullptr)
     {
         windowFlags |= ImGuiWindowFlags_NoNav;
     }
@@ -127,6 +128,22 @@ Action render(const Input& input)
             ImGui::SameLine();
         }
 
+        // An alert that is on, or this session's past ones (#3078): a click lists them.
+        if (input.alerts != nullptr)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, input.alertActive ? theme.scheme().textWarning : theme.scheme().textMuted);
+            if (ImGui::SmallButton(input.alerts))
+            {
+                action = Action::Alerts;
+            }
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("This session's alerts (F3)");
+            }
+            ImGui::SameLine();
+        }
+
         // Live status (#1200): how many processes TaskSmack is tracking and how often it updates, in
         // that order of importance, then -- only while Render Metrics (Ctrl+Shift+M) is on -- the
         // frame rate at the right. Everything is measured before anything is drawn, so at the
@@ -136,14 +153,15 @@ Action render(const Input& input)
         const float textStartX = ImGui::GetCursorPosX();
         const float contentRightX = ImGui::GetWindowWidth() - statusBarPaddingX;
 
-        // When native OS decorations replace the custom title bar (see #745), its Settings/Help
+        // When native OS decorations replace the custom title bar (see #745), its Settings/Alerts/Help
         // buttons don't exist -- equivalents follow the text here so those stay reachable.
         const auto smallButtonWidth = [&style](const char* label)
         {
             return ImGui::CalcTextSize(label, nullptr, true).x + (style.FramePadding.x * 2.0F);
         };
-        const float buttonsWidth =
-            showStatusBarControls ? (style.ItemSpacing.x * 2.0F) + smallButtonWidth(SETTINGS_LABEL) + smallButtonWidth(HELP_LABEL) : 0.0F;
+        const float buttonsWidth = showStatusBarControls ? (style.ItemSpacing.x * 3.0F) + smallButtonWidth(SETTINGS_LABEL) +
+                                                               smallButtonWidth(ALERTS_LABEL) + smallButtonWidth(HELP_LABEL)
+                                                         : 0.0F;
 
         // The readout is formatted first and then measured, so it ends at the status bar's padding
         // at any font and any value (#971).
@@ -274,6 +292,16 @@ Action render(const Input& input)
             if (ImGui::IsItemHovered())
             {
                 ImGui::SetTooltip("Settings (F2)");
+            }
+            // The alerts' settings (#5170): with no title bar, the alerts' own button shows only once one has started.
+            ImGui::SameLine();
+            if (ImGui::SmallButton(ALERTS_LABEL))
+            {
+                action = Action::Alerts;
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Alerts (F3)");
             }
             ImGui::SameLine();
             if (ImGui::SmallButton(HELP_LABEL))

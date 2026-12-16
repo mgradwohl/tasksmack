@@ -48,10 +48,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <expected>
+#include <functional>
+#include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -109,6 +114,40 @@ availability(bool elevated, const std::wstring& ownImage, BrokerHelper::Self::In
 
 /// availability() for this process, as the factory asks it.
 [[nodiscard]] std::expected<void, std::string> availability();
+
+/// availability(), worked out once, on a worker (#4185): it opens TaskSmack's and the helper's files and every folder
+/// above them and checks each one's security, which a slow disk, a network share or an antivirus draws out. The
+/// factory keeps one for the process: the broker is made, or not, once, so nothing asks again while TaskSmack runs.
+class AvailabilityCheck
+{
+  public:
+    using Check = std::function<std::expected<void, std::string>()>;
+
+    /// @p check is availability(), or a test's.
+    explicit AvailabilityCheck(Check check);
+
+    /// Starts the check on a worker, once, and returns without waiting for it.
+    void begin();
+
+    /// Its answer: starts it if begin() hasn't, and waits until it is there.
+    [[nodiscard]] const std::expected<void, std::string>& result();
+
+    /// The check and its answer, shared with the thread it runs on, which may outlive this object (#5141).
+    struct State
+    {
+        Check check;
+        std::mutex mutex;
+        std::condition_variable answered;
+        std::expected<void, std::string> answer; ///< Set once, under mutex, before done
+        bool done = false;
+    };
+
+  private:
+    std::shared_ptr<State> m_State;
+    std::once_flag m_Begun;
+    bool m_NoWorker = false; ///< begin() couldn't start a thread: result() runs the check, once (m_RanHere)
+    std::once_flag m_RanHere;
+};
 
 /// Whether a helper started from a token of @p elevationType is expected to run as that token's own
 /// user, and so to read other users' processes (#2550): TokenElevationTypeLimited, a split-token

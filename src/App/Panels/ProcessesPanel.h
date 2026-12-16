@@ -38,12 +38,14 @@
 #include "App/SelectOverride.h"
 #include "App/UdpCountingStatus.h"
 #include "Core/Event.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/PriorityConfig.h"
 #include "Domain/ProcessModel.h"
 #include "Domain/ProcessRowHistory.h"
 #include "Domain/ProcessSnapshot.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/ThreadSafety.h"
 #include "Domain/UsersModel.h"
 #include "Platform/IHttpsClient.h"
 #include "Platform/IProcessActions.h"
@@ -69,6 +71,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 struct ImFont; // Forward declaration for TextSizeCache
@@ -243,13 +246,6 @@ class ProcessesPanel : public Panel
     /// hook never waits for it. A new request replaces one still waiting for its process.
     void requestSelection(SelectOverride::Target target);
 
-    /// The Process Details tab the startup selection asks for, once, after it fired; never when it
-    /// gave up (TASKSMACK_DETAILS_TAB, #1559).
-    [[nodiscard]] std::optional<SelectOverride::DetailsTab> takeStartupDetailsTab() noexcept
-    {
-        return m_StartupSelection.takeFiredTab();
-    }
-
     /// Whether the startup selection is still waiting for its process: false once it fired or gave
     /// up, and when there was none (#2827).
     [[nodiscard]] bool startupSelectionPending() const noexcept
@@ -304,11 +300,6 @@ class ProcessesPanel : public Panel
         return m_IconView;
     }
 
-    /// Returns true if the process probe reports reduced privileges, as of the latest snapshot
-    /// generation this panel has fetched (#1254). Convenience accessor so ShellLayer does not need to
-    /// include Domain/ProcessModel.h. UI thread; takes no lock once a generation is cached.
-    [[nodiscard]] bool hasReducedPrivileges() const;
-
     /// Narrowest the toolbar row (filter, clear button, the paused indicator's icon-only form (#928),
     /// process count or a row action's result, the Columns button and the List | Tree control) can be
     /// without overlapping, at the current font and style, for the window's content minimum (#1207).
@@ -341,6 +332,13 @@ class ProcessesPanel : public Panel
         m_UserSessions = feed;
     }
 
+    /// The alerts (#3078) this panel's sampler hands its readings to, from the composition root (ShellPanels). Set
+    /// before onAttach(); none by default.
+    void setAlertMonitor(std::shared_ptr<Domain::AlertMonitor> alerts) noexcept
+    {
+        m_Alerts = std::move(alerts);
+    }
+
     /// The GPU model whose probe decides whether per-process GPU usage can be observed (#1210). Set
     /// by ShellLayer, which shares it with the process model; kept weakly.
     void setGpuModel(const std::shared_ptr<const Domain::GPUModel>& gpuModel);
@@ -365,6 +363,31 @@ class ProcessesPanel : public Panel
     [[nodiscard]] std::size_t groupHeaderTextBuildsForTesting() const noexcept
     {
         return m_GroupHeaderTextBuilds;
+    }
+
+    /// How often the UDP collector's problem text has been read (#4382): once per change of its version, not once per frame.
+    [[nodiscard]] std::size_t udpProblemReadsForTesting() const noexcept
+    {
+        return m_UdpProblemReads;
+    }
+
+    /// How many session sign-in times have been formatted (#4382): once per session per groups rebuild.
+    [[nodiscard]] std::size_t sessionSignInBuildsForTesting() const noexcept
+    {
+        return m_SessionSignInBuilds;
+    }
+
+    /// How many session rows' "name · status" texts have been built (#5002): once per session per groups rebuild or
+    /// minute, and only while the Status column is hidden.
+    [[nodiscard]] std::size_t sessionNameStatusBuildsForTesting() const noexcept
+    {
+        return m_SessionNameStatusBuilds;
+    }
+
+    /// Test seam: the group and session rows' statuses tell idle times from @p nowUsec instead of the system clock (#5002).
+    void setNowUsecForTesting(std::function<std::uint64_t()> nowUsec)
+    {
+        m_NowUsecForTesting = std::move(nowUsec);
     }
 
     /// The filter box's text, for the UI scenarios driving it through the whole shell (#2711).
@@ -496,6 +519,8 @@ class ProcessesPanel : public Panel
     // than a raw pointer, so the sampler thread can never outlive-dereference it regardless of
     // destructor ordering.
     std::shared_ptr<Domain::ProcessModel> m_ProcessModel;
+    std::shared_ptr<Domain::AlertMonitor> m_Alerts; ///< The alerts (#3078), or none
+    std::shared_ptr<Domain::AlertTap> m_AlertTap;   ///< Held here: the sampler keeps only a weak_ptr
     std::unique_ptr<Domain::BackgroundSampler> m_Sampler;
 
     /// What the sampler thread's start hook built besides the probe (#2731), on its way to this panel:
@@ -518,10 +543,10 @@ class ProcessesPanel : public Panel
             FindHandlesDialog::Capabilities findCapabilities; ///< Asked on the hook's thread
         };
         std::mutex mutex;
-        std::optional<Contents> contents; ///< guarded by mutex; empty once taken
-        std::atomic<bool> seeded{false};  ///< set last: the probe is in place and the model has its seed
+        std::optional<Contents> contents TS_GUARDED_BY(mutex); ///< empty once taken
+        std::atomic<bool> seeded{false};                       ///< set last: the probe is in place and the model has its seed
         /// Set when the hook failed before the model had a probe (#4412): what the panel shows instead of an empty table.
-        std::string failed;                 ///< guarded by mutex
+        std::string failed TS_GUARDED_BY(mutex);
         std::atomic<bool> hasFailed{false}; ///< set after failed
     };
     std::string m_PlatformFailure; ///< PlatformHandoff::failed, once adopted; UI thread
@@ -620,7 +645,11 @@ class ProcessesPanel : public Panel
     std::shared_ptr<Platform::IUdpTrafficCollector> m_UdpCollector;
     // Starts and stops it on a worker when the toggle changes (#3155), never on the UI thread.
     UdpTraceSwitch m_UdpSwitch;
-    UdpCountingStatus m_UdpStatus; // what was last published for Settings (#3366)
+    UdpCountingStatus m_UdpStatus;         // what was last raised for Settings (#3366)
+    std::uint64_t m_UdpProblemVersion = 0; // the collector's problemVersion() when m_UdpStatus.problem was read (#4382)
+    std::size_t m_UdpProblemReads = 0;     // how often the problem text was read from the collector (#4382)
+    /// Raises m_UdpStatus as a Core::UdpCountingStatusChangedEvent (#4603): called only when it changes.
+    void raiseUdpStatus();
     void applyUdpEventTrace(bool enabled);
     /// Logs a switch that failed to run (it threw, or had no thread).
     static void logUdpSwitch(const std::optional<UdpTraceSwitch::Outcome>& outcome);
@@ -719,6 +748,10 @@ class ProcessesPanel : public Panel
     /// runs. Called from onUpdate(), after each frame's render, and empty at detach.
     void publishPriorityChanges();
     void showRowActionResult(Detail::ActionResultMessage message, bool succeeded);
+    /// Puts @p message on the toolbar's line: a success goes after a few seconds, a failure stays (#4757).
+    void setRowResultLine(Detail::ActionResultMessage message);
+    /// The toolbar line's Dismiss (#4757): the line goes, with what it offered.
+    void dismissRowResult();
     /// The toolbar's "Authenticate and retry" was pressed: the refused action again, as an
     /// administrator, after the password prompt (IProcessActions::runAuthorized(), #2308).
     void retryRowActionAuthorized();
@@ -811,13 +844,20 @@ class ProcessesPanel : public Panel
     {
         std::string headerName;
         std::array<std::optional<std::string>, static_cast<std::size_t>(ProcessColumn::Count)> totals{};
-        std::uint64_t statusMinute = UINT64_MAX; ///< The minute headerStatus and sessionStatus were built in
+        std::uint64_t statusMinute = UINT64_MAX; ///< The minute the statuses, sessionNameStatus' too, were built in
         std::string headerStatus;
         std::vector<std::string> sessionStatus;
         std::vector<std::string> sessionName;
+        std::vector<std::string> sessionSignIn; ///< Each session's sign-in time, empty for none (#4382)
+        /// Each session's "name · status", drawn with the Status column hidden (#5002): empty until it first is, and again
+        /// whenever sessionStatus is rebuilt. Its name changes only with the groups, which clear all of this.
+        std::vector<std::string> sessionNameStatus;
     };
     std::vector<GroupRowTexts> m_GroupRowTexts;
-    std::size_t m_GroupHeaderTextBuilds = 0; ///< How many header names were formatted (tests: once per rebuild)
+    std::size_t m_GroupHeaderTextBuilds = 0;            ///< How many header names were formatted (tests: once per rebuild)
+    std::size_t m_SessionSignInBuilds = 0;              ///< How many session sign-in times were formatted (#4382)
+    std::size_t m_SessionNameStatusBuilds = 0;          ///< How many sessionNameStatus texts were built (#5002)
+    std::function<std::uint64_t()> m_NowUsecForTesting; ///< Set by the test seam only; else UserGrouping::nowUsec()
     /// m_GroupRowTexts[@p groupIndex], its statuses rebuilt when the minute has changed.
     GroupRowTexts& groupRowTexts(std::size_t groupIndex);
     ProcessColumn m_SortColumn = ProcessColumn::CpuPercent; // the table's sort, for ordering the groups
@@ -967,9 +1007,15 @@ class ProcessesPanel : public Panel
     /// nothing while the pane is frozen by a held Ctrl (#928), except to load the first generation.
     void adoptNewerSnapshots();
 
+    /// At detach (#4417): drops every generation adopted from the model, and what was worked out from them and keyed on
+    /// its versions, so a later attach's new model, counting from 0 again, is adopted from its seed on.
+    void forgetAdoptedGenerations();
+
     /// Offers the adopted generation to @p pending (the startup or the requested selection); selects its
-    /// process when it appears and, with @p showDetails, opens Process Details. @p what names it in the log.
-    void applyPendingSelection(SelectOverride::Pending& pending, bool showDetails, std::string_view what);
+    /// process when it appears and, with @p showDetails, opens Process Details. With @p sendsTab (the startup
+    /// selection's TASKSMACK_DETAILS_TAB), the Process Details tab its target names goes in the same event (#4603); a
+    /// requested selection (a demo's select=) leaves the shown tab alone. @p what names it in the log.
+    void applyPendingSelection(SelectOverride::Pending& pending, bool showDetails, bool sendsTab, std::string_view what);
 
     /// Feeds this frame's keyboard and window state to m_DisplayFreeze (#928). Must be called inside
     /// the window the pane renders into, since it asks ImGui whether that window is hovered/focused.
@@ -1087,6 +1133,9 @@ class ProcessesPanel : public Panel
     void renderSessionRow(std::size_t groupIndex, std::size_t sessionIndex);
     /// The line under an account whose processes the filter hides all of (#3377).
     static void renderNoMatchesRow();
+    bool m_SessionActionSeen = false; ///< refreshSessions() has seen the running session action start (#4757)
+    /// The last session action started while a row action ran: that row action's result doesn't clear its line (#4757).
+    bool m_SessionStartedDuringRowAction = false;
     /// The sessions' newest publication while grouped by User, and the feed told what the table needs (#3377).
     void refreshSessions();
     /// The sessions' read failure above the table, while grouped by User (#3377).
@@ -1099,6 +1148,8 @@ class ProcessesPanel : public Panel
 
     /// Asks to run `action` on `proc`, through the confirmation dialog.
     void requestRowAction(Detail::ProcessAction action, const Domain::ProcessSnapshot& proc);
+    /// Runs @p action on @p proc at once on the row action worker, with no confirm: Resume (#4757), Efficiency mode off.
+    void runRowProcessAction(Detail::ProcessAction action, const Domain::ProcessSnapshot& proc);
 
     /// Asks to run `action` on every selected process still listed, through the batch confirmation
     /// (#804). One process left: the single-process dialog. None: nothing happens.

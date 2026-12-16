@@ -11,6 +11,7 @@
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/SchedPolicy.h"
+#include "UI/ModalPopupState.h"
 
 #include <imgui.h>
 
@@ -101,7 +102,7 @@ class ProcessSchedPolicyDialog
     /// Whether the dialog has been asked for or is open: the panel asks for no other row action meanwhile.
     [[nodiscard]] bool isPending() const noexcept
     {
-        return m_ShowRequested || m_Open;
+        return m_Popup.pending();
     }
 
     /// Draws the dialog while it is open; call it every frame, outside any table, from the window the request
@@ -114,8 +115,7 @@ class ProcessSchedPolicyDialog
     /// not yet opened is dropped.
     void dismiss() noexcept
     {
-        m_ShowRequested = false;
-        m_DismissRequested = m_Open;
+        m_Popup.dismiss();
     }
 
     /// Chooses @p policy, as its radio button does; a policy the dialog doesn't offer is ignored, as is real time
@@ -217,9 +217,7 @@ class ProcessSchedPolicyDialog
     bool m_RealtimeNeedsNoPassword = false; // As SchedPolicyDialogOptions has it
     bool m_Confirming = false;              // The real-time confirm step is showing
     ImVec2 m_LastWorkSize;                  // For UI::Widgets::centerNextDialog()
-    bool m_ShowRequested = false;
-    bool m_DismissRequested = false;
-    bool m_Open = false; // As of the last render()
+    UI::Widgets::ModalPopupState m_Popup;   // Requested, open, dismissed (#4384)
 };
 
 /// The result line for setting @p setting on @p name (PID @p pid): "Scheduling policy of server (PID 4242) set

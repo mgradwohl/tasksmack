@@ -1,5 +1,7 @@
 #include "SystemMetricsPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/BatteryDetailsText.h"
@@ -16,6 +18,8 @@
 #include "App/UserConfig.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
+#include "Domain/AlertMonitor.h"
+#include "Domain/AlertTaps.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/DeferredProbe.h"
 #include "Domain/GPUModel.h"
@@ -23,12 +27,16 @@
 #include "Domain/Numeric.h"
 #include "Domain/ProcessModel.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorHomes.h"
+#include "Domain/SensorModel.h"
 #include "Domain/StorageModel.h"
 #include "Domain/SystemModel.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IGPUProbe.h"
 #include "Platform/ThreadName.h"
 #include "PowerStatusText.h"
+#include "SensorOverlay.h"
 #include "UI/Card.h"
 #include "UI/ChartWidgets.h"
 #include "UI/ChromeLayout.h"
@@ -119,7 +127,8 @@ void showCpuBreakdownTooltip(const UI::ColorScheme& scheme,
                              float userPercent,
                              float systemPercent,
                              std::optional<float> iowaitPercent,
-                             float idlePercent)
+                             float idlePercent,
+                             std::optional<double> temperatureC = std::nullopt)
 {
     std::vector<UI::Widgets::TooltipRow> rows{
         {.label = CPU_TOTAL_LABEL, .color = scheme.chartCpuTotal, .value = UI::Format::formatPercent(totalPercent)},
@@ -132,6 +141,15 @@ void showCpuBreakdownTooltip(const UI::ColorScheme& scheme,
         rows.push_back({.label = CPU_IOWAIT_LABEL, .color = scheme.cpuIowait, .value = UI::Format::formatPercent(*iowaitPercent)});
     }
     rows.push_back({.label = CPU_IDLE_LABEL, .color = scheme.cpuIdle, .value = UI::Format::formatPercent(idlePercent)});
+    // The CPU's temperature at the same moment (#4876), where a sensor reads it.
+    if (temperatureC.has_value())
+    {
+        rows.push_back({
+            .label = SensorOverlay::temperatureLabel(),
+            .color = scheme.gpuTemperature,
+            .value = UI::Format::formatCelsius(*temperatureC),
+        });
+    }
     UI::Widgets::renderHistoryTooltip(ageSeconds, rows);
 }
 
@@ -162,11 +180,14 @@ namespace
     struct Shared
     {
         std::mutex mutex;
-        std::function<SystemMetricsProbes()> makeProbes; ///< guarded by mutex; empty once it has run
-        SystemMetricsProbes probes;                      ///< guarded by mutex; each member emptied by its taker
+        std::function<SystemMetricsProbes()> makeProbes TS_GUARDED_BY(mutex); ///< empty once it has run
+        SystemMetricsProbes probes TS_GUARDED_BY(mutex);                      ///< each member emptied by its taker
     };
     const auto shared = std::make_shared<Shared>();
-    shared->makeProbes = std::move(makeProbes);
+    {
+        const std::scoped_lock lock(shared->mutex); // no other thread has it yet; taken so the analysis sees the write
+        shared->makeProbes = std::move(makeProbes);
+    }
     // Runs the factory if no taker has yet (one that throws stays, as under call_once, for the next taker
     // to retry; the sampler's start hook logs the failure), then hands @p take the result, still locked.
     const auto made = [shared](auto take)
@@ -229,7 +250,10 @@ SystemMetricsPanel::SystemMetricsPanel(std::function<SystemMetricsProbes()> make
 std::size_t SystemMetricsPanel::overviewNowBarColumns() const
 {
     const bool hasIoWait = (m_Model != nullptr) && m_Model->capabilities().hasIoWait;
-    return OVERVIEW_NOW_BAR_COLUMNS_WITHOUT_IOWAIT + (hasIoWait ? 1U : 0U);
+    // The CPU's temperature is a bar of the CPU chart too, where a sensor reads it (#4876).
+    const Domain::SensorHomes* const homes = sensorHomes();
+    const bool hasCpuTemperature = (homes != nullptr) && Domain::cpuTemperature(*homes) != nullptr;
+    return OVERVIEW_NOW_BAR_COLUMNS_WITHOUT_IOWAIT + (hasIoWait ? 1U : 0U) + (hasCpuTemperature ? 1U : 0U);
 }
 
 float SystemMetricsPanel::overviewNowBarColumnWidth() const
@@ -250,6 +274,7 @@ SystemMetricsPanel::~SystemMetricsPanel()
     m_GpuSampler.reset();
     m_StorageSampler.reset();
     m_SystemSampler.reset();
+    m_AlertTap.reset(); // it holds the model
     m_Seeds.reset();
     m_GPUPublication.reset();
     m_StoragePublication.reset();
@@ -299,22 +324,24 @@ void SystemMetricsPanel::onAttach()
     // the test's. Each seed is the model's first publication, and the baseline the next pass's deltas
     // are taken against, one interval from now. The synthetic scenario fills the whole window before the
     // seed continues it; a no-op without one.
-    m_SystemSampler = startSampler(Platform::SYSTEM_SAMPLER_THREAD_NAME,
-                                   m_Model,
-                                   "system",
-                                   [makeProbes = m_Factories.system, scenario, model = m_Model, seeds = m_Seeds]
-                                   {
-                                       SystemModelProbes probes = makeProbes ? makeProbes() : makeSystemModelProbes(scenario);
-                                       model->setProbes(std::move(probes.system), std::move(probes.power));
-                                       if (scenario != nullptr)
-                                       {
-                                           Synthetic::preloadSystemHistory(scenario, *model, std::chrono::steady_clock::now());
-                                       }
-                                       model->refresh();
-                                       seeds->system.store(true, std::memory_order_release);
-                                       spdlog::info("SystemMetricsPanel: system and power probes built and seeded on {}",
-                                                    Platform::SYSTEM_SAMPLER_THREAD_NAME);
-                                   });
+    m_AlertTap = m_Alerts != nullptr ? Domain::makeSystemAlertTap(m_Model, m_Alerts) : nullptr;
+    m_SystemSampler = startSampler(
+        Platform::SYSTEM_SAMPLER_THREAD_NAME,
+        m_Model,
+        "system",
+        [makeProbes = m_Factories.system, scenario, model = m_Model, seeds = m_Seeds]
+        {
+            SystemModelProbes probes = makeProbes ? makeProbes() : makeSystemModelProbes(scenario);
+            model->setProbes(std::move(probes.system), std::move(probes.power));
+            if (scenario != nullptr)
+            {
+                Synthetic::preloadSystemHistory(scenario, *model, std::chrono::steady_clock::now());
+            }
+            model->refresh();
+            seeds->system.store(true, std::memory_order_release);
+            spdlog::info("SystemMetricsPanel: system and power probes built and seeded on {}", Platform::SYSTEM_SAMPLER_THREAD_NAME);
+        },
+        m_AlertTap);
     m_StorageSampler =
         startSampler(Platform::STORAGE_SAMPLER_THREAD_NAME,
                      m_StorageModel,
@@ -350,7 +377,8 @@ void SystemMetricsPanel::onAttach()
 std::unique_ptr<Domain::BackgroundSampler> SystemMetricsPanel::startSampler(std::string_view threadName,
                                                                             const std::shared_ptr<Domain::ISamplable>& model,
                                                                             std::string name,
-                                                                            std::function<void()> hook) const
+                                                                            std::function<void()> hook,
+                                                                            const std::shared_ptr<Domain::AlertTap>& alerts) const
 {
     Domain::SamplerConfig samplerCfg;
     samplerCfg.interval = m_RefreshInterval;
@@ -360,6 +388,10 @@ std::unique_ptr<Domain::BackgroundSampler> SystemMetricsPanel::startSampler(std:
     samplerCfg.onThreadStart = std::move(hook);
     auto sampler = std::make_unique<Domain::BackgroundSampler>(std::move(samplerCfg));
     sampler->addSamplable(model, std::move(name));
+    if (alerts != nullptr)
+    {
+        sampler->addSamplable(alerts, "alerts"); // after the model, whose new sample it reads
+    }
     sampler->start();
     return sampler;
 }
@@ -405,6 +437,35 @@ void SystemMetricsPanel::adoptPublications()
         m_GPUPublication = m_GPUModel->publication();
         m_ChartGenerations.gpuAdopted();
     }
+    // The sensors with a home on this panel's tabs (#4876), read from the System Information tab's sampler.
+    if (const std::shared_ptr<Domain::SensorModel> sensors = m_SensorModel.lock(); sensors != nullptr)
+    {
+        if (!m_SensorPublication || sensors->version() != m_SensorPublication->version)
+        {
+            m_SensorPublication = sensors->publication();
+            m_ChartGenerations.sensorsAdopted();
+        }
+    }
+    else if (m_SensorPublication)
+    {
+        m_SensorPublication.reset();
+        m_ChartGenerations.sensorsAdopted();
+    }
+}
+
+const Domain::SensorHomes* SystemMetricsPanel::sensorHomes() const noexcept
+{
+    return (m_SensorPublication && m_SensorPublication->version != 0) ? &m_SensorPublication->homes : nullptr;
+}
+
+std::optional<bool> SystemMetricsPanel::showsCpuCoresTab() const
+{
+    if (!m_SystemPublication || m_SystemPublication->version == 0)
+    {
+        return std::nullopt;
+    }
+    const Domain::SystemSnapshot& snap = m_SystemPublication->snapshot;
+    return CpuCoresSection::showCpuCoresTab(snap.seenCoreIds, static_cast<std::size_t>(snap.coreCount));
 }
 
 void SystemMetricsPanel::adoptSystemPublication()
@@ -427,14 +488,50 @@ void SystemMetricsPanel::onDetach()
     m_GpuSampler.reset();
     m_StorageSampler.reset();
     m_SystemSampler.reset();
+    m_AlertTap.reset(); // it holds the model
     m_Seeds.reset();
     m_ProcessModel.reset();
+    m_SensorModel.reset();
+    m_SensorPublication.reset();
     m_GPUPublication.reset();
     m_StoragePublication.reset();
     m_SystemPublication.reset();
     m_GPUModel.reset();
     m_StorageModel.reset();
     m_Model.reset();
+    // What was worked out from the old models' versions and publications (#5015). A later attach's new models count
+    // from 1 again, so each would match the old number once, and a new publication allocated where an old one was
+    // matches the frame caches' pointer: the new data would show as the old. The samplers are joined and the
+    // publications let go above, so nothing is still being adopted. (The caches only compare the pointer, never read
+    // through it, so it never dangled.)
+    m_ProcessHistoryVersion = 0;
+    // What was copied from the old process model too: until the new one's first sample there is nothing newer than
+    // version 0 to adopt, and the old totals would stay on the Resources charts and in the CPU details.
+    m_ProcessHistoryTimestamps = {};
+    m_ProcessPowerHistory = {};
+    m_ProcessPageFaultsHistory = {};
+    m_ProcessThreadCountHistory = {};
+    m_ProcessHandleCountHistory = {};
+    m_ProcessCapabilities = {};
+    m_ChartGenerations.processHistoriesAdopted(); // the charts' reduced points were the old histories'
+    // The bars start at the new models' first values, not from the old ones'.
+    m_SmoothedCpu = {};
+    m_SmoothedMemory = {};
+    m_SmoothedPower = {};
+    m_SmoothedResources = {};
+    m_SmoothedSystemIO = {};
+    m_SmoothedNetwork = {};
+    m_SmoothedPerDisk.clear();
+    m_SmoothedGPUs.clear();
+    m_SmoothedAccelerators.clear();
+    m_SmoothedPerCore.clear();
+    m_CpuDetails = {};
+    m_CpuDetailsMeasured = {};
+    m_BatteryDetails = {};
+    m_BatteryDetailsMeasured = {};
+    m_NetworkFrameCache = {};
+    m_GpuFrameCache = {};
+    m_NpuFrameCache = {};
 }
 
 void SystemMetricsPanel::setSamplingInterval(std::chrono::milliseconds interval, bool forceSample)
@@ -507,10 +604,10 @@ void SystemMetricsPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
-            m_IsActiveTab = (e.tabName() == "SystemOverview");
+            m_IsActiveTab = (e.tab() == MainTab::SystemOverview);
             return false;
         });
     dispatcher.dispatch<Core::RefreshRateChangedEvent>(
@@ -602,10 +699,6 @@ void SystemMetricsPanel::renderContent()
 
     const auto& theme = UI::Theme::get();
 
-    // A reference, not a copy: m_SystemPublication is only reassigned in onUpdate(), never while
-    // rendering, and a copy duplicated every per-core and per-interface vector each frame (#1017).
-    const auto& snap = systemSnapshot();
-
     // Add padding inside tabs for better spacing, scaled like the style it overrides (#971)
     const float tabPaddingScale = theme.styleScale();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
@@ -638,8 +731,7 @@ void SystemMetricsPanel::renderContent()
             ImGui::EndTabItem();
         }
 
-        if (CpuCoresSection::showCpuCoresTab(snap.seenCoreIds, static_cast<std::size_t>(snap.coreCount)) &&
-            beginTab(ICON_FA_MICROCHIP "  CPU Cores", MachineTab::Cores))
+        if (showsCpuCoresTab().value_or(false) && beginTab(ICON_FA_MICROCHIP "  CPU Cores", MachineTab::Cores))
         {
             // Build context for CpuCoresSection render function
             CpuCoresSection::RenderContext cpuCtx{
@@ -649,6 +741,8 @@ void SystemMetricsPanel::renderContent()
                 .lastDeltaSeconds = m_LastDeltaSeconds,
                 .refreshInterval = m_RefreshInterval,
                 .smoothedPerCore = &m_SmoothedPerCore,
+                .sensorHomes = sensorHomes(),
+                .sensorDataGeneration = m_ChartGenerations.sensors(),
             };
             {
                 const UI::Widgets::TabContentScope content("##CpuCoresContent");
@@ -671,6 +765,7 @@ void SystemMetricsPanel::renderContent()
                     .refreshInterval = m_RefreshInterval,
                     .smoothedGPUs = &m_SmoothedGPUs,
                     .cache = &m_GpuFrameCache,
+                    .sensorHomes = sensorHomes(),
                 };
                 {
                     const UI::Widgets::TabContentScope content("##GpuContent");
@@ -734,6 +829,8 @@ void SystemMetricsPanel::renderContent()
                 .interfacesWithTraffic = &m_InterfacesWithTraffic,
                 .fillState = &m_NetworkFill,
                 .cache = &m_NetworkFrameCache,
+                .sensorHomes = sensorHomes(),
+                .sensorDataGeneration = m_ChartGenerations.sensors(),
             };
             {
                 const UI::Widgets::TabContentScope content("##NetworkContent");
@@ -768,7 +865,9 @@ void SystemMetricsPanel::renderContent()
 
 void SystemMetricsPanel::renderOverview()
 {
-    const auto& snap = systemSnapshot(); // See renderContent() (#1017)
+    // A reference, not a copy: m_SystemPublication is only reassigned in onUpdate(), never while
+    // rendering, and a copy duplicated every per-core and per-interface vector each frame (#1017).
+    const auto& snap = systemSnapshot();
     // Held for the frame: ProcessesPanel owns the model and may already have released it (#1176).
     const std::shared_ptr<Domain::ProcessModel> processModel = m_ProcessModel.lock();
 
@@ -887,6 +986,10 @@ void SystemMetricsPanel::renderOverview()
     // reports it. Windows does not, and showed a permanently empty series and bar (#1031).
     const bool showIowait = (m_Model != nullptr) && m_Model->capabilities().hasIoWait;
 
+    // The CPU package's temperature (#4876): a line on this chart as a percentage of 100°C, and a bar.
+    const Domain::SensorHomes* const homes = sensorHomes();
+    const Domain::HomedSensor* const cpuTemperature = (homes != nullptr) ? Domain::cpuTemperature(*homes) : nullptr;
+
     const auto cpuPlot = [&]
     {
         // The Total line is drawn from the adopted publication, so its reduction is kept until
@@ -894,7 +997,8 @@ void SystemMetricsPanel::renderOverview()
         const UI::Widgets::HistoryChart chart(UI::Widgets::withDataGeneration(
             UI::Widgets::withHeight(UI::Widgets::percentHistoryConfig("##OverviewCPUHistory", axisConfig.xMin, axisConfig.xMax),
                                     plotHeight),
-            m_ChartGenerations.system()));
+            cpuTemperature != nullptr ? ChartSourceGenerations::combined(m_ChartGenerations.system(), m_ChartGenerations.sensors())
+                                      : m_ChartGenerations.system()));
         if (chart.active())
         {
             UI::Widgets::drawCollectingHint(cpuData.size()); // The same "no data yet" state on every chart (#1013)
@@ -1018,6 +1122,15 @@ void SystemMetricsPanel::renderOverview()
                                      false);
                 }
 
+                SensorOverlay::PlotData temperature;
+                if (cpuTemperature != nullptr)
+                {
+                    temperature = SensorOverlay::plotData(cpuTemperature->history, nowSeconds);
+                    // After the bands' three secondaries, so its marker is a shape of its own.
+                    SensorOverlay::plotTemperature(
+                        SensorOverlay::temperatureLabel().c_str(), temperature, theme.scheme().gpuTemperature, 3);
+                }
+
                 if (ImPlot::IsPlotHovered())
                 {
                     const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
@@ -1025,14 +1138,15 @@ void SystemMetricsPanel::renderOverview()
                     {
                         // Total comes from its own series, looked up at the same moment.
                         const auto totalIdx = hoveredIndexFromPlotX(cpuTimeData, mouse.x);
-                        showCpuBreakdownTooltip(theme.scheme(),
-                                                static_cast<double>(breakdownTimeData[*si]),
-                                                totalIdx ? cpuData[*totalIdx]
-                                                         : (100.0F - cpuIdleData[*si] - (showIowait ? cpuIowaitData[*si] : 0.0F)),
-                                                cpuUserData[*si],
-                                                cpuSystemData[*si],
-                                                showIowait ? std::optional<float>(cpuIowaitData[*si]) : std::nullopt,
-                                                cpuIdleData[*si]);
+                        showCpuBreakdownTooltip(
+                            theme.scheme(),
+                            static_cast<double>(breakdownTimeData[*si]),
+                            totalIdx ? cpuData[*totalIdx] : (100.0F - cpuIdleData[*si] - (showIowait ? cpuIowaitData[*si] : 0.0F)),
+                            cpuUserData[*si],
+                            cpuSystemData[*si],
+                            showIowait ? std::optional<float>(cpuIowaitData[*si]) : std::nullopt,
+                            cpuIdleData[*si],
+                            cpuTemperature != nullptr ? std::optional<double>(SensorOverlay::valueAt(temperature, mouse.x)) : std::nullopt);
                     }
                 }
             }
@@ -1070,6 +1184,14 @@ void SystemMetricsPanel::renderOverview()
             .value01 = UI::Format::percent01(m_SmoothedCpu.iowait),
             .color = theme.scheme().cpuIowait,
         });
+    }
+
+    if (cpuTemperature != nullptr)
+    {
+        cpuBars.push_back(SensorOverlay::temperatureBar(*cpuTemperature,
+                                                        SensorOverlay::temperatureLabel(),
+                                                        theme.scheme().gpuTemperature,
+                                                        seriesStyle(SeriesRole::Secondary, 3).marker));
     }
 
     if (cpuCardVisible)
@@ -1303,9 +1425,9 @@ void SystemMetricsPanel::renderOverview()
                 {
                     ImGui::TextUnformatted("Battery: System battery charge percentage (0-100%).");
                     ImGui::Separator();
-                    if (snap.power.healthPercent >= 0)
+                    if (snap.power.healthPercent)
                     {
-                        ImGui::Text("Health: %s", UI::Format::formatPercent(snap.power.healthPercent).c_str());
+                        ImGui::Text("Health: %s", UI::Format::formatPercent(*snap.power.healthPercent).c_str());
                     }
                 }
                 std::array<char, 64> samplesText{};
@@ -1318,9 +1440,17 @@ void SystemMetricsPanel::renderOverview()
                 // Battery details beneath the chart, in its card (#1523): inside the fill scope, so the
                 // charts' shared height accounts for them.
                 const std::uint64_t version = m_SystemPublication->version;
-                if (m_BatteryDetails.generation == 0 || m_BatteryDetails.systemVersion != version)
+                const std::uint64_t sensorsVersion = m_SensorPublication ? m_SensorPublication->version : 0;
+                if (m_BatteryDetails.generation == 0 || m_BatteryDetails.systemVersion != version ||
+                    m_BatteryDetails.sensorsVersion != sensorsVersion)
                 {
                     std::vector<CpuDetailsText::Row> rows = BatteryDetailsText::buildRows(snap.power);
+                    // The battery's own sensors (#4876): its temperature, voltage and current, as the driver reads them.
+                    if (homes != nullptr)
+                    {
+                        BatteryDetailsText::appendSensorRows(homes->battery, snap.power.voltageBattery, rows);
+                    }
+                    m_BatteryDetails.sensorsVersion = sensorsVersion;
                     if (m_BatteryDetails.generation == 0 || rows != m_BatteryDetails.rows)
                     {
                         m_BatteryDetails.rows = std::move(rows);

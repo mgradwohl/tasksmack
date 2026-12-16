@@ -61,7 +61,7 @@ void ProcessAffinityDialog::open(Platform::ProcessTarget target,
     m_AwaitingLayout = false;
     m_AwaitedCurrent = {};
     arrange(current, cpuCount, layout);
-    m_ShowRequested = true;
+    m_Popup.request();
 }
 
 void ProcessAffinityDialog::openAwaitingLayout(Platform::ProcessTarget target,
@@ -81,7 +81,7 @@ void ProcessAffinityDialog::openAwaitingLayout(Platform::ProcessTarget target,
     m_Sections.clear();
     m_GroupCount = 0;
     m_AppliedAsCpuSets = false;
-    m_ShowRequested = true;
+    m_Popup.request();
 }
 
 void ProcessAffinityDialog::setLayout(const Platform::CpuAffinityLayout& layout)
@@ -162,13 +162,7 @@ Platform::CpuAffinity ProcessAffinityDialog::choice() const
 }
 std::optional<Platform::CpuAffinity> ProcessAffinityDialog::render()
 {
-    if (m_ShowRequested)
-    {
-        ImGui::OpenPopup(AFFINITY_POPUP_ID);
-        m_ShowRequested = false;
-    }
-    m_Open = ImGui::IsPopupOpen(AFFINITY_POPUP_ID);
-    if (!m_Open)
+    if (!m_Popup.beginFrame(AFFINITY_POPUP_ID))
     {
         return std::nullopt;
     }
@@ -187,10 +181,8 @@ std::optional<Platform::CpuAffinity> ProcessAffinityDialog::render()
         return applied;
     }
     UI::Widgets::keepCurrentWindowInViewport();
-    if (std::exchange(m_DismissRequested, false))
+    if (m_Popup.closeIfDismissed())
     {
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
         return applied;
     }
@@ -251,13 +243,11 @@ std::optional<Platform::CpuAffinity> ProcessAffinityDialog::render()
         if (anyChosen)
         {
             applied = choice();
-            m_Open = false;
-            ImGui::CloseCurrentPopup();
+            m_Popup.close();
         }
         break;
     case UI::Widgets::DialogFooterAction::Secondary:
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
         break;
     case UI::Widgets::DialogFooterAction::None:
     case UI::Widgets::DialogFooterAction::Leading:

@@ -49,6 +49,8 @@ namespace
 
 // Row labels. Sentence case, like the rest of the dialog's text; the section headers are Title Case.
 constexpr const char* THEME_LABEL = "Theme";
+/// Under the theme files that couldn't be loaded (#5124): they're read when TaskSmack starts, so a fix shows after that.
+constexpr const char* THEME_PROBLEMS_RESTART_NOTE = "Theme files are read when TaskSmack starts: restart it after fixing one.";
 constexpr const char* FONT_SIZE_LABEL = "Font size";
 constexpr const char* INTERFACE_SCALE_LABEL = "Interface scale";
 constexpr const char* REFRESH_LABEL = "Update interval";
@@ -628,6 +630,19 @@ Action render(State& state)
             ImGui::TextWrapped("%s %s", ICON_FA_TRIANGLE_EXCLAMATION, state.configProblem.c_str());
             ImGui::PopStyleColor();
         }
+        // Theme files that couldn't be loaded (#5124), which the theme list leaves out: said above Open Themes Folder.
+        for (const std::string& problem : state.themeProblems)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme.scheme().textWarning);
+            ImGui::TextWrapped("%s %s", ICON_FA_TRIANGLE_EXCLAMATION, problem.c_str());
+            ImGui::PopStyleColor();
+        }
+        if (!state.themeProblems.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme.scheme().textMuted);
+            ImGui::TextWrapped("%s", THEME_PROBLEMS_RESTART_NOTE); // wrapped, as the warnings above it are
+            ImGui::PopStyleColor();
+        }
 
         // Button row for config file and themes folder
         // Push text color to ensure visibility on button backgrounds
@@ -670,6 +685,12 @@ Action render(State& state)
             }
             ImGui::EndDisabled();
             ImGui::PopStyleColor();
+            // Disabled, it says why (#4757)
+            if ((!state.checkForUpdates || state.updateChecking) &&
+                ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+            {
+                ImGui::SetTooltip("%s", state.updateChecking ? CHECK_NOW_RUNNING : CHECK_NOW_NEEDS_DAILY);
+            }
             if (!state.updateSummary.empty())
             {
                 ImGui::SameLine();

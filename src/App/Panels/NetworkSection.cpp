@@ -1,6 +1,8 @@
 #include "NetworkSection.h"
 
 #include "App/Panels/NetInterfaceUtils.h"
+#include "App/Panels/SectionCopyButton.h"
+#include "App/Panels/SectionCopyText.h"
 #include "App/Panels/StorageSection.h"
 #include "Domain/SharedHistory.h"
 #include "Domain/SystemSnapshot.h"
@@ -85,12 +87,10 @@ constexpr const char* TOTAL_RECV_LABEL = "Received";
 constexpr const char* TOTAL_SENT_BEHIND_LABEL = "Sent (Total)";
 constexpr const char* TOTAL_RECV_BEHIND_LABEL = "Received (Total)";
 
-} // namespace
-
-void renderDiskIOSection(const RenderContext& ctx)
+/// The Storage section's context from the tab's (renderDiskIOSection(), and the Network chart's bar columns, #5171).
+StorageSection::RenderContext storageContext(const RenderContext& ctx)
 {
-    // Delegate to StorageSection - this wrapper maintains API compatibility
-    StorageSection::RenderContext storageCtx{
+    return StorageSection::RenderContext{
         .publication = ctx.storagePublication,
         .chartDataGeneration = ctx.storageChartDataGeneration,
         .maxHistorySeconds = ctx.maxHistorySeconds,
@@ -101,7 +101,17 @@ void renderDiskIOSection(const RenderContext& ctx)
         .smoothedInitialized = ctx.smoothedDiskInitialized,
         .smoothedPerDisk = ctx.smoothedPerDisk,
         .fill = ctx.fill,
+        .sensorHomes = ctx.sensorHomes,
+        .sensorDataGeneration = ctx.sensorDataGeneration,
     };
+}
+
+} // namespace
+
+void renderDiskIOSection(const RenderContext& ctx)
+{
+    // Delegate to StorageSection - this wrapper maintains API compatibility
+    StorageSection::RenderContext storageCtx = storageContext(ctx);
     StorageSection::renderStorageSection(storageCtx);
 }
 
@@ -572,7 +582,9 @@ void renderNetworkChartAndTable(RenderContext& ctx, const UI::Theme& theme, doub
         // No spacing after it: the value strip below shares this line, aligned to the chart's axis (#1882).
         ImGui::TextColored(theme.scheme().textMuted, "Per-interface history unavailable; showing total network history below.");
     }
-    constexpr size_t NETWORK_NOW_BAR_COLUMNS = 2; // Sent, Recv
+    // Sent and Received, and an empty column where the disk chart below has a temperature bar (#5171), so the two
+    // charts' plots and bars line up.
+    const size_t netBarColumns = std::max<size_t>(2, StorageSection::diskChartBarColumns(storageContext(ctx)));
     // Drawn here rather than by renderHistoryWithNowBars() so it can list the totals behind an
     // interface (stripExtras) beside the bars' series; on the heading's line like every chart's.
     UI::Widgets::renderNowBarValueStrip(
@@ -582,12 +594,9 @@ void renderNetworkChartAndTable(RenderContext& ctx, const UI::Theme& theme, doub
         "SystemNetHistoryLayout",
         // The row renderHistoryWithNowBars() below lays out in, so the strip
         // reserves the same capped bar column the chart does (#1300 review)
-        UI::Widgets::nowBarsReservedWidth(netBars.size(), NETWORK_NOW_BAR_COLUMNS, false, ImGui::GetContentRegionAvail().x));
-    renderHistoryWithNowBars("SystemNetHistoryLayout",
-                             plotHeight,
-                             plot,
-                             netBars,
-                             {.minBarColumns = NETWORK_NOW_BAR_COLUMNS, .values = UI::Widgets::NowBarValues::None});
+        UI::Widgets::nowBarsReservedWidth(netBars.size(), netBarColumns, false, ImGui::GetContentRegionAvail().x));
+    renderHistoryWithNowBars(
+        "SystemNetHistoryLayout", plotHeight, plot, netBars, {.minBarColumns = netBarColumns, .values = UI::Widgets::NowBarValues::None});
     UI::Widgets::endChartCard("##NetThroughputCard", plotHeight);
     if (ctx.fill != nullptr)
     {
@@ -645,6 +654,10 @@ void renderNetworkChartAndTable(RenderContext& ctx, const UI::Theme& theme, doub
             {
                 ImGui::SetTooltip("Also list the %zu down, virtual and Bluetooth interfaces hidden by default", hiddenCount);
             }
+        }
+        if (!sortedInterfaces.empty())
+        {
+            SectionCopyButton::renderCopying("InterfaceStatus", [&cache] { return interfaceStatusText(cache); });
         }
         ImGui::Spacing();
 
@@ -770,6 +783,27 @@ void renderNetworkChartAndTable(RenderContext& ctx, const UI::Theme& theme, doub
     }
 }
 } // namespace
+
+std::string interfaceStatusText(const FrameCache& cache)
+{
+    std::string text;
+    SectionCopyText::appendLine(text, {"Type", "Name", "Status", "Speed", "Sent", "Received"});
+    for (std::size_t i = 0; i < std::min(cache.statusRows.size(), cache.statusRowText.size()); ++i)
+    {
+        const auto& iface = cache.statusRows[i];
+        const auto& shown = cache.statusRowText[i];
+        SectionCopyText::appendLine(text,
+                                    {
+                                        NetInterfaceUtils::interfaceTypeName(shown.type),
+                                        iface.displayName.empty() ? iface.name : iface.displayName,
+                                        iface.isUp ? "Up" : "Down",
+                                        shown.speed.empty() ? std::string_view{"-"} : std::string_view{shown.speed},
+                                        shown.sent.text,
+                                        shown.received.text,
+                                    });
+    }
+    return text;
+}
 
 void renderNetworkSection(RenderContext& ctx)
 {

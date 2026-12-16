@@ -1,9 +1,11 @@
 #pragma once
 
 #include "Platform/ISystemInfoProbe.h"
+#include "Platform/Windows/WindowsDeviceSensors.h"
 #include "Platform/Windows/WindowsDevices.h"
 #include "Platform/Windows/WindowsDrivers.h"
 #include "Platform/Windows/WindowsGraphics.h"
+#include "Platform/Windows/WindowsThermalZones.h"
 
 // clang-format off
 #ifndef WIN32_LEAN_AND_MEAN
@@ -82,7 +84,8 @@ class WindowsSystemInfoProbe final : public ISystemInfoProbe
     [[nodiscard]] GraphicsInfo readGraphics() override;
     /// Secure Boot, the TPM, HVCI, Kernel DMA Protection and the CPU vulnerabilities (WindowsPlatformSecurity.h, #1514).
     [[nodiscard]] PlatformSecurityInfo readPlatformSecurity() override;
-    /// The ACPI thermal zones' temperatures (WindowsThermalZones.h, #1522).
+    /// The ACPI thermal zones' temperatures (WindowsThermalZones.h, #1522), then the disks' and batteries' own
+    /// (WindowsDeviceSensors.h, #4893).
     [[nodiscard]] SensorsInfo readSensors() override;
     [[nodiscard]] DevicesInfo readDevices() override;
     [[nodiscard]] DriversInfo readDrivers() override;
@@ -98,6 +101,9 @@ class WindowsSystemInfoProbe final : public ISystemInfoProbe
   private:
     SystemInfoFunctions m_Fns;
     WindowsDrivers::SignatureCache m_SignatureCache; ///< Driver images' signatures by path and file time (#1661)
+    WindowsThermalZones::ZoneReader m_ThermalZones{
+        WindowsThermalZones::systemQueryFunctions()};         ///< The zones' PDH query, open between reads (#5182)
+    WindowsDeviceSensors::DeviceSensorReader m_DeviceSensors; ///< The disks and batteries, open between reads (#4893)
 };
 
 } // namespace Platform

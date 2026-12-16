@@ -30,8 +30,8 @@ namespace App
 /// This layer handles:
 /// - App icon display
 /// - "TaskSmack" title in Sixtyfour pixel font
-/// - Update (circled arrow, #3373; where the update check is offered), About (i), Help (?) and
-///   Settings (gear) buttons (emit events)
+/// - Update (circled arrow, #3373; where the update check is offered), About (i), Help (?), Alerts
+///   (warning triangle, #5170) and Settings (gear) buttons (emit events)
 /// - Window controls: minimize, maximize/restore, close
 /// - SDL hit test registration: the OS or compositor runs the title-bar drag and the border resize
 ///   where it can (hitTest()), and the layer runs them itself elsewhere
@@ -52,7 +52,11 @@ class TitleBarLayer : public Core::Layer
     void onRender() override;
     void onPostRender() override;
     void onSDLEvent(SDL_Event* event) override;
+    /// The update button (#3373), from the shell's UpdateCheckStatusEvent when it changes (#4603): drawn, and laid
+    /// out for the hit test, from the next frame. Not handled: Settings acts on the same event.
+    void onEvent(Core::Event& event) override;
     void onGraphicsContextLost() override;
+    void onGraphicsContextRestored() override;
 
     /// Get the title bar height (for content offset) - matches ImGui tab bar
     /// height
@@ -70,14 +74,7 @@ class TitleBarLayer : public Core::Layer
         m_ContentEstimatedHeightPx = estimatedHeightPx;
     }
 
-    /// What the update button shows (#3373), from UpdateChecker::titleBarButton(). Set by ShellLayer when
-    /// it changes; drawn, and laid out for the hit test, from the next frame.
-    void setUpdateButton(TitleBarButtons::UpdateButton button)
-    {
-        m_UpdateButton = std::move(button);
-    }
-
-    /// The update button as last set, for the tests.
+    /// The update button as last raised (UpdateCheckStatusEvent, #4603), for the tests.
     [[nodiscard]] const TitleBarButtons::UpdateButton& updateButton() const noexcept
     {
         return m_UpdateButton;
@@ -110,6 +107,12 @@ class TitleBarLayer : public Core::Layer
     void setMouseStateQueryForTesting(std::function<std::tuple<int, int, SDL_MouseButtonFlags>()> query)
     {
         m_MouseStateQueryForTesting = std::move(query);
+    }
+
+    /// The bundled icon size the bar's icon texture was loaded from, 0 while none is (#5015): for tests.
+    [[nodiscard]] int iconTexturePxForTesting() const noexcept
+    {
+        return m_IconTexturePx;
     }
 
   private:
@@ -171,7 +174,9 @@ class TitleBarLayer : public Core::Layer
     void loadIconTexture(int pixelSize);
 
     // Icon texture, and the bundled size it was loaded from: reloaded when the drawn size calls for
-    // another one, after a display-scale change (#1169). 0 before the first load.
+    // another one, after a display-scale change (#1169). 0 before the first load. The decoded image is kept to make the
+    // texture again after a GPU reset (#5039).
+    UI::Image m_IconImage;
     UI::Texture m_IconTexture;
     int m_IconTexturePx = 0;
 

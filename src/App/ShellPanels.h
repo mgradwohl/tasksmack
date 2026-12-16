@@ -27,6 +27,17 @@ namespace Core
 class Event;
 }
 
+namespace Domain
+{
+class AlertMonitor;
+struct AlertPublication;
+} // namespace Domain
+
+namespace Platform
+{
+class IDesktopNotifier;
+}
+
 namespace App
 {
 
@@ -35,6 +46,7 @@ namespace NiceStep
 enum class Direction : std::uint8_t; // NiceStep.h
 }
 class ProcessIconView;
+struct ProcessesPanelPlatform; // PanelPlatformTypes.h
 
 class ConnectionsPanel;
 class Panel;
@@ -52,6 +64,10 @@ class ShellPanels
   public:
     /// The panels, with one icon cache for every tab's program icons (#1800): the Processes panel's.
     ShellPanels();
+    /// Test seam (#5015): the Processes panel takes its probe and actions from @p makeProcessesPlatform at each attach
+    /// and raises its events through @p raiseProcessesEvent (ProcessesPanel's own seams), where an empty one is the real
+    /// platform's or the application's.
+    ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPlatform, std::function<void(Core::Event&)> raiseProcessesEvent);
     ~ShellPanels();
 
     ShellPanels(const ShellPanels&) = delete;
@@ -97,6 +113,13 @@ class ShellPanels
     /// ProcessesPanel::measureToolbarMinimumWidth().
     [[nodiscard]] static float processesToolbarMinimumWidth();
 
+    /// This session's alerts (#3078): AlertMonitor's published list, never null.
+    [[nodiscard]] std::shared_ptr<const Domain::AlertPublication> alerts() const noexcept;
+
+    /// Test seams (#3078): what notifications are sent with from now on, and the monitor they are read from.
+    void setDesktopNotifierForTesting(std::shared_ptr<Platform::IDesktopNotifier> notifier);
+    [[nodiscard]] Domain::AlertMonitor& alertMonitorForTesting() noexcept;
+
     /// Before the panels attach: the recent crashes and hangs the System tab's reads fill and Process
     /// Details' Recent crashes line reads (#1675), so the System tab's model is built with them. Not in
     /// synthetic runs: their processes are made up, and a real crash list would match them by accident.
@@ -114,8 +137,9 @@ class ShellPanels
     void update(float deltaTime);
 
     /// On each wake of the frame loop while the window is hidden and draws no frames (#3156): only
-    /// the selected process's new samples into Process Details (ProcessDetailsPanel::takeSamples()),
-    /// which the process model keeps for a few dozen generations. Every other hand-off follows what
+    /// the desktop notifications of alerts that started (#3078), and the selected process's new samples
+    /// into Process Details (ProcessDetailsPanel::takeSamples()), which the process model keeps for a few
+    /// dozen generations. Every other hand-off follows what
     /// the user does in a frame, so it waits for the next one.
     void updateWhileHidden();
 

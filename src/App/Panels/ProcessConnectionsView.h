@@ -118,6 +118,10 @@ class ProcessConnectionsView
     /// reader that cannot list a process's sockets, as in synthetic runs).
     void render(bool hasConnections);
 
+    /// The section's rows as its Copy button copies them (#4033): tab-separated under the column names, in the current
+    /// sort order.
+    [[nodiscard]] std::string copyText() const;
+
     /// The panel's per-frame update. Never blocks: it first takes in a read that has finished on its
     /// worker (dropped if it was for a previous selection), then starts a new one through @p reader for
     /// @p target when the section was drawn open on the last frame, no read is in flight, and a read is

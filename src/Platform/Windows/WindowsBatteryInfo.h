@@ -68,6 +68,7 @@ struct BatteryInfo
 struct BatteryDevice
 {
     std::shared_ptr<void> handle;
+    std::wstring path; ///< The device interface path it was opened by: its slot's, the same from rescan to rescan
     ULONG tag = 0;
     ULONG capabilities = 0; ///< BATTERY_INFORMATION::Capabilities: BATTERY_CAPACITY_RELATIVE applies to the status too
 };
@@ -77,6 +78,9 @@ struct BatteryScan
 {
     BatteryInfo info;
     std::vector<BatteryDevice> devices;
+    /// A battery that's there, by its tag, didn't give its facts, so devices lacks one (#4054). A device that doesn't
+    /// open or give a tag isn't counted: it may hold no battery, and would leave the totals unknown for good.
+    bool skippedBattery = false;
 };
 
 /// Enumerates, opens and tags every battery, and reads its static facts. A battery that answers

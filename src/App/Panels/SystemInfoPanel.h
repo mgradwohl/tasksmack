@@ -6,15 +6,18 @@
 #include "Core/Event.h"
 #include "Core/GraphicsHostInfo.h"
 #include "Core/SaveFileDialog.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/CrashHistory.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/SensorModel.h"
 #include "Domain/SystemInfoModel.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/ThreadName.h"
 
 #include <chrono>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -82,6 +85,26 @@ class SystemInfoPanel : public Panel
     void onEvent(Core::Event& event) override;
     void renderContent() override;
 
+    /// The alerts (#3078) this panel's sampler hands its readings to, from the composition root (ShellPanels). Set
+    /// before onAttach(); none by default.
+    void setAlertMonitor(std::shared_ptr<Domain::AlertMonitor> alerts) noexcept
+    {
+        m_Alerts = std::move(alerts);
+    }
+
+    /// Whether the machine tab shows its CPU Cores tab (#5101), from SystemMetricsPanel::showsCpuCoresTab() each update.
+    void setCpuCoresTabShown(bool shown) noexcept
+    {
+        m_ViewState.cpuCoresTab = shown;
+    }
+
+    /// The sensor sampler's model (#2737), for the machine tab's component charts (#4876); null before
+    /// onAttach() and on a platform with no System Information.
+    [[nodiscard]] std::shared_ptr<Domain::SensorModel> sensorModel() const noexcept
+    {
+        return m_Sensors;
+    }
+
   private:
     /// Starts a read of every section on a worker thread, unless one is already in flight.
     void startRead();
@@ -98,7 +121,7 @@ class SystemInfoPanel : public Panel
     struct SaveSlot
     {
         std::mutex mutex;
-        std::optional<Core::SaveFileResult> result; // guarded by mutex
+        std::optional<Core::SaveFileResult> result TS_GUARDED_BY(mutex);
     };
 
     std::function<std::unique_ptr<Platform::ISystemInfoProbe>()> m_MakeProbe; ///< Set by the test seam only
@@ -106,19 +129,21 @@ class SystemInfoPanel : public Panel
     std::shared_ptr<Domain::CrashHistory> m_CrashHistory;
     std::shared_ptr<Domain::SystemInfoModel> m_Model;
     /// The Failed result of a read that threw or couldn't start: its message.
-    [[nodiscard]] static std::optional<std::string> failedRead(std::string detail)
+    [[nodiscard]] static std::expected<void, std::string> failedRead(std::string detail)
     {
-        return detail;
+        return std::unexpected(std::move(detail));
     }
 
     // The read in flight, if any; it hands back only a failed read's message, copied on the worker.
-    BackgroundTask<std::optional<std::string>> m_Pending{Platform::SYSTEM_INFO_READ_THREAD_NAME, &failedRead, "unknown error"};
+    BackgroundTask<std::expected<void, std::string>> m_Pending{Platform::SYSTEM_INFO_READ_THREAD_NAME, &failedRead, "unknown error"};
     // "Show Wi-Fi details" (#1782) or "Show public IP" (#1518) was clicked and its read hasn't started yet
     // (another read was in flight).
     bool m_OptInReadDue = false;
     // The sensors are a metric (#2737): read by a sampler of their own from attach to detach, at the
     // Settings refresh interval, whether or not the tab shows; the page draws their newest read.
     std::shared_ptr<Domain::SensorModel> m_Sensors;
+    std::shared_ptr<Domain::AlertMonitor> m_Alerts; ///< The alerts (#3078), or none
+    std::shared_ptr<Domain::AlertTap> m_AlertTap;   ///< Held here: the sampler keeps only a weak_ptr
     std::unique_ptr<Domain::BackgroundSampler> m_SensorSampler;
     std::shared_ptr<const Domain::SensorPublication> m_SensorPublication;
     std::chrono::milliseconds m_RefreshInterval{Domain::Sampling::REFRESH_INTERVAL_DEFAULT_MS};

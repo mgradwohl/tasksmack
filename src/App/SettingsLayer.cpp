@@ -18,7 +18,6 @@
 #include "App/SyntheticScenario.h"
 #include "App/TaskManagerReplacementController.h"
 #include "App/ThemeChange.h"
-#include "App/UdpCountingStatus.h"
 #include "App/UserConfig.h"
 #include "Core/Application.h"
 #include "Core/ApplicationEvents.h"
@@ -41,9 +40,11 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #include <system_error> // the themes folder's create_directories() (#4089: elsewhere NewFileOwner makes it)
@@ -197,7 +198,12 @@ void SettingsLayer::rememberStartAtLoginStatus(const Domain::StartAtLogin::Statu
     {
         return;
     }
-    const bool startupCheck = std::exchange(m_StartupCheckPending, false);
+    if (status.accountUnknown)
+    {
+        return; // nothing was looked at (#5136): a startup check is still to come, so nothing is decided from this
+    }
+    // Only the startup check's own status answers it: not a read or a change that ran while it waited (#5136).
+    const bool startupCheck = status.fromStartupCheck && std::exchange(m_StartupCheckPending, false);
     if (startupCheck)
     {
         takeStartupUninstalled(status.uninstalled);
@@ -214,11 +220,15 @@ void SettingsLayer::rememberStartAtLoginStatus(const Domain::StartAtLogin::Statu
     }
     // The startup check found it gone, and didn't write it back: TaskSmack was uninstalled since, or it was
     // removed by hand while this build ran it (StartAtLogin::startupAction()'s Forget), so it stays off.
-    const UserSettings& settings = UserConfig::get().settings();
+    const std::optional<StartAtSignIn>& intended = UserConfig::get().settings().startAtSignIn;
     if (startupCheck && status.state == StartAtLogin::State::Off &&
-        StartAtLogin::startupAction(
-            settings.startAtSignIn, status.uninstalled, settings.startAtSignInSeenBy, buildIdentity(), true, status.installed, false) ==
-            StartAtLogin::StartupAction::Forget)
+        StartAtLogin::startupAction(intended.has_value(),
+                                    status.uninstalled,
+                                    intended.value_or(StartAtSignIn{}).seenBy,
+                                    buildIdentity(),
+                                    true,
+                                    status.installed,
+                                    false) == StartAtLogin::StartupAction::Forget)
     {
         spdlog::info("Start at sign-in was turned off outside TaskSmack: leaving it off");
         rememberStartAtLogin(false);
@@ -254,13 +264,12 @@ void SettingsLayer::rememberStartAtLogin(bool on)
     }
     auto& config = UserConfig::get();
     UserSettings& settings = config.settings();
-    std::string seenBy = on ? buildIdentity() : std::string{};
-    if (settings.startAtSignIn == on && settings.startAtSignInSeenBy == seenBy)
+    std::optional<StartAtSignIn> wanted = on ? std::optional(StartAtSignIn{.seenBy = buildIdentity()}) : std::nullopt;
+    if (settings.startAtSignIn == wanted)
     {
         return;
     }
-    settings.startAtSignIn = on;
-    settings.startAtSignInSeenBy = std::move(seenBy);
+    settings.startAtSignIn = std::move(wanted);
     config.saveInBackground(); // on the config worker, never here (#2916)
 }
 
@@ -290,9 +299,9 @@ void SettingsLayer::onAttach()
     // written back. Only where an install can remove it (Windows).
     if (m_StartAtLogin.restoresMissingEntry() && !m_StartAtLogin.busy())
     {
-        const UserSettings& settings = UserConfig::get().settings();
+        const std::optional<StartAtSignIn>& intended = UserConfig::get().settings().startAtSignIn;
         m_StartupCheckPending = true;
-        m_StartAtLogin.startupCheck(settings.startAtSignIn, settings.startAtSignInSeenBy, buildIdentity());
+        m_StartAtLogin.startupCheck(intended.has_value(), intended.value_or(StartAtSignIn{}).seenBy, buildIdentity());
     }
 }
 
@@ -327,16 +336,6 @@ void SettingsLayer::onRender()
         m_State.configProblem = UserConfig::get().fileProblem();
     }
     syncStartAtLogin();
-    {
-        // #3366; copied only when the collector published a change, not every frame (#3878).
-        UdpCountingStatus udp;
-        if (udpCountingStatusIfChanged(m_UdpStatusVersion, udp))
-        {
-            m_State.udpDelivering = udp.delivering;
-            m_State.udpUnsupported = udp.unsupported;
-            m_State.udpProblem = std::move(udp.problem);
-        }
-    }
     if (m_TaskManager != nullptr)
     {
         m_TaskManager->poll();
@@ -413,6 +412,15 @@ void SettingsLayer::onEvent(Core::Event& event)
             requestOpen();
             return false; // Don't consume
         });
+    // What Count UDP traffic per process is doing (#3366), from the Processes panel when it changes (#4603).
+    dispatcher.dispatch<Core::UdpCountingStatusChangedEvent>(
+        [this](Core::UdpCountingStatusChangedEvent& e)
+        {
+            m_State.udpDelivering = e.delivering();
+            m_State.udpUnsupported = e.unsupported();
+            m_State.udpProblem = e.problem();
+            return false;
+        });
     // What the update check is doing (#3093): whether its rows show, and Check now's state and result line.
     dispatcher.dispatch<Core::UpdateCheckStatusEvent>(
         [this](Core::UpdateCheckStatusEvent& e)
@@ -434,7 +442,10 @@ void SettingsLayer::onEvent(Core::Event& event)
 void SettingsLayer::requestOpen()
 {
     m_State.openRequested = true;
-    SettingsDialog::load(m_State, UserConfig::get().settings(), UI::Theme::get().discoveredThemes());
+    SettingsDialog::load(m_State, UserConfig::get().settings(), std::ranges::to<std::vector>(UI::Theme::get().discoveredThemes()));
+    // The user's own folder's, which Open Themes Folder opens (#5124): read at startup, and a built-in theme can't be
+    // fixed there.
+    m_State.themeProblems = UI::Theme::get().loadProblems(userThemesDir());
     // Start at sign-in (#3093 part 2): the checkbox starts on the last status, and the entry is read again
     // on the worker, in case it changed outside TaskSmack.
     m_State.startAtLogin = m_State.startAtLoginStatus.enabled();
@@ -559,6 +570,8 @@ void SettingsLayer::applySettings()
         settings.highlightNewProcesses = m_State.highlightNewProcesses;
         spdlog::info("Settings: Highlight new and exited processes changed to {}", m_State.highlightNewProcesses);
     }
+
+    // The alerts are the Alerts dialog's (#5170): this dialog doesn't hold them, so Save never writes them.
 
     // The opt-in update check (#3093): the shell's checker reads the setting each frame, so a check that is
     // due starts at once, and turning it off stops any further request and hides the notice.

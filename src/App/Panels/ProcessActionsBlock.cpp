@@ -197,7 +197,8 @@ void render(const Context& context,
                                                   context.currentAffinity,
                                                   context.efficiencyMode,
                                                   context.currentSchedPolicy,
-                                                  context.currentRtPriority);
+                                                  context.currentRtPriority,
+                                                  context.stateCode);
               context.actionsView->renderResultLine();
           });
     place(OverviewCard::Priority,

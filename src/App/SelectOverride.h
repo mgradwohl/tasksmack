@@ -24,8 +24,10 @@
 // (tests/App/test_SelectOverride.cpp); SelectOverride.cpp holds the platform name comparisons and
 // active(), the only part that reads the environment and logs.
 
+#include "Core/ApplicationEvents.h"
 #include "Core/EnvUtils.h"
 #include "Domain/ProcessSnapshot.h"
+#include "MainTabId.h"
 #include "Platform/AsciiCase.h"
 #include "Platform/AsciiTrim.h"
 
@@ -62,13 +64,8 @@ static_assert(Core::isKnownEnvHook(PID_ENV_VAR) && Core::isKnownEnvHook(NAME_ENV
 inline constexpr int MAX_SNAPSHOTS = 20;
 
 /// The Process Details tab to bring forward.
-enum class DetailsTab : std::uint8_t
-{
-    Overview,
-    Gpu,
-    Npu, ///< Shown only on a machine with an NPU or compute accelerator (#1869); otherwise nothing is selected
-    Network,
-};
+/// Core's type, so a ShowProcessDetailsEvent can carry it (#4603).
+using DetailsTab = Core::ProcessDetailsTab;
 
 /// A collapsed section of Process Details' Overview, in the order the Overview draws them: what
 /// TASKSMACK_DEMO's section= step expands (#2827).
@@ -83,12 +80,13 @@ enum class DetailsSection : std::uint8_t
 };
 
 /// The dialog to open at startup (#172): "help" the Help window, "about" the About dialog, "settings" the
-/// Settings dialog (#2827).
+/// Settings dialog (#2827), "alerts" the Alerts dialog (#5170).
 enum class StartupDialog : std::uint8_t
 {
     Help,
     About,
     Settings, ///< Opened as the title bar's gear and F2 open it
+    Alerts,   ///< Opened as the title bar's warning triangle and F3 open it (#5170)
 };
 
 /// A sub-tab of the machine (hostname) tab, in the order SystemMetricsPanel draws them: what
@@ -132,11 +130,12 @@ inline constexpr std::array<std::pair<std::string_view, DetailsSection>, 6> SECT
         {"services", DetailsSection::Services},
     },
 };
-inline constexpr std::array<std::pair<std::string_view, StartupDialog>, 3> DIALOG_NAMES{
+inline constexpr std::array<std::pair<std::string_view, StartupDialog>, 4> DIALOG_NAMES{
     {
         {"help", StartupDialog::Help},
         {"about", StartupDialog::About},
         {"settings", StartupDialog::Settings},
+        {"alerts", StartupDialog::Alerts},
     },
 };
 
@@ -377,11 +376,11 @@ class Pending
     int m_Snapshots = 0;
 };
 
-/// A registered top-level tab: its event name ("Processes") and its label's visible text, unescaped
-/// (the hostname, "Processes", the process name), as PanelTabs::Tab::text gives it.
+/// A registered top-level tab: which one (its registered id, mainTabName(), is what a name may equal) and its
+/// label's visible text, unescaped (the hostname, "Processes", the process name), as PanelTabs::Tab::text gives it.
 struct TabInfo
 {
-    std::string_view id;
+    MainTab id;
     std::string_view text;
 };
 
@@ -393,12 +392,12 @@ struct TabInfo
 /// "System" too until the System panel's first sample brings the hostname (#2731), and that tab is
 /// registered first: matched by text, TASKSMACK_TAB=System opened the machine tab whenever the sample
 /// landed after onAttach() (#2886). The alias names the tab whatever the machine tab reads.
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 4> TAB_ALIASES{
+inline constexpr std::array<std::pair<std::string_view, MainTab>, 4> TAB_ALIASES{
     {
-        {"machine", "SystemOverview"},
-        {"overview", "SystemOverview"},
-        {"details", "ProcessDetails"},
-        {"system", "SystemInfo"},
+        {"machine", MainTab::SystemOverview},
+        {"overview", MainTab::SystemOverview},
+        {"details", MainTab::ProcessDetails},
+        {"system", MainTab::SystemInfo},
     },
 };
 
@@ -420,15 +419,15 @@ inline constexpr std::array<std::pair<std::string_view, std::string_view>, 4> TA
         const auto it = std::ranges::find_if(tabs, pred);
         return it != tabs.end() ? std::optional<std::size_t>{static_cast<std::size_t>(it - tabs.begin())} : std::nullopt;
     };
-    if (const auto byId = findId([wanted](const TabInfo& tab) { return tabNamesEqual(tab.id, wanted); }); byId.has_value())
+    if (const auto byId = findId([wanted](const TabInfo& tab) { return tabNamesEqual(mainTabName(tab.id), wanted); }); byId.has_value())
     {
         return byId;
     }
-    for (const auto& [alias, id] : TAB_ALIASES)
+    for (const auto& [alias, aliasedTab] : TAB_ALIASES)
     {
         if (Platform::equalsIgnoreCase(wanted, alias))
         {
-            const std::string_view target = id;
+            const MainTab target = aliasedTab;
             if (const auto aliased = findId([target](const TabInfo& tab) { return tab.id == target; }); aliased.has_value())
             {
                 return aliased;
@@ -442,9 +441,9 @@ inline constexpr std::array<std::pair<std::string_view, std::string_view>, 4> TA
 /// What TASKSMACK_TAB resolved to.
 struct MainTabChoice
 {
-    /// The registered id (TabInfo::id) of the tab to select; nullopt when unset, blank or unknown. An
-    /// id, not an index (#1575): the tab bar finds the tab by it wherever the tab is drawn.
-    std::optional<std::string> id;
+    /// The tab to select (TabInfo::id); nullopt when unset, blank or unknown. The tab, not an index (#1575):
+    /// the tab bar finds the tab by it wherever the tab is drawn.
+    std::optional<MainTab> id;
     std::string warning; ///< set when a nonblank value names no tab
 };
 
@@ -459,7 +458,7 @@ struct MainTabChoice
     }
     if (const auto index = findTab(name, tabs); index.has_value())
     {
-        choice.id = std::string(tabs[*index].id);
+        choice.id = tabs[*index].id;
     }
     else
     {
@@ -481,8 +480,8 @@ struct MainTabChoice
 /// happens a frame later, however long the frame takes.
 inline constexpr int MAX_MAIN_TAB_FRAMES = 120;
 
-/// The TASKSMACK_TAB selection waiting to take effect (#1575). It names the tab by its registered id
-/// (PanelTabs::Tab::eventName), never by position, so it follows the tab wherever the tab bar draws
+/// The TASKSMACK_TAB selection waiting to take effect (#1575). It names the tab by its id
+/// (PanelTabs::Tab::id), never by position, so it follows the tab wherever the tab bar draws
 /// it. The shell submits that tab with ImGuiTabItemFlags_SetSelected on every tab-bar frame until
 /// ImGui::BeginTabItem() returns true for it, and only then is the request done: ImGui applies
 /// SetSelected a frame late, at the next BeginTabBar(), so a request cleared after one submission had
@@ -491,7 +490,7 @@ class PendingMainTab
 {
   public:
     PendingMainTab() = default;
-    explicit PendingMainTab(std::optional<std::string> id) : m_Id(std::move(id))
+    explicit PendingMainTab(const std::optional<MainTab> id) noexcept : m_Id(id)
     {}
 
     /// Whether a request is still waiting.
@@ -501,30 +500,30 @@ class PendingMainTab
     }
 
     /// The requested tab's id; nullopt once the request is done or dropped (or there was none).
-    [[nodiscard]] const std::optional<std::string>& id() const noexcept
+    [[nodiscard]] std::optional<MainTab> id() const noexcept
     {
         return m_Id;
     }
 
-    /// Whether the tab registered as @p tabId is submitted with ImGuiTabItemFlags_SetSelected this frame.
-    [[nodiscard]] bool wantsSelected(const std::string_view tabId) const noexcept
+    /// Whether @p tab is submitted with ImGuiTabItemFlags_SetSelected this frame.
+    [[nodiscard]] bool wantsSelected(const MainTab tab) const noexcept
     {
-        return m_Id.has_value() && *m_Id == tabId;
+        return m_Id == tab;
     }
 
-    /// Reports what ImGui::BeginTabItem() returned for the tab registered as @p tabId. The request is
-    /// done when its own tab reports selected; any other tab's report changes nothing.
-    void onTabSubmitted(const std::string_view tabId, const bool selected) noexcept
+    /// Reports what ImGui::BeginTabItem() returned for @p tab. The request is done when its own tab reports
+    /// selected; any other tab's report changes nothing.
+    void onTabSubmitted(const MainTab tab, const bool selected) noexcept
     {
-        if (selected && wantsSelected(tabId))
+        if (selected && wantsSelected(tab))
         {
             m_Id.reset();
         }
     }
 
-    /// Ends one tab-bar frame. Returns the requested id once, when the request is dropped after
+    /// Ends one tab-bar frame. Returns the requested tab once, when the request is dropped after
     /// MAX_MAIN_TAB_FRAMES frames without its tab being selected; nullopt otherwise.
-    [[nodiscard]] std::optional<std::string> onFrameEnd() noexcept
+    [[nodiscard]] std::optional<MainTab> onFrameEnd() noexcept
     {
         if (!m_Id.has_value() || ++m_Frames < MAX_MAIN_TAB_FRAMES)
         {
@@ -534,7 +533,7 @@ class PendingMainTab
     }
 
   private:
-    std::optional<std::string> m_Id;
+    std::optional<MainTab> m_Id;
     int m_Frames = 0;
 };
 
@@ -630,7 +629,7 @@ class PendingMachineTab
 };
 
 /// The dialog to open at startup (#172): "help" the Help window, "about" the About dialog, "settings" the
-/// Settings dialog (StartupDialog).
+/// Settings dialog, "alerts" the Alerts dialog (StartupDialog).
 inline constexpr std::string_view OPEN_ENV_VAR = "TASKSMACK_OPEN";
 static_assert(Core::isKnownEnvHook(OPEN_ENV_VAR)); // listed in KNOWN_ENV_HOOKS (#2170)
 
@@ -641,7 +640,7 @@ struct StartupDialogChoice
     std::string warning;                 ///< set when a nonblank value names no dialog
 };
 
-/// Parses a TASKSMACK_OPEN value (nullptr when unset): "help", "about" or "settings", in any case.
+/// Parses a TASKSMACK_OPEN value (nullptr when unset): "help", "about", "settings" or "alerts", in any case.
 [[nodiscard]] inline StartupDialogChoice parseStartupDialog(const char* value)
 {
     StartupDialogChoice choice;

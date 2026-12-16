@@ -121,9 +121,21 @@ struct WindowsProcessFunctions
     /// loader mapped elsewhere (a .NET executable, one relocated from its preferred base) isn't hashed (#4057;
     /// WindowsImageFile.h says why). Null: the entry point is taken as the image.
     SIZE_T(WINAPI* virtualQueryEx)(HANDLE process, LPCVOID address, PMEMORY_BASIC_INFORMATION info, SIZE_T size) = nullptr;
+    /// ReadProcessMemory() and CompareObjectHandles(): the image in memory compared with its file before it is hashed
+    /// (#4022; Windows::ImageFileFunctions has the detail, and openProcess opens the reader). Null: not compared, but an
+    /// image is then still hashed only when Windows confirms its file.
+    BOOL(WINAPI* readProcessMemory)(HANDLE process, LPCVOID address, LPVOID buffer, SIZE_T size, SIZE_T* read) = nullptr;
+    BOOL(WINAPI* compareObjectHandles)(HANDLE first, HANDLE second) = nullptr;
     /// The calls the image's file is opened by its NT name with (#4482; Windows::openLocalNtFile()): no link followed,
     /// no share's file opened. Null: nothing is opened, and the image isn't hashed.
     Windows::LocalFileFunctions localFile{};
+    /// ReOpenFile(), the placement check and GetPackageFullName(), for Windows' answer to whether the held file is
+    /// the process's image file (#4075; Windows::askWhetherImageFile(), Windows::ImageFileFunctions has the detail;
+    /// openProcess opens the handle it is asked through). Null reOpenFile or openProcess: Windows can't be asked, so no
+    /// image is hashed.
+    HANDLE(WINAPI* reOpenFile)(HANDLE file, DWORD access, DWORD share, DWORD flags) = nullptr;
+    bool (*userCouldHaveChanged)(HANDLE object, Windows::PlacedObject kind) = nullptr;
+    LONG(WINAPI* getPackageFullName)(HANDLE process, UINT32* length, PWSTR name) = nullptr;
     /// Explorer asked to show that executable selected (#3426). Null queryFullProcessImageName, or no
     /// selectInFolder and no startProcess here: no Open file location (canOpenFileLocation false), as in
     /// TaskSmackHelper.exe, which never serves one (BrokeredProcessActions keeps it the user's own).
@@ -179,8 +191,8 @@ class WindowsProcessActions : public IProcessActions
 
     WindowsProcessActions(const WindowsProcessActions&) = delete;
     WindowsProcessActions& operator=(const WindowsProcessActions&) = delete;
-    WindowsProcessActions(WindowsProcessActions&&) = default;
-    WindowsProcessActions& operator=(WindowsProcessActions&&) = default;
+    WindowsProcessActions(WindowsProcessActions&&) = delete;
+    WindowsProcessActions& operator=(WindowsProcessActions&&) = delete;
 
     [[nodiscard]] ProcessActionCapabilities actionCapabilities() const override;
     [[nodiscard]] ProcessActionResult terminate(const ProcessTarget& target) override;

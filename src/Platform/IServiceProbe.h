@@ -106,10 +106,10 @@ class IServiceProbe
     virtual ~IServiceProbe() = default;
 
     IServiceProbe() = default;
-    IServiceProbe(const IServiceProbe&) = default;
-    IServiceProbe& operator=(const IServiceProbe&) = default;
-    IServiceProbe(IServiceProbe&&) = default;
-    IServiceProbe& operator=(IServiceProbe&&) = default;
+    IServiceProbe(const IServiceProbe&) = delete;
+    IServiceProbe& operator=(const IServiceProbe&) = delete;
+    IServiceProbe(IServiceProbe&&) = delete;
+    IServiceProbe& operator=(IServiceProbe&&) = delete;
 
     [[nodiscard]] virtual ServiceCapabilities capabilities() const = 0;
 

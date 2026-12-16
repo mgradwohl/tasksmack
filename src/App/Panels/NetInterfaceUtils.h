@@ -232,6 +232,30 @@ namespace Detail
     return ICON_FA_NETWORK_WIRED;
 }
 
+/// @p type in words, for text that can't show its icon (the Interface Status card's Copy, #4033).
+[[nodiscard]] constexpr std::string_view interfaceTypeName(InterfaceType type) noexcept
+{
+    switch (type)
+    {
+    case InterfaceType::Loopback:
+        return "Loopback";
+    case InterfaceType::WiFi:
+        return "Wi-Fi";
+    case InterfaceType::Cellular:
+        return "Cellular";
+    case InterfaceType::Ethernet:
+        return "Ethernet";
+    case InterfaceType::Bluetooth:
+        return "Bluetooth";
+    case InterfaceType::Virtual:
+        return "Virtual";
+    case InterfaceType::Other:
+    case InterfaceType::Count:
+        break;
+    }
+    return "Other";
+}
+
 namespace Detail
 {
 /// interfaceTypeIcon() for the InterfaceType of each index, in order.

@@ -243,6 +243,48 @@ struct DetailRefreshPlan
     };
 }
 
+/// How far past one heavy TTL a process's second heavy detail refresh is put (#5180), in [0, @p heavyTtl): its
+/// place in the TTL, from its PID. Processes first seen in one sample (every process, at startup) all have their
+/// first heavy read then, and each later refresh comes one TTL after the last, so without it they would all fall
+/// due in one sample, every TTL. Deterministic, so tests see the same spread every run: Windows numbers processes
+/// in steps of 4, and the step's index times 2^32 over the golden ratio (Fibonacci hashing) places consecutive PIDs
+/// far apart and any run of them evenly across the TTL.
+[[nodiscard]] constexpr std::chrono::milliseconds heavyRefreshPhase(std::uint32_t pid, std::chrono::milliseconds heavyTtl) noexcept
+{
+    if (heavyTtl.count() <= 0)
+    {
+        return std::chrono::milliseconds{0};
+    }
+    constexpr std::uint64_t GOLDEN_RATIO_32 = 2654435769U; // 2^32 / phi
+    constexpr unsigned FRACTION_BITS = 32;
+    const std::uint64_t fraction = ((std::uint64_t{pid} / 4U) * GOLDEN_RATIO_32) & 0xFFFF'FFFFU; // A 0.32 fixed-point fraction
+    const auto ttl = static_cast<std::uint64_t>(heavyTtl.count());
+    return std::chrono::milliseconds{static_cast<std::int64_t>((fraction * ttl) >> FRACTION_BITS)};
+}
+
+/// When a staggered process's next heavy refresh is due, after one made at @p now for the deadline @p previous (#5180):
+/// @p previous moved on by whole @p heavyTtl periods until it is past @p now. A refresh made on time is due one TTL
+/// after its deadline; one made late (a sample that came long after the last, a pass that took long) skips the
+/// periods it missed rather than restart from @p now, so the process keeps its place in the TTL (heavyRefreshPhase())
+/// and the processes it was spread among don't all fall due together from then on. A TTL of zero or less is due at
+/// once, @p now.
+[[nodiscard]] constexpr std::chrono::steady_clock::time_point nextHeavyRefreshAfter(std::chrono::steady_clock::time_point previous,
+                                                                                    std::chrono::steady_clock::time_point now,
+                                                                                    std::chrono::milliseconds heavyTtl) noexcept
+{
+    if (heavyTtl.count() <= 0)
+    {
+        return now;
+    }
+    const std::chrono::steady_clock::duration period = heavyTtl;
+    if (previous > now)
+    {
+        return previous; // Not due yet (a refresh for another reason): its deadline stands
+    }
+    const auto missed = (now - previous) / period; // Whole periods past the deadline
+    return previous + ((missed + 1) * period);
+}
+
 /// Mark which of one process's readings the Windows probe took (#1285, the Windows half of #1110).
 ///  - Handle count and I/O bytes come from the SystemProcessInformation snapshot, which the kernel
 ///    fills for every process without an access check -- protected and other users' processes
@@ -990,7 +1032,8 @@ struct AccountName
 ///  - Only a lookup that succeeded is stored (the caller's rule; an empty SID or user name isn't kept), so a
 ///    failed one is asked again on the next read.
 ///  - An entry is reused for one TTL from when it was stored, so a renamed account shows its new name
-///    within that long.
+///    within that long: the probe reads a process's token once (#5180) and names its SID through this
+///    cache on every heavy refresh after, so a running process's name follows a rename too.
 ///  - Bounded: storing a new SID into a full cache clears it first.
 /// Not thread-safe: WindowsProcessProbe uses it from enumerate() only, as it does its detail cache.
 class AccountNameCache
@@ -1004,7 +1047,14 @@ class AccountNameCache
     /// The name stored for @p sid, if it was stored less than one TTL before @p now.
     [[nodiscard]] std::optional<AccountName> find(std::span<const std::byte> sid, std::chrono::steady_clock::time_point now) const
     {
-        const auto it = m_Names.find(key(sid));
+        return findKey(keyOf(sid), now);
+    }
+
+    /// The same for the SID whose keyOf() is @p sidKey, which a caller that asks often keeps rather than make it
+    /// on every ask (#5180).
+    [[nodiscard]] std::optional<AccountName> findKey(const std::string& sidKey, std::chrono::steady_clock::time_point now) const
+    {
+        const auto it = m_Names.find(sidKey);
         if (it == m_Names.end() || now >= it->second.expires)
         {
             return std::nullopt;
@@ -1019,7 +1069,7 @@ class AccountNameCache
         {
             return;
         }
-        std::string sidKey = key(sid);
+        std::string sidKey = keyOf(sid);
         if (m_Names.size() >= MAX_ENTRIES && !m_Names.contains(sidKey))
         {
             m_Names.clear();
@@ -1032,19 +1082,20 @@ class AccountNameCache
         return m_Names.size();
     }
 
+    /// The key a SID is stored under: its bytes, as they are.
+    [[nodiscard]] static std::string keyOf(std::span<const std::byte> sid)
+    {
+        std::string bytes(sid.size(), '\0');
+        std::ranges::transform(sid, bytes.begin(), [](std::byte b) { return static_cast<char>(b); });
+        return bytes;
+    }
+
   private:
     struct Entry
     {
         AccountName name;
         std::chrono::steady_clock::time_point expires;
     };
-
-    [[nodiscard]] static std::string key(std::span<const std::byte> sid)
-    {
-        std::string bytes(sid.size(), '\0');
-        std::ranges::transform(sid, bytes.begin(), [](std::byte b) { return static_cast<char>(b); });
-        return bytes;
-    }
 
     std::chrono::steady_clock::duration m_Ttl;
     std::unordered_map<std::string, Entry> m_Names;

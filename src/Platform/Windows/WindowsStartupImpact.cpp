@@ -18,7 +18,6 @@
 #include <cstdint>
 #include <expected>
 #include <format>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -31,33 +30,31 @@ namespace
 {
 
 /// %SystemRoot%\System32\wdi\LogFiles\StartupInfo\<SID>_StartupInfo<index>.xml.
-[[nodiscard]] std::optional<std::wstring> startupInfoPath(int index, std::uint32_t& error)
+[[nodiscard]] std::expected<std::wstring, std::uint32_t> startupInfoPath(int index)
 {
     std::array<wchar_t, MAX_PATH> system{};
     const UINT length = GetSystemDirectoryW(system.data(), static_cast<UINT>(system.size()));
     if (length == 0 || length >= system.size())
     {
-        error = GetLastError();
-        return std::nullopt;
+        return std::unexpected(static_cast<std::uint32_t>(GetLastError()));
     }
     // The current process's user SID as text ("S-1-5-21-...").
     const std::expected<std::wstring, DWORD> sid = Windows::currentUserSidText();
     if (!sid.has_value())
     {
-        error = sid.error();
-        return std::nullopt;
+        return std::unexpected(static_cast<std::uint32_t>(sid.error()));
     }
     return std::format(L"{}\\wdi\\LogFiles\\StartupInfo\\{}_StartupInfo{}.xml", std::wstring_view(system.data(), length), *sid, index);
 }
 
 /// Reads one StartupInfo file whole. Opened for reading only, sharing everything, so Windows can go on
 /// writing or replacing it.
-[[nodiscard]] bool readFile(int index, std::vector<std::uint8_t>& bytes, std::uint32_t& error)
+[[nodiscard]] std::expected<std::vector<std::uint8_t>, std::uint32_t> readFile(int index)
 {
-    const std::optional<std::wstring> path = startupInfoPath(index, error);
+    const std::expected<std::wstring, std::uint32_t> path = startupInfoPath(index);
     if (!path.has_value())
     {
-        return false;
+        return std::unexpected(path.error());
     }
     const Windows::UniqueHandle file(CreateFileW(path->c_str(),
                                                  GENERIC_READ,
@@ -68,29 +65,25 @@ namespace
                                                  nullptr));
     if (!file)
     {
-        error = GetLastError();
-        return false;
+        return std::unexpected(static_cast<std::uint32_t>(GetLastError()));
     }
     LARGE_INTEGER size{};
     if (GetFileSizeEx(file.get(), &size) == FALSE)
     {
-        error = GetLastError();
-        return false;
+        return std::unexpected(static_cast<std::uint32_t>(GetLastError()));
     }
     if (size.QuadPart < 0 || std::cmp_greater(size.QuadPart, MAX_FILE_BYTES))
     {
-        error = ERROR_FILE_TOO_LARGE;
-        return false;
+        return std::unexpected(static_cast<std::uint32_t>(ERROR_FILE_TOO_LARGE));
     }
-    bytes.resize(static_cast<std::size_t>(size.QuadPart));
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size.QuadPart));
     std::size_t total = 0;
     while (total < bytes.size())
     {
         DWORD read = 0;
         if (ReadFile(file.get(), bytes.data() + total, static_cast<DWORD>(bytes.size() - total), &read, nullptr) == FALSE)
         {
-            error = GetLastError();
-            return false;
+            return std::unexpected(static_cast<std::uint32_t>(GetLastError()));
         }
         if (read == 0)
         {
@@ -99,8 +92,7 @@ namespace
         total += read;
     }
     bytes.resize(total);
-    error = 0;
-    return true;
+    return bytes;
 }
 
 } // namespace

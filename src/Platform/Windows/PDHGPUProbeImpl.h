@@ -33,12 +33,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -46,30 +47,6 @@
 
 namespace Platform::PDHGPUProbeImplDetail
 {
-
-/// @brief Convert wstring to UTF-8 string using WinString helper
-/// Note: PDH counter instance names are typically ASCII-safe (PIDs, engine types),
-/// but proper UTF-8 conversion is used for robustness and consistency.
-/// If conversion fails, falls back to truncation with data loss warning.
-inline std::string wideToUtf8Fallback(const std::wstring& wide)
-{
-    try
-    {
-        return Platform::WinString::wideToUtf8(wide);
-    }
-    catch (const std::exception& e)
-    {
-        // Fallback: truncate non-ASCII (data loss but prevents crash)
-        spdlog::warn("PDHGPUProbe: Failed to convert wide string to UTF-8, truncating non-ASCII: {}", e.what());
-        std::string result;
-        result.reserve(wide.size());
-        for (const wchar_t wc : wide)
-        {
-            result.push_back(static_cast<char>(wc));
-        }
-        return result;
-    }
-}
 
 /// @brief Parse a GPU Engine or GPU Process Memory instance name to extract PID and engine type
 /// GPU Engine format: pid_1234_luid_0x00000000_0x0000D3A0_phys_0_eng_0_engtype_3D
@@ -310,10 +287,12 @@ inline std::string normalizeEngineType(const std::string& rawType)
 }
 
 /// Add one counter instance's utilization to a process's per-engine totals. Instances of the same
-/// engine (the same engineKey) add up; different engines are kept apart.
-inline void addEngineUtilization(std::vector<std::pair<std::string, double>>& byEngine, const std::string& engineKey, double utilization)
+/// engine (the same engine key: its text, or its index in the probe's engine-key table) add up;
+/// different engines are kept apart.
+template<typename Key>
+void addEngineUtilization(std::vector<std::pair<Key, double>>& byEngine, const std::type_identity_t<Key>& engineKey, double utilization)
 {
-    const auto it = std::ranges::find(byEngine, engineKey, &std::pair<std::string, double>::first);
+    const auto it = std::ranges::find(byEngine, engineKey, &std::pair<Key, double>::first);
     if (it != byEngine.end())
     {
         it->second += utilization;
@@ -327,7 +306,7 @@ inline void addEngineUtilization(std::vector<std::pair<std::string, double>>& by
 /// A process's GPU utilization: its busiest engine. Engines run in parallel, so summing them is
 /// not a utilization -- a video call with decode 40 %, 3D 20 % and copy 10 % used to read 70 %
 /// where Task Manager reads 40 % (#1033).
-[[nodiscard]] inline double busiestEngineUtilization(const std::vector<std::pair<std::string, double>>& byEngine) noexcept
+template<typename Key> [[nodiscard]] double busiestEngineUtilization(const std::vector<std::pair<Key, double>>& byEngine) noexcept
 {
     double busiest = 0.0;
     for (const auto& [engineKey, utilization] : byEngine)
@@ -337,18 +316,64 @@ inline void addEngineUtilization(std::vector<std::pair<std::string, double>>& by
     return busiest;
 }
 
-/// An adapter's GPU utilization from its engines' totals (each already summed over processes):
-/// the busiest engine, capped at 100 because per-process readings of one engine are sampled
-/// independently and can add up to slightly more than the engine's capacity.
-[[nodiscard]] inline double adapterUtilizationFromEngines(const std::unordered_map<std::string, double>& engineTotals) noexcept
+/// Distinct strings, each stored once and named by its index (#5178). The parsed instance caches
+/// hold these indices rather than strings, so a sample's aggregation compares and copies integers
+/// and allocates nothing per counter instance; the strings are looked up only for the rows a read
+/// returns. An index stays valid until clear().
+class StringTable
 {
-    double busiest = 0.0;
-    for (const auto& [engineKey, total] : engineTotals)
+  public:
+    /// The index of @p text, added if new. Strong guarantee: if adding it throws, the table is as it was,
+    /// so no index is ever left without its string.
+    [[nodiscard]] std::uint32_t intern(std::string_view text)
     {
-        busiest = std::max(busiest, total);
+        if (const auto it = m_Index.find(text); it != m_Index.end())
+        {
+            return it->second;
+        }
+        const auto index = static_cast<std::uint32_t>(m_Strings.size());
+        m_Strings.emplace_back(text); // strong guarantee: on a throw nothing was added
+        try
+        {
+            m_Index.emplace(std::string(text), index);
+        }
+        catch (...)
+        {
+            m_Strings.pop_back();
+            throw;
+        }
+        return index;
     }
-    return std::clamp(busiest, 0.0, 100.0);
-}
+
+    [[nodiscard]] const std::string& at(std::uint32_t index) const
+    {
+        return m_Strings.at(index);
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept
+    {
+        return m_Strings.size();
+    }
+
+    void clear() noexcept
+    {
+        m_Index.clear();
+        m_Strings.clear();
+    }
+
+  private:
+    struct StringHash
+    {
+        using is_transparent = void; // NOLINT(readability-identifier-naming) - the standard library's name
+        [[nodiscard]] std::size_t operator()(std::string_view value) const noexcept
+        {
+            return std::hash<std::string_view>{}(value);
+        }
+    };
+
+    std::vector<std::string> m_Strings;
+    std::unordered_map<std::string, std::uint32_t, StringHash, std::equal_to<>> m_Index;
+};
 
 } // namespace Platform::PDHGPUProbeImplDetail
 
@@ -390,9 +415,6 @@ struct PDHGPUProbe::Impl
 
     PDH_HQUERY query = nullptr;
     bool initialized = false;
-
-    /// Which counters this query adds and reads (#1175). Set before initialize()/ensureCounters().
-    PDHGPUProbe::Role role = PDHGPUProbe::Role::Process;
 
     // Warm-up tracking - the first PdhCollectQueryData sample cannot produce utilization
     // values because PDH needs two samples to compute deltas.
@@ -448,6 +470,18 @@ struct PDHGPUProbe::Impl
         lastAdapterMemory.clear();
     }
 
+    // What the parsed instance caches name by index (#5178): each adapter as its "GPU_<luid>" id, in
+    // the instance name's own text (so the ids match DXGI's luidId and the figures returned before),
+    // each engine of an adapter by its ParsedInstance::engineKey, and each engine type by its
+    // normalized display name ("" for a memory instance or an unnamed engine). A handful of each: an
+    // adapter has tens of engines and a few dozen types between them, whatever the process count.
+    PDHGPUProbeImplDetail::StringTable gpuIds;
+    PDHGPUProbeImplDetail::StringTable engineKeys;
+    PDHGPUProbeImplDetail::StringTable engineTypes;
+    /// More strings than a table could hold from real instance names: past it the tables and every
+    /// cache holding their indices start again, at the start of a read (resetParsedNames()).
+    static constexpr std::size_t MAX_STRING_TABLE_ENTRIES = 4096;
+
     /// lastValidResults if it is recent enough to stand in for a failed collect, else nothing.
     [[nodiscard]] std::vector<ProcessGPUCounters> freshCachedResults() const
     {
@@ -461,12 +495,13 @@ struct PDHGPUProbe::Impl
 
     /// Parsed metadata for a counter instance name. Cached because instance names repeat
     /// every sample and wide->UTF-8 conversion plus parsing is per-name work.
+    /// Plain integers, so copying one into a positional cache slot, or a sample, allocates nothing.
     struct CachedInstance
     {
         std::int32_t pid = 0;
-        std::string engineType; // Normalized display name; empty for memory instances
-        std::string gpuLuid;
-        std::string engineKey; // ParsedInstance::engineKey
+        std::uint32_t gpuId = 0;      // Index in gpuIds: "GPU_" + ParsedInstance::gpuLuid
+        std::uint32_t engineKey = 0;  // Index in engineKeys: ParsedInstance::engineKey
+        std::uint32_t engineType = 0; // Index in engineTypes: normalized display name, "" for memory instances
         bool valid = false;
     };
 
@@ -594,8 +629,11 @@ struct PDHGPUProbe::Impl
     /// @return true if at least one wildcard counter is active
     bool ensureCounters()
     {
-        // "GPU Engine(*)" is in both roles' queries: its rates are per query, between that query's
-        // own collects, and the process and system samplers collect at different intervals (#1034).
+        // One query holds every counter the GPU sampler reads (#5178): it collects once per refresh,
+        // and the per-process and adapter figures both come from that collect's "GPU Engine(*)"
+        // array. (Two queries, one per sampler, were for samplers that collected at different
+        // intervals, #1034; since #1417 one GPU sampler reads both, so each was collecting and
+        // formatting the same wildcard twice a refresh.)
         if (utilizationCounter == nullptr)
         {
             addWildcardCounter(UTILIZATION_COUNTER_PATH, utilizationCounter);
@@ -606,29 +644,21 @@ struct PDHGPUProbe::Impl
                 warmedUp = false;
             }
         }
-        // Each role adds only the memory counters it reads, so neither query collects the other's
-        // (#1175).
-        if (role == PDHGPUProbe::Role::Process)
+        if (dedicatedMemoryCounter == nullptr)
         {
-            if (dedicatedMemoryCounter == nullptr)
-            {
-                addWildcardCounter(DEDICATED_MEMORY_COUNTER_PATH, dedicatedMemoryCounter);
-            }
-            if (sharedMemoryCounter == nullptr)
-            {
-                addWildcardCounter(SHARED_MEMORY_COUNTER_PATH, sharedMemoryCounter);
-            }
+            addWildcardCounter(DEDICATED_MEMORY_COUNTER_PATH, dedicatedMemoryCounter);
         }
-        else
+        if (sharedMemoryCounter == nullptr)
         {
-            if (adapterDedicatedCounter == nullptr)
-            {
-                addWildcardCounter(ADAPTER_DEDICATED_COUNTER_PATH, adapterDedicatedCounter);
-            }
-            if (adapterSharedCounter == nullptr)
-            {
-                addWildcardCounter(ADAPTER_SHARED_COUNTER_PATH, adapterSharedCounter);
-            }
+            addWildcardCounter(SHARED_MEMORY_COUNTER_PATH, sharedMemoryCounter);
+        }
+        if (adapterDedicatedCounter == nullptr)
+        {
+            addWildcardCounter(ADAPTER_DEDICATED_COUNTER_PATH, adapterDedicatedCounter);
+        }
+        if (adapterSharedCounter == nullptr)
+        {
+            addWildcardCounter(ADAPTER_SHARED_COUNTER_PATH, adapterSharedCounter);
         }
         // Any one active counter is worth a collect: the adapter-memory counters alone still give
         // the GPU tab its Memory line (#1029).
@@ -653,14 +683,44 @@ struct PDHGPUProbe::Impl
         }
 
         std::wstring wide(name);
-        const auto parsed = PDHGPUProbeImplDetail::parseInstanceName(PDHGPUProbeImplDetail::wideToUtf8Fallback(wide));
+        const auto parsed = PDHGPUProbeImplDetail::parseInstanceName(Platform::WinString::wideToUtf8(wide));
         CachedInstance cached;
         cached.pid = parsed.pid;
-        cached.engineType = parsed.engineType.empty() ? std::string{} : PDHGPUProbeImplDetail::normalizeEngineType(parsed.engineType);
-        cached.gpuLuid = parsed.gpuLuid;
-        cached.engineKey = parsed.engineKey;
         cached.valid = parsed.valid;
-        return instanceCache.emplace(std::move(wide), std::move(cached)).first->second;
+        if (parsed.valid)
+        {
+            cached.gpuId = gpuIds.intern("GPU_" + parsed.gpuLuid);
+            cached.engineKey = engineKeys.intern(parsed.engineKey);
+            cached.engineType = engineTypes.intern(
+                parsed.engineType.empty() ? std::string{} : PDHGPUProbeImplDetail::normalizeEngineType(parsed.engineType));
+        }
+        return instanceCache.emplace(std::move(wide), cached).first->second;
+    }
+
+    /// A "GPU Adapter Memory" instance name's adapter, as an index in gpuIds, or nothing for a name
+    /// not of that form (parseAdapterInstanceLuid()). One instance per adapter and physical node, so a
+    /// handful; parsed once each rather than converted and parsed on every read (#5178).
+    static constexpr std::size_t MAX_ADAPTER_INSTANCE_CACHE_ENTRIES = 256;
+    std::unordered_map<std::wstring, std::optional<std::uint32_t>, WideStringHash, std::equal_to<>> adapterInstanceCache;
+
+    [[nodiscard]] std::optional<std::uint32_t> adapterGpuIdFor(std::wstring_view name)
+    {
+        if (const auto it = adapterInstanceCache.find(name); it != adapterInstanceCache.end())
+        {
+            return it->second;
+        }
+        if (adapterInstanceCache.size() >= MAX_ADAPTER_INSTANCE_CACHE_ENTRIES)
+        {
+            adapterInstanceCache.clear();
+        }
+        std::optional<std::uint32_t> gpuId;
+        const std::string luid = PDHGPUProbeImplDetail::parseAdapterInstanceLuid(Platform::WinString::wideToUtf8(name));
+        if (!luid.empty())
+        {
+            gpuId = gpuIds.intern("GPU_" + luid);
+        }
+        adapterInstanceCache.emplace(std::wstring(name), gpuId);
+        return gpuId;
     }
 
     /// Per-slot positional cache for one counter's wildcard-expanded array: remembers the
@@ -753,6 +813,61 @@ struct PDHGPUProbe::Impl
         std::erase_if(instanceCache, [&live](const auto& entry) { return !live.contains(entry.first); });
     }
 
+    /// Start the string tables again once one has grown past MAX_STRING_TABLE_ENTRIES, which real
+    /// instance names never make it do, with every cache holding their indices. Called at the start
+    /// of a read only, so no sample of the read holds an index from before.
+    void resetParsedNamesIfOversized()
+    {
+        if (gpuIds.size() <= MAX_STRING_TABLE_ENTRIES && engineKeys.size() <= MAX_STRING_TABLE_ENTRIES &&
+            engineTypes.size() <= MAX_STRING_TABLE_ENTRIES)
+        {
+            return;
+        }
+        ++instanceCacheClears;
+        instanceCache.clear();
+        adapterInstanceCache.clear();
+        for (PositionalCache* posCache : {&utilizationPositional, &dedicatedMemoryPositional, &sharedMemoryPositional})
+        {
+            posCache->names.clear();
+            posCache->cached.clear();
+            posCache->listed = 0;
+        }
+        gpuIds.clear();
+        engineKeys.clear();
+        engineTypes.clear();
+    }
+
+    /// One "GPU Engine" instance of a read (#5178): its process, adapter and engine, its place in the
+    /// array (so sorting keeps each group's items in PDH's order, and its sums the same) and its value.
+    struct EngineSample
+    {
+        std::uint32_t gpuId = 0;
+        std::uint32_t engineKey = 0;
+        std::uint32_t engineType = 0;
+        std::int32_t pid = 0;
+        std::uint32_t order = 0;
+        double utilization = 0.0;
+        bool readable = false; // A good status; an unreadable item only marks its adapter unread
+    };
+
+    /// One "GPU Process Memory" instance of a read: a process's dedicated or shared bytes on an adapter.
+    struct MemorySample
+    {
+        std::uint32_t gpuId = 0;
+        std::int32_t pid = 0;
+        std::uint32_t order = 0;
+        std::uint64_t dedicatedBytes = 0;
+        std::uint64_t sharedBytes = 0;
+    };
+
+    // Scratch for one read's aggregation, cleared but kept between reads, so a read in the steady
+    // state allocates nothing per counter instance (#5178).
+    std::vector<EngineSample> engineSamples;
+    std::vector<MemorySample> memorySamples;
+    std::vector<std::pair<std::uint32_t, double>> processEngines; // One process's engines on one adapter
+    std::vector<std::uint32_t> processEngineTypes;                // ...and the types among them, in order
+    std::vector<std::pair<std::uint32_t, AdapterMemoryUsage>> adapterMemoryScratch;
+
     /// @brief Read all expanded instances of a wildcard counter into the reused scratch buffer
     /// @return Pointer to the item array (valid until the next call), or nullptr on failure
     PPDH_FMT_COUNTERVALUE_ITEM_W readCounterArray(PDH_HCOUNTER counter, DWORD format, DWORD& itemCount)
@@ -768,7 +883,7 @@ struct PDHGPUProbe::Impl
         auto bufferSize = static_cast<DWORD>(arrayBuffer.size());
         for (int attempt = 0; attempt < 3; ++attempt)
         {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - PDH writes item structs into a raw byte buffer
+            // PDH writes item structs into a raw byte buffer
             auto* items = arrayBuffer.empty() ? nullptr : reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(arrayBuffer.data());
             const PDH_STATUS status = pdhGetFormattedCounterArray(counter, format, &bufferSize, &itemCount, items);
             if (status == ERROR_SUCCESS)

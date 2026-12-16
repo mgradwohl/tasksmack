@@ -52,7 +52,7 @@ namespace
     return {path.get()};
 }
 
-[[nodiscard]] std::string failure(std::string_view step, HRESULT hr)
+[[nodiscard]] std::string dialogFailure(std::string_view step, HRESULT hr)
 {
     return std::format("Couldn't show the folder dialog: {} failed (0x{:08X})", step, static_cast<unsigned long>(hr));
 }
@@ -69,15 +69,14 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
     // The reinterpret_casts below are COM's out-parameter convention: the call writes an interface pointer
     // of the IID's type through void**, and the ComPtr's slot holds exactly that type.
     ComPtr<IFileOpenDialog> dialog;
-    HRESULT hr =
-        CoCreateInstance(CLSID_FileOpenDialog,
-                         nullptr,
-                         CLSCTX_INPROC_SERVER,
-                         IID_IFileOpenDialog,
-                         reinterpret_cast<void**>(dialog.releaseAndGetAddressOf())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog,
+                                  nullptr,
+                                  CLSCTX_INPROC_SERVER,
+                                  IID_IFileOpenDialog,
+                                  reinterpret_cast<void**>(dialog.releaseAndGetAddressOf()));
     if (FAILED(hr))
     {
-        return std::unexpected(failure("CoCreateInstance", hr));
+        return std::unexpected(dialogFailure("CoCreateInstance", hr));
     }
     FILEOPENDIALOGOPTIONS options = 0;
     static_cast<void>(dialog->GetOptions(&options));
@@ -89,7 +88,7 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
     hr = dialog->SetOptions(options | FOLDER_OPTIONS);
     if (FAILED(hr))
     {
-        return std::unexpected(failure("SetOptions", hr));
+        return std::unexpected(dialogFailure("SetOptions", hr));
     }
     const std::wstring titleText(title);
     static_cast<void>(dialog->SetTitle(titleText.c_str()));
@@ -100,10 +99,7 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
     {
         ComPtr<IShellItem> start;
         if (SUCCEEDED(SHCreateItemFromParsingName(
-                initial.c_str(),
-                nullptr,
-                IID_IShellItem,
-                reinterpret_cast<void**>(start.releaseAndGetAddressOf())))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+                initial.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void**>(start.releaseAndGetAddressOf()))))
         {
             // SetFolder, not SetDefaultFolder: it opens where the dumps last went, not where the shell
             // last left any folder dialog.
@@ -118,13 +114,13 @@ FolderChoice pickFolder(void* ownerWindow, const std::filesystem::path& initial,
     }
     if (FAILED(hr))
     {
-        return std::unexpected(failure("Show", hr));
+        return std::unexpected(dialogFailure("Show", hr));
     }
     ComPtr<IShellItem> chosen;
     hr = dialog->GetResult(chosen.releaseAndGetAddressOf());
     if (FAILED(hr) || !chosen)
     {
-        return std::unexpected(failure("GetResult", hr));
+        return std::unexpected(dialogFailure("GetResult", hr));
     }
     std::filesystem::path folder = itemPath(*chosen.get());
     if (folder.empty())

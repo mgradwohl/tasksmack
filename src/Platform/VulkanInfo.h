@@ -203,7 +203,7 @@ struct Info
 template<typename Fn> [[nodiscard]] Fn entryPoint(GetInstanceProcAddrFn getInstanceProcAddr, Instance instance, const char* name)
 {
     // vkGetInstanceProcAddr's contract: the caller casts the result to the entry point's own type.
-    return reinterpret_cast<Fn>(getInstanceProcAddr(instance, name)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    return reinterpret_cast<Fn>(getInstanceProcAddr(instance, name));
 }
 
 /// Destroys the instance when it leaves scope, so a throwing allocation can't leak it.

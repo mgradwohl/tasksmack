@@ -484,11 +484,7 @@ SystemDiskCounters WindowsDiskProbe::read()
     // drive) would land between that timestamp and the disks' busy-time readings and swing
     // utilisation up on that sample and down on the next (#1108, #1159). Done here, it delays only
     // the end of this read; a removed disk is also dropped before the next read rather than during it.
-    if (!m_Impl)
-    {
-        return result;
-    }
-    Impl& impl = *m_Impl;
+    Impl& impl = *m_Impl; // set by both constructors, and the probe is never moved (#4433)
     const auto now = impl.fns.now();
     // A disk or volume arrived or left (#3151). The rescan waits from the first change it hasn't
     // answered, so the disk's volumes are lettered by then; later ones until it runs are the same rescan.
@@ -509,7 +505,7 @@ SystemDiskCounters WindowsDiskProbe::readCounters()
 {
     SystemDiskCounters result;
 
-    if (!m_Impl || m_Impl->disks.empty())
+    if (m_Impl->disks.empty())
     {
         // Fallback: enumerate logical drives
         const DWORD drives = m_Impl->fns.drive.getLogicalDrives();
@@ -545,7 +541,6 @@ SystemDiskCounters WindowsDiskProbe::readCounters()
             disk.writesCompleted = 0;
             disk.writeSectors = 0;
             disk.writeTimeMs = 0;
-            disk.ioInProgressMs = 0;
             disk.ioTimeMs = 0;
             disk.weightedIoTimeMs = 0;
             disk.sectorSize = 512;
@@ -632,7 +627,7 @@ DiskCapabilities WindowsDiskProbe::capabilities() const
 {
     DiskCapabilities caps;
     caps.hasDiskStats = true;
-    const bool hasDisks = m_Impl && m_Impl->hasDisks.load(std::memory_order_acquire);
+    const bool hasDisks = m_Impl->hasDisks.load(std::memory_order_acquire);
     caps.hasReadWriteBytes = hasDisks;
     caps.hasIoTime = hasDisks;
     caps.hasDeviceInfo = true;

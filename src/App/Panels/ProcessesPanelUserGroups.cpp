@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 
 namespace App
 {
@@ -53,7 +54,17 @@ void ProcessesPanel::refreshSessions()
     // times out, after the grouping changed, so it isn't stale when Group: User comes back.
     if (SessionActionControl* const actions = m_UserSessions->actions(); actions != nullptr)
     {
+        if (actions->busy() && !std::exchange(m_SessionActionSeen, true))
+        {
+            dismissRowResult(); // the last row action's line: this later action's takes its place (#4757)
+            m_SessionStartedDuringRowAction = rowActionRunning();
+        }
         actions->update(ImGui::GetIO().DeltaTime);
+        m_SessionActionSeen = actions->busy();
+        if (m_GroupBy != ProcessGrouping::GroupBy::User && !actions->busy() && actions->result().failed())
+        {
+            actions->dismissResult(); // a failure stays only where it is shown (#4757)
+        }
         if (actions->takeDone())
         {
             m_UserSessions->requestRefresh();
@@ -117,6 +128,17 @@ void ProcessesPanel::renderSessionRow(std::size_t groupIndex, std::size_t sessio
     {
         texts.sessionName.assign(m_Groups[groupIndex].sessions.size(), {});
     }
+    if (texts.sessionSignIn.size() != m_Groups[groupIndex].sessions.size())
+    {
+        // Sign-in times never change for a session: formatted once per groups rebuild, not every frame (#4382).
+        texts.sessionSignIn.clear();
+        texts.sessionSignIn.reserve(m_Groups[groupIndex].sessions.size());
+        for (const Platform::UserSession& listed : m_Groups[groupIndex].sessions)
+        {
+            texts.sessionSignIn.push_back(UserGrouping::sessionSignInTime(listed));
+            ++m_SessionSignInBuilds;
+        }
+    }
     std::string& rowName = texts.sessionName[sessionIndex];
     if (rowName.empty())
     {
@@ -166,9 +188,15 @@ void ProcessesPanel::renderSessionRow(std::size_t groupIndex, std::size_t sessio
             }
             else
             {
-                std::string withStatus = rowName; // " · " and the status, with the Status column hidden
-                withStatus += " \xC2\xB7 ";
-                withStatus += status;
+                // " · " and the status, with the Status column hidden: built when either changes, not every frame (#5002).
+                std::string& withStatus = texts.sessionNameStatus[sessionIndex];
+                if (withStatus.empty())
+                {
+                    withStatus = rowName;
+                    withStatus += " \xC2\xB7 ";
+                    withStatus += status;
+                    ++m_SessionNameStatusBuilds;
+                }
                 UI::Widgets::cellText(withStatus);
             }
             ImGui::PopStyleColor();
@@ -182,7 +210,7 @@ void ProcessesPanel::renderSessionRow(std::size_t groupIndex, std::size_t sessio
         }
         else if (col == ProcessColumn::StartTime)
         {
-            if (const std::string signedIn = UserGrouping::sessionSignInTime(session); !signedIn.empty())
+            if (const std::string& signedIn = texts.sessionSignIn[sessionIndex]; !signedIn.empty())
             {
                 UI::Widgets::cellText(signedIn,
                                       {.rightAligned = true, .clippedTooltip = true, .layoutFullText = true, .trailingReservePx = 0.0F});

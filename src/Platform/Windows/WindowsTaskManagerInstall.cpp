@@ -35,11 +35,6 @@ namespace Platform::Windows
 namespace
 {
 
-[[nodiscard]] std::string lastErrorText()
-{
-    return Platform::WinString::win32ErrorText(GetLastError());
-}
-
 /// @p ownToken restricted as UAC restricts an administrator's: Administrators and "local account and
 /// member of Administrators" deny-only (allow ACEs for them don't count, deny ACEs still do), and every
 /// privilege but SeChangeNotifyPrivilege removed, then duplicated for identification.
@@ -53,7 +48,7 @@ namespace
         auto size = static_cast<DWORD>(sids.at(i).size());
         if (CreateWellKnownSid(types.at(i), nullptr, sids.at(i).data(), &size) == FALSE)
         {
-            return std::unexpected(std::format("couldn't make an administrators' SID: {}", lastErrorText()));
+            return std::unexpected(std::format("couldn't make an administrators' SID: {}", WinString::win32ErrorText(GetLastError())));
         }
         disable.at(i) = SID_AND_ATTRIBUTES{.Sid = sids.at(i).data(), .Attributes = 0};
     }
@@ -68,12 +63,12 @@ namespace
                               nullptr,
                               restricted.put()) == FALSE)
     {
-        return std::unexpected(std::format("couldn't restrict TaskSmack's token: {}", lastErrorText()));
+        return std::unexpected(std::format("couldn't restrict TaskSmack's token: {}", WinString::win32ErrorText(GetLastError())));
     }
     UniqueHandle identification;
     if (DuplicateToken(restricted.get(), SecurityIdentification, identification.put()) == FALSE)
     {
-        return std::unexpected(std::format("couldn't copy TaskSmack's restricted token: {}", lastErrorText()));
+        return std::unexpected(std::format("couldn't copy TaskSmack's restricted token: {}", WinString::win32ErrorText(GetLastError())));
     }
     return identification;
 }
@@ -108,7 +103,7 @@ std::expected<UniqueHandle, std::string> unelevatedTokenOf(HANDLE ownToken)
     DWORD length = 0;
     if (GetTokenInformation(ownToken, TokenElevationType, &type, sizeof(type), &length) == FALSE)
     {
-        return std::unexpected(std::format("couldn't tell whether TaskSmack runs elevated: {}", lastErrorText()));
+        return std::unexpected(std::format("couldn't tell whether TaskSmack runs elevated: {}", WinString::win32ErrorText(GetLastError())));
     }
     if (type != TokenElevationTypeFull)
     {
@@ -119,7 +114,7 @@ std::expected<UniqueHandle, std::string> unelevatedTokenOf(HANDLE ownToken)
     TOKEN_LINKED_TOKEN linked{};
     if (GetTokenInformation(ownToken, TokenLinkedToken, &linked, sizeof(linked), &length) == FALSE)
     {
-        return std::unexpected(std::format("couldn't read TaskSmack's unelevated token: {}", lastErrorText()));
+        return std::unexpected(std::format("couldn't read TaskSmack's unelevated token: {}", WinString::win32ErrorText(GetLastError())));
     }
     return UniqueHandle(linked.LinkedToken);
 }
@@ -129,7 +124,7 @@ std::expected<void, std::string> checkUnchangeableByUnelevatedUser(const std::ws
     UniqueHandle own;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, own.put()) == FALSE)
     {
-        return std::unexpected(std::format("couldn't open TaskSmack's token: {}", lastErrorText()));
+        return std::unexpected(std::format("couldn't open TaskSmack's token: {}", WinString::win32ErrorText(GetLastError())));
     }
     const auto unelevated = unelevatedTokenOf(own.get());
     if (!unelevated.has_value())

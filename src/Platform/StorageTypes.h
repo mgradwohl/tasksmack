@@ -18,7 +18,6 @@ struct DiskCounters
     uint64_t writesCompleted = 0;  // Number of write operations completed
     uint64_t writeSectors = 0;     // Number of sectors written
     uint64_t writeTimeMs = 0;      // Time spent writing (milliseconds)
-    uint64_t ioInProgressMs = 0;   // I/O operations currently in progress
     uint64_t ioTimeMs = 0;         // Total time this device has been active (milliseconds)
     uint64_t weightedIoTimeMs = 0; // Weighted time of I/O operations
 

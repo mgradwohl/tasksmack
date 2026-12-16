@@ -73,11 +73,9 @@ struct Functions
     /// FormatMessage's text for a Win32 error, NTSTATUS or HRESULT; empty when there is none.
     std::string (*errorMessage)(std::uint32_t code) = nullptr;
     // The signature check's calls, as WindowsSignature::SignatureFunctions has them (#3292): without any
-    // of the four, signatures aren't checked.
+    // of the three, signatures aren't checked.
     /// The file opened for its check, with its stamp; nullopt when it can't be opened or its stamp read.
     std::optional<OpenedImage> (*openImage)(const std::string& path) = nullptr;
-    /// Closes what openImage() opened.
-    void (*closeImage)(void* file) = nullptr;
     /// WinVerifyTrust's answer for the file's own (embedded) signature, read through @p file: result 0
     /// when it is trusted.
     TrustCheck (*verifyEmbeddedSignature)(const std::string& path, void* file) = nullptr;
@@ -223,7 +221,6 @@ inline constexpr std::uint32_t NEVER_STARTED_EXIT = 1077;    ///< ERROR_SERVICE_
     const WindowsSignature::SignatureFunctions signatureFns{
         .errorMessage = fns.errorMessage,
         .openImage = fns.openImage,
-        .closeImage = fns.closeImage,
         .verifyEmbeddedSignature = fns.verifyEmbeddedSignature,
         .verifyCatalogSignature = fns.verifyCatalogSignature,
     };

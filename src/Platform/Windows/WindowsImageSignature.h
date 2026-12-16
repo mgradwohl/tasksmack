@@ -92,12 +92,52 @@ struct FileStamp
     friend bool operator==(const FileStamp&, const FileStamp&) = default;
 };
 
+/// An open file and how to close it: closed once, when the last owner goes. Opaque here (on Windows a HANDLE), so the
+/// check runs in tests on either platform. Empty when default-constructed or moved from.
+class HeldFile
+{
+  public:
+    using Close = void (*)(void* file);
+
+    HeldFile() noexcept = default;
+    /// Owns @p file, closed with @p close (not null).
+    HeldFile(void* file, Close close) noexcept : m_File(file), m_Close(close)
+    {}
+    HeldFile(const HeldFile&) = delete;
+    HeldFile& operator=(const HeldFile&) = delete;
+    HeldFile(HeldFile&& other) noexcept : m_File(std::exchange(other.m_File, nullptr)), m_Close(std::exchange(other.m_Close, nullptr))
+    {}
+    HeldFile& operator=(HeldFile&& other) noexcept
+    {
+        // Through a temporary, so what this held is closed last, and assigning from itself keeps it.
+        HeldFile taken(std::move(other));
+        std::swap(m_File, taken.m_File);
+        std::swap(m_Close, taken.m_Close);
+        return *this;
+    }
+    ~HeldFile()
+    {
+        if (m_Close != nullptr)
+        {
+            m_Close(m_File);
+        }
+    }
+
+    [[nodiscard]] void* get() const noexcept
+    {
+        return m_File;
+    }
+
+  private:
+    void* m_File = nullptr;
+    Close m_Close = nullptr;
+};
+
 /// An image file held open for its check, and its stamp read through that handle.
 struct OpenedImage
 {
-    /// The open file: on Windows a HANDLE, opened for read and shared for read only, so the file can't be
-    /// written, renamed or deleted while it is held. Opaque here; closed by SignatureFunctions::closeImage.
-    void* file = nullptr;
+    /// Opened for read and shared for read only, so the file can't be written, renamed or deleted while it is held.
+    HeldFile file;
     FileStamp stamp;
 };
 
@@ -107,6 +147,9 @@ struct BoundImage
 {
     OpenedImage image;
     std::string path;
+    /// Why its image in memory wasn't compared with the file (#4022, Windows::HeldImageFile::notCompared); empty when
+    /// it was. Added to the check's note, so the tooltip says the file was checked but not compared.
+    std::string notCompared;
 };
 
 /// Why a process's image couldn't be bound (#4021), and whether the process is protected, so it never can be.
@@ -132,7 +175,7 @@ struct TrustCheck
     std::string signer;      ///< When trusted: the signing certificate's simple name; empty if unread
 };
 
-/// The calls checkSignature() makes, each taking the image's path as UTF-8. Without any of the last four,
+/// The calls checkSignature() makes, each taking the image's path as UTF-8. Without openImage or either verify call,
 /// signatures aren't checked.
 struct SignatureFunctions
 {
@@ -141,8 +184,6 @@ struct SignatureFunctions
     std::string (*errorMessage)(std::uint32_t code) = nullptr;
     /// The file opened for its check, with its stamp; nullopt when it can't be opened or its stamp read.
     std::optional<OpenedImage> (*openImage)(const std::string& path) = nullptr;
-    /// Closes what openImage() opened.
-    void (*closeImage)(void* file) = nullptr;
     /// WinVerifyTrust's answer for the file's own (embedded) signature, read through @p file (the handle
     /// openImage() gave): result 0 when it is trusted.
     TrustCheck (*verifyEmbeddedSignature)(const std::string& path, void* file) = nullptr;
@@ -156,8 +197,8 @@ struct SignatureFunctions
     /// it and the publisher is the checked file's. Nullable: no publisher is read.
     std::string (*readPublisher)(const std::string& path, void* file) = nullptr;
     /// The file @p process's image was mapped from, bound and held (#4021; Windows::openProcessImageFile()), with
-    /// its stamp; or why it can't be, and whether the process is protected (then it is checked by its path). Close
-    /// the file with closeImage(). Nullable: a process's image is opened by the path it was asked for, with
+    /// its stamp; or why it can't be, and whether the process is protected (then it is checked by its path).
+    /// Nullable: a process's image is opened by the path it was asked for, with
     /// openImage().
     std::expected<BoundImage, BindFailure> (*openProcessImage)(const ImageProcess& process) = nullptr;
     /// Whether @p process has exited (#4059): gone, its PID reused, or exited with its object only held open. The
@@ -343,26 +384,6 @@ class SignatureCache
     return (code & SEVERITY_BIT) != 0 ? std::format("error 0x{:08X}", code) : std::format("error {}", code);
 }
 
-/// Closes an OpenedImage's file when it goes out of scope.
-class ImageCloser
-{
-  public:
-    ImageCloser(void (*close)(void*), void* file) noexcept : m_Close(close), m_File(file)
-    {}
-    ImageCloser(const ImageCloser&) = delete;
-    ImageCloser& operator=(const ImageCloser&) = delete;
-    ImageCloser(ImageCloser&&) = delete;
-    ImageCloser& operator=(ImageCloser&&) = delete;
-    ~ImageCloser()
-    {
-        m_Close(m_File);
-    }
-
-  private:
-    void (*m_Close)(void*);
-    void* m_File;
-};
-
 /// A check's answer and the publisher read with it, through the same handle (#3703, #4021).
 struct ImageCheck
 {
@@ -389,7 +410,7 @@ struct ImageCheck
     }
 }
 
-/// The check of @p image, held open (and closed here), as @p path: the embedded signature, else the catalogs, both
+/// The check of @p image, which the caller holds open, as @p path: the embedded signature, else the catalogs, both
 /// read through its handle, and with @p withPublisher the publisher while it is held; from @p cache (nullable) when
 /// it already holds @p cacheKey with the same file stamp.
 [[nodiscard]] inline ImageCheck checkHeldImage(const SignatureFunctions& fns,
@@ -399,7 +420,6 @@ struct ImageCheck
                                                const OpenedImage& image,
                                                bool withPublisher)
 {
-    const ImageCloser closer(fns.closeImage, image.file);
     const FileStamp& stamp = image.stamp;
     ImageCheck answer;
     if (cache != nullptr)
@@ -410,8 +430,8 @@ struct ImageCheck
             return answer;
         }
     }
-    TrustCheck embedded = fns.verifyEmbeddedSignature(path, image.file);
-    std::optional<TrustCheck> catalog = embedded.result == 0 ? std::nullopt : fns.verifyCatalogSignature(path, image.file);
+    TrustCheck embedded = fns.verifyEmbeddedSignature(path, image.file.get());
+    std::optional<TrustCheck> catalog = embedded.result == 0 ? std::nullopt : fns.verifyCatalogSignature(path, image.file.get());
     const SignatureVerdict verdict =
         classifySignature(embedded.result, catalog.has_value() ? std::optional<std::int32_t>(catalog->result) : std::nullopt);
     SignatureCheck& check = answer.check;
@@ -429,7 +449,7 @@ struct ImageCheck
         check.signer = std::move(catalog->signer);
     }
     answer.verified = true;
-    answer.publisher = withPublisher ? readHeldPublisher(fns, path, image.file) : std::string{};
+    answer.publisher = withPublisher ? readHeldPublisher(fns, path, image.file.get()) : std::string{};
     if (cache != nullptr && verdict.signature != ImageSignature::Unknown)
     {
         cache->store(cacheKey, stamp, check, answer.publisher);
@@ -440,8 +460,7 @@ struct ImageCheck
 /// Whether @p fns has every call a signature check needs.
 [[nodiscard]] inline bool canCheckSignatures(const SignatureFunctions& fns) noexcept
 {
-    return fns.openImage != nullptr && fns.closeImage != nullptr && fns.verifyEmbeddedSignature != nullptr &&
-           fns.verifyCatalogSignature != nullptr;
+    return fns.openImage != nullptr && fns.verifyEmbeddedSignature != nullptr && fns.verifyCatalogSignature != nullptr;
 }
 
 /// The note on a process's check when the file its image was mapped from can't be bound (#4021): @p why.
@@ -472,17 +491,13 @@ struct ImageCheck
         std::expected<BoundImage, BindFailure> bound = fns.openProcessImage(*process);
         if (bound.has_value())
         {
-            std::string boundKey;
-            try
+            const std::string notCompared = std::move(bound->notCompared);
+            ImageCheck held = checkHeldImage(fns, cache, bound->path, pathKey(bound->path), bound->image, true);
+            if (!notCompared.empty())
             {
-                boundKey = pathKey(bound->path);
+                held.check.note += held.check.note.empty() ? "I" + notCompared.substr(1) : "; " + notCompared;
             }
-            catch (...)
-            {
-                fns.closeImage(bound->image.file); // checkHeldImage() closes it from here on
-                throw;
-            }
-            return checkHeldImage(fns, cache, bound->path, boundKey, bound->image, true);
+            return held;
         }
         if (!bound.error().protectedProcess)
         {
@@ -533,7 +548,7 @@ checkSignature(const SignatureFunctions& fns, SignatureCache* cache, const std::
 [[nodiscard]] inline std::string
 readImagePublisher(const SignatureFunctions& fns, const std::string& path, const std::optional<ImageProcess>& process)
 {
-    if (fns.readPublisher == nullptr || fns.closeImage == nullptr)
+    if (fns.readPublisher == nullptr)
     {
         return {};
     }
@@ -542,8 +557,7 @@ readImagePublisher(const SignatureFunctions& fns, const std::string& path, const
         std::expected<BoundImage, BindFailure> bound = fns.openProcessImage(*process);
         if (bound.has_value())
         {
-            const ImageCloser closer(fns.closeImage, bound->image.file);
-            return readHeldPublisher(fns, bound->path, bound->image.file);
+            return readHeldPublisher(fns, bound->path, bound->image.file.get());
         }
         if (!bound.error().protectedProcess)
         {
@@ -560,8 +574,7 @@ readImagePublisher(const SignatureFunctions& fns, const std::string& path, const
     {
         return {};
     }
-    const ImageCloser closer(fns.closeImage, image->file);
-    return readHeldPublisher(fns, path, image->file);
+    return readHeldPublisher(fns, path, image->file.get());
 }
 
 } // namespace Platform::WindowsSignature

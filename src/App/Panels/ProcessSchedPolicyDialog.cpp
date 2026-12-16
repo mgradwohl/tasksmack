@@ -98,8 +98,7 @@ void ProcessSchedPolicyDialog::open(Platform::ProcessTarget target,
         choose(current);
     }
     m_Confirming = false;
-    m_ShowRequested = true;
-    m_DismissRequested = false; // a dismiss() the last dialog never consumed must not close this one
+    m_Popup.request(); // which drops a dismiss() the last dialog never consumed
 }
 
 void ProcessSchedPolicyDialog::choose(Platform::SchedPolicy policy) noexcept
@@ -127,13 +126,7 @@ std::optional<SchedPolicySetting> ProcessSchedPolicyDialog::setting() const noex
 
 std::optional<SchedPolicySetting> ProcessSchedPolicyDialog::render()
 {
-    if (m_ShowRequested)
-    {
-        ImGui::OpenPopup(SCHED_POLICY_POPUP_ID);
-        m_ShowRequested = false;
-    }
-    m_Open = ImGui::IsPopupOpen(SCHED_POLICY_POPUP_ID);
-    if (!m_Open)
+    if (!m_Popup.beginFrame(SCHED_POLICY_POPUP_ID))
     {
         return std::nullopt;
     }
@@ -153,11 +146,9 @@ std::optional<SchedPolicySetting> ProcessSchedPolicyDialog::render()
         return applied;
     }
     UI::Widgets::keepCurrentWindowInViewport();
-    if (std::exchange(m_DismissRequested, false))
+    if (m_Popup.closeIfDismissed())
     {
-        m_Open = false;
         m_Confirming = false;
-        ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
         return applied;
     }
@@ -233,9 +224,8 @@ std::optional<SchedPolicySetting> ProcessSchedPolicyDialog::renderFooter(bool es
                 break;
             }
             applied = now;
-            m_Open = false;
             m_Confirming = false;
-            ImGui::CloseCurrentPopup();
+            m_Popup.close();
         }
         break;
     case UI::Widgets::DialogFooterAction::Secondary:
@@ -244,9 +234,8 @@ std::optional<SchedPolicySetting> ProcessSchedPolicyDialog::renderFooter(bool es
             m_Confirming = false; // Back: to the choices, as they were
             break;
         }
-        m_Open = false;
         m_Confirming = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
         break;
     case UI::Widgets::DialogFooterAction::None:
     case UI::Widgets::DialogFooterAction::Leading:

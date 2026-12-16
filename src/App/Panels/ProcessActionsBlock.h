@@ -13,6 +13,7 @@
 // measure() reports; render() draws them there. Neither creates a probe: the IProcessActions stays
 // owned by ProcessDetailsPanel and is passed in each frame.
 
+#include "Domain/ProcessState.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/SchedPolicy.h"
@@ -89,6 +90,8 @@ struct Context
     std::optional<std::int32_t> currentNice;
     const Platform::CpuAffinity* currentAffinity = nullptr; ///< Ticks the affinity dialog's boxes (#1887); null: every CPU
     bool efficiencyMode = false;                            ///< The process is in Efficiency mode: its checkbox is ticked (#3071)
+    char stateCode =
+        Domain::UNKNOWN_PROCESS_STATE.code; ///< The process's state: Suspend or Resume is off where it would do nothing (#4757)
     /// The process's scheduling policy, chosen in the Set scheduling policy dialog when it offers it (#3086)
     Platform::SchedPolicy currentSchedPolicy = Platform::SchedPolicy::Unknown;
     std::uint32_t currentRtPriority = 0; ///< FIFO's or RR's priority, the slider's start (#3219)

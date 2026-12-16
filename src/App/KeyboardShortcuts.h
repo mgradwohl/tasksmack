@@ -8,6 +8,8 @@
 // adapter that reads this frame's keys is App/KeyboardInput.cpp, and the Processes table's
 // row-stepping math is App/Panels/ProcessTableNavigation.h.
 
+#include "MainTabId.h"
+
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -21,6 +23,7 @@ enum class FunctionKey : std::uint8_t
 {
     F1,
     F2,
+    F3,
     F5,
     F6,
     F7,
@@ -35,6 +38,7 @@ enum class ShortcutAction : std::uint8_t
     None,
     ShowHelp,       ///< F1: the Help window, which lists these shortcuts (#172); About is reached from it
     OpenSettings,   ///< F2: the Settings dialog
+    OpenAlerts,     ///< F3: the Alerts dialog (#5170): the alerts' settings and this session's list
     ToggleTreeView, ///< F5: Processes list <-> tree (Processes tab only)
     SortMenu,       ///< F6: the Processes table's "Sort by" menu (Processes tab only, #3097)
     RaisePriority,  ///< F7: the selected process one priority step higher (Processes tab only, #3097)
@@ -54,10 +58,16 @@ struct FunctionKeyBinding
 
 /// The function-key map, in key order. The single source for the shell's dispatch and for the
 /// shortcut list in the Help window.
-inline constexpr std::array<FunctionKeyBinding, 8> FUNCTION_KEY_BINDINGS{
+inline constexpr std::array<FunctionKeyBinding, 9> FUNCTION_KEY_BINDINGS{
     {
         {.key = FunctionKey::F1, .action = ShortcutAction::ShowHelp, .keyLabel = "F1", .description = "Help: shortcuts, columns and tabs"},
         {.key = FunctionKey::F2, .action = ShortcutAction::OpenSettings, .keyLabel = "F2", .description = "Settings"},
+        {
+            .key = FunctionKey::F3,
+            .action = ShortcutAction::OpenAlerts,
+            .keyLabel = "F3",
+            .description = "Alerts: what to watch, and this session's list",
+        },
         {.key = FunctionKey::F5, .action = ShortcutAction::ToggleTreeView, .keyLabel = "F5", .description = "List / tree view"},
         {
             .key = FunctionKey::F6,
@@ -159,10 +169,11 @@ struct ShortcutHelpEntry
 
 /// Every keyboard shortcut, for the Help window (#172): the function keys above, then the Processes
 /// table's navigation (ProcessTableNavigation.h), Process Details' keys and the older chords.
-inline constexpr std::array<ShortcutHelpEntry, 24> SHORTCUT_HELP{
+inline constexpr std::array<ShortcutHelpEntry, 25> SHORTCUT_HELP{
     {
         {.keys = "F1", .description = "Help: shortcuts, columns and tabs", .area = ShortcutArea::Global},
         {.keys = "F2", .description = "Settings", .area = ShortcutArea::Global},
+        {.keys = "F3", .description = "Alerts: what to watch, and this session's list", .area = ShortcutArea::Global},
         {.keys = "F5", .description = "List / tree view", .area = ShortcutArea::Processes},
         {.keys = "F6", .description = "Sort by: pick the sort column (again: reverse it)", .area = ShortcutArea::Processes},
         {
@@ -212,23 +223,23 @@ enum class ShortcutTarget : std::uint8_t
     ProcessDetails, ///< The Process Details tab
 };
 
-/// The panel a tab-sensitive @p action goes to with @p activeTab (the shell's tab event name) on show:
+/// The panel a tab-sensitive @p action goes to with @p activeTab on show:
 /// F5, F6, F7 and F8 to the Processes table only; F9 to Processes or Process Details, each with its own confirm.
 /// Anything else, or another tab (the System tab has no selection): None.
-[[nodiscard]] constexpr ShortcutTarget tabShortcutTarget(ShortcutAction action, std::string_view activeTab) noexcept
+[[nodiscard]] constexpr ShortcutTarget tabShortcutTarget(ShortcutAction action, MainTab activeTab) noexcept
 {
     if (action == ShortcutAction::ToggleTreeView || action == ShortcutAction::SortMenu || action == ShortcutAction::RaisePriority ||
         action == ShortcutAction::LowerPriority)
     {
-        return (activeTab == "Processes") ? ShortcutTarget::Processes : ShortcutTarget::None;
+        return (activeTab == MainTab::Processes) ? ShortcutTarget::Processes : ShortcutTarget::None;
     }
     if (action == ShortcutAction::KillSelected)
     {
-        if (activeTab == "Processes")
+        if (activeTab == MainTab::Processes)
         {
             return ShortcutTarget::Processes;
         }
-        if (activeTab == "ProcessDetails")
+        if (activeTab == MainTab::ProcessDetails)
         {
             return ShortcutTarget::ProcessDetails;
         }

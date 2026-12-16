@@ -134,6 +134,7 @@ BatteryScan scanBatteries(const BatteryDeviceFunctions& api)
         if (api.deviceIoControl(
                 device.get(), IOCTL_BATTERY_QUERY_INFORMATION, &query, sizeof(query), &battery, sizeof(battery), &bytes, nullptr) == FALSE)
         {
+            scan.skippedBattery = true; // Its tag says there is one
             continue;
         }
 
@@ -154,6 +155,7 @@ BatteryScan scanBatteries(const BatteryDeviceFunctions& api)
         // Kept open, with its tag, for the samples' status queries until the next rescan (#4030)
         scan.devices.push_back(BatteryDevice{
             .handle = std::shared_ptr<void>(std::move(device)),
+            .path = path,
             .tag = tag,
             .capabilities = battery.Capabilities,
         });

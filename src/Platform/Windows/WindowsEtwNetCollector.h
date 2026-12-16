@@ -113,6 +113,7 @@ class WindowsEtwNetCollector final : public IUdpTrafficCollector
     /// Why it isn't counting, for Settings (#3879): TaskSmack isn't running as administrator (known from the start,
     /// so it is said before the setting is turned on), or the last start() failed; empty otherwise. No I/O.
     [[nodiscard]] std::string problem() const override;
+    [[nodiscard]] std::uint64_t problemVersion() const noexcept override;
 
     /// The consumer's per-event callback (EVENT_TRACE_LOGFILEW::EventRecordCallback). @p record's
     /// UserContext is the collector. Public so tests can feed it fabricated records.
@@ -163,13 +164,14 @@ class WindowsEtwNetCollector final : public IUdpTrafficCollector
     void logLostEvents();
 
     Functions m_Fns;
-    mutable std::mutex m_ControlMutex; // start(), stop(), the lost-events query
-    bool m_Elevated = false;           // Read once at construction: a process's elevation doesn't change (#3879)
-    mutable std::mutex m_ProblemMutex; // Its own, so Settings' read never waits on a start() in progress
-    std::string m_Problem;             // Guarded by m_ProblemMutex: why the last start() failed (#3879)
-    std::wstring m_SessionName;        // Guarded by m_ControlMutex; empty when stopped
-    ULONG64 m_SessionId = 0;           // Guarded by m_ControlMutex
-    ULONG64 m_ConsumerHandle = 0;      // Guarded by m_ControlMutex
+    mutable std::mutex m_ControlMutex;              // start(), stop(), the lost-events query
+    bool m_Elevated = false;                        // Read once at construction: a process's elevation doesn't change (#3879)
+    mutable std::mutex m_ProblemMutex;              // Its own, so Settings' read never waits on a start() in progress
+    std::string m_Problem;                          // Guarded by m_ProblemMutex: why the last start() failed (#3879)
+    std::atomic<std::uint64_t> m_ProblemVersion{1}; // One more each time m_Problem is set (#4382); never 0
+    std::wstring m_SessionName;                     // Guarded by m_ControlMutex; empty when stopped
+    ULONG64 m_SessionId = 0;                        // Guarded by m_ControlMutex
+    ULONG64 m_ConsumerHandle = 0;                   // Guarded by m_ControlMutex
 
     std::atomic<bool> m_Running{false};
     std::atomic<bool> m_Delivering{false};

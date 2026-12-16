@@ -501,20 +501,17 @@ std::optional<FindHandlesAction> FindHandlesDialog::render(const ProcessList& pr
 {
     // Before every early return: a search that finishes while the dialog is closed still frees its thread (#3893).
     retireIdleWorker();
-    if (m_ShowRequested)
+    if (m_Popup.openRequested())
     {
-        ImGui::OpenPopup(FIND_HANDLES_POPUP_ID);
-        m_ShowRequested = false;
         m_FocusQuery = true;
     }
-    m_Open = ImGui::IsPopupOpen(FIND_HANDLES_POPUP_ID);
-    if (!m_Open)
+    if (!m_Popup.beginFrame(FIND_HANDLES_POPUP_ID))
     {
         return std::nullopt;
     }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const std::string title = std::string(ICON_FA_MAGNIFYING_GLASS "  Find handles") + FIND_HANDLES_POPUP_ID;
+    static const std::string title = std::string(ICON_FA_MAGNIFYING_GLASS "  Find handles") + FIND_HANDLES_POPUP_ID; // a constant (#4382)
     UI::Widgets::centerNextDialog(m_LastWorkSize);
     const float width = std::min((FIND_HANDLES_DIALOG_WIDTH_EM * ImGui::GetFontSize()) + (ImGui::GetStyle().WindowPadding.x * 2.0F),
                                  UI::DialogMetrics::computeDialogMaxExtent(viewport->WorkSize.x));
@@ -547,7 +544,17 @@ std::optional<FindHandlesAction> FindHandlesDialog::render(const ProcessList& pr
     const SearchPublication empty;
     const SearchPublication& shown = current != nullptr ? *current : empty;
     action = renderResults(shown);
-    ImGui::TextColored(theme.scheme().textMuted, "%s", findHandlesStatus(shown, workerReturned).c_str());
+    // The status line is built again only for a new publication (or when the worker returns), not every frame (#4382).
+    // The cache keeps the publication it was built for alive, so a new one can never be mistaken for it by address.
+    if (!m_StatusBuilt || m_StatusFor != current || m_StatusWorkerReturned != workerReturned)
+    {
+        m_StatusText = findHandlesStatus(shown, workerReturned);
+        m_StatusFor = current;
+        m_StatusWorkerReturned = workerReturned;
+        m_StatusBuilt = true;
+        ++m_StatusBuilds;
+    }
+    ImGui::TextColored(theme.scheme().textMuted, "%s", m_StatusText.c_str());
 
     // Another user's processes (or, on Windows, an elevated or protected one): an administrator can search them,
     // after one prompt.
@@ -578,8 +585,7 @@ std::optional<FindHandlesAction> FindHandlesDialog::render(const ProcessList& pr
     if (pressed == UI::Widgets::DialogFooterAction::Primary || escaped || (action.has_value() && action->showDetails))
     {
         // A search still running keeps going: its results are there when the dialog opens again.
-        m_Open = false;
-        ImGui::CloseCurrentPopup();
+        m_Popup.close();
     }
     ImGui::EndPopup();
     return action;

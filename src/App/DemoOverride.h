@@ -20,7 +20,7 @@
 //   details=<overview|gpu|npu|network>   Process Details brought forward, with that tab
 //   machine=<overview|cores|gpu|npu|network>   the machine (hostname) tab brought forward, with
 //                                 that sub-tab (as TASKSMACK_MACHINE_TAB names one, #2869)
-//   open=<help|about|settings>    the Help window, the About dialog or the Settings dialog
+//   open=<help|about|settings|alerts>   the Help window, the About, Settings or Alerts dialog
 //   close=dialog                  closes them
 //   theme=<id>                    a loaded theme, applied as Settings applies one
 //   section=<name>                expands that section of Process Details' Overview (modules,
@@ -98,7 +98,7 @@ struct MachineAction
     [[nodiscard]] bool operator==(const MachineAction&) const = default;
 };
 
-/// open=<help|about|settings>
+/// open=<help|about|settings|alerts>
 struct OpenAction
 {
     SelectOverride::StartupDialog dialog = SelectOverride::StartupDialog::Help;

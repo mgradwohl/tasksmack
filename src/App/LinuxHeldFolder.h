@@ -53,6 +53,8 @@ class LinuxHeldFolder final : public Platform::IHandedOverFolder
     /// The file's descriptor, as a void* (the interface's handle): (void*)(intptr_t)fd, which the caller closes.
     [[nodiscard]] std::expected<void*, std::string> openLockFile(const std::filesystem::path& name) const override;
     [[nodiscard]] std::expected<std::optional<std::string>, std::string> readFile(const std::filesystem::path& relative) const override;
+    /// Always refused (#4808): the folder is saved through posixFolderFd() (UserConfig's writeIntoFolderFd()), one save
+    /// path that keeps the old file's owner, mode and access control list.
     [[nodiscard]] std::expected<void, std::string> replaceFile(const std::filesystem::path& name, std::string_view contents) const override;
     [[nodiscard]] std::expected<void, std::string> createFolder(const std::filesystem::path& name) const override;
     [[nodiscard]] std::expected<std::vector<std::filesystem::path>, std::string>
@@ -60,7 +62,7 @@ class LinuxHeldFolder final : public Platform::IHandedOverFolder
 
     /// The folder's descriptor (O_PATH), for UserConfig's save (writeIntoFolderFd(), #4546), which keeps the old file's
     /// owner, mode and access control list. Valid while this object lives.
-    [[nodiscard]] int posixFolderFd() const noexcept override
+    [[nodiscard]] std::optional<int> posixFolderFd() const noexcept override
     {
         return m_Folder.get();
     }

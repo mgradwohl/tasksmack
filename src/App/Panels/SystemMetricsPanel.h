@@ -12,12 +12,14 @@
 #include "App/Panels/StorageSection.h"
 #include "App/SelectOverride.h"
 #include "Core/Event.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/GPUModel.h"
 #include "Domain/ISamplable.h"
 #include "Domain/Numeric.h"
 #include "Domain/ProcessModel.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorModel.h"
 #include "Domain/SharedHistory.h"
 #include "Domain/StorageModel.h"
 #include "Domain/StorageSnapshot.h"
@@ -39,6 +41,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -141,6 +144,22 @@ class SystemMetricsPanel : public Panel
         m_ProcessModel = std::move(model);
     }
 
+    /// The alerts (#3078) this panel's sampler hands its readings to, from the composition root (ShellPanels). Set
+    /// before onAttach(); none by default.
+    void setAlertMonitor(std::shared_ptr<Domain::AlertMonitor> alerts) noexcept
+    {
+        m_Alerts = std::move(alerts);
+    }
+
+    /// The System Information tab's sensor sampler (#2737), whose sensors with a home are drawn on this panel's
+    /// tabs (#4876): core temperatures on CPU Cores, the CPU's on the Overview's CPU chart, disks' on their cards,
+    /// a GPU's own on the GPU tab, the battery's under the Battery chart. Read only; held as a weak_ptr, like the
+    /// process model, so the owner's detach leaves no dangling model.
+    void setSensorModel(std::weak_ptr<Domain::SensorModel> model)
+    {
+        m_SensorModel = std::move(model);
+    }
+
     /// Handle application events (history/refresh changes)
     void onEvent(Core::Event& event) override;
 
@@ -192,6 +211,10 @@ class SystemMetricsPanel : public Panel
         m_RequestedTab = SelectOverride::PendingMachineTab(tab);
     }
 
+    /// Whether the CPU Cores sub-tab is there, which it isn't on a machine with one CPU; none before the first sample,
+    /// which says how many there are.
+    [[nodiscard]] std::optional<bool> showsCpuCoresTab() const;
+
     /// Whether a requestTab() request is still waiting for its sub-tab to show.
     [[nodiscard]] bool requestedTabPending() const noexcept
     {
@@ -201,6 +224,8 @@ class SystemMetricsPanel : public Panel
   private:
     SystemMetricsProbeFactories m_Factories; ///< Set by the test seams only; empty: the composition root's
     void renderOverview();
+    /// The sensors placed on this panel's tabs (#4876), from the newest sensor read; nullptr before the first.
+    [[nodiscard]] const Domain::SensorHomes* sensorHomes() const noexcept;
 
     /// Which models their sampler's start hook has seeded (#2731). Shared with the hooks, so neither side
     /// depends on the other's lifetime; waitForFirstSample() polls it.
@@ -217,14 +242,17 @@ class SystemMetricsPanel : public Panel
     };
 
     /// A sampler for one model on its own named thread (#2731), started: @p hook builds the model's
-    /// probe(s) and seeds it there, before the first pass.
+    /// probe(s) and seeds it there, before the first pass. @p alerts, if any, reads each pass's sample after the model.
     [[nodiscard]] std::unique_ptr<Domain::BackgroundSampler> startSampler(std::string_view threadName,
                                                                           const std::shared_ptr<Domain::ISamplable>& model,
                                                                           std::string name,
-                                                                          std::function<void()> hook) const;
+                                                                          std::function<void()> hook,
+                                                                          const std::shared_ptr<Domain::AlertTap>& alerts = nullptr) const;
 
     // One sampler per data domain (#2731): CPU, memory, network and power; the disks; the GPUs and NPUs.
     // A slow source holds up only its own thread, and each model publishes with its own timestamp.
+    std::shared_ptr<Domain::AlertMonitor> m_Alerts; ///< The alerts (#3078), or none
+    std::shared_ptr<Domain::AlertTap> m_AlertTap;   ///< Held here: a sampler keeps only a weak_ptr
     std::unique_ptr<Domain::BackgroundSampler> m_SystemSampler;
     std::unique_ptr<Domain::BackgroundSampler> m_StorageSampler;
     std::unique_ptr<Domain::BackgroundSampler> m_GpuSampler;
@@ -241,6 +269,9 @@ class SystemMetricsPanel : public Panel
     std::shared_ptr<const Domain::SystemPublication> m_SystemPublication;
     std::shared_ptr<const Domain::StoragePublication> m_StoragePublication;
     std::shared_ptr<const Domain::GPUPublication> m_GPUPublication;
+    // The sensor sampler's (#4876), owned by the System Information panel and locked where adopted.
+    std::weak_ptr<Domain::SensorModel> m_SensorModel;
+    std::shared_ptr<const Domain::SensorPublication> m_SensorPublication;
     // One generation per source the charts draw from -- the system, storage and GPU publications and
     // the process histories -- each taken when that source is adopted, so a chart keeps its reduced
     // points and window maxima until its own data changes (HistoryChartConfig::dataGeneration, #1139),
@@ -288,6 +319,7 @@ class SystemMetricsPanel : public Panel
     struct BatteryDetailsCache
     {
         std::uint64_t systemVersion = 0;
+        std::uint64_t sensorsVersion = 0; // The battery's own sensors are rows too (#4876)
         std::uint64_t generation = 0;
         std::vector<CpuDetailsText::Row> rows;
     } m_BatteryDetails;

@@ -64,10 +64,10 @@ class IProcessProbe
     virtual ~IProcessProbe() = default;
 
     IProcessProbe() = default;
-    IProcessProbe(const IProcessProbe&) = default;
-    IProcessProbe& operator=(const IProcessProbe&) = default;
-    IProcessProbe(IProcessProbe&&) = default;
-    IProcessProbe& operator=(IProcessProbe&&) = default;
+    IProcessProbe(const IProcessProbe&) = delete;
+    IProcessProbe& operator=(const IProcessProbe&) = delete;
+    IProcessProbe(IProcessProbe&&) = delete;
+    IProcessProbe& operator=(IProcessProbe&&) = delete;
 
     /// Returns raw counters for all visible processes (stateless read).
     [[nodiscard]] virtual std::vector<ProcessCounters> enumerate() = 0;

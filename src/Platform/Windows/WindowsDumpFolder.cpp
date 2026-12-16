@@ -272,9 +272,9 @@ bool tokenCanOwnAsAdministrators()
     {
         return false;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - GetTokenInformation fills a TOKEN_GROUPS
+    // GetTokenInformation fills a TOKEN_GROUPS
     const auto* groups = reinterpret_cast<const TOKEN_GROUPS*>(buffer.data());
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay) - a counted ANYSIZE_ARRAY
+    // a counted ANYSIZE_ARRAY
     const std::span<const SID_AND_ATTRIBUTES> entries(groups->Groups, groups->GroupCount);
     constexpr DWORD OWNER_USABLE = SE_GROUP_ENABLED | SE_GROUP_OWNER;
     return std::ranges::any_of(entries,

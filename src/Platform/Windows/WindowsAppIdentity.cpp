@@ -74,10 +74,7 @@ struct CoTaskMemDeleter
 [[nodiscard]] std::string windowAppUserModelId(HWND window)
 {
     ComPtr<IPropertyStore> store;
-    if (FAILED(SHGetPropertyStoreForWindow(
-            window,
-            IID_IPropertyStore,
-            reinterpret_cast<void**>(store.releaseAndGetAddressOf())))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (FAILED(SHGetPropertyStoreForWindow(window, IID_IPropertyStore, reinterpret_cast<void**>(store.releaseAndGetAddressOf()))))
     {
         return {};
     }
@@ -95,7 +92,7 @@ struct CoTaskMemDeleter
 
 BOOL CALLBACK guardedWindowCallback(HWND window, LPARAM param) noexcept
 {
-    // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-reinterpret-cast) - EnumWindows' LPARAM
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) - EnumWindows' LPARAM
     auto* visitor = reinterpret_cast<WindowVisitor*>(param);
     if (visitor == nullptr || !visitor->visit)
     {
@@ -137,10 +134,13 @@ void windowAppUserModelIds(std::span<const TopLevelWindow> windows, std::span<co
     }
     for (const TopLevelWindow& window : windows)
     {
-        // An unowned, answering window of a process asked about (the walk kept the visible ones only).
-        DWORD pid = 0;
-        if (window.hung || GetWindowThreadProcessId(window.window, &pid) == 0 || pid == 0 ||
-            !std::ranges::binary_search(pids, static_cast<std::uint32_t>(pid)) || GetWindow(window.window, GW_OWNER) != nullptr)
+        // An unowned, answering window of a process asked about (the walk kept the visible ones only). Its process and
+        // owner as the walk read them (#5180), else asked here.
+        DWORD pid = window.pid;
+        const bool fromWalk = pid != 0;
+        if (window.hung || (!fromWalk && GetWindowThreadProcessId(window.window, &pid) == 0) || pid == 0 ||
+            !std::ranges::binary_search(pids, static_cast<std::uint32_t>(pid)) ||
+            (fromWalk ? window.owned : GetWindow(window.window, GW_OWNER) != nullptr))
         {
             continue;
         }
@@ -163,11 +163,7 @@ std::string appDisplayName(const std::string& appUserModelId)
     }
     const std::wstring path = L"shell:AppsFolder\\" + WinString::utf8ToWide(appUserModelId);
     ComPtr<IShellItem> item;
-    if (FAILED(SHCreateItemFromParsingName(
-            path.c_str(),
-            nullptr,
-            IID_IShellItem,
-            reinterpret_cast<void**>(item.releaseAndGetAddressOf())))) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_IShellItem, reinterpret_cast<void**>(item.releaseAndGetAddressOf()))))
     {
         return {};
     }
