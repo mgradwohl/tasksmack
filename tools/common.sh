@@ -123,7 +123,8 @@ _python_meets_min() {
 
 # Find the first Python >= 3.14 interpreter in the project venv or PATH.
 # Order: the POSIX venv (.venv/bin/python), the Windows venv that setup-dev.ps1 creates
-# (.venv/Scripts/python.exe, used from Git Bash; #2276), then python3.14, python3, python on PATH.
+# (.venv/Scripts/python.exe, used from Git Bash; #2276), then python3.15 (the version setup-dev.sh installs),
+# python3.14, python3, python on PATH. 3.14 stays the minimum: the lockfiles install on both, and it's Ubuntu 26.04's.
 # The Windows venv is a candidate only on a Windows bash (Git Bash, MSYS2 or Cygwin: OSTYPE msys*
 # or cygwin*, and recent Git for Windows reports cygwin), the split
 # cmake/Dependencies.cmake makes on CMAKE_HOST_WIN32. In WSL, a checkout shared with Windows has
@@ -139,7 +140,7 @@ find_python() {
     case "${OSTYPE:-}" in
         msys* | cygwin*) candidates+=("${repo_root}/.venv/Scripts/python.exe") ;;
     esac
-    for exe in "${candidates[@]}" python3.14 python3 python; do
+    for exe in "${candidates[@]}" python3.15 python3.14 python3 python; do
         if _python_meets_min "$exe"; then
             command -v "$exe"
             return 0

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # tools/profile-perf.sh — Capture a Linux perf CPU trace for TaskSmack.
+# Linux only (#4512): Linux perf. Windows' profiler is ETW: tools/profile-etw.ps1 and tools/analyze-etw.ps1.
 #
 # Usage:
 #   ./tools/profile-perf.sh app   [--preset <preset>] [--skip-build]

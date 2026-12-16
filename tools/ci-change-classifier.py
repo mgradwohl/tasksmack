@@ -149,6 +149,21 @@ AUTOMATION = {
     ),
     ".github/CODEOWNERS": "review routing, read only by GitHub.",
     ".github/actionlint.yaml": "actionlint's configuration, read only by the pre-commit actionlint hook.",
+    # The release dashboard (#4524, #4545). Its page is under docs/, and release-dashboard.yml runs on a change
+    # to any of these. The generator only ever runs on Ubuntu. The docs site's smoke test isn't here: its own
+    # tool test guards a Windows fault (#4528), so it needs the Windows build's ctest.
+    ".github/workflows/release-dashboard.yml": (
+        "generates and publishes the dashboard's data. No workflow calls it and no build reads it; "
+        "tests/tools/test_workflow_run_steps.py runs its steps, in automation-checks."
+    ),
+    "tools/release-dashboard.py": (
+        "the dashboard's generator, run only by release-dashboard.yml; its tool test runs in automation-checks."
+    ),
+    "tests/tools/test_release_dashboard.py": "the generator's tool test, run by ctest and by automation-checks.",
+    "tests/tools/fixtures/release-dashboard/index.json": "the generator's output for its made-up repository, read by its tool test and the smoke test.",
+    "tests/tools/fixtures/release-dashboard/v1.0.0.json": "the generator's output for its made-up repository, read by its tool test and the smoke test.",
+    "tests/tools/fixtures/release-dashboard/v1.1.0.json": "the generator's output for its made-up repository, read by its tool test and the smoke test.",
+    "tests/tools/fixtures/release-dashboard/v1.2.0.json": "the generator's output for its made-up repository, read by its tool test and the smoke test.",
 }
 
 # Local developer tools (#4248): the performance, profiling and idle-measurement scripts a developer runs by
@@ -166,11 +181,12 @@ DEV_TOOLS = {
     "tools/analyze-perf.sh": f"{_LOCAL} (test_analyze_perf_sh.py).",
     "tools/time-trace.sh": f"{_LOCAL}; CMakeLists.txt names it only in a message().",
     "tools/pgo.sh": f"{_LOCAL} (test_pgo_sh.py); CMakeLists.txt names it only in a comment.",
-    "tools/measure-idle.sh": f"{_LOCAL}; its readers are idle-sample.py and resize-perf-summary.awk.",
+    "tools/measure-idle.sh": f"{_LOCAL}; its readers are idle-sample.py, pidstat-threads.awk and resize-perf-summary.awk.",
     "tools/idle-sample.py": f"{_LOCAL} (test_idle_sample.py), measure-idle.sh's sampler.",
+    "tools/pidstat-threads.awk": f"{_LOCAL} (test_pidstat_threads_awk.py), measure-idle.sh's reader.",
     "tools/resize-perf-summary.awk": f"{_LOCAL} (test_resize_perf_summary_awk.py), measure-idle.sh's reader.",
     "tools/ui-compare.sh": f"{_LOCAL}; it builds two refs in scratch worktrees, never in CI.",
-    "tools/ui-compare-report.py": f"{_LOCAL} (test_ui_compare_report.py), ui-compare.sh's report.",
+    "tools/ui-compare-report.py": f"{_LOCAL} (test_ui_compare_report.py), the report ui-compare.sh and ui-compare.ps1 write.",
     # Windows
     "tools/bench.ps1": f"{_LOCAL} (test-bench.ps1, test-bench-across-launches.ps1); CI benchmarks run bench.sh.",
     "tools/bench-ps1-launch.py": f"{_LOCAL}: bench.ps1 -Baseline's further launch (#4198), test-bench-across-launches.ps1's.",
@@ -182,6 +198,8 @@ DEV_TOOLS = {
     "tools/TaskSmackCPU.wprp": "the ETW CPU recording profile, read only by profile-etw.ps1.",
     "tools/TaskSmackResize.wprp": "the ETW resize recording profile, read only by profile-etw-resize.ps1.",
     "tools/pgo.ps1": f"{_LOCAL} (test-pgo.ps1); CMakeLists.txt names it only in a comment.",
+    "tools/time-trace.ps1": f"{_LOCAL} (test-time-trace.ps1), time-trace.sh's Windows twin (#4907).",
+    "tools/ui-compare.ps1": f"{_LOCAL} (test-ui-compare.ps1); it builds two refs in scratch worktrees, never in CI.",
     "tools/measure-idle.ps1": f"{_LOCAL} (test-measure-idle.ps1).",
     "tools/idle-sample.ps1": f"{_LOCAL} (test-measure-idle.ps1), measure-idle.ps1's sampler.",
     "tools/resize-perf-summary.ps1": f"{_LOCAL} (test-resize-perf-summary.ps1), measure-idle.ps1's reader.",
@@ -198,6 +216,7 @@ DEV_TOOLS = {
     "tests/tools/test_profile_heap_sh.py": "profile-heap.sh's tool test, run by ctest and by dev-tools-checks.",
     "tests/tools/test_analyze_perf_sh.py": "analyze-perf.sh's tool test, run by ctest and by dev-tools-checks.",
     "tests/tools/test_idle_sample.py": "idle-sample.py's tool test, run by ctest and by dev-tools-checks.",
+    "tests/tools/test_pidstat_threads_awk.py": "pidstat-threads.awk's tool test, run by ctest and by dev-tools-checks.",
     "tests/tools/test_resize_perf_summary_awk.py": "resize-perf-summary.awk's tool test, run by ctest and by dev-tools-checks.",
     "tests/tools/test_ui_compare_report.py": "ui-compare-report.py's tool test, run by ctest and by dev-tools-checks.",
     "tests/tools/test_ui_compare_sh.py": "ui-compare.sh's tool test, run by ctest and by dev-tools-checks.",
@@ -211,6 +230,8 @@ DEV_TOOLS = {
     "tools/test-measure-idle.ps1": "measure-idle.ps1's and idle-sample.ps1's tool test, run by ctest and by dev-tools-checks.",
     "tools/test-resize-perf-summary.ps1": "resize-perf-summary.ps1's tool test, run by ctest and by dev-tools-checks.",
     "tools/test-pgo.ps1": "pgo.ps1's tool test, run by ctest and by dev-tools-checks.",
+    "tools/test-time-trace.ps1": "time-trace.ps1's tool test, run by ctest and by dev-tools-checks.",
+    "tools/test-ui-compare.ps1": "ui-compare.ps1's tool test, run by ctest and by dev-tools-checks.",
     "tools/test-ps1-compat.ps1": "the tools/*.ps1 PowerShell 5.1 test (#4319), run by ctest and by dev-tools-checks.",
 }
 
@@ -223,12 +244,14 @@ DEV_TOOL_TESTS = {
         "tests/tools/test_ci_change_classifier.py",
         "tests/tools/test_workflow_run_steps.py",
         "tests/tools/test_check_cache_prune_triggers.py",
+        "tests/tools/test_release_dashboard.py",
         "tests/tools/test_heavy_checks_push_scope.py",
         "tests/tools/test_profile_perf_sh.py",
         "tests/tools/test_pgo_sh.py",
         "tests/tools/test_profile_heap_sh.py",
         "tests/tools/test_analyze_perf_sh.py",
         "tests/tools/test_idle_sample.py",
+        "tests/tools/test_pidstat_threads_awk.py",
         "tests/tools/test_resize_perf_summary_awk.py",
         "tests/tools/test_ui_compare_report.py",
         "tests/tools/test_ui_compare_sh.py",
@@ -247,6 +270,8 @@ DEV_TOOL_TESTS = {
         "tools/test-resize-perf-summary.ps1",
         "tools/test-cmake-cache.ps1",
         "tools/test-pgo.ps1",
+        "tools/test-time-trace.ps1",
+        "tools/test-ui-compare.ps1",
         "tools/test-ps1-compat.ps1",
     ),
 }

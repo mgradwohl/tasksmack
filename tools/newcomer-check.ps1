@@ -634,8 +634,8 @@ Invoke-Step 'Quick Start on Windows' {
     $windowsLines = $quickStart -match 'Scripts\\Activate|py -3\.14|setup-dev\.ps1|automated-setup-windows'
     if ($bashOnly -and -not $windowsLines) {
         # Run it as written in the default Windows terminal, to show what a newcomer sees.
-        $code = Invoke-Shell -Shell powershell -LogName '04-quickstart-venv' -TimeoutMinutes 5 -Command 'python3.14 -m venv .venv'
-        Add-Finding "Quick Start's commands are bash only (python3.14, source .venv/bin/activate): 'python3.14 -m venv .venv' in Windows PowerShell exits $code. It also runs before any setup step has installed Python. A Windows newcomer has to skip to Automated Setup (Windows)."
+        $code = Invoke-Shell -Shell powershell -LogName '04-quickstart-venv' -TimeoutMinutes 5 -Command 'python3.15 -m venv .venv'
+        Add-Finding "Quick Start's commands are bash only (python3.15, source .venv/bin/activate): 'python3.15 -m venv .venv' in Windows PowerShell exits $code. It also runs before any setup step has installed Python. A Windows newcomer has to skip to Automated Setup (Windows)."
     }
 }
 

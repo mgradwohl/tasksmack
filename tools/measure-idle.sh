@@ -762,20 +762,9 @@ run_once() {
         die "TaskSmack exited with code ${APP_EXIT_CODE} after SIGTERM. See ${APP_LOG}."
     fi
 
-    # pidstat's "Average:" block → the same THREAD/TOTAL rows. Columns are found by header name,
-    # since sysstat versions differ in which ones they print.
+    # pidstat's "Average:" block → the same THREAD/TOTAL rows.
     if [[ "${SAMPLER}" = "pidstat" ]]; then
-        awk '
-            /^Average:/ && /%CPU/ {
-                for (i = 1; i <= NF; i++) { col[$i] = i }
-                have = 1; next
-            }
-            have && /^Average:/ {
-                tid = $col["TID"]; cpu = $col["%CPU"]; cmd = $col["Command"]
-                if (tid == "-") { printf "TOTAL %s\n", cpu }
-                else { sub(/^\|__/, "", cmd); printf "THREAD %s %s %s\n", tid, cmd, cpu }
-            }
-        ' "${CPU_RAW}" > "${CPU_RAW}.parsed"
+        awk -f "${SCRIPT_DIR}/pidstat-threads.awk" "${CPU_RAW}" > "${CPU_RAW}.parsed"
         mv "${CPU_RAW}.parsed" "${CPU_RAW}"
         grep -q '^TOTAL ' "${CPU_RAW}" || die "Could not read pidstat's Average block."
     fi
