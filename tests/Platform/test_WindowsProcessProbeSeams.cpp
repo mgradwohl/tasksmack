@@ -3753,23 +3753,37 @@ TEST_F(WindowsProcessProbeSeamTest, WaitingForTheStartupWorkersIncludesTheSignat
     EXPECT_TRUE(probe.waitForStartupWorkersIdle(std::chrono::seconds(10)));
 }
 
-// A publisher that can't be read once the signature worker has ended is logged and left empty, not thrown from the sample.
-TEST_F(WindowsProcessProbeSeamTest, AThrowingPublisherReadAfterTheWorkerEndedLeavesThePublisherEmpty)
+// A publisher the probe reads on the sample once the signature worker has ended (#3862) can fail to open the file by
+// throwing (readHeldPublisher() only catches a throwing read): that is logged and the publisher left empty, and the
+// sample goes on.
+TEST_F(WindowsProcessProbeSeamTest, AThrowingOpenOfThePublishersFileAfterTheWorkerEndedLeavesThePublisherEmpty)
 {
+    static std::atomic<int> opens;
+    opens = 0;
     WindowsProcessProbeFunctions functions = fakeFunctions();
     functions.signature = fakeSignatureFunctions();
+    functions.signature->openImage = [](const std::string& /*path*/) -> std::optional<WindowsSignature::OpenedImage>
+    {
+        if (++opens > 1) // the worker's open; the sample's, once the worker has ended, throws
+        {
+            throw std::runtime_error("out of memory opening the image");
+        }
+        const WindowsSignature::FileId id{.volumeSerial = 1, .id = {1}};
+        return WindowsSignature::OpenedImage{.file = {}, .stamp = {.fileId = id, .changeTime = 1, .size = 2, .usn = 3}};
+    };
     functions.signature->verifyEmbeddedSignature = [](const std::string& /*path*/, void* /*file*/) -> WindowsSignature::TrustCheck
     {
         // NOLINTNEXTLINE(bugprone-std-exception-baseclass,hicpp-exception-baseclass) - the point: what ends the worker
         throw 42;
     };
-    functions.signature->readPublisher = [](const std::string& /*path*/, void* /*file*/) -> std::string
+    functions.signature->readPublisher = [](const std::string& path, void* /*file*/)
     {
-        throw std::runtime_error("the version resource is damaged");
+        return "Publisher of " + path;
     };
     WindowsProcessProbe probe(functions);
     const ProcessCounters failed = sampleUntilSigned(probe);
     EXPECT_EQ(failed.signature.get().signature, ImageSignature::Unknown);
+    EXPECT_GE(opens.load(), 2) << "the sample tried to read the publisher itself";
     EXPECT_TRUE(failed.publisher.empty());
     EXPECT_EQ(find(probe.enumerate()).user, "alice") << "the sample went on";
 }
