@@ -126,7 +126,7 @@ jobs:
             Cherry-picked by `.github/workflows/backport.yml` from the `backport:${{ matrix.version }}` label; @${pull_author} owns any conflict.
           # The original's labels minus the backport ones (so a backport PR's own merge never
           # re-runs this) and the lanes' transient `merging` marker.
-          copy_labels_pattern: '^(?!backport:)(?!merging$).+$'
+          copy_labels_pattern: '^(?!backport:)(?!merging$)(?!held by gate$).+$'
           # The milestone is set below: the original may be on the next minor's, and the backport
           # belongs on the patch release's.
           copy_milestone: false

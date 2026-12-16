@@ -42,6 +42,15 @@
       datasourceTemplate: 'docker',
       versioningTemplate: 'docker',
     },
+    // ── aur-package.yml's Arch container (#3488) ──
+    // The rolling base-devel tag's digest. An old image's keyring can't check the signatures on today's packages.
+    {
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/aur-package\\.yml$/'],
+      matchStrings: ['image: (?<depName>archlinux):(?<currentValue>base-devel)@(?<currentDigest>sha256:[0-9a-f]{64})'],
+      datasourceTemplate: 'docker',
+      versioningTemplate: 'docker',
+    },
     // ── .pre-commit-config.yaml's hooks, by commit (#3824) ──────────────
     // `rev: <sha> # frozen: <tag>`, as `pre-commit autoupdate --freeze` writes it: the commit runs, so a retagged
     // upstream can't change what the required check runs; the tag says which release it is. Renovate moves both
@@ -498,11 +507,26 @@
       versioningTemplate: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)$',
     },
     {
-      // CI's pre-commit job pins actions/setup-python's version string independently of
-      // GLAD's action and the dev-box script above -- without this, a Python bump would move
-      // those two but leave the pre-commit CI runtime on the old interpreter.
+      // The dev container makes its venv with python3.X (devcontainer.json's postCreateCommand, and
+      // devcontainer.yml's check of it): the interpreter setup-dev.sh's PYTHON_VERSION installs in the image.
       customType: 'regex',
-      managerFilePatterns: ['/^\\.github/workflows/pre-commit\\.yml$/'],
+      managerFilePatterns: ['/^\\.devcontainer/devcontainer\\.json$/', '/^\\.github/workflows/devcontainer\\.yml$/'],
+      matchStrings: [
+        'python(?<currentValue>3\\.[0-9]+) -m venv',
+      ],
+      depNameTemplate: 'python/cpython',
+      packageNameTemplate: 'python/cpython',
+      datasourceTemplate: 'github-tags',
+      extractVersionTemplate: '^v(?<version>\\d+\\.\\d+)\\.\\d+$',
+      versioningTemplate: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)$',
+    },
+    {
+      // CI's jobs pin actions/setup-python's version string independently of GLAD's action and
+      // the dev-box script above -- without this, a Python bump would move those two but leave
+      // the pre-commit, CI tool-test, docs-SRI and revert-guard runtimes on the old interpreter
+      // (#3169 found ci.yml's four, renovate-docs-sri.yml's and revert-guard.yml's left behind).
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/(pre-commit|ci|renovate-docs-sri|revert-guard)\\.yml$/'],
       matchStrings: [
         "python-version: '(?<currentValue>[0-9.]+)'",
       ],
@@ -624,7 +648,7 @@
       dependencyDashboardApproval: true,
     },
     {
-      // All four Python pin locations move together.
+      // Every Python pin location moves together.
       matchPackageNames: ['python/cpython'],
       groupName: 'Python interpreter',
     },

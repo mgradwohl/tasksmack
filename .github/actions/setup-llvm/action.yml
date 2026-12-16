@@ -66,8 +66,18 @@ outputs:
     description: 'The directory the LLVM .debs are restored to and staged in'
     value: ${{ steps.package-cache-key.outputs.path }}
   package-cache-hit:
-    description: "'true' when LLVM was installed from the exact key's cached .debs"
+    description: "'true' when LLVM was installed from the exact key's cached .debs, or from their backup (package-backup-restored)"
     value: ${{ steps.install.outputs.cache-hit }}
+  package-backup-restored:
+    description: >-
+      'true' when expect-release's cache missed and the .debs came from its backup artifact instead (#4982):
+      the cache is gone and wants saving again.
+    value: ${{ steps.package-backup.outputs.restored }}
+  package-backup-age-days:
+    description: >-
+      With expect-release: whole days since the newest backup artifact of the release's .debs was uploaded,
+      'none' when there is none, or 'unknown' when the lookup failed (the job can't read artifacts, or the API is down).
+    value: ${{ steps.package-backup.outputs.backup-age-days }}
   package-cache-staged:
     description: >-
       'true' after a cache miss once every installed LLVM .deb is staged in package-cache-path.
@@ -177,12 +187,29 @@ runs:
         key: ${{ steps.package-cache-key.outputs.key }}
         restore-keys: ${{ steps.package-cache-key.outputs.restore-keys }}
 
+    # The pinned release's backup (#4982): GitHub can evict the cache above under quota pressure, and
+    # apt.llvm.org serves only its newest release, so an evicted entry left releases unable to install
+    # their pinned LLVM (#4972). llvm-cache-warm.yml and release.yml's main runs keep the .debs as a
+    # workflow artifact too; on a miss this restores them from it (llvm-debs-backup.sh), and the
+    # "Assert the LLVM release" step below checks them as it does a cache hit. Needs actions: read.
+    - name: Restore the pinned release's .debs from their backup
+      id: package-backup
+      if: inputs.expect-release != ''
+      shell: bash
+      env:
+        CACHE_DIR: ${{ steps.package-cache-key.outputs.path }}
+        CACHE_HIT: ${{ steps.package-cache.outputs.cache-hit }}
+        GH_TOKEN: ${{ github.token }}
+        KEY: ${{ steps.package-cache-key.outputs.key }}
+        REPO: ${{ github.repository }}
+      run: bash "$GITHUB_ACTION_PATH/llvm-debs-backup.sh"
+
     - name: Install LLVM ${{ inputs.llvm-version }}
       id: install
       shell: bash
       env:
         CACHE_DIR: ${{ steps.package-cache-key.outputs.path }}
-        CACHE_RESTORED: ${{ steps.package-cache.outputs.cache-hit }}
+        CACHE_RESTORED: ${{ steps.package-cache.outputs.cache-hit == 'true' || steps.package-backup.outputs.restored == 'true' }}
         CACHE_MATCHED_KEY: ${{ steps.package-cache.outputs.cache-matched-key }}
         EXPECT_RELEASE: ${{ inputs.expect-release }}
         INSTALL_CCACHE: ${{ inputs.install-ccache }}

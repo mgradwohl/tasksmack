@@ -55,7 +55,7 @@ jobs:
           docker run --rm --init --volume "$PWD:/src:ro" tasksmack-dev:ci bash -c '
             set -euo pipefail
             cp -r /src /tmp/ws && cd /tmp/ws
-            python3.14 -m venv .venv
+            python3.15 -m venv .venv
             .venv/bin/python -m pip install --quiet --require-hashes -r requirements-glad.txt
             .venv/bin/python -m pip install --quiet --require-hashes -r requirements.txt
             ./tools/check-prereqs.sh

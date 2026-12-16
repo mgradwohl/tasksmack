@@ -1,8 +1,8 @@
 # TaskSmack's dev container (#136): Ubuntu 26.04, as CI's Linux jobs run, with the toolchain and libraries
-# tools/setup-dev.sh installs (LLVM 23, CMake, Ninja, Python 3.14, the GUI and systemd/libbpf/libcurl headers, xvfb).
+# tools/setup-dev.sh installs (LLVM 23, CMake, Ninja, Python 3.15, the GUI and systemd/libbpf/libcurl headers, xvfb).
 # One script for a workstation, a container and the docs, so the three can't drift.
 # By digest (#3828), as release.yml's containers: each build starts from the same image. Renovate refreshes it by PR.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG USERNAME=dev
