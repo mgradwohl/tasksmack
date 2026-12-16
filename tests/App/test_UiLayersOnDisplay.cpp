@@ -1078,6 +1078,10 @@ TEST_F(UiLayersOnDisplayTest, TitleBarMouseAndKeyEventsDoWhatTheySay)
     try
     {
         Core::Application app(spec);
+        if (underWestonWindowManager(app))
+        {
+            GTEST_SKIP() << WESTON_WINDOW_MANAGER;
+        }
         app.pushLayer<UI::UILayer>();
         app.pushLayer<App::TitleBarLayer>();
         app.pushLayer<WindowEventDriverLayer>(observed);

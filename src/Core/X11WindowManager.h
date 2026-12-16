@@ -3,7 +3,9 @@
 // What the X11 window manager (or XWayland's) says it supports, for Window::maximize() (#1339).
 
 #include <algorithm>
+#include <optional>
 #include <span>
+#include <string>
 
 struct SDL_Window;
 
@@ -26,5 +28,27 @@ supportedListHasMaximize(std::span<const unsigned long> supported, unsigned long
 /// when it can't be read (no window manager, no EWMH, libX11 not loaded by SDL). One X server round
 /// trip: call it per maximize, never per frame.
 [[nodiscard]] bool supportsEwmhMaximize(SDL_Window* window) noexcept;
+
+/// EWMH's way to the window manager's name (#5151), given how to read a window's _NET_SUPPORTING_WM_CHECK and its
+/// _NET_WM_NAME: the root's check names a window, which must name itself too, so a stale id (a window manager that
+/// exited or was replaced, the id now another client's window or none) is told from the window manager's own. 0 is no
+/// window. @p checkWindowOf(window) returns the id the window's check property holds (0 for none); @p nameOf(window)
+/// returns its name, or nullopt.
+template<typename CheckWindowOf, typename NameOf>
+[[nodiscard]] std::optional<std::string> nameFromCheckWindow(unsigned long root, const CheckWindowOf& checkWindowOf, const NameOf& nameOf)
+{
+    const unsigned long checkWindow = checkWindowOf(root);
+    if (checkWindow == 0 || checkWindowOf(checkWindow) != checkWindow)
+    {
+        return std::nullopt;
+    }
+    return nameOf(checkWindow);
+}
+
+/// The name the X11 window manager of `window`'s display gives itself: _NET_WM_NAME on the window the root's
+/// _NET_SUPPORTING_WM_CHECK names ("Weston WM" for WSLg's, #5151). Nullopt on any other video backend or platform, and
+/// when it can't be read (no window manager, no EWMH, libX11 not loaded by SDL). Two X server round trips: for tests
+/// and diagnostics, never per frame.
+[[nodiscard]] std::optional<std::string> windowManagerName(SDL_Window* window);
 
 } // namespace Core::X11WindowManager
