@@ -1025,7 +1025,7 @@ PlatformSecurityInfo WindowsSystemInfoProbe::readPlatformSecurity()
 SensorsInfo WindowsSystemInfoProbe::readSensors()
 {
     SensorsInfo info;
-    WindowsThermalZones::readSensors(info, WindowsThermalZones::systemFunctions());
+    WindowsThermalZones::readSensors(info, m_ThermalZones);
     m_DeviceSensors.read(info, std::chrono::steady_clock::now());
     return info;
 }

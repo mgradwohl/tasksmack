@@ -40,6 +40,7 @@ if(WIN32)
         bench_WindowsProcessChurn.cpp
         bench_WindowsProcessProbe.cpp
         bench_WindowsSignature.cpp
+        bench_WindowsThermalZones.cpp
     )
 else()
     set(PLATFORM_BENCH_SOURCES
