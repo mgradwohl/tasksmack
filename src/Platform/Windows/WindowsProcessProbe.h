@@ -354,9 +354,15 @@ class WindowsProcessProbe : public IProcessProbe
         std::string user;
         std::string userDomain;
         bool userInferred = false; // user was worked out (#4786), not read from the process
-        int ownerLooks = 0;        // How often inferOwner() has looked for it
+        // user was read from the process's token (#5180): final, as a primary token's user can't change, so it isn't
+        // read again. A failed read, or an owner only worked out, leaves it false and the next heavy refresh reads.
+        bool ownerRead = false;
+        int ownerLooks = 0; // How often inferOwner() has looked for it
         std::chrono::steady_clock::time_point nextOwnerLook;
         std::string command;
+        // When the command line is next read (#5180): at once for a process first seen, then
+        // PROCESS_COMMAND_LINE_REFRESH_SECONDS after each read that succeeds. A failed one waits for the next heavy refresh.
+        std::chrono::steady_clock::time_point nextCommandLineRead;
         std::string status;
         ProcessImage image; // Image path and publisher (#2982): read once, with the first heavy read that succeeds
         std::string processType;
@@ -373,13 +379,16 @@ class WindowsProcessProbe : public IProcessProbe
         // find() until the answer is in, then freed (#4276): no sample makes it again.
         std::string signatureKey;
         // The app it belongs to (#3457): the package read once, with the first handle; an unpackaged process's
-        // window AppUserModelID looked for on the heavy TTL until one is found (lookForWindowAppIds()).
+        // window AppUserModelID looked for until one is found, backing off after each look that finds none (#5180,
+        // lookForWindowAppIds()).
         std::string packageFamily;
         std::string appUserModelId;
         std::string appName;
         bool packageRead = false;                                  // Whether the package was read
         bool appNameRead = false;                                  // Whether appUserModelId was named (an empty name is asked again)
+        int windowAppIdMisses = 0;                                 // Looks in a row that found no ID since the last new window (#5180)
         std::chrono::steady_clock::time_point nextWindowAppIdLook; // When its windows are next looked at
+        std::size_t visibleWindows = 0;                            // Its visible top-level windows in the last sample's walk (#5180)
 
         /// Take @p id as the process's AppUserModelID; a different one than before drops the name read for the
         /// old one, so the name follows the ID (updateAppIdentity() reads it again).
@@ -409,6 +418,7 @@ class WindowsProcessProbe : public IProcessProbe
         bool handleIsFuller = false;    // handle was opened with PROCESS_QUERY_INFORMATION, for GetGuiResources (#5179)
         bool limitedRefusesGdi = false; // GetGuiResources refused the PROCESS_QUERY_LIMITED_INFORMATION handle (#5179)
         bool exited = false;            // The kept handle saw the process exit: nothing more is read of it (#5179)
+        bool heavyPhased = false;       // Its second heavy refresh was put at its place in the TTL (heavyRefreshPhase(), #5180)
         // When a refused PROCESS_QUERY_INFORMATION open (for GetGuiResources) may be tried again (#5179)
         std::chrono::steady_clock::time_point nextFullerOpen;
     };
@@ -424,7 +434,9 @@ class WindowsProcessProbe : public IProcessProbe
     void updateAppIdentity(DetailCacheEntry& cache, ProcessCounters& counters, HANDLE hProcess);
 
     /// One window walk for the processes seen last sample that are unpackaged, have no AppUserModelID yet,
-    /// and are due to be looked for (#3457); found IDs go into their cache entries. No walk when none is due.
+    /// and are due to be looked for (#3457); found IDs go into their cache entries. No walk when none is due. One that
+    /// finds none waits a heavy TTL, then WINDOW_APP_ID_SECOND_RETRY_SECONDS, then WINDOW_APP_ID_LATER_RETRY_SECONDS each
+    /// time, until the process shows more visible top-level windows than last sample, which makes it due again (#5180).
     void lookForWindowAppIds(std::chrono::steady_clock::time_point now);
 
     /// Refresh TTL-cached details for a single process (opens a handle only when a TTL expired, or
@@ -522,6 +534,7 @@ class WindowsProcessProbe : public IProcessProbe
     bool m_AskAppNames = false;
     std::vector<std::uint32_t> m_WindowAppIdPids;     // lookForWindowAppIds()' processes; reused
     std::vector<Windows::WindowAppId> m_WindowAppIds; // and what their windows set; reused
+    std::vector<std::uint32_t> m_WindowPids;          // The processes of this sample's windows, sorted (#5180); reused
 
     // The EMI package energy meters (#2587). The opener thread stores the opened meter under the
     // mutex and then raises m_HasPackageEnergy; readPackageEnergy() (const, on the sampler thread)

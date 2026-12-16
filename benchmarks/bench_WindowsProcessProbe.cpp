@@ -15,9 +15,12 @@
 //    (see replayedSnapshot()), so the two time the same work from one run to the next.
 //  - EnumerateAtInterval/<ms>: the real enumerate() with the detail caches' clock moved on <ms> per
 //    call, as samples that far apart would see it: 0 keeps every cache warm (snapshot + parse), 1000
-//    is the default refresh interval (the light details read every sample, the heavy ones every
-//    fourth on a 16 GB+ machine), 60000 expires every TTL every call (light and heavy read for every
-//    process each sample). Each of these includes the Not responding window walk (#3084).
+//    is the default refresh interval (the light details read every sample, the heavy ones once every
+//    four on a 16 GB+ machine, spread across those samples since #5180), 60000 expires every TTL
+//    every call (light and heavy read for every process each sample). Each of these includes the Not
+//    responding window walk (#3084). Its p90_sample_us and max_sample_us counters are the
+//    90th-percentile and slowest single samples, where heavy refreshes that fall due together show
+//    (#5180), and simulated_s how long the samples span on the caches' clock.
 //  - HungWindowScan: that walk alone (WindowsProcessDetailReads::topLevelWindows(), and the hung processes
 //    taken from it), once a sample: EnumWindows, and on each visible top-level window IsHungAppWindow, its
 //    process and its owner (#3705: the window AppID lookup reads the same walk).
@@ -62,6 +65,7 @@
 #include <limits>
 #include <new>
 #include <optional>
+#include <ratio>
 #include <span>
 #include <string>
 #include <utility>
@@ -452,13 +456,34 @@ void BM_WindowsProcessProbe_EnumerateAtInterval(benchmark::State& state)
     const auto step = std::chrono::milliseconds(state.range(0));
     Platform::WindowsProcessProbe probe(fakeClockFunctions());
     auto counters = probe.enumerate(); // Every process's details read once, as a first sample does
+    // Each sample's time (#5180): the time per sample averages the heavy refreshes out, while the slow samples show
+    // whether they land in one sample together. Reserved up front, so storing one costs no allocation.
+    std::vector<double> samples;
+    samples.reserve(1U << 16U);
     for (auto _ : state)
     {
         fakeNow() += step;
+        const auto start = std::chrono::steady_clock::now();
         counters = probe.enumerate();
+        const auto took = std::chrono::steady_clock::now() - start;
+        if (samples.size() < samples.capacity())
+        {
+            samples.push_back(std::chrono::duration<double, std::micro>(took).count());
+        }
         benchmark::DoNotOptimize(counters.data());
     }
     state.counters["processes"] = benchmark::Counter(static_cast<double>(counters.size()));
+    // How long the samples span on the caches' clock: past PROCESS_COMMAND_LINE_REFRESH_SECONDS, the command line's
+    // refreshes are in the average.
+    state.counters["simulated_s"] =
+        benchmark::Counter(static_cast<double>(state.iterations()) * static_cast<double>(step.count()) / 1000.0);
+    if (!samples.empty())
+    {
+        std::ranges::sort(samples);
+        const std::size_t p90 = (samples.size() * 9U) / 10U;
+        state.counters["p90_sample_us"] = benchmark::Counter(samples[std::min(p90, samples.size() - 1)]);
+        state.counters["max_sample_us"] = benchmark::Counter(samples.back());
+    }
 }
 BENCHMARK(BM_WindowsProcessProbe_EnumerateAtInterval)->ArgName("ms")->Arg(0)->Arg(1000)->Arg(60000)->Unit(benchmark::kMicrosecond);
 
@@ -573,11 +598,13 @@ struct OpenedProcess
                 std::string imagePathUtf8 = Platform::WinString::wideToUtf8(imagePath);
                 SetLastError(0);
                 const bool guiReadable = GetGuiResources(handle.get(), GR_GDIOBJECTS) != 0 || GetLastError() == 0;
-                OpenedProcess process{.pid = pid,
-                                      .handle = std::move(handle),
-                                      .imagePath = std::move(imagePath),
-                                      .imagePathUtf8 = std::move(imagePathUtf8),
-                                      .guiReadable = guiReadable};
+                OpenedProcess process{
+                    .pid = pid,
+                    .handle = std::move(handle),
+                    .imagePath = std::move(imagePath),
+                    .imagePathUtf8 = std::move(imagePathUtf8),
+                    .guiReadable = guiReadable,
+                };
                 if (auto sid = tokenUserSid(process.handle.get()); !sid.empty())
                 {
                     ownerSids().push_back(std::move(sid));

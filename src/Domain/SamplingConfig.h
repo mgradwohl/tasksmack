@@ -113,6 +113,20 @@ inline constexpr int KEYED_LOOKUP_EMPTY_RETRIES = 2;
 inline constexpr int KEYED_LOOKUP_FIRST_RETRY_SECONDS = 30;
 inline constexpr int KEYED_LOOKUP_LATER_RETRY_SECONDS = 300;
 
+// How often WindowsProcessProbe reads a process's command line again after its first read (seconds) (#5180,
+// the maintainer's decision of 2026-12-15). It is read when the process is first seen, then this often rather
+// than on every heavy detail refresh (4-15 s): a process can rewrite its PEB's command line, but few do, and the
+// read copies it out of the process's memory. A read that fails is tried again on the next heavy refresh.
+inline constexpr int PROCESS_COMMAND_LINE_REFRESH_SECONDS = 60;
+
+// How WindowsProcessProbe backs off looking at an unpackaged process's windows for an AppUserModelID (#5180, the
+// maintainer's decision of 2026-12-15): one heavy detail TTL after the first look that finds none, then
+// WINDOW_APP_ID_SECOND_RETRY_SECONDS, then every WINDOW_APP_ID_LATER_RETRY_SECONDS. Most processes never set one,
+// and each look asks every one of their windows. A new visible top-level window starts the steps over, since a
+// window that sets one is usually new. The steps are KeyedLookup's (above), which waits the same way on the shell.
+inline constexpr int WINDOW_APP_ID_SECOND_RETRY_SECONDS = KEYED_LOOKUP_FIRST_RETRY_SECONDS;
+inline constexpr int WINDOW_APP_ID_LATER_RETRY_SECONDS = KEYED_LOOKUP_LATER_RETRY_SECONDS;
+
 // The pause WindowsProcessProbe's signature worker (ts-sig-check, #3070) takes after checking each
 // process image's Authenticode signature (milliseconds). A check costs about 5-35 ms a file (a 100 MB
 // unsigned one, hashed whole for the catalog lookup, about 300 ms), and the first sample asks for every

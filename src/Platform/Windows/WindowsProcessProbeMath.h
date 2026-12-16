@@ -243,6 +243,25 @@ struct DetailRefreshPlan
     };
 }
 
+/// How far past one heavy TTL a process's second heavy detail refresh is put (#5180), in [0, @p heavyTtl): its
+/// place in the TTL, from its PID. Processes first seen in one sample (every process, at startup) all have their
+/// first heavy read then, and each later refresh comes one TTL after the last, so without it they would all fall
+/// due in one sample, every TTL. Deterministic, so tests see the same spread every run: Windows numbers processes
+/// in steps of 4, and the step's index times 2^32 over the golden ratio (Fibonacci hashing) places consecutive PIDs
+/// far apart and any run of them evenly across the TTL.
+[[nodiscard]] constexpr std::chrono::milliseconds heavyRefreshPhase(std::uint32_t pid, std::chrono::milliseconds heavyTtl) noexcept
+{
+    if (heavyTtl.count() <= 0)
+    {
+        return std::chrono::milliseconds{0};
+    }
+    constexpr std::uint64_t GOLDEN_RATIO_32 = 2654435769U; // 2^32 / phi
+    constexpr unsigned FRACTION_BITS = 32;
+    const std::uint64_t fraction = ((std::uint64_t{pid} / 4U) * GOLDEN_RATIO_32) & 0xFFFF'FFFFU; // A 0.32 fixed-point fraction
+    const auto ttl = static_cast<std::uint64_t>(heavyTtl.count());
+    return std::chrono::milliseconds{static_cast<std::int64_t>((fraction * ttl) >> FRACTION_BITS)};
+}
+
 /// Mark which of one process's readings the Windows probe took (#1285, the Windows half of #1110).
 ///  - Handle count and I/O bytes come from the SystemProcessInformation snapshot, which the kernel
 ///    fills for every process without an access check -- protected and other users' processes

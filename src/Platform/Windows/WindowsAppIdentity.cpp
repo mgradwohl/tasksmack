@@ -134,9 +134,10 @@ void windowAppUserModelIds(std::span<const TopLevelWindow> windows, std::span<co
     }
     for (const TopLevelWindow& window : windows)
     {
-        // An unowned, answering window of a process asked about (the walk kept the visible ones only).
-        DWORD pid = 0;
-        if (window.hung || GetWindowThreadProcessId(window.window, &pid) == 0 || pid == 0 ||
+        // An unowned, answering window of a process asked about (the walk kept the visible ones only). Its process as
+        // the walk read it (#5180), else asked here.
+        DWORD pid = window.pid;
+        if (window.hung || (pid == 0 && GetWindowThreadProcessId(window.window, &pid) == 0) || pid == 0 ||
             !std::ranges::binary_search(pids, static_cast<std::uint32_t>(pid)) || GetWindow(window.window, GW_OWNER) != nullptr)
         {
             continue;

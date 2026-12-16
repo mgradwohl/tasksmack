@@ -703,6 +703,11 @@ void collectTopLevelWindow(HWND window, std::vector<Windows::TopLevelWindow>& wi
         return;
     }
     Windows::TopLevelWindow found{.window = window};
+    DWORD pid = 0;
+    if (GetWindowThreadProcessId(window, &pid) != 0)
+    {
+        found.pid = pid; // Whose window it is: the window AppUserModelID lookup counts each process's (#5180)
+    }
     found.hung = IsHungAppWindow(window) != FALSE;
     HWND hung = found.hung ? window : nullptr;
     if (hung == nullptr)
@@ -1420,19 +1425,34 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         {
             updateSignature(cache, counters); // Asks for the image's check once its path is known (#3070)
         }
-        AccountName owner = getProcessOwner(m_Fns.token, hProcess, &m_AccountNames, now);
-        if (!owner.user.empty() || !counters.userInferred) // what was worked out stays until the process's own is read
+        // The owner is read until a read succeeds, then never again (#5180): a primary token's user can't change.
+        // One only worked out (#4786) isn't final, so the process's own is still read on each heavy refresh.
+        if (!cache.ownerRead)
         {
-            counters.user = std::move(owner.user);
-            counters.userDomain = std::move(owner.domain);
-            counters.userInferred = false;
+            AccountName owner = getProcessOwner(m_Fns.token, hProcess, &m_AccountNames, now);
+            cache.ownerRead = canCache && !owner.user.empty();
+            if (!owner.user.empty() || !counters.userInferred) // what was worked out stays until the process's own is read
+            {
+                counters.user = std::move(owner.user);
+                counters.userDomain = std::move(owner.domain);
+                counters.userInferred = false;
+            }
         }
 
-        // The command line, as Linux shows it (#1156); the image path where it can't be read.
-        counters.command = getProcessCommandLine(m_Fns.process, hProcess);
-        if (counters.command.empty())
+        // The command line, as Linux shows it (#1156); the image path where it can't be read. Read when the process is
+        // first seen, then every PROCESS_COMMAND_LINE_REFRESH_SECONDS rather than every heavy refresh (#5180); between
+        // reads it is the cached one getProcessDetails() restored above. A failed read is tried on the next heavy refresh.
+        if (now >= cache.nextCommandLineRead)
         {
-            counters.command = imagePathUtf8;
+            counters.command = getProcessCommandLine(m_Fns.process, hProcess);
+            if (!counters.command.empty() && canCache)
+            {
+                cache.nextCommandLineRead = now + std::chrono::seconds{Domain::Sampling::PROCESS_COMMAND_LINE_REFRESH_SECONDS};
+            }
+            if (counters.command.empty())
+            {
+                counters.command = imagePathUtf8;
+            }
         }
 
         // CPU affinity rarely changes — refresh alongside heavy details, and cached with them.
@@ -1520,7 +1540,16 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         cache.cpuAffinity = counters.cpuAffinity;
         if (canCache)
         {
+            // Staggered (#5180): the first heavy read is made at once, so a new process's details show on the sample
+            // that lists it, but the second waits a TTL plus the process's place in it (heavyRefreshPhase()). Each
+            // later one is a TTL after the last, so it keeps that place. Without it the processes first seen in one
+            // sample (all of them, at startup) would fall due together every TTL, one slow sample among quick ones.
             cache.nextHeavyRefresh = now + m_HeavyDetailTTL;
+            if (!cache.heavyPhased)
+            {
+                cache.nextHeavyRefresh += heavyRefreshPhase(pid, m_HeavyDetailTTL);
+                cache.heavyPhased = true;
+            }
         }
     }
 
@@ -1743,13 +1772,40 @@ void WindowsProcessProbe::lookForWindowAppIds(std::chrono::steady_clock::time_po
         return;
     }
     // A packaged process's app is its package; a process whose window already gave an ID keeps it.
-    const auto due = [now](const DetailCacheEntry& entry)
+    const auto looksForOne = [](const DetailCacheEntry& entry)
     {
-        return entry.packageFamily.empty() && entry.appUserModelId.empty() && now >= entry.nextWindowAppIdLook;
+        return entry.packageFamily.empty() && entry.appUserModelId.empty();
     };
-    m_WindowAppIdPids.clear();
-    for (const auto& [key, entry] : m_DetailCache)
+    const auto due = [now, &looksForOne](const DetailCacheEntry& entry)
     {
+        return looksForOne(entry) && now >= entry.nextWindowAppIdLook;
+    };
+
+    // Each process's visible top-level windows in this sample's walk (#5180). One that shows more than last sample has
+    // opened a window, which may set an ID its others didn't: its back-off starts over, and it is looked at now.
+    m_WindowPids.clear();
+    for (const Windows::TopLevelWindow& window : m_Windows)
+    {
+        if (window.pid != 0)
+        {
+            m_WindowPids.push_back(window.pid);
+        }
+    }
+    std::ranges::sort(m_WindowPids);
+    m_WindowAppIdPids.clear();
+    for (auto& [key, entry] : m_DetailCache)
+    {
+        if (!looksForOne(entry))
+        {
+            continue;
+        }
+        const std::size_t windows = std::ranges::equal_range(m_WindowPids, key.pid).size();
+        if (windows > entry.visibleWindows)
+        {
+            entry.windowAppIdMisses = 0;
+            entry.nextWindowAppIdLook = now;
+        }
+        entry.visibleWindows = windows;
         if (due(entry))
         {
             m_WindowAppIdPids.push_back(key.pid);
@@ -1775,7 +1831,19 @@ void WindowsProcessProbe::lookForWindowAppIds(std::chrono::steady_clock::time_po
         }
         else
         {
-            entry.nextWindowAppIdLook = now + m_HeavyDetailTTL; // No window sets one yet: look again later
+            // No window sets one yet: look again later, backing off (#5180). Most processes never set one.
+            constexpr int LONGEST_WAIT_MISSES = 3; // From the third miss on, every wait is the longest
+            entry.windowAppIdMisses = std::min(entry.windowAppIdMisses + 1, LONGEST_WAIT_MISSES);
+            std::chrono::steady_clock::duration wait = m_HeavyDetailTTL;
+            if (entry.windowAppIdMisses == 2)
+            {
+                wait = std::chrono::seconds{Domain::Sampling::WINDOW_APP_ID_SECOND_RETRY_SECONDS};
+            }
+            else if (entry.windowAppIdMisses == LONGEST_WAIT_MISSES)
+            {
+                wait = std::chrono::seconds{Domain::Sampling::WINDOW_APP_ID_LATER_RETRY_SECONDS};
+            }
+            entry.nextWindowAppIdLook = now + wait;
         }
     }
 }

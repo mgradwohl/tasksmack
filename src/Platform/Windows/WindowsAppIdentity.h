@@ -36,10 +36,12 @@ struct PackageIdentity
 
 /// A visible top-level window, as the probe's one window walk a sample found it (#3705), with what the Not
 /// responding check takes from it. The window AppUserModelID lookup reads the same list, asking each window's
-/// process and owner itself only on a sample that looks, so the walk every sample costs what it did alone.
+/// owner itself only on a sample that looks. Its process is read in the walk (#5180), so the lookup can tell
+/// which processes have gained a window since the last sample.
 struct TopLevelWindow
 {
     HWND window = nullptr;     // NOLINT(misc-include-cleaner) - HWND, from <windows.h>
+    std::uint32_t pid = 0;     ///< The process that made it (GetWindowThreadProcessId); 0 if it couldn't be read
     std::uint32_t hungPid = 0; ///< The process it shows as not responding (a ghost's: the hung window's); 0 if none
     bool hung = false;         ///< IsHungAppWindow on this window itself
 };
