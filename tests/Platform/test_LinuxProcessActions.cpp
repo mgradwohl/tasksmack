@@ -1610,6 +1610,12 @@ TEST(LinuxProcessActionsDumpTest, ACancelledDumpKillsGcoreAndDeletesThePartialFi
     EXPECT_TRUE(filesIn(dumps.path).empty());
 }
 
+/// A fake gcore's first lines: the target stopped as gdb's attach stops it, and waited for until it has taken the stop,
+/// as gdb waits for it before going on (#5189). Without the wait, a dump ended in the moment between the SIGSTOP and the
+/// target taking it finds the target still running, and it stops a moment later: real gdb's window is that short.
+constexpr std::string_view STOP_TARGET_AS_GDB_DOES =
+    "kill -STOP \"$3\"\nuntil grep -q '^State:[[:space:]]*[Tt]' \"/proc/$3/status\"; do sleep 0.01; done\n";
+
 // #4402 (the #4926 review): an exception while gcore runs puts the target back as a cancel does. One the dump left
 // stopped (gdb's attach stop, here sent by the fake gcore itself) is woken before the exception goes on.
 TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarget)
@@ -1622,25 +1628,30 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarge
     const std::int32_t pid = child.target().pid;
     const TestSupport::ScopedTempDir work("tasksmack_dump_oom_tools");
     const TestSupport::ScopedTempDir dumps("tasksmack_dump_oom_out");
-    // Stops the target, then writes enough on stderr that the kept text grows (allocates) while it runs, and marks that
-    // it got to the end.
+    // Stops the target and marks that it has taken the stop, then writes enough on stderr that the kept text grows
+    // (allocates) while it runs, and marks that it got to the end.
+    const std::filesystem::path stoppedMark = work.path / "gcore-stopped";
     const std::filesystem::path finishedMark = work.path / "gcore-finished";
-    LinuxProcessActions actions(
-        fakeDumpTools(work.path, std::format("kill -STOP \"$3\"\nhead -c 200000 /dev/zero >&2\n: > '{}'\nexit 1\n", finishedMark.string())),
-        syscallsWithPtrace(&ptraceAllowed));
+    LinuxProcessActions actions(fakeDumpTools(work.path,
+                                              std::format("{}: > '{}'\nhead -c 200000 /dev/zero >&2\n: > '{}'\nexit 1\n",
+                                                          STOP_TARGET_AS_GDB_DOES,
+                                                          stoppedMark.string(),
+                                                          finishedMark.string())),
+                                syscallsWithPtrace(&ptraceAllowed));
     const auto stopped = [pid]
     {
         std::ifstream stat(std::format("/proc/{}/stat", pid));
         const std::string line((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
         return LinuxCoreDump::isStoppedState(LinuxCoreDump::stateFromStat(line).value_or('?'));
     };
-    // Whether the fake gcore was still running when the allocation failed: started (it records its arguments first) but
-    // not finished. A throw before it starts is no test of the wake, nor one after it exits on its own, when the stop is
-    // the fake's alone (a real gdb's detach would have undone its own).
-    const auto gcoreWasRunning = [&work, &finishedMark]
+    // Whether the fake gcore was still running, with the target stopped, when the allocation failed: past the stop (the
+    // target has taken it) but not finished. A throw before then is no test of the wake: one in the moment between the
+    // SIGSTOP and the target taking it is real gdb's window too (#5189). Nor is one after it exits on its own, when the
+    // stop is the fake's alone (a real gdb's detach would have undone its own).
+    const auto gcoreWasRunning = [&stoppedMark, &finishedMark]
     {
         std::error_code ec;
-        return std::filesystem::exists(work.path / "gcore-args.txt", ec) && !std::filesystem::exists(finishedMark, ec);
+        return std::filesystem::exists(stoppedMark, ec) && !std::filesystem::exists(finishedMark, ec);
     };
     const std::stop_source stop;
     int failures = 0;
@@ -1693,6 +1704,7 @@ TEST(LinuxProcessActionsDumpTest, AnAllocationFailureWhileGcoreRunsWakesTheTarge
             std::filesystem::remove(entry.path(), ec);
         }
         std::filesystem::remove(work.path / "gcore-args.txt", ec);
+        std::filesystem::remove(stoppedMark, ec);
         std::filesystem::remove(finishedMark, ec);
     }
     EXPECT_GT(failures, 1);
@@ -1709,7 +1721,7 @@ TEST(LinuxProcessActionsDumpTest, ACancelledDumpWakesATargetItLeftStopped)
     ASSERT_TRUE(child.started());
     const TestSupport::ScopedTempDir work("tasksmack_dump_wake_tools");
     const TestSupport::ScopedTempDir dumps("tasksmack_dump_wake_out");
-    LinuxProcessActions actions(fakeDumpTools(work.path, "kill -STOP \"$3\"\nprintf 'PART' > \"$2.$3\"\nsleep 30\n"),
+    LinuxProcessActions actions(fakeDumpTools(work.path, std::format("{}printf 'PART' > \"$2.$3\"\nsleep 30\n", STOP_TARGET_AS_GDB_DOES)),
                                 syscallsWithPtrace(&ptraceAllowed));
     const auto stateOf = [pid = child.target().pid]
     {
