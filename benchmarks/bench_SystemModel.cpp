@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -25,6 +26,7 @@
 
 #ifdef _WIN32
 #include "Platform/Windows/WindowsCommitPaging.h"
+#include "Platform/Windows/WindowsMemoryCompressionSlot.h"
 #include "Platform/Windows/WindowsNtQuery.h"
 #include "Platform/Windows/WindowsProcAddress.h"
 #include "Platform/Windows/WindowsSystemProbeMath.h"
@@ -83,6 +85,7 @@ static void BM_WindowsMemoryCompression_WholeSnapshot(benchmark::State& state)
         }
         auto process = Platform::WindowsCommitPaging::findMemoryCompressionProcess(std::span<const std::byte>(buffer.data(), *written));
         benchmark::DoNotOptimize(process);
+        state.counters["bytes"] = static_cast<double>(*written);
     }
 }
 BENCHMARK(BM_WindowsMemoryCompression_WholeSnapshot)->Unit(benchmark::kMicrosecond);
@@ -116,9 +119,64 @@ static void BM_WindowsMemoryCompression_SessionList(benchmark::State& state)
         auto process = Platform::WindowsCommitPaging::findMemoryCompressionProcess(std::span<const std::byte>(buffer.data(), *session),
                                                                                    found->processId);
         benchmark::DoNotOptimize(process);
+        state.counters["bytes"] = static_cast<double>(*session);
     }
 }
 BENCHMARK(BM_WindowsMemoryCompression_SessionList)->Unit(benchmark::kMicrosecond);
+
+// BM_SystemProbe_Sample with the process sampler's Memory Compression reading fresh (#5181), as it is in the app:
+// a real process probe's snapshot publishes it once, and each iteration publishes it again, timed now, as the
+// process sampler does each interval, so the system probe reads no process list. slot_mib and session_mib are the
+// working set the process probe published and the one the session list gives just after it: the same field.
+static void BM_WindowsSystemProbe_SampleWithProcessSamplerReading(benchmark::State& state)
+{
+    const auto& slot = Platform::Windows::sharedMemoryCompressionSlot();
+    auto processProbe = Platform::makeProcessProbe();
+    (void) processProbe->enumerate();
+    const auto published = slot->read();
+    if (!published.has_value() || !published->present)
+    {
+        state.SkipWithError("no Memory Compression reading (compression is off)");
+        return;
+    }
+    const auto query = Platform::Windows::ntQuerySystemInformation();
+    std::vector<std::byte> buffer;
+    const auto whole =
+        Platform::WindowsCommitPaging::querySystemInformationInto(query,
+                                                                  Platform::WindowsCommitPaging::SYSTEM_PROCESS_INFORMATION_CLASS,
+                                                                  buffer,
+                                                                  Platform::WindowsCommitPaging::PROCESS_INFORMATION_INITIAL_BYTES);
+    const auto process = whole.has_value()
+                           ? Platform::WindowsCommitPaging::findMemoryCompressionProcess(std::span<const std::byte>(buffer.data(), *whole))
+                           : std::nullopt;
+    const auto session = process.has_value()
+                           ? Platform::WindowsCommitPaging::querySessionProcessesInto(
+                                 query, process->sessionId, buffer, Platform::WindowsCommitPaging::PROCESS_INFORMATION_INITIAL_BYTES)
+                           : std::nullopt;
+    const auto fromSession = session.has_value() ? Platform::WindowsCommitPaging::findMemoryCompressionProcess(
+                                                       std::span<const std::byte>(buffer.data(), *session), process->processId)
+                                                 : std::nullopt;
+    constexpr double MIB = 1024.0 * 1024.0;
+    state.counters["slot_mib"] = static_cast<double>(published->workingSet) / MIB;
+    state.counters["session_mib"] = fromSession.has_value() ? static_cast<double>(fromSession->workingSet) / MIB : -1.0;
+
+    auto probe = Platform::makeSystemProbe();
+    (void) probe->read(); // Untimed: the seed, which reads its own, and the read that opens PDH's counter (#3154)
+    (void) probe->read();
+    std::uint64_t compressed = 0;
+    for (auto _ : state)
+    {
+        slot->publish({.present = true, .workingSet = published->workingSet, .takenAt = std::chrono::steady_clock::now()});
+        auto counters = probe->read();
+        compressed = counters.memory.memoryCompressionBytes;
+        benchmark::DoNotOptimize(counters.cpuTotal.user);
+    }
+    if (compressed != published->workingSet)
+    {
+        state.SkipWithError("the system probe didn't use the process sampler's reading");
+    }
+}
+BENCHMARK(BM_WindowsSystemProbe_SampleWithProcessSamplerReading)->Unit(benchmark::kMicrosecond);
 
 // The network read's OS calls (#3713). Each sample used to call GetIfTable2, which asks every row for its
 // counters: a context switch per NDIS filter-module row, rows the probe then skips. The probe now lists

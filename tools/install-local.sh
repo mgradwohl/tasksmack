@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# tools/install-local.sh -- Install the optimized build into PREFIX (default packaging/dist), and register its
+# desktop entry and icon under ~/.local/share.
+# Linux only (#4512): the Linux desktop's layout. Windows has the installer.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

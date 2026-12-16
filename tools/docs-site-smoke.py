@@ -390,9 +390,41 @@ def _check_release_dashboard(page: Page, site: str) -> None:
     if href != "https://github.com/mgradwohl/tasksmack/issues/102":
         raise AssertionError(f"the first severity issue links to {href!r}")
 
+    # A checklist item whose issue left the release says where it went, struck through (#4848).
+    page.locator("details[data-key='ship-checklist'] > summary").click()
+    items = page.evaluate(
+        "() => [...document.querySelectorAll('.checklist li')].map(item => [item.querySelector('.item-title').textContent, "
+        "item.querySelector('s')?.textContent ?? null, [...item.querySelectorAll('.chip')].map(chip => chip.textContent)])"
+    )
+    for expected in (
+        ["#998 Parity for the other thing", "#998 Parity for the other thing", ["Moved to v1.2.0"]],
+        ["#997 An idea for some day", "#997 An idea for some day", ["Moved off the release"]],
+        ["#107 Drop the old option", "#107 Drop the old option", ["Dropped"]],
+        ["#996 Packaging, see #101 Moved to v1.2.0", "#996 Packaging, see #101", []],
+        ["Docs pass (#107)", None, ["no issue"]],
+    ):
+        if expected not in items:
+            raise AssertionError(f"the tracker checklist has no item {expected}: {items}")
+
+    # What made main red, by job (#4545).
+    red = page.evaluate("() => [...document.querySelectorAll('.red-jobs tbody tr')].map(row => [...row.children].slice(0, 3).map(cell => cell.textContent))")
+    if red[:2] != [["CI: build-windows-debugTest (Windows)", "2", "1"], ["CI: build-linux-debugBuild <b>(Linux)</b>", "1", "0"]]:
+        raise AssertionError(f"the jobs that made main red read {red}")
+    href = page.locator(".red-jobs a").first.get_attribute("href")
+    if href != "https://github.com/mgradwohl/tasksmack/actions/runs/9003":
+        raise AssertionError(f"the latest failed run links to {href!r}")
+
     # The comparison table judges this release against the one before it.
     if page.locator(".compare td.better, .compare td.worse").count() == 0:
         raise AssertionError("the comparison table shows no change against the previous release")
+
+    # How fast each lane went, and how long each stage took (#4545).
+    lanes = page.locator(".lane-speed tbody th").all_text_contents()
+    if lanes != ["Windows, v1.1.0 so far"]:
+        raise AssertionError(f"the speed by lane lists {lanes}")
+    stage = page.locator(".compare tbody tr", has_text="Building, up to the freeze").locator("td.now").text_content()
+    if stage != "7.9 d":
+        raise AssertionError(f"the time spent building reads {stage!r}")
 
     # The picker switches release, and ?m= opens one directly. A planned release has only its scope.
     page.select_option("#release-select", "v1.2.0")

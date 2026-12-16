@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Headless native-Wayland checks (#2724): TaskSmack on a headless sway and a headless labwc, driven the way a
+# Linux only (#4512): Wayland compositors run on Linux only.
 # user's pointer drives it. What the on-display tests can't do on native Wayland -- the compositor runs the
 # title-bar drag, the border resize and maximize there -- is done here with a real (virtual) pointer and
 # checked against the compositor's own idea of the window.

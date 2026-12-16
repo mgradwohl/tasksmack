@@ -55,6 +55,8 @@ TaskSmack has a strict layered architecture: App → UI → Core → Domain → 
 - Verify mutex usage and `std::atomic` correctness in `BackgroundSampler` and snapshot publication paths.
 - Snapshots published to UI must be immutable and versioned; flag shared mutable state crossed between sampler threads and render code.
 - A new background thread uses `Domain::Worker` (`src/Domain/Worker.h`, #3343); a raw `std::jthread` or detached `std::thread` needs a stated reason at the thread.
+- A new member a mutex guards is annotated `TS_GUARDED_BY` (`src/Domain/ThreadSafety.h`, #4346), and a function that
+  expects the lock held `TS_REQUIRES`. Flag a `TS_NO_ANALYSIS` without a reason beside it.
 
 ### Timing and cadence (#2731)
 
@@ -93,6 +95,9 @@ TaskSmack has a strict layered architecture: App → UI → Core → Domain → 
   - an ASCII-only fold (`Platform/AsciiCase.h`, `std::tolower`) on text the user types or reads, which
     takes `Platform/Utf8CaseFold.h`;
   - a case-insensitive identity comparison on Linux, or one on Windows that isn't ordinal.
+- Tool scripts (#4512): a new `tools/` script a contributor runs comes as a `.sh` and a `.ps1` when both
+  platforms can use it, taking the same arguments and giving the same output and exit codes. One that's bash or
+  PowerShell only says why in its header, and gets a row in docs/dev/agent-conveyor.md's "Tools on each platform".
 - Windows/Linux parity (from v0.11.0, AGENTS.md): a feature for one platform needs one of three things.
   It ships on the other platform too; or the PR says why the other platform can't support it and
   adds a Platform Differences row in the user guide; or the PR links a parity issue filed for the

@@ -5,7 +5,12 @@ name: LLVM Cache Warm
 # build: once it moves on, a cache miss fails the release at Setup LLVM. GitHub evicts a cache no run has read for 7
 # days, and nothing but release.yml reads this one, so between releases it went cold. Twice a week this restores it
 # on each architecture, the way build-linux does (setup-llvm with the same inputs, so the same key), which counts as
-# a read. It saves nothing: only release.yml's main and release/* runs save the entry.
+# a read.
+#
+# A read doesn't stop GitHub evicting an entry under quota pressure, which is what happened in #4972. So this also
+# keeps a backup of the .debs as a workflow artifact (#4982; setup-llvm/llvm-debs-backup.sh), refreshed once the
+# newest is BACKUP_REFRESH_DAYS old, well inside its 90-day retention. The two back each other up: when the cache is
+# gone, setup-llvm installs from the backup and this saves the cache again.
 on:
   schedule:
     - cron: '41 9 * * 1,4'  # Monday and Thursday
@@ -17,6 +22,9 @@ concurrency:
 
 permissions: {}
 
+env:
+  BACKUP_REFRESH_DAYS: 30
+
 jobs:
   warm:
     name: Restore the release's LLVM packages (${{ matrix.arch }})
@@ -24,6 +32,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read  # the backup artifact's lookup and download
     strategy:
       fail-fast: false
       matrix:
@@ -62,9 +71,34 @@ jobs:
           llvm-version: ${{ steps.pins.outputs.version }}
           expect-release: ${{ steps.pins.outputs.release }}
 
-      - name: The cache was there
-        # A miss means the entry is already gone (or never saved): a dry run of release.yml from main saves it again.
+      - name: The cache or its backup was there
+        # Neither: the release's .debs are gone everywhere. apt.llvm.org serves only its newest release, so once it
+        # has moved on, only a bump of LLVM_LINUX_RELEASE (docs/dev/release-process.md) builds a release again.
         if: steps.llvm.outputs.package-cache-hit != 'true'
         run: |
-          echo "::error title=LLVM cache warm::no cached LLVM ${{ steps.pins.outputs.release }} packages on ${{ matrix.arch }}: run release.yml from main with dry_run to save them before the next tag"
+          echo "::error title=LLVM cache warm::no cached or backed-up LLVM ${{ steps.pins.outputs.release }} packages on ${{ matrix.arch }}: run release.yml from main with dry_run to save them, or bump LLVM_LINUX_RELEASE if apt.llvm.org has moved on"
           exit 1
+
+      - name: Save the cache again from the backup
+        # The entry was evicted and setup-llvm installed from the backup: put it back, so tag runs restore it.
+        if: steps.llvm.outputs.package-backup-restored == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.llvm.outputs.package-cache-path }}
+          key: ${{ steps.llvm.outputs.package-cache-key }}
+
+      - name: Refresh the backup
+        if: >-
+          steps.llvm.outputs.package-cache-hit == 'true' && github.ref == 'refs/heads/main' &&
+          (steps.llvm.outputs.package-backup-age-days == 'none' ||
+           (steps.llvm.outputs.package-backup-age-days != 'unknown' &&
+            fromJSON(steps.llvm.outputs.package-backup-age-days) >= fromJSON(env.BACKUP_REFRESH_DAYS)))
+        # A safety net: a failed upload warns, and the next run tries again.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: llvm-debs-backup-${{ steps.llvm.outputs.package-cache-key }}
+          path: ${{ steps.llvm.outputs.package-cache-path }}/*.deb
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error

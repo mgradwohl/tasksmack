@@ -89,7 +89,9 @@ jobs:
       matrix:
         sanitizer: [address, undefined]
     steps:
+      # About 2.5 min; 6 stops a lookup that never ends (#5077, about 3 API calls a second) before the hour's calls run out.
       - name: Build and upload fuzzers
+        timeout-minutes: 6
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: c++

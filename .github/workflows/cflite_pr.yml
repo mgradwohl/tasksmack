@@ -85,7 +85,7 @@ jobs:
   fuzz:
     name: Fuzz changed parsers (${{ matrix.sanitizer }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 50
+    timeout-minutes: 15
     # AddressSanitizer and UndefinedBehaviorSanitizer (#4343): the harnesses drive hand-written byte and integer
     # parsers, whose typical defects (a signed overflow in an offset-plus-length check, a shift by the operand's width,
     # a misaligned load) only UBSan reports. Each leg fuzzes against its own sanitizer's baseline build from
@@ -102,18 +102,26 @@ jobs:
       # the targets a change reaches, plus a corpus download of about 15 s per target (4-7 min). But an
       # artifact that doesn't exist yet (a new target's corpus, a new sanitizer's baseline build) is
       # looked for by listing every artifact in the repository, 2-3 min each at 8,198 (#4617), so a PR
-      # adding targets needs room for several misses: 15 to build (one baseline miss), 30 to fuzz (a
-      # few corpus misses), 50 for the job.
+      # adding targets would need room for misses. But a listing that never ends (#5077: one that
+      # shrinks while it's read) makes about 3 calls a second per leg (about 2,950 in 6-8 min across
+      # the two), and the legs share the hour's API calls with every workflow here, so each step stops
+      # it in 6 min (job 15): building takes 135-260 s and fuzzing about 210. A PR adding a target, or
+      # one whose baseline build is missing, can time out until cflite_build.yml and the weekly batch
+      # run have saved them; rerun it then.
       - name: Build fuzzers
-        timeout-minutes: 15
+        timeout-minutes: 6
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: c++
           github-token: ${{ secrets.GITHUB_TOKEN }}
           sanitizer: ${{ matrix.sanitizer }}
+          # Skips looking for a coverage report, which nothing here publishes: without one every target is kept
+          # anyway. The lookup reads the repository's whole artifact list and, when that shrinks meanwhile, never
+          # stops, which used up every workflow's API calls for the hour (#5077).
+          keep-unaffected-fuzz-targets: true
 
       - name: Run fuzzers
-        timeout-minutes: 30
+        timeout-minutes: 6
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

@@ -512,7 +512,7 @@ inline FrameGeometry renderFrame(Scene scene, const SceneData& data, SceneState&
     }
     geometry.vertices = drawData->TotalVtxCount;
     geometry.indices = drawData->TotalIdxCount;
-    geometry.drawLists = drawData->CmdListsCount;
+    geometry.drawLists = drawData->CmdLists.Size;
     for (const ImDrawList* list : drawData->CmdLists)
     {
         geometry.commands += list->CmdBuffer.Size;

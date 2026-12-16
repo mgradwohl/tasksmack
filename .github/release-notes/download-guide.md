@@ -15,7 +15,9 @@ Keep it in step with the asset names in CONTRIBUTING.md's "Release Artifacts".
 | Windows on Arm (Snapdragon X, Surface Pro 9 5G and later) | **`TaskSmack-{{VERSION}}-windows-arm64.exe`** | The same installer, for ARM64. |
 | **Ubuntu 24.04+ / Debian 13+**, x64 | **`TaskSmack-{{VERSION}}-Linux.deb`** | Install with `sudo apt install ./TaskSmack-{{VERSION}}-Linux.deb`, then run `TaskSmack`. Adds **TaskSmack (Administrator)** to the applications menu, which starts it as root to see and act on every process. |
 | Ubuntu 24.04+ / Debian 13+, ARM64 | **`TaskSmack-{{VERSION}}-linux-aarch64.deb`** | The same `.deb`, for ARM64. |
-| Other Linux (Fedora 39+, RHEL 10+, Arch, …) | `TaskSmack-{{VERSION}}-Linux.tar.gz` (x64) or `TaskSmack-{{VERSION}}-linux-aarch64.tar.gz` (ARM64) | Unpack it and run `bin/TaskSmack`, or `sudo ./bin/TaskSmack` to see and act on every process. |
+| **Fedora 39+ / RHEL 10+ / openSUSE Tumbleweed**, x64 | **`TaskSmack-{{VERSION}}-Linux.rpm`** | Install with `sudo dnf install ./TaskSmack-{{VERSION}}-Linux.rpm` (or `sudo zypper install --allow-unsigned-rpm ./TaskSmack-{{VERSION}}-Linux.rpm` on openSUSE: the `.rpm` isn't signed, and zypper refuses one by default), then run `TaskSmack`. Adds **TaskSmack (Administrator)**, as the `.deb` does. |
+| Fedora 39+ / RHEL 10+ / openSUSE Tumbleweed, ARM64 | **`TaskSmack-{{VERSION}}-linux-aarch64.rpm`** | The same `.rpm`, for ARM64. |
+| Other Linux (Arch, …) | `TaskSmack-{{VERSION}}-Linux.tar.gz` (x64) or `TaskSmack-{{VERSION}}-linux-aarch64.tar.gz` (ARM64) | Unpack it and run `bin/TaskSmack`, or `sudo ./bin/TaskSmack` to see and act on every process. |
 
 - **Portable Windows build:** `TaskSmack-{{VERSION}}-win64.zip` / `-windows-arm64.zip` run without installing. Retry as administrator only works when TaskSmack sits in a folder only administrators can change, which is where the installer puts it.
 - **Not sure which architecture you have?**

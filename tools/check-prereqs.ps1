@@ -250,6 +250,22 @@ function Get-MsvcToolset {
     return $best
 }
 
+# The MSVC toolset folders (...\VC\Tools\MSVC\<version>) that INCLUDE, LIB or LIBPATH name and that no longer exist (#4906):
+# a Visual Studio update that removes a toolset leaves an already-open shell pointing at it. Returns the missing folders.
+function Get-StaleMsvcToolsetDirs {
+    param([string[]]$Values)
+    $stale = [System.Collections.Generic.List[string]]::new()
+    foreach ($value in $Values) {
+        foreach ($dir in ("$value" -split ';')) {
+            if ($dir -match '^(.*\\VC\\Tools\\MSVC\\[^\\]+)(\\|$)') {
+                $toolset = $Matches[1]
+                if (-not (Test-Path -LiteralPath $toolset) -and -not $stale.Contains($toolset)) { $stale.Add($toolset) }
+            }
+        }
+    }
+    return $stale.ToArray()
+}
+
 # Find the RC compiler the same way cmake/RCCompiler.cmake does: the RC environment variable
 # first (an explicit override CMake always honors, may carry the compiler plus arguments, and
 # is skipped here if empty -- CMake treats an empty RC as unset too), then llvm-rc only, searched
@@ -398,6 +414,12 @@ elseif ($msvcToolset.Version -ge $MIN_MSVC_TOOLSET_VERSION) {
 }
 else {
     Write-Status -Name "MSVC STL" -Status "warn" -Version $msvcToolset.Version.ToString() -Path "$($msvcToolset.Path) (older than CI's; pwsh tools/setup-dev.ps1 installs VS 2026)" -Required $MIN_MSVC_TOOLSET_VERSION
+}
+
+# A stale Visual Studio environment (#4906): a warning, not a failure.
+$staleToolsets = @(Get-StaleMsvcToolsetDirs -Values @($env:INCLUDE, $env:LIB, $env:LIBPATH))
+if ($staleToolsets.Count -gt 0) {
+    Write-Status -Name "VS env" -Status "warn" -Version "STALE" -Path "(INCLUDE, LIB or LIBPATH names the removed MSVC toolset $($staleToolsets -join ', '): open a new shell or run: . tools/dev-env.ps1)"
 }
 
 # Memory per core (#4825): a warning, not a failure. Win32_ComputerSystem reads without elevation.

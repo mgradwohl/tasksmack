@@ -78,8 +78,11 @@ static void BM_StorageModel_LatestSnapshot(benchmark::State& state)
     for (auto _ : state)
     {
         const auto publication = model.publication();
-        benchmark::DoNotOptimize(publication->snapshot.totalReadBytesPerSec);
-        benchmark::DoNotOptimize(publication->snapshot.totalWriteBytesPerSec);
+        // Non-const lvalues for DoNotOptimize (#4350).
+        auto readRate = publication->snapshot.totalReadBytesPerSec;
+        auto writeRate = publication->snapshot.totalWriteBytesPerSec;
+        benchmark::DoNotOptimize(readRate);
+        benchmark::DoNotOptimize(writeRate);
     }
 }
 BENCHMARK(BM_StorageModel_LatestSnapshot);

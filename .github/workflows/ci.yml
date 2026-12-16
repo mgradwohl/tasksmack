@@ -17,9 +17,9 @@ on:
     # builds (no longer run on every push to main, #1406). A red nightly opens or updates
     # main-health.yml's single `ci-red-main` issue, and the tidy jobs' summaries count findings by check.
     - cron: '0 6 * * 1-6'
-    # Sundays at 09:00 UTC: the same full run plus the unity build, with clang-tidy's per-file result
-    # cache ignored, so every file is analyzed from scratch once a week (#1785). Sunday is left out
-    # of the nightly cron above, which would otherwise run the full checks twice that day.
+    # Sundays at 09:00 UTC: the same full run, with clang-tidy's per-file result cache ignored, so
+    # every file is analyzed from scratch once a week (#1785). Sunday is left out of the nightly cron
+    # above, which would otherwise run the full checks twice that day.
     - cron: '0 9 * * 0'
   workflow_dispatch:
 
@@ -251,13 +251,19 @@ jobs:
       # Build-only check that TaskSmackBenchmarks (bench_Windows*.cpp) still links on Windows (#4349)
       build_benchmarks: true
 
-  # Weekly (and manual) unity/jumbo build: no PR or push workflow builds this preset otherwise,
-  # and unity builds break on file-local name clashes that normal builds never see (#1134).
+  # The unity/jumbo build: unity builds break on file-local name clashes that normal builds never
+  # see (#1134). It runs on a pull request that could bring one (the C++ builds' skips, #5114), in
+  # the merge queue, every night (two pull requests can each be fine and clash once both merge) and
+  # on a manual run. Not on a push to main or a release/* branch: the pull request built that tree.
   build-linux-unity:
     needs: [detect-docs-only]
     if: >-
-      (github.event_name == 'schedule' && github.event.schedule == '0 9 * * 0') ||
-      github.event_name == 'workflow_dispatch'
+      github.event_name != 'push' &&
+      (github.event_name != 'pull_request' ||
+       (needs.detect-docs-only.outputs.docs_only != 'true' &&
+        needs.detect-docs-only.outputs.automation_only != 'true' &&
+        needs.detect-docs-only.outputs.dev_tools_only != 'true')) &&
+      needs.detect-docs-only.outputs.windows_only != 'true'
     permissions:
       contents: read
       checks: write
@@ -271,7 +277,9 @@ jobs:
     # job skips this job, which CI Success counts as a failure, so no change goes untested by mistake.
     needs: [detect-docs-only]
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # A run takes about a minute, but Playwright's --with-deps apt install can wait out a stalled runner mirror for
+    # ten minutes before it moves on (#4914).
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -279,6 +287,11 @@ jobs:
 
       - name: Audit markdown links
         run: ./tools/md-link-audit.sh
+
+      # Installed versions' AppStream metainfo links PNGs in docs/ (#5005). ctest runs this too, but a change to docs/
+      # alone, such as a screenshot refresh, skips ctest.
+      - name: Check the AppStream metainfo's screenshots
+        run: python3 tests/tools/test_metainfo_screenshots.py
 
       # The audit checks link targets in the source tree; this drives the Docsify site itself, served
       # under /tasksmack/ as GitHub Pages serves it, in headless Chromium (#2967): routes, section
@@ -289,7 +302,7 @@ jobs:
         if: needs.detect-docs-only.outputs.docs_site == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
           cache: 'pip'
           cache-dependency-path: 'requirements-docs-site.txt'
 
@@ -306,8 +319,10 @@ jobs:
   # An automation-only pull request (tools/ci-change-classifier.py's automation_only, #3104) skips
   # the C++ jobs, and with them ctest's tool tests (tests/tools). The ones that read the files the
   # classifier lets skip those jobs run here instead, in about a minute and with no build:
-  # test_workflow_run_steps.py runs renovate.yml's dry-run step, and test_check_cache_prune_triggers.py
-  # reads every workflow. test_ci_change_classifier.py fails when a tests/tools script names one of
+  # test_workflow_run_steps.py runs renovate.yml's dry-run step and release-dashboard.yml's steps,
+  # test_check_cache_prune_triggers.py reads every workflow, and test_release_dashboard.py is the release
+  # dashboard generator's (#4545). A file that one opens with no encoding is an error: the Windows
+  # ctest it stands in for would read it as cp1252. test_ci_change_classifier.py fails when a tests/tools script names one of
   # those files without this step running it. pre-commit.yml (actionlint), CodeQL's Actions analysis,
   # Dependency Review and OSV-Scanner run for the pull request as for any other.
   automation-checks:
@@ -326,7 +341,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Run the tool tests that read automation files
         run: |
@@ -339,6 +354,7 @@ jobs:
             python -X utf8 "$test" || status=1
             echo "::endgroup::"
           done
+          python -X utf8 -X warn_default_encoding -W error::EncodingWarning tests/tools/test_release_dashboard.py || status=1
           exit "$status"
 
   # A developer-tools-only pull request (tools/ci-change-classifier.py's dev_tools_only, #4248): every changed
@@ -365,7 +381,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Run the developer tool tests (Linux)
         run: python -X utf8 tools/run-dev-tool-tests.py linux
@@ -386,7 +402,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Run the developer tool tests (Windows)
         shell: pwsh
@@ -758,7 +774,6 @@ jobs:
           DEV_TOOLS_RESULT: ${{ needs.dev-tools-checks.result }}
           DEV_TOOLS_WINDOWS_RESULT: ${{ needs.dev-tools-checks-windows.result }}
           EVENT_NAME:     ${{ github.event_name }}
-          SCHEDULE:       ${{ github.event.schedule }}
           REF:            ${{ github.ref }}
           LINUX_RESULT:   ${{ needs.build-linux-debug.result }}
           WINDOWS_RESULT: ${{ needs.build-windows-debug.result }}
@@ -880,11 +895,13 @@ jobs:
             fi
           fi
 
-          if [[ ("$EVENT_NAME" == 'schedule' && "$SCHEDULE" == '0 9 * * 0') || "$EVENT_NAME" == 'workflow_dispatch' ]]; then
-            if [[ "$LINUX_UNITY_RESULT" != 'success' ]]; then
-              echo "❌ Linux unity build did not succeed: $LINUX_UNITY_RESULT"
-              failed=true
-            fi
+          # The unity build runs on every event but a push (#5114), and may skip only where Linux release may.
+          if [[ "$EVENT_NAME" != 'push' &&
+                "$LINUX_UNITY_RESULT" != 'success' &&
+                ! ("$LINUX_UNITY_RESULT" == 'skipped' &&
+                   ("$no_cpp_change" == 'true' || "$WINDOWS_ONLY" == 'true')) ]]; then
+            echo "❌ Linux unity build did not succeed or have an intentional skip: $LINUX_UNITY_RESULT"
+            failed=true
           fi
 
           # clang-tidy (Linux) runs inside build-linux-debug (#2047) on every event but push to

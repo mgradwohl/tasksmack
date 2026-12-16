@@ -7,8 +7,10 @@ corpus lookup, about 42 REST calls per 100 artifacts, and one run emptied the wo
 workflow (#4617). artifact-prune.yml runs this nightly so the list stays near one copy per name and branch.
 
 Kept:
-- the newest copy of each name on each branch (ClusterFuzzLite's cifuzz-* corpora and builds: of each name, since its
-  action looks them up by name alone);
+- the newest copy of each name on each branch of each repository (ClusterFuzzLite's cifuzz-* corpora and builds: of
+  each name, since its action looks them up by name alone). The repository counts because a fork's pull request from
+  the fork's own main reports head_branch main too: a newer same-named upload of its own must never supersede this
+  repository's copy, such as the LLVM .deb backup a release restores from (#4982);
 - anything newer than --min-age-hours (default 6), so a run still going keeps what it uploaded for a later job;
 - benchmark* on every branch: the benchmark gate reads main's runs' results. (release-dashboard-data was kept too until
   #4720 stopped the dashboard uploading it on main; nothing read one after its own run, so its old copies go like any.)
@@ -35,9 +37,9 @@ BY_NAME_ONLY_PREFIX = "cifuzz-"
 
 
 def select_for_deletion(artifacts: Iterable[dict], now: datetime.datetime, min_age_hours: float) -> list[dict]:
-    """The artifacts to delete: each one that isn't the newest of its name on its branch (of its name alone for
-    cifuzz-*), is at least min_age_hours old, isn't expired already, and isn't a kept family. Oldest first."""
-    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    """The artifacts to delete: each one that isn't the newest of its name on its branch of its repository (of its name
+    alone for cifuzz-*), is at least min_age_hours old, isn't expired already, and isn't a kept family. Oldest first."""
+    groups: dict[tuple[str, str, object], list[dict]] = defaultdict(list)
     seen: set[int] = set()
     for artifact in artifacts:
         # A repeat is the same artifact, never an older copy of it (#4748): it would be deleted as one.
@@ -47,8 +49,10 @@ def select_for_deletion(artifacts: Iterable[dict], now: datetime.datetime, min_a
         name = artifact["name"]
         if name.startswith(KEEP_PREFIXES):
             continue
-        branch = "*" if name.startswith(BY_NAME_ONLY_PREFIX) else (artifact.get("branch") or "")
-        groups[(name, branch)].append(artifact)
+        if name.startswith(BY_NAME_ONLY_PREFIX):
+            groups[(name, "*", "*")].append(artifact)
+        else:
+            groups[(name, artifact.get("branch") or "", artifact.get("head_repository_id"))].append(artifact)
     chosen = []
     for copies in groups.values():
         copies.sort(key=lambda a: a["created_at"], reverse=True)
@@ -85,6 +89,7 @@ def list_artifacts(repo: str) -> list[dict]:
                     "created_at": item["created_at"],
                     "expired": item.get("expired", False),
                     "branch": (item.get("workflow_run") or {}).get("head_branch") or "",
+                    "head_repository_id": (item.get("workflow_run") or {}).get("head_repository_id"),
                 }
             )
         if len(batch) < 100:

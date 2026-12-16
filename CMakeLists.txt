@@ -17,7 +17,7 @@ endif()
 include(cmake/RCCompiler.cmake)
 
 # Initialize with both C and CXX (required by dependencies like SDL3, GLAD)
-project(TaskSmack VERSION 0.11.0 LANGUAGES C CXX)
+project(TaskSmack VERSION 0.12.0 LANGUAGES C CXX)
 
 # 64-bit targets only (x64, ARM64): nothing builds, tests or ships 32-bit, and the code no longer
 # carries 32-bit branches (#2214). Fail here, before any dependency is configured, rather than
@@ -194,6 +194,9 @@ set(TASKSMACK_SOURCES
     src/UI/IconLoader.cpp
     src/UI/IconTextureCache.cpp
     src/App/AboutDialog.cpp
+    src/App/AlertNotifications.cpp
+    src/App/AlertText.cpp
+    src/App/AlertsDialog.cpp
     src/App/AboutLayer.cpp
     src/App/DebugLogFile.cpp # tasksmack-debug.log: TEMP's, or %ProgramData%\TaskSmack\Logs when elevated (#4105)
     src/App/DemoLayer.cpp
@@ -290,11 +293,14 @@ set(TASKSMACK_SOURCES
     src/Domain/SystemModel.cpp
     src/Domain/StorageModel.cpp
     src/Domain/GPUModel.cpp
+    src/Domain/AlertMonitor.cpp
+    src/Domain/AlertTaps.cpp
     src/Domain/StartupModel.cpp
     src/Domain/ConnectionsModel.cpp # the Connections tab (#3066)
     src/Domain/UsersModel.cpp # the signed-in sessions (#3076)
     src/Domain/HandleSearch.cpp # Find handles (#3067)
     src/Domain/ServiceModel.cpp
+    src/Domain/SensorHomes.cpp
     src/Domain/SensorModel.cpp
     src/Domain/SensorTracker.cpp
     src/Domain/SystemInfoModel.cpp
@@ -309,6 +315,7 @@ set(TASKSMACK_SOURCES
     src/Platform/TaskManagerReplacementService.cpp # Replace Task Manager's read and change (#3072)
     src/Platform/PublicIpLookup.cpp          # what either OS's public IP lookup does with a reply (#3117)
     src/Platform/Sha256.cpp                  # SHA-256 of an executable, for Look up on VirusTotal (#3094)
+    src/Platform/PeImageMatch.cpp            # a running image compared with its file: Herpaderping (#4022)
     # stb_image's implementation, for UI/IconLoader.cpp and the Linux process icons (#1800)
     src/Platform/StbImage.cpp
     # Icons held as image files: desktop entries' PNGs, packaged apps' logos (#1800)
@@ -340,12 +347,14 @@ set(PLATFORM_SOURCES_LINUX
     src/Platform/Linux/LinuxStartup.cpp # the Startup tab: XDG autostart entries (#2541)
     src/Platform/Linux/ReplaceFile.cpp # a file replaced whole: O_EXCL staging, fsync, rename (#3771)
     src/Platform/Linux/CommandOutput.cpp # a short command's output, for crontab -l (#3425)
+    src/Platform/Linux/PosixSpawn.cpp # posix_spawn's owners, for every runner that waits for its child (#4402)
     src/Platform/Linux/LinuxHttpsClient.cpp # the update check's HTTPS client: libcurl (#3238)
     src/Platform/Linux/LinuxStartAtLogin.cpp # start at sign-in: an XDG autostart entry (#3254)
     src/Platform/Linux/LinuxProcessOpenFilesReader.cpp
     src/Platform/Linux/LinuxProcessSecurityReader.cpp
     src/Platform/Linux/LinuxSystemProbe.cpp
     src/Platform/Linux/SystemdUnits.cpp
+    src/Platform/Linux/LinuxDesktopNotifier.cpp # desktop notifications (#3078)
     src/Platform/Linux/SystemdUnitActions.cpp # start, stop and start types (#2006)
     src/Platform/Linux/LogindSessions.cpp # the signed-in sessions (#3076)
     src/Platform/Linux/UDisks2Smart.cpp
@@ -394,6 +403,7 @@ set(PLATFORM_SOURCES_WINDOWS
     src/Platform/Windows/DllSearchPolicy.cpp # where WinMain lets a DLL loaded by name come from (#3897)
     src/Platform/Windows/SdlEnvironment.cpp # the SDL variables an elevated WinMain removes first (#4103)
     src/Platform/Windows/PinnedFolder.cpp # the handed-over config folder, opened only relative to its held handle (#3774)
+    src/Platform/Windows/WindowsSettingsRemoval.cpp # the uninstaller's "also remove my settings", through held folder handles (#4115)
     src/Platform/Windows/HandleRelativeFile.cpp # opens, renames and deletes relative to a held folder handle: PinnedFolder and the elevated log (#4143)
     src/Platform/Windows/WindowsProcessDump.cpp
     src/Platform/Windows/WindowsDumpFolder.cpp # an elevated dump's folder: held, checked, and who can read it (#4164)
@@ -404,6 +414,7 @@ set(PLATFORM_SOURCES_WINDOWS
     src/Platform/Windows/WindowsTaskManagerInstall.cpp # Program Files, and who can change an elevated copy (#3280)
     src/Platform/Windows/WindowsUserSessions.cpp # the WTS sessions, Disconnect and Sign out (#3076)
     src/Platform/Windows/WindowsFolderPicker.cpp
+    src/Platform/Windows/WindowsDesktopNotifier.cpp # an alert's notification: Shell_NotifyIconW (#5109)
     src/Platform/Windows/UnelevatedShell.cpp # an elevated TaskSmack's links and folders opened through Explorer, unelevated (#3658)
     src/Platform/Windows/WindowsFileLocation.cpp # Open file location: SHOpenFolderAndSelectItems, or explorer.exe /select (#3426)
     src/Platform/Windows/WindowsRunProgram.cpp # Run new task: ShellExecuteExW, runas for administrator (#3427)
@@ -428,6 +439,8 @@ set(PLATFORM_SOURCES_WINDOWS
     src/Platform/Windows/WindowsBootPerformance.cpp
     src/Platform/Windows/WindowsPlatformSecurity.cpp
     src/Platform/Windows/WindowsThermalZones.cpp
+    src/Platform/Windows/WindowsInferredOwner.cpp # the account of a process Windows won't let us read (#4786)
+    src/Platform/Windows/WindowsDeviceSensors.cpp # the disks' and batteries' own temperatures (#4893)
     src/Platform/Windows/WindowsNetworkAdapters.cpp
     src/Platform/Windows/WindowsPublicIp.cpp
     src/Platform/Windows/WindowsHttpsClient.cpp # the update check's HTTPS GET through WinHTTP (#3093)
@@ -597,6 +610,7 @@ set(TASKSMACK_HEADERS
     src/App/SessionAccountCheck.h
     src/App/PanelPlatformTypes.h
     src/App/LaunchOptions.h
+    src/App/StartupSequence.h
     src/Platform/ThreadName.h
     src/Platform/Synthetic/SyntheticProbes.h
     src/Platform/Synthetic/SyntheticWorkload.h
@@ -616,6 +630,9 @@ set(TASKSMACK_HEADERS
     src/Domain/GPUSnapshot.h
     src/Domain/GPUModel.h
     src/Domain/StartupModel.h
+    src/Domain/AlertMonitor.h
+    src/Domain/AlertTaps.h
+    src/Domain/AlertWatch.h
     src/Domain/StartupImpact.h
     src/Domain/ServiceModel.h
     src/Domain/SensorModel.h
@@ -660,6 +677,7 @@ if(UNIX AND NOT APPLE)
         src/Platform/Linux/LinuxNuma.h
         src/Platform/Linux/LinuxDiskSmart.h
         src/Platform/Linux/LinuxStorage.h
+        src/Platform/Linux/GpuNames.h
         src/Platform/Linux/LinuxGraphics.h
         src/Platform/Linux/LinuxDevices.h
         src/Platform/Linux/LinuxKernelModules.h
@@ -700,6 +718,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsAppIdentity.h
         src/Platform/Windows/WindowsProcessMachineMath.h
         src/Platform/Windows/WindowsFolderPicker.h
+        src/Platform/Windows/WindowsDesktopNotifier.h
         src/Platform/Windows/UnelevatedShell.h
         src/Platform/Windows/WindowsFileLocation.h
         src/Platform/Windows/WindowsRunProgram.h
@@ -727,6 +746,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsEventLogHandle.h
         src/Platform/Windows/WindowsPdhQuery.h
         src/Platform/Windows/WindowsNtQuery.h
+        src/Platform/Windows/WindowsProcessSnapshot.h
         src/Platform/Windows/WindowsProcessSnapshotSize.h
         src/Platform/Windows/WindowsDiskProbe.h
         src/Platform/Windows/WindowsBatteryInfo.h
@@ -742,6 +762,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsScheduledTasks.h
         src/Platform/Windows/WindowsServiceProbe.h
         src/Platform/Windows/WindowsServiceConfig.h
+        src/Platform/Windows/WindowsInferredOwner.h
         src/Platform/Windows/WindowsServiceActions.h
         src/Platform/Windows/WinString.h
         src/Platform/Windows/OrdinalCase.h
@@ -749,6 +770,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsOsInfoMath.h
         src/Platform/Windows/WindowsInstalledMemory.h
         src/Platform/Windows/WindowsCommitPaging.h
+        src/Platform/Windows/WindowsMemoryCompressionSlot.h
         src/Platform/Windows/WindowsStorage.h
         src/Platform/Windows/WindowsStorageSmartMath.h
         src/Platform/Windows/WindowsGraphics.h
@@ -762,6 +784,7 @@ elseif(WIN32)
         src/Platform/Windows/WindowsBootPerformance.h
         src/Platform/Windows/WindowsPlatformSecurity.h
         src/Platform/Windows/WindowsThermalZones.h
+        src/Platform/Windows/WindowsDeviceSensors.h
         src/Platform/Windows/WindowsNetworkAdapters.h
         src/Platform/Windows/WindowsPublicIp.h
         src/Platform/Windows/WindowsHttpsClient.h

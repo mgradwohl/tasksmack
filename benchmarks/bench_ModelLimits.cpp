@@ -281,7 +281,8 @@ void BM_SystemModel_FullHistory_Publication(benchmark::State& state)
     for (auto _ : state)
     {
         auto publication = fixture.model->publication();
-        benchmark::DoNotOptimize(publication->version);
+        auto version = publication->version; // a non-const lvalue for DoNotOptimize (#4350)
+        benchmark::DoNotOptimize(version);
     }
     reportSystemShape(state, *fixture.model);
 }
@@ -541,7 +542,8 @@ template<typename Fixture> void measureConcurrentPublicationWait(benchmark::Stat
                     while (!stop.stop_requested())
                     {
                         const auto publication = model.publication();
-                        benchmark::DoNotOptimize(publication->version);
+                        auto version = publication->version; // a non-const lvalue for DoNotOptimize (#4350)
+                        benchmark::DoNotOptimize(version);
                     }
                 });
         }
@@ -556,7 +558,8 @@ template<typename Fixture> void measureConcurrentPublicationWait(benchmark::Stat
                 const auto start = std::chrono::steady_clock::now();
                 const auto publication = model.publication();
                 waited = std::chrono::steady_clock::now() - start;
-                benchmark::DoNotOptimize(publication->version);
+                auto version = publication->version; // a non-const lvalue for DoNotOptimize (#4350)
+                benchmark::DoNotOptimize(version);
                 missed += (waited < CONCURRENT_WAITED) ? 1 : 0;
                 totalWait += waited;
                 ++samples;
@@ -720,7 +723,8 @@ void BM_StorageModel_FullHistory_Publication(benchmark::State& state)
     for (auto _ : state)
     {
         auto publication = fixture.model->publication();
-        benchmark::DoNotOptimize(publication->version);
+        auto version = publication->version; // a non-const lvalue for DoNotOptimize (#4350)
+        benchmark::DoNotOptimize(version);
     }
     reportStorageShape(state, *fixture.model);
 }

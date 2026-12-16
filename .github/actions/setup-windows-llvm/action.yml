@@ -55,11 +55,14 @@ runs:
         restore-keys: windows-llvm-${{ inputs.llvm-version }}-${{ runner.arch }}-
 
     - name: Use cached LLVM install
+      id: llvm-use
       if: steps.llvm-cache.outputs.cache-matched-key != ''
       shell: pwsh
       # Renames the image's own LLVM aside and moves the cached tree into its place, retrying the
       # rename and falling back to copying over the image's tree when a held handle refuses it
-      # (#1761). The script's header says why the destination can't move elsewhere.
+      # (#1761). The script's header says why the destination can't move elsewhere. A hit that
+      # restored no tree (the runner's workspace moved drives, #4895) sets used=false, so the pinned
+      # installer below runs instead of the job failing.
       run: '& "$env:GITHUB_ACTION_PATH\use-cached-llvm.ps1"'
 
     # A cache miss installs LLVM's own MSI from its GitHub release, pinned by version and SHA-256 per
@@ -73,7 +76,8 @@ runs:
     # need no --target. To update, bump LLVM_PINNED_VERSION and both SHA-256 values together; a
     # different llvm-version fails here rather than installing an unpinned file.
     - name: Install LLVM
-      if: steps.llvm-cache.outputs.cache-matched-key == ''
+      # A miss skips "Use cached LLVM install", whose used output is then empty.
+      if: steps.llvm-use.outputs.used != 'true'
       shell: pwsh
       env:
         LLVM_VERSION: ${{ inputs.llvm-version }}
@@ -120,7 +124,7 @@ runs:
       shell: pwsh
       env:
         LLVM_VERSION: ${{ inputs.llvm-version }}
-        LLVM_SOURCE: ${{ steps.llvm-cache.outputs.cache-matched-key != '' && format('cache {0}', steps.llvm-cache.outputs.cache-matched-key) || (runner.arch == 'ARM64' && 'woa64 installer' || 'win64 installer') }}
+        LLVM_SOURCE: ${{ steps.llvm-use.outputs.used == 'true' && format('cache {0}', steps.llvm-cache.outputs.cache-matched-key) || (runner.arch == 'ARM64' && 'woa64 installer' || 'win64 installer') }}
       run: |
         $clang = 'C:\Program Files\LLVM\bin\clang.exe'
         if (-not (Test-Path -LiteralPath $clang)) {

@@ -32,7 +32,7 @@ LLVM_VERSION=$LLVM_SUPPORTED_VERSION
 # Python customManager (.github/renovate.json5) bumps this literal, and both the apt package
 # names and the venv-creation command below derive from it instead of hardcoding "3.14" a
 # second and third time.
-readonly PYTHON_VERSION=3.14
+readonly PYTHON_VERSION=3.15
 
 usage() {
     cat <<EOF

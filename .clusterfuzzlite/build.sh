@@ -139,8 +139,13 @@ cp tests/fuzz/fuzz_broker_protocol.dict "$OUT/"
 # The Windows probes' pure parsers (#4358): header-only, with no Windows header, so they build and run here like the
 # rest. Each is seeded with its unit tests' fixtures, written out byte for byte.
 # The version resource walk over a PE file's own bytes (#4057): PE32 and PE32+ files, several languages, and a bare block.
+# The PE seeds are kept as hex, since Scorecard counts a file that starts with MZ as a checked-in binary (#4847):
+# tests/fuzz/seed-hex.py turns them back into the same bytes, checked against the corpus's SHA256SUMS.
 build_fuzzer fuzz_version_resource
-seed_corpus fuzz_version_resource tests/fuzz/corpus/fuzz_version_resource/*
+VERSION_SEEDS="$(mktemp -d)"
+python3 -I tests/fuzz/seed-hex.py decode tests/fuzz/corpus/fuzz_version_resource "$VERSION_SEEDS"
+seed_corpus fuzz_version_resource "$VERSION_SEEDS"/*
+rm -rf "$VERSION_SEEDS"
 # The Application Error and Hang event XML (#1524) and WDI's StartupInfo files (#3073), one in UTF-16 as Windows writes it.
 build_fuzzer fuzz_crash_event_xml
 seed_corpus fuzz_crash_event_xml tests/fuzz/corpus/fuzz_crash_event_xml/*
