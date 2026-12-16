@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <map>
@@ -45,6 +46,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -2789,21 +2791,30 @@ TEST(WindowsProcessDetailReadsTest, NoProcessHandleReadsNothing)
     EXPECT_EQ(WindowsProcessDetailReads::processType(process, nullptr, 0, ""), "Windows Process");
 }
 
-// #5192: the publisher cache is capped (#775): past its cap it starts over, and what it answers is the same, read again.
-TEST(WindowsProcessDetailReadsTest, ThePublisherCacheStartsOverPastItsCapAndStillAnswers)
+// #5192: the publisher cache is capped (#775): past its cap it starts over. Seen by a path read as empty (not there yet),
+// which the cache keeps, then made readable (a copy of a system file, never run): still empty until the cache starts over,
+// then read again.
+TEST(WindowsProcessDetailReadsTest, ThePublisherCacheStartsOverPastItsCapAndReadsAPathAgain)
 {
     std::wstring directory(MAX_PATH, L'\0');
     directory.resize(GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size())));
-    const std::wstring cmd = directory + L"\\cmd.exe";
-    const std::string publisher = WindowsProcessDetailReads::publisher(cmd);
-    ASSERT_FALSE(publisher.empty());
+    const std::filesystem::path copy =
+        std::filesystem::temp_directory_path() / std::format(L"tasksmack-publisher-cache-{}.dll", GetCurrentProcessId());
+    std::error_code ec;
+    std::filesystem::remove(copy, ec);
+    const std::string missing = WindowsProcessDetailReads::publisher(copy.wstring());
+    ASSERT_TRUE(missing.empty());
+    ASSERT_TRUE(std::filesystem::copy_file(std::filesystem::path(directory) / L"kernel32.dll", copy, ec)) << ec.message();
+    EXPECT_TRUE(WindowsProcessDetailReads::publisher(copy.wstring()).empty()) << "kept: not read again while the cache holds it";
 
     constexpr int MORE_THAN_THE_CAP = 16'500; // MAX_PUBLISHER_CACHE_ENTRIES is 16'384
     for (int i = 0; i < MORE_THAN_THE_CAP; ++i)
     {
         EXPECT_TRUE(WindowsProcessDetailReads::publisher(std::format(L"{}\\tasksmack-no-such-file-{}.exe", directory, i)).empty());
     }
-    EXPECT_EQ(WindowsProcessDetailReads::publisher(cmd), publisher) << "read again after the cache started over";
+    const std::string readAgain = WindowsProcessDetailReads::publisher(copy.wstring());
+    std::filesystem::remove(copy, ec);
+    EXPECT_FALSE(readAgain.empty()) << "read again after the cache started over";
 }
 
 // --- Image signature (#3070) ------------------------------------------------------------------------
@@ -3742,15 +3753,21 @@ TEST_F(WindowsProcessProbeSeamTest, ASidThatIsntWholeInsideTheTokenReadIsNamedBu
     }
 }
 
-// The signature worker is waited for as the app-name worker is: with nothing asked of it, at once and true.
+// The signature worker is waited for as the app-name worker is: with nothing asked of it, at once and true; with a check
+// asked for and held up (the fake's open waits on its mutex, which the test holds), not idle; true once it is let go.
 TEST_F(WindowsProcessProbeSeamTest, WaitingForTheStartupWorkersIncludesTheSignatureWorker)
 {
     WindowsProcessProbeFunctions functions = fakeFunctions();
     functions.signature = fakeSignatureFunctions();
     WindowsProcessProbe probe(functions);
     EXPECT_TRUE(probe.waitForStartupWorkersIdle(std::chrono::seconds(10)));
-    (void) sampleUntilSigned(probe); // A check asked for, answered
+
+    std::unique_lock heldUp(fakeSignatures().mutex);
+    (void) probe.enumerate(); // Asks for the check, which the worker can't begin
+    EXPECT_FALSE(probe.waitForStartupWorkersIdle(std::chrono::milliseconds(0)));
+    heldUp.unlock();
     EXPECT_TRUE(probe.waitForStartupWorkersIdle(std::chrono::seconds(10)));
+    EXPECT_NE(sampleUntilSigned(probe).signature.get().signature, ImageSignature::NotChecked);
 }
 
 // A publisher the probe reads on the sample once the signature worker has ended (#3862) can fail to open the file by

@@ -1230,7 +1230,10 @@ TEST_F(WindowsImageBindingTest, ARefusalOfAProcessWhoseTokenCantBeReadIsDecidedB
     fns.refusalEvidence = nullptr;
     const Windows::UniqueHandle synchronizeOnly(OpenProcess(SYNCHRONIZE, FALSE, GetCurrentProcessId()));
     ASSERT_TRUE(synchronizeOnly);
-    const auto refused = Windows::openProcessImageFile(fns, synchronizeOnly.get(), FAKE_PID, {});
+    // The handle and the PID are this process's: its session is ours, so the sessions say the process itself refused. (A process of another
+    // session can't be read here: ProcessIdToSessionId() answers only for the processes this account can open, so that branch has no live
+    // test.)
+    const auto refused = Windows::openProcessImageFile(fns, synchronizeOnly.get(), static_cast<std::int32_t>(GetCurrentProcessId()), {});
     ASSERT_FALSE(refused.has_value());
     EXPECT_EQ(refused.error(), unconfirmed("the process refuses to be asked"));
 }
