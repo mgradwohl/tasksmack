@@ -44,7 +44,7 @@ template<typename T> [[nodiscard]] T getProcAddress(HMODULE module, std::string_
 
     // FARPROC is a function pointer type; converting to another function pointer type is inherently platform/ABI-specific.
     // We keep it isolated here.
-    return reinterpret_cast<T>(proc); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    return reinterpret_cast<T>(proc);
 }
 
 } // namespace Platform::Windows

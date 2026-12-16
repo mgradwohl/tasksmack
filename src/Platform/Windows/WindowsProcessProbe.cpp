@@ -44,14 +44,16 @@
 #include "WindowsElevation.h"
 #include "WindowsHandles.h"
 #include "WindowsImageFile.h"
+#include "WindowsMemoryCompressionSlot.h"
 #include "WindowsNtQuery.h"
 #include "WindowsProcAddress.h"
 #include "WindowsProcessIdentity.h"
 #include "WindowsProcessMachine.h"
 #include "WindowsProcessMachineMath.h"
-#include "WindowsProcessSnapshotSize.h"
+#include "WindowsProcessSnapshot.h"
 #include "WindowsSignatureCheck.h"
 #include "WindowsSignatureWorker.h"
+#include "WindowsSocketTables.h"
 #include "WindowsTcpRows.h"
 
 #include <algorithm>
@@ -64,6 +66,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <exception>
+#include <expected>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -71,6 +74,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -121,9 +125,9 @@ void leaveAppNameWork()
 /// came in) and is valid; empty otherwise, and the name it gets is then not cached.
 [[nodiscard]] std::span<const std::byte> sidBytesIn(std::span<const BYTE> buffer, PSID sid)
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the buffer
+    // pointer-range check against the buffer
     const auto sidBegin = reinterpret_cast<std::uintptr_t>(sid);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the buffer
+    // pointer-range check against the buffer
     const auto bufferBegin = reinterpret_cast<std::uintptr_t>(buffer.data());
     const auto bufferEnd = bufferBegin + buffer.size();
     constexpr std::size_t SID_HEADER_BYTES = 8; // Revision, sub-authority count, identifier authority
@@ -139,9 +143,35 @@ void leaveAppNameWork()
     return std::as_bytes(buffer.subspan(sidBegin - bufferBegin, length));
 }
 
+/// The user name and domain LookupAccountSidW gives @p sid; both empty when it gives none.
+[[nodiscard]] AccountName lookUpAccount(const TokenFunctions& fns, PSID sid)
+{
+    std::array<WCHAR, 256> userName{};
+    std::array<WCHAR, 256> domainName{};
+    // Fallback to the actual array size constant (256) if conversion fails
+    auto userNameLen = Domain::Numeric::narrowOr<DWORD>(userName.size(), DWORD{256});
+    auto domainNameLen = Domain::Numeric::narrowOr<DWORD>(domainName.size(), DWORD{256});
+    SID_NAME_USE sidType{SidTypeUnknown}; // LookupAccountSidW will overwrite this; SidTypeUnknown is the nearest valid zero-like sentinel
+    if (fns.lookupAccountSidW(nullptr, sid, userName.data(), &userNameLen, domainName.data(), &domainNameLen, &sidType) == 0)
+    {
+        return {};
+    }
+    return {.user = WinString::wideToUtf8(userName.data()), .domain = WinString::wideToUtf8(domainName.data())};
+}
+
+/// A process's owner as its token gives it: the account's name, and the SID it was named from (#5180).
+struct ProcessOwner
+{
+    AccountName name;
+    /// AccountNameCache::keyOf() of the token user's SID; empty without a name cache, or when the SID couldn't be
+    /// taken whole from the read.
+    std::string sidKey;
+};
+
 /// Get the account (owner) of a process: its user name and domain (#3310). With @p names, a SID it named
-/// less than its TTL before @p now isn't looked up again, and a successful lookup is stored in it (#2982).
-[[nodiscard]] AccountName
+/// less than its TTL before @p now isn't looked up again, and a successful lookup is stored in it (#2982), and the
+/// SID's key comes back with the name, so a later refresh can name it again without the token (#5180).
+[[nodiscard]] ProcessOwner
 getProcessOwner(const TokenFunctions& fns, HANDLE hProcess, AccountNameCache* names, std::chrono::steady_clock::time_point now)
 {
     if (hProcess == nullptr)
@@ -181,30 +211,20 @@ getProcessOwner(const TokenFunctions& fns, HANDLE hProcess, AccountNameCache* na
     TOKEN_USER tokenUser{};
     std::memcpy(&tokenUser, tokenInfo.data(), sizeof(TOKEN_USER));
     const std::span<const std::byte> sid = (names != nullptr) ? sidBytesIn(tokenInfo, tokenUser.User.Sid) : std::span<const std::byte>{};
+    ProcessOwner owner{.name = {}, .sidKey = AccountNameCache::keyOf(sid)};
     if (names != nullptr && !sid.empty())
     {
-        if (std::optional<AccountName> cached = names->find(sid, now))
+        if (std::optional<AccountName> cached = names->findKey(owner.sidKey, now))
         {
-            return std::move(*cached);
+            owner.name = std::move(*cached);
+            return owner;
         }
     }
 
-    std::array<WCHAR, 256> userName{};
-    std::array<WCHAR, 256> domainName{};
-    // Fallback to the actual array size constant (256) if conversion fails
-    auto userNameLen = Domain::Numeric::narrowOr<DWORD>(userName.size(), DWORD{256});
-    auto domainNameLen = Domain::Numeric::narrowOr<DWORD>(domainName.size(), DWORD{256});
-    SID_NAME_USE sidType{SidTypeUnknown}; // LookupAccountSidW will overwrite this; SidTypeUnknown is the nearest valid zero-like sentinel
-
-    if (fns.lookupAccountSidW(nullptr, tokenUser.User.Sid, userName.data(), &userNameLen, domainName.data(), &domainNameLen, &sidType) == 0)
-    {
-        return {};
-    }
-
-    AccountName owner{.user = WinString::wideToUtf8(userName.data()), .domain = WinString::wideToUtf8(domainName.data())};
+    owner.name = lookUpAccount(fns, tokenUser.User.Sid);
     if (names != nullptr && !sid.empty())
     {
-        names->store(sid, owner, now);
+        names->store(sid, owner.name, now);
     }
     return owner;
 }
@@ -237,78 +257,6 @@ using NtQueryInformationProcessFn = decltype(ProcessFunctions::ntQueryInformatio
 
     return cachedFn;
 }
-
-// Some Windows SDK versions omit the full SYSTEM_PROCESS_INFORMATION layout — winternl.h
-// declares a truncated variant with reserved fields. Declare the complete documented layout
-// (stable ABI since Windows XP) so one bulk NtQuerySystemInformation(SystemProcessInformation)
-// snapshot provides CPU times, memory, I/O, handle/thread counts, and names for all processes.
-struct SystemProcessInfo
-{
-    ULONG nextEntryOffset;
-    ULONG numberOfThreads;
-    LARGE_INTEGER workingSetPrivateSize;
-    ULONG hardFaultCount;
-    ULONG numberOfThreadsHighWatermark;
-    ULONGLONG cycleTime;
-    LARGE_INTEGER createTime;
-    LARGE_INTEGER userTime;
-    LARGE_INTEGER kernelTime;
-    UNICODE_STRING imageName;
-    LONG basePriority;
-    HANDLE uniqueProcessId;
-    HANDLE inheritedFromUniqueProcessId;
-    ULONG handleCount;
-    ULONG sessionId;
-    ULONG_PTR uniqueProcessKey;
-    SIZE_T peakVirtualSize;
-    SIZE_T virtualSize;
-    ULONG pageFaultCount;
-    SIZE_T peakWorkingSetSize;
-    SIZE_T workingSetSize;
-    SIZE_T quotaPeakPagedPoolUsage;
-    SIZE_T quotaPagedPoolUsage;
-    SIZE_T quotaPeakNonPagedPoolUsage;
-    SIZE_T quotaNonPagedPoolUsage;
-    SIZE_T pagefileUsage;
-    SIZE_T peakPagefileUsage;
-    SIZE_T privatePageCount;
-    LARGE_INTEGER readOperationCount;
-    LARGE_INTEGER writeOperationCount;
-    LARGE_INTEGER otherOperationCount;
-    LARGE_INTEGER readTransferCount;
-    LARGE_INTEGER writeTransferCount;
-    LARGE_INTEGER otherTransferCount;
-};
-
-// Compile-time ABI validation against the public SDK declaration: winternl.h names a subset of
-// the fields (hiding the rest behind Reserved blocks of identical size), so every named field's
-// offset and the total size must match our complete layout exactly. Any SDK layout change or a
-// mistake in our declaration fails the build instead of silently producing garbage counters.
-static_assert(sizeof(SystemProcessInfo) == sizeof(SYSTEM_PROCESS_INFORMATION));
-static_assert(offsetof(SystemProcessInfo, nextEntryOffset) == offsetof(SYSTEM_PROCESS_INFORMATION, NextEntryOffset));
-static_assert(offsetof(SystemProcessInfo, numberOfThreads) == offsetof(SYSTEM_PROCESS_INFORMATION, NumberOfThreads));
-static_assert(offsetof(SystemProcessInfo, imageName) == offsetof(SYSTEM_PROCESS_INFORMATION, ImageName));
-static_assert(offsetof(SystemProcessInfo, basePriority) == offsetof(SYSTEM_PROCESS_INFORMATION, BasePriority));
-static_assert(offsetof(SystemProcessInfo, uniqueProcessId) == offsetof(SYSTEM_PROCESS_INFORMATION, UniqueProcessId));
-static_assert(offsetof(SystemProcessInfo, handleCount) == offsetof(SYSTEM_PROCESS_INFORMATION, HandleCount));
-static_assert(offsetof(SystemProcessInfo, sessionId) == offsetof(SYSTEM_PROCESS_INFORMATION, SessionId));
-static_assert(offsetof(SystemProcessInfo, peakVirtualSize) == offsetof(SYSTEM_PROCESS_INFORMATION, PeakVirtualSize));
-static_assert(offsetof(SystemProcessInfo, virtualSize) == offsetof(SYSTEM_PROCESS_INFORMATION, VirtualSize));
-static_assert(offsetof(SystemProcessInfo, peakWorkingSetSize) == offsetof(SYSTEM_PROCESS_INFORMATION, PeakWorkingSetSize));
-static_assert(offsetof(SystemProcessInfo, workingSetSize) == offsetof(SYSTEM_PROCESS_INFORMATION, WorkingSetSize));
-static_assert(offsetof(SystemProcessInfo, quotaPagedPoolUsage) == offsetof(SYSTEM_PROCESS_INFORMATION, QuotaPagedPoolUsage));
-static_assert(offsetof(SystemProcessInfo, quotaNonPagedPoolUsage) == offsetof(SYSTEM_PROCESS_INFORMATION, QuotaNonPagedPoolUsage));
-static_assert(offsetof(SystemProcessInfo, pagefileUsage) == offsetof(SYSTEM_PROCESS_INFORMATION, PagefileUsage));
-static_assert(offsetof(SystemProcessInfo, peakPagefileUsage) == offsetof(SYSTEM_PROCESS_INFORMATION, PeakPagefileUsage));
-static_assert(offsetof(SystemProcessInfo, privatePageCount) == offsetof(SYSTEM_PROCESS_INFORMATION, PrivatePageCount));
-// The SDK's trailing Reserved7[6] covers the six I/O LARGE_INTEGER counters we declare.
-static_assert(offsetof(SystemProcessInfo, readOperationCount) == offsetof(SYSTEM_PROCESS_INFORMATION, Reserved7));
-
-// Safe and necessary: STATUS_INFO_LENGTH_MISMATCH is the documented NTSTATUS value 0xC0000004;
-// NTSTATUS is signed, so the high-bit-set literal requires an explicit cast.
-constexpr NTSTATUS STATUS_INFO_LENGTH_MISMATCH_NT = static_cast<NTSTATUS>(0xC0000004L);
-/// Tries at a snapshot that fits before the sample gives up (#4277): the buffer at least doubles each time.
-constexpr int MAX_SNAPSHOT_ATTEMPTS = 6;
 
 // PROCESS_EXTENDED_BASIC_INFORMATION (Windows 8+). It has no information class of its own: it is
 // ProcessBasicInformation (class 0) asked for with a buffer of this size whose Size field says so
@@ -432,16 +380,39 @@ constexpr ULONG PROCESS_INFO_COMMAND_LINE = 60;
     }
     // The characters follow the header in the same buffer; reject a pointer that doesn't, as the
     // snapshot parser does for image names.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the buffer
+    // pointer-range check against the buffer
     const auto textBegin = reinterpret_cast<std::uintptr_t>(commandLine.Buffer);
     const auto textEnd = textBegin + commandLine.Length;
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the buffer
+    // pointer-range check against the buffer
     const auto bufferBegin = reinterpret_cast<std::uintptr_t>(buffer.data());
     if (textBegin < bufferBegin || textEnd > bufferBegin + buffer.size())
     {
         return {};
     }
     return WinString::wideToUtf8(std::wstring_view(commandLine.Buffer, commandLine.Length / sizeof(wchar_t)));
+}
+
+/// The calls openProcessVerified() makes for the probe's opens (#4183): the seam's, closing through its closeHandle.
+/// No exit check at the open: an exited process the snapshot still listed is opened, and its kept handle's
+/// processHasExited() check sees it on the next read (#5179).
+[[nodiscard]] Windows::ProcessIdentityFunctions identityFunctions(const ProcessFunctions& fns)
+{
+    return {
+        .openProcess = fns.openProcess,
+        .getProcessTimes = fns.getProcessTimes,
+        .closeHandle = fns.closeHandle,
+        .getExitCodeProcess = nullptr,
+    };
+}
+
+/// Whether the process a kept handle holds has exited (#5179). GetExitCodeProcess, which a
+/// PROCESS_QUERY_LIMITED_INFORMATION handle may call; WaitForSingleObject would need SYNCHRONIZE, which the handle
+/// isn't opened with, and asking for it could refuse opens that succeed today. A failed call, or a process that
+/// exited with code 259 (STILL_ACTIVE) itself, reads as running: its entry then goes when the snapshot stops listing it.
+[[nodiscard]] bool processHasExited(const ProcessFunctions& fns, HANDLE hProcess)
+{
+    DWORD exitCode = STILL_ACTIVE;
+    return fns.getExitCodeProcess != nullptr && fns.getExitCodeProcess(hProcess, &exitCode) != FALSE && exitCode != STILL_ACTIVE;
 }
 
 /// Query GDI object count for a process via GetGuiResources.
@@ -489,7 +460,7 @@ constexpr ULONG PROCESS_INFO_COMMAND_LINE = 60;
         return {};
     }
 
-    return Windows::versionInfoCompanyName(buffer);
+    return Windows::versionInfoString(buffer, L"CompanyName");
 }
 
 /// readVersionCompanyName() of @p imagePath, cached by executable path; version resources do not change at runtime.
@@ -671,7 +642,6 @@ const ProcessImage& readProcessImage(const ProcessFunctions& fns, HANDLE hProces
     constexpr std::size_t GROUP_OFFSET = offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Group);
     if (bytes < GROUP_OFFSET + sizeof(GROUP_RELATIONSHIP) ||
         // Safe and necessary: the API writes this variable-size structure into the byte buffer.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         fns.getLogicalProcessorInformationEx(
             RelationGroup, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data()), &bytes) == FALSE)
     {
@@ -746,6 +716,12 @@ void collectTopLevelWindow(HWND window, std::vector<Windows::TopLevelWindow>& wi
         return;
     }
     Windows::TopLevelWindow found{.window = window};
+    DWORD pid = 0;
+    if (GetWindowThreadProcessId(window, &pid) != 0)
+    {
+        found.pid = pid; // Whose window it is: the window AppUserModelID lookup counts each process's (#5180)
+    }
+    found.owned = GetWindow(window, GW_OWNER) != nullptr; // Owned windows (popups) set no app ID the lookup reads
     found.hung = IsHungAppWindow(window) != FALSE;
     HWND hung = found.hung ? window : nullptr;
     if (hung == nullptr)
@@ -785,7 +761,6 @@ readThreadGroupAffinities(const ProcessFunctions& fns, std::span<const std::byte
         SYSTEM_THREAD_INFORMATION thread{};
         std::memcpy(&thread, threadRecords.data() + offset, sizeof(thread));
         // Safe and necessary: the kernel stores thread IDs as HANDLE-sized integers; they fit in 32 bits.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         const auto tid = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(thread.ClientId.UniqueThread));
         const Windows::UniqueHandle hThread(fns.openThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid));
         GROUP_AFFINITY affinity{};
@@ -844,7 +819,7 @@ readThreadGroupAffinities(const ProcessFunctions& fns, std::span<const std::byte
 
 std::string WindowsProcessDetailReads::owner(const WindowsProcessProbeFunctions::Token& fns, HANDLE hProcess)
 {
-    return getProcessOwner(fns, hProcess, nullptr, {}).user;
+    return getProcessOwner(fns, hProcess, nullptr, {}).name.user;
 }
 
 std::string WindowsProcessDetailReads::owner(const WindowsProcessProbeFunctions::Token& fns,
@@ -852,7 +827,7 @@ std::string WindowsProcessDetailReads::owner(const WindowsProcessProbeFunctions:
                                              AccountNameCache& names,
                                              std::chrono::steady_clock::time_point now)
 {
-    return getProcessOwner(fns, hProcess, &names, now).user;
+    return getProcessOwner(fns, hProcess, &names, now).name.user;
 }
 
 std::wstring WindowsProcessDetailReads::imagePath(const WindowsProcessProbeFunctions::Process& fns, HANDLE hProcess)
@@ -896,7 +871,7 @@ void WindowsProcessDetailReads::topLevelWindows(std::vector<Windows::TopLevelWin
         },
         .failed = false,
     };
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - EnumWindows' LPARAM
+    // EnumWindows' LPARAM
     static_cast<void>(EnumWindows(&Windows::guardedWindowCallback, reinterpret_cast<LPARAM>(&visitor)));
     if (visitor.failed)
     {
@@ -976,12 +951,14 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .steadyNow = &steadyNow,
                 .nativeMachine = &Windows::nativeMachine,
                 .topLevelWindows = &WindowsProcessDetailReads::topLevelWindows,
+                .kernelSystemDirectory = &Windows::kernelSystemDirectory,
             },
         .token =
             {
                 .openProcessToken = &OpenProcessToken,
                 .getTokenInformation = &GetTokenInformation,
                 .lookupAccountSidW = &LookupAccountSidW,
+                .lookupAccountNameW = &LookupAccountNameW,
             },
         .process =
             {
@@ -999,6 +976,8 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .getProcessIdOfThread = &GetProcessIdOfThread,
                 .getThreadGroupAffinity = &GetThreadGroupAffinity,
                 .processMachine = &Windows::processMachine,
+                .getExitCodeProcess = &GetExitCodeProcess,
+                .closeHandle = &::CloseHandle,
             },
         .app =
             {
@@ -1007,6 +986,7 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .appDisplayName = &Windows::appDisplayName,
             },
         .energyMeter = Windows::EnergyMeterFunctions{},
+        .services = Windows::ServiceConfigFunctions{},
         .signature = signatureFunctionsWithPublisher(),
         .signatureWorker =
             {
@@ -1015,6 +995,7 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .maxPaths = static_cast<std::size_t>(Domain::Sampling::SIGNATURE_CACHE_MAX_FILES),
                 .onWorkerStart = &enterBackgroundMode,
             },
+        .memoryCompression = Windows::sharedMemoryCompressionSlot(), // For the system probe (#5181)
     };
 }
 
@@ -1043,12 +1024,25 @@ WindowsProcessProbe::WindowsProcessProbe(const WindowsProcessProbeFunctions& fun
         spdlog::debug("Per-process network counters not available (EStats unsupported or access denied)");
     }
 
-    // Tune detail cache TTLs based on total physical RAM
-    calculateDetailTTLsFromTotalRAM(m_LightDetailTTL, m_HeavyDetailTTL);
+    // Tune detail cache TTLs based on total physical RAM: the machine's, or the one a test pins (#5180)
+    if (m_Fns.system.totalPhysicalMemory != nullptr)
+    {
+        const DetailCacheTTLs ttls = calculateDetailTTLsFromTotalRAMBytes(m_Fns.system.totalPhysicalMemory());
+        m_LightDetailTTL = ttls.light;
+        m_HeavyDetailTTL = ttls.heavy;
+    }
+    else
+    {
+        calculateDetailTTLsFromTotalRAM(m_LightDetailTTL, m_HeavyDetailTTL);
+    }
     spdlog::debug(
         "Detail cache TTLs tuned for total physical RAM: light={}ms, heavy={}ms", m_LightDetailTTL.count(), m_HeavyDetailTTL.count());
 
     // The image signature worker (#3070); its thread starts with the first image it is asked to check.
+    if (functions.services.has_value())
+    {
+        m_ServiceAccounts.emplace(*functions.services);
+    }
     if (functions.signature.has_value())
     {
         m_Signatures = std::make_unique<WindowsSignature::SignatureWorker>(*functions.signature, functions.signatureWorker);
@@ -1102,8 +1096,29 @@ WindowsProcessProbe::WindowsProcessProbe(const WindowsProcessProbeFunctions& fun
 
 // m_EnergyMeterOpener, the last member, is joined first, so the meter it writes outlives it; then the
 // meter closes its devices. m_IphlpModule (a UniqueModule) frees iphlpapi.dll, if this probe loaded
-// it, after the members declared after it are destroyed.
+// it, after the members declared after it are destroyed. m_DetailCache closes every process handle its entries
+// kept (#5179).
 WindowsProcessProbe::~WindowsProcessProbe() = default;
+
+bool WindowsProcessProbe::waitForStartupWorkersIdle(std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto remaining = [&deadline]
+    {
+        return std::max(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()),
+                        std::chrono::milliseconds{0});
+    };
+    bool idle = true;
+    if (m_AppNameLookup != nullptr)
+    {
+        idle = m_AppNameLookup->waitUntilIdle(remaining());
+    }
+    if (m_Signatures != nullptr)
+    {
+        idle = m_Signatures->waitUntilIdle(remaining()) && idle;
+    }
+    return idle;
+}
 
 std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
 {
@@ -1122,53 +1137,18 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         return results;
     }
 
-    // Kept between samples, so only the first query can start too small for the snapshot (#4277).
-    if (m_SnapshotBuffer.empty())
-    {
-        m_SnapshotBuffer.resize(Windows::PROCESS_SNAPSHOT_INITIAL_BYTES);
-    }
-    const std::size_t keptBytes = m_SnapshotBuffer.size(); // The size the last sample that worked left, or the first
-
     // One bulk kernel snapshot provides PIDs, names, CPU times, memory, I/O, and handle/thread
     // counts for every process — replacing per-process OpenProcess + query calls per sample.
-    NTSTATUS status = STATUS_INFO_LENGTH_MISMATCH_NT;
-    ULONG returnedBytes = 0;
-    for (int attempt = 0; attempt < MAX_SNAPSHOT_ATTEMPTS; ++attempt)
+    const std::expected<std::span<const std::byte>, LONG> snapshot = Windows::readProcessSnapshot(queryFn, m_SnapshotBuffer);
+    if (!snapshot.has_value())
     {
-        returnedBytes = 0;
-        // Fallback saturates at ULONG max; the kernel simply reports the buffer as too small.
-        const auto bufferSize = Domain::Numeric::narrowOr<ULONG>(m_SnapshotBuffer.size(), std::numeric_limits<ULONG>::max());
-        status = queryFn(SystemProcessInformation, m_SnapshotBuffer.data(), bufferSize, &returnedBytes);
-        if (status != STATUS_INFO_LENGTH_MISMATCH_NT || attempt + 1 == MAX_SNAPSHOT_ATTEMPTS)
-        {
-            break; // Read, failed, or out of tries: no buffer is grown for a try that won't come
-        }
-        // Snapshot didn't fit; grow with headroom because the process list can change between calls. Never past
-        // PROCESS_SNAPSHOT_MAX_BYTES: the sample fails instead (#4277).
-        const std::optional<std::size_t> grown = Windows::grownProcessSnapshotBytes(m_SnapshotBuffer.size(), returnedBytes);
-        if (!grown.has_value())
-        {
-            break;
-        }
-        m_SnapshotBuffer.resize(*grown);
-    }
-
-    if (status < 0)
-    {
-        if (m_SnapshotBuffer.size() != keptBytes)
-        {
-            // A failed sample keeps no size it grew to (#4277): the next starts from the last one that worked, so
-            // failures in a row can't each start bigger. Swapped, so the memory goes too.
-            std::vector<std::byte>(keptBytes).swap(m_SnapshotBuffer);
-        }
-        spdlog::error("NtQuerySystemInformation(SystemProcessInformation) failed: status=0x{:08X}", static_cast<std::uint32_t>(status));
+        spdlog::error("NtQuerySystemInformation(SystemProcessInformation) failed: status=0x{:08X}",
+                      static_cast<std::uint32_t>(snapshot.error()));
         return results;
     }
-
-    // Never trust nextEntryOffset chains beyond the bytes the kernel actually wrote; clamp to the
-    // buffer size in case ReturnLength was not populated.
-    const std::size_t snapshotBytes =
-        std::min<std::size_t>(m_SnapshotBuffer.size(), returnedBytes != 0 ? returnedBytes : m_SnapshotBuffer.size());
+    // When the snapshot was taken, and the Memory Compression process's entry in it, for the system probe (#5181)
+    const std::chrono::steady_clock::time_point snapshotTakenAt = m_Fns.system.steadyNow();
+    std::optional<std::uint64_t> compressionWorkingSet;
 
     // Per-process network counters are read for every process or for none (#1285); read the flag
     // once so every process in this sample agrees with it.
@@ -1192,53 +1172,49 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
     const bool firstSample = m_DetailCacheGeneration == 1; // Counted at the top of this call
     m_AskAppNames = !firstSample;
     lookForWindowAppIds(m_Fns.system.steadyNow());
-
-    for (std::size_t offset = 0; (offset + sizeof(SystemProcessInfo)) <= snapshotBytes;)
+    if (m_ServiceAccounts.has_value())
     {
-        // Safe and necessary: parsing the OS-defined SYSTEM_PROCESS_INFORMATION layout out of the
-        // kernel-filled byte buffer; entries are chained via nextEntryOffset.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        const auto* info = reinterpret_cast<const SystemProcessInfo*>(m_SnapshotBuffer.data() + offset);
+        m_ServiceAccounts->startSample();
+    }
 
+    const auto addProcess = [&](const Windows::ProcessSnapshotEntry& entry)
+    {
+        const Windows::SystemProcessInfo& info = entry.info;
         ProcessCounters counters{};
-        // Safe and necessary: the kernel stores PIDs as HANDLE-sized integers in this structure;
-        // Windows PIDs always fit in 32 bits.
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        const auto pid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info->uniqueProcessId));
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        const auto parentPid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info->inheritedFromUniqueProcessId));
+        const std::uint32_t pid = entry.pid;
+        const auto parentPid = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(info.inheritedFromUniqueProcessId));
 
         // Fallback to 0 for PID/parent PID/counts if out of range (should never happen in practice)
         counters.pid = Domain::Numeric::narrowOr<std::int32_t>(pid, std::int32_t{0});
         counters.parentPid = Domain::Numeric::narrowOr<std::int32_t>(parentPid, std::int32_t{0});
-        counters.threadCount = Domain::Numeric::narrowOr<std::int32_t>(info->numberOfThreads, std::int32_t{0});
-        counters.handleCount = Domain::Numeric::narrowOr<std::int32_t>(info->handleCount, std::int32_t{0});
+        counters.threadCount = Domain::Numeric::narrowOr<std::int32_t>(info.numberOfThreads, std::int32_t{0});
+        counters.handleCount = Domain::Numeric::narrowOr<std::int32_t>(info.handleCount, std::int32_t{0});
 
         // Safe and necessary: kernel time values are non-negative 100-ns tick counts stored in
         // LARGE_INTEGER (signed); converting to uint64_t preserves the value.
-        counters.userTime = static_cast<std::uint64_t>(info->userTime.QuadPart);
-        counters.systemTime = static_cast<std::uint64_t>(info->kernelTime.QuadPart);
-        counters.startTimeTicks = static_cast<std::uint64_t>(info->createTime.QuadPart);
+        counters.userTime = static_cast<std::uint64_t>(info.userTime.QuadPart);
+        counters.systemTime = static_cast<std::uint64_t>(info.kernelTime.QuadPart);
+        counters.startTimeTicks = static_cast<std::uint64_t>(info.createTime.QuadPart);
         counters.startTimeEpoch = Windows::fileTimeToUnixSeconds(counters.startTimeTicks);
 
         // Memory is the private working set and Virtual the commit size, as Task Manager shows them (#1184);
         // Shared the rest of the working set, its shareable pages (#2583)
         const WindowsProcessMemory memory = windowsProcessMemory({
-            .workingSetPrivateSize = info->workingSetPrivateSize.QuadPart,
-            .workingSetSize = info->workingSetSize,
-            .peakWorkingSetSize = info->peakWorkingSetSize,
-            .virtualSize = info->virtualSize,
-            .pagefileUsage = info->pagefileUsage,
+            .workingSetPrivateSize = info.workingSetPrivateSize.QuadPart,
+            .workingSetSize = info.workingSetSize,
+            .peakWorkingSetSize = info.peakWorkingSetSize,
+            .virtualSize = info.virtualSize,
+            .pagefileUsage = info.pagefileUsage,
         });
         counters.rssBytes = memory.rssBytes;
         counters.sharedBytes = memory.sharedBytes;
         counters.peakRssBytes = memory.peakRssBytes;
         counters.virtualBytes = memory.virtualBytes;
-        counters.pageFaultCount = Domain::Numeric::narrowOr<std::uint64_t>(info->pageFaultCount, std::uint64_t{0});
+        counters.pageFaultCount = Domain::Numeric::narrowOr<std::uint64_t>(info.pageFaultCount, std::uint64_t{0});
 
         // Safe and necessary: cumulative transfer counts are non-negative; LARGE_INTEGER is signed.
-        counters.readBytes = static_cast<std::uint64_t>(info->readTransferCount.QuadPart);
-        counters.writeBytes = static_cast<std::uint64_t>(info->writeTransferCount.QuadPart);
+        counters.readBytes = static_cast<std::uint64_t>(info.readTransferCount.QuadPart);
+        counters.writeBytes = static_cast<std::uint64_t>(info.writeTransferCount.QuadPart);
 
         // Handles and I/O above are read for every process; network bytes only with EStats on (#1285).
         markWindowsReadAvailability(counters, perProcessNetworkCounters);
@@ -1246,49 +1222,31 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         // State from the process's threads, which follow its entry in the snapshot (#1156): read
         // every sample and for every process, with no handle. Left '?' if the array would run past
         // the entry or the bytes the kernel wrote.
-        const std::size_t threadsBegin = offset + sizeof(SystemProcessInfo);
-        const std::size_t threadsEnd = threadsBegin + (std::size_t{info->numberOfThreads} * sizeof(SYSTEM_THREAD_INFORMATION));
-        const std::size_t entryEnd = (info->nextEntryOffset != 0) ? std::min(snapshotBytes, offset + info->nextEntryOffset) : snapshotBytes;
-        std::span<const std::byte> threadRecords;
-        if (threadsEnd <= entryEnd)
+        const std::span<const std::byte> threadRecords = entry.threads.value_or(std::span<const std::byte>{});
+        if (entry.threads.has_value())
         {
-            threadRecords = std::span<const std::byte>(m_SnapshotBuffer).subspan(threadsBegin, threadsEnd - threadsBegin);
             ProcessThreadTally threads;
-            for (std::size_t threadOffset = threadsBegin; threadOffset < threadsEnd; threadOffset += sizeof(SYSTEM_THREAD_INFORMATION))
+            for (std::size_t at = 0; at < threadRecords.size(); at += sizeof(SYSTEM_THREAD_INFORMATION))
             {
                 SYSTEM_THREAD_INFORMATION thread{};
-                std::memcpy(&thread, m_SnapshotBuffer.data() + threadOffset, sizeof(thread));
+                std::memcpy(&thread, threadRecords.subspan(at).data(), sizeof(thread));
                 threads.add(static_cast<std::uint32_t>(thread.ThreadState), static_cast<std::uint32_t>(thread.WaitReason));
             }
             counters.state = deriveProcessState(threads, pid == 0);
+            counters.someThreadsSuspended = threads.suspended > 0;
         }
         counters.cpuTimeIsIdle = (pid == 0); // The Idle pseudo-process's time is the CPUs' idle time (#2587)
         counters.notResponding = std::ranges::binary_search(m_HungWindowPids, pid);
 
-        std::wstring_view imageName;
-        if (info->imageName.Buffer != nullptr && info->imageName.Length != 0)
+        const std::wstring_view imageName = entry.imageName;
+        if (!compressionWorkingSet.has_value() && imageName == Windows::MEMORY_COMPRESSION_PROCESS_NAME)
         {
-            // imageName.Buffer is a separate absolute pointer into the same kernel-filled
-            // allocation, not implicitly covered by the nextEntryOffset bounds check above.
-            // Reject it if it falls outside the bytes the kernel actually wrote, the same
-            // threat model that check already defends against (a corrupted/mismatched
-            // entry, or a future OS layout change). Compared as integer addresses rather
-            // than via pointer relational operators, since imageName.Buffer is not known
-            // to actually point into m_SnapshotBuffer until after this check passes.
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the raw snapshot buffer
-            const auto nameBegin = reinterpret_cast<std::uintptr_t>(info->imageName.Buffer);
-            const auto nameEnd = nameBegin + info->imageName.Length;
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - pointer-range check against the raw snapshot buffer
-            const auto snapshotBegin = reinterpret_cast<std::uintptr_t>(m_SnapshotBuffer.data());
-            const auto snapshotEnd = snapshotBegin + snapshotBytes;
-            if (nameBegin >= snapshotBegin && nameEnd <= snapshotEnd)
-            {
-                imageName = std::wstring_view(info->imageName.Buffer, info->imageName.Length / sizeof(wchar_t));
-            }
-            else
-            {
-                spdlog::debug("WindowsProcessProbe: rejecting out-of-bounds imageName for pid {}", pid);
-            }
+            // The first, as WindowsCommitPaging::findMemoryCompressionProcess() takes, and the same field
+            compressionWorkingSet = static_cast<std::uint64_t>(info.workingSetSize);
+        }
+        if (entry.imageNameRejected)
+        {
+            spdlog::debug("WindowsProcessProbe: rejecting a malformed imageName for pid {}", pid);
         }
         if (imageName.empty() && pid == 0)
         {
@@ -1299,21 +1257,28 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
 
         // Refresh TTL-cached details (owner, command, publisher, ...) - may fail for protected processes
         // Ignore return value - we still want to include the process even if details fail
-        (void) getProcessDetails(pid, counters, imageName, static_cast<std::int32_t>(info->basePriority), threadRecords);
+        (void) getProcessDetails(pid, counters, imageName, static_cast<std::int32_t>(info.basePriority), threadRecords);
+        if (counters.user.empty())
+        {
+            inferOwner(entry, *snapshot, counters);
+        }
 
         results.push_back(std::move(counters));
 
-        if (info->nextEntryOffset == 0)
-        {
-            break;
-        }
-        // The loop condition re-validates the advanced offset against snapshotBytes, so a
-        // corrupt or truncated entry chain terminates instead of reading past the buffer.
-        offset += info->nextEntryOffset;
+        return true;
+    };
+    Windows::forEachProcess(*snapshot, addProcess);
+
+    // None in the list is an answer too: compression is off (#5181)
+    if (m_Fns.memoryCompression != nullptr)
+    {
+        m_Fns.memoryCompression->publish(
+            {.present = compressionWorkingSet.has_value(), .workingSet = compressionWorkingSet.value_or(0), .takenAt = snapshotTakenAt});
     }
 
     m_LastEnumeratedProcessCount = std::max<std::size_t>(results.size(), std::size_t{64});
 
+    // The processes this snapshot no longer lists: each entry's kept handle (#5179) is closed with it.
     std::erase_if(m_DetailCache,
                   [generation = m_DetailCacheGeneration](const auto& entry) { return entry.second.generation != generation; });
 
@@ -1366,6 +1331,7 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         // snapshot every sample (#1156).
         counters.user = cache.user;
         counters.userDomain = cache.userDomain;
+        counters.userInferred = cache.userInferred;
         counters.command = cache.command;
         counters.status = cache.status;
         counters.publisher = cache.image.publisher;
@@ -1406,25 +1372,36 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     // access, and TTL backoff cannot be remembered for them — skip the attempt entirely.
     // Opened by PID, so confirmed to be this row's process by its creation time (#4183): a PID reused since the
     // snapshot is another process, whose command line, owner, path and package must not land on this row. A
-    // mismatch is handled as a refused open. The handle pins the process, so the later reads and the
-    // PROCESS_QUERY_INFORMATION retry stay on it.
-    Windows::UniqueHandle hProcess;
-    if (canCache && m_Fns.process.getProcessTimes != nullptr)
+    // mismatch is handled as a refused open.
+    //
+    // The confirmed handle is kept in the entry (#5179), so the check is made once per process, not on every light
+    // refresh, and every later read (light and heavy) reuses it. That is safe because a held handle pins the process
+    // object, and with it its PID: Windows can't give the PID to a new process until the last handle to the old one
+    // closes (OpenProcess by that PID then still reaches the exited process), so the handle and the entry's
+    // {pid, start time} can't drift apart. A process that exits leaves the SystemProcessInformation snapshot whether
+    // or not a handle to it is held (checked on Windows 11 build 26300, #5179), so its entry is erased at the end of
+    // that enumerate() and the handle closed with it; the exit check below guards a Windows that lists it anyway.
+    const ProcessTarget target{.pid = counters.pid, .startTimeTicks = counters.startTimeTicks};
+    if (cache.handle != nullptr && processHasExited(m_Fns.process, cache.handle.get()))
     {
-        const Windows::ProcessIdentityFunctions identity{
-            .openProcess = m_Fns.process.openProcess,
-            .getProcessTimes = m_Fns.process.getProcessTimes,
-            .closeHandle = &::CloseHandle,
-            .getExitCodeProcess = nullptr,
-        };
-        auto verified = Windows::openProcessVerified(
-            identity, ProcessTarget{.pid = counters.pid, .startTimeTicks = counters.startTimeTicks}, PROCESS_QUERY_LIMITED_INFORMATION);
+        cache.handle.reset();
+        cache.exited = true; // A {pid, start time} that exited never runs again: no open is tried for it
+    }
+    if (cache.exited)
+    {
+        fallBackToName(); // The details read before it exited stay, until the snapshot drops it
+        return true;
+    }
+    if (cache.handle == nullptr && canCache && m_Fns.process.getProcessTimes != nullptr)
+    {
+        auto verified = Windows::openProcessVerified(identityFunctions(m_Fns.process), target, PROCESS_QUERY_LIMITED_INFORMATION);
         if (verified.has_value())
         {
-            hProcess.reset(verified->release());
+            cache.handle = std::move(*verified);
+            cache.handleIsFuller = false;
         }
     }
-    if (!hProcess.valid())
+    if (cache.handle == nullptr)
     {
         // Can't access this process (protected, another user's, a service). A process's protection and
         // security descriptor are set when it starts, so asking again next light TTL (every sample at the
@@ -1438,14 +1415,19 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
             cache.nextLightRefresh = std::max(cache.nextLightRefresh, retry);
             cache.nextHeavyRefresh = std::max(cache.nextHeavyRefresh, retry);
         }
+        // Says why it has no signature (#5169), System Idle Process (never opened) too, unless its path is known.
+        cache.openRefused = true;
+        updateSignature(cache, counters);
         fallBackToName();
         return false;
     }
+    cache.openRefused = false;
+    HANDLE hProcess = cache.handle.get(); // Owned by the entry; the GDI read below may swap it for a fuller one
 
     if (!cache.architectureRead && m_Fns.process.processMachine != nullptr)
     {
         // The architecture a process runs as never changes (#2394): read once, with the first handle that opens.
-        cache.architecture = MachineMath::windowsArchitectureLabel(m_Fns.process.processMachine(hProcess.get()), m_NativeMachine);
+        cache.architecture = MachineMath::windowsArchitectureLabel(m_Fns.process.processMachine(hProcess), m_NativeMachine);
         cache.architectureRead = true;
         counters.architecture = cache.architecture;
     }
@@ -1453,14 +1435,14 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     if (!cache.packageRead)
     {
         // Its package can't change while it runs (#3457): read once, with the first handle that opens.
-        updateAppIdentity(cache, counters, hProcess.get());
+        updateAppIdentity(cache, counters, hProcess);
     }
 
     if (plan.priority)
     {
         // Mid-bucket nice values, so each class is labelled as itself (#1204).
         // The class itself too: Realtime and High share a nice bucket (#1280).
-        const DWORD priorityClass = m_Fns.process.getPriorityClass(hProcess.get());
+        const DWORD priorityClass = m_Fns.process.getPriorityClass(hProcess);
         counters.nice = priorityClassToNice(priorityClass);
         counters.priorityClass = toPriorityClass(priorityClass);
         cache.nice = counters.nice;
@@ -1474,26 +1456,58 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         // never change for a process, so they are read once, on the first heavy read that succeeds (#2982).
         // The publisher is file I/O on a new image (tens of milliseconds while it is first scanned): the
         // signature worker reads it with the check, and updateSignature() takes both (#3703).
-        const ProcessImage& image = readProcessImage(m_Fns.process, hProcess.get(), cache.image, m_Signatures == nullptr || !canCache);
+        const ProcessImage& image = readProcessImage(m_Fns.process, hProcess, cache.image, m_Signatures == nullptr || !canCache);
+        cache.pathUnread = !image.read; // Unread is tried again on the next heavy read, which clears this
         imagePathUtf8 = image.path;
         counters.publisher = image.publisher;
         if (canCache)
         {
             updateSignature(cache, counters); // Asks for the image's check once its path is known (#3070)
         }
-        AccountName owner = getProcessOwner(m_Fns.token, hProcess.get(), &m_AccountNames, now);
-        counters.user = std::move(owner.user);
-        counters.userDomain = std::move(owner.domain);
-
-        // The command line, as Linux shows it (#1156); the image path where it can't be read.
-        counters.command = getProcessCommandLine(m_Fns.process, hProcess.get());
-        if (counters.command.empty())
+        // The token is read until it gives the owner's SID, then never again (#5180): a primary token's user can't
+        // change. Its name can (a renamed account), so each later heavy refresh names the kept SID through the account
+        // name cache, which opens no token and asks the LSA only once its entry is a TTL old. A name that can't be had
+        // then keeps the last one. One only worked out (#4786) isn't final: the process's own is still read.
+        if (!cache.ownerRead)
         {
-            counters.command = imagePathUtf8;
+            ProcessOwner owner = getProcessOwner(m_Fns.token, hProcess, &m_AccountNames, now);
+            if (canCache && !owner.sidKey.empty())
+            {
+                cache.ownerSidKey = std::move(owner.sidKey);
+                cache.ownerRead = true;
+            }
+            if (!owner.name.user.empty() || !counters.userInferred) // what was worked out stays until the process's own is read
+            {
+                counters.user = std::move(owner.name.user);
+                counters.userDomain = std::move(owner.name.domain);
+                counters.userInferred = false;
+            }
+        }
+        else if (std::optional<AccountName> name = accountOfSidKey(cache.ownerSidKey, now))
+        {
+            counters.user = std::move(name->user);
+            counters.userDomain = std::move(name->domain);
+            counters.userInferred = false;
+        }
+
+        // The command line, as Linux shows it (#1156); the image path where it can't be read. Read when the process is
+        // first seen, then every PROCESS_COMMAND_LINE_REFRESH_SECONDS rather than every heavy refresh (#5180); between
+        // reads it is the cached one getProcessDetails() restored above. A failed read is tried on the next heavy refresh.
+        if (now >= cache.nextCommandLineRead)
+        {
+            counters.command = getProcessCommandLine(m_Fns.process, hProcess);
+            if (!counters.command.empty() && canCache)
+            {
+                cache.nextCommandLineRead = now + std::chrono::seconds{Domain::Sampling::PROCESS_COMMAND_LINE_REFRESH_SECONDS};
+            }
+            if (counters.command.empty())
+            {
+                counters.command = imagePathUtf8;
+            }
         }
 
         // CPU affinity rarely changes — refresh alongside heavy details, and cached with them.
-        counters.cpuAffinity = readCpuAffinity(hProcess.get(), threadRecords);
+        counters.cpuAffinity = readCpuAffinity(hProcess, threadRecords);
     }
     fallBackToName();
 
@@ -1501,7 +1515,7 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     {
         // Medium-cost data refreshed more frequently than heavy details.
         // An unreadable status keeps the last one read (empty for a process seen for the first time).
-        if (const std::optional<std::string_view> status = getProcessStatus(m_Fns.process, hProcess.get()))
+        if (const std::optional<std::string_view> status = getProcessStatus(m_Fns.process, hProcess))
         {
             counters.status = *status;
         }
@@ -1509,26 +1523,53 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         // The I/O priority hint (#3563), on the light cadence as the status is, with the handle already open: one
         // ULONG read, no handle of its own. Unlike the status, a failed read is unknown (the dash), not the last
         // value: the column never shows a hint it didn't read this time.
-        counters.ioPriority = readIoPriority(m_Fns.process, hProcess.get());
+        counters.ioPriority = readIoPriority(m_Fns.process, hProcess);
 
         // GDI objects change as the process draws, so on the light cadence (#1156), with the handle
-        // already open. A refused read is retried with PROCESS_QUERY_INFORMATION (see
-        // getProcessGdiObjectCount), and the handle that worked is shared with classifyProcessType.
-        Windows::UniqueHandle hQueryInfo;
-        HANDLE hGui = hProcess.get();
-        counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hProcess.get());
-        if (!counters.gdiObjectCount.has_value())
+        // already open. Where the PROCESS_QUERY_LIMITED_INFORMATION handle can't answer (see
+        // getProcessGdiObjectCount), it is swapped for a PROCESS_QUERY_INFORMATION one, confirmed by its start time
+        // as the first open was (#4183), and that one is kept in its place for every later read (#5179). A refused
+        // swap is remembered: neither the limited handle's read nor the open is tried again until
+        // OPEN_REFUSED_RETRY_SECONDS have passed, as a refused first open is; then both are, in that order, so a
+        // process whose limited read failed once (before it set up its GUI, say) is read again. The handle that
+        // answered is shared with classifyProcessType.
+        if (cache.limitedRefusesGdi && !cache.handleIsFuller && now >= cache.nextFullerOpen)
         {
-            hQueryInfo.reset(m_Fns.process.openProcess(PROCESS_QUERY_INFORMATION, FALSE, static_cast<DWORD>(pid)));
-            hGui = hQueryInfo.get();
-            counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hQueryInfo.get());
+            cache.limitedRefusesGdi = false; // The window has passed: the limited handle is asked again first
+        }
+        if (cache.handleIsFuller || !cache.limitedRefusesGdi)
+        {
+            counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hProcess);
+        }
+        else
+        {
+            counters.gdiObjectCount.reset();
+        }
+        if (!counters.gdiObjectCount.has_value() && !cache.handleIsFuller)
+        {
+            cache.limitedRefusesGdi = true;
+            if (now >= cache.nextFullerOpen)
+            {
+                auto fuller = Windows::openProcessVerified(identityFunctions(m_Fns.process), target, PROCESS_QUERY_INFORMATION);
+                if (fuller.has_value())
+                {
+                    cache.handle = std::move(*fuller); // Closes the limited one: the fuller handle can do all it did
+                    cache.handleIsFuller = true;
+                    hProcess = cache.handle.get();
+                    counters.gdiObjectCount = getProcessGdiObjectCount(m_Fns.process, hProcess);
+                }
+                else
+                {
+                    cache.nextFullerOpen = now + std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS};
+                }
+            }
         }
 
         if (plan.heavy)
         {
             // Classify process type (App / Background Process / Windows Process)
             counters.processType = classifyProcessType(
-                m_Fns.process, counters.gdiObjectCount.has_value() ? hGui : nullptr, static_cast<DWORD>(pid), imagePathUtf8);
+                m_Fns.process, counters.gdiObjectCount.has_value() ? hProcess : nullptr, static_cast<DWORD>(pid), imagePathUtf8);
         }
 
         cache.status = counters.status;
@@ -1544,21 +1585,165 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
     {
         cache.user = counters.user;
         cache.userDomain = counters.userDomain;
+        cache.userInferred = counters.userInferred;
         cache.command = counters.command;
         cache.processType = counters.processType;
         cache.cpuAffinity = counters.cpuAffinity;
         if (canCache)
         {
-            cache.nextHeavyRefresh = now + m_HeavyDetailTTL;
+            // Staggered (#5180): the first heavy read is made at once, so a new process's details show on the sample
+            // that lists it, but the second waits a TTL plus the process's place in it (heavyRefreshPhase()). Each
+            // later one is due whole TTLs after the last deadline, not after this sample (nextHeavyRefreshAfter()),
+            // so it keeps that place even when a sample comes late and finds every process overdue. Without it the
+            // processes first seen in one sample (all of them, at startup) would fall due together every TTL, one slow
+            // sample among quick ones.
+            if (!cache.heavyPhased)
+            {
+                cache.nextHeavyRefresh = now + m_HeavyDetailTTL + heavyRefreshPhase(pid, m_HeavyDetailTTL);
+                cache.heavyPhased = true;
+            }
+            else
+            {
+                cache.nextHeavyRefresh = nextHeavyRefreshAfter(cache.nextHeavyRefresh, now, m_HeavyDetailTTL);
+            }
         }
     }
 
     return true;
 }
 
+std::optional<AccountName> WindowsProcessProbe::accountOfSid(const std::vector<std::byte>& sid, std::chrono::steady_clock::time_point now)
+{
+    if (sid.empty())
+    {
+        return std::nullopt;
+    }
+    if (std::optional<AccountName> cached = m_AccountNames.find(sid, now); cached.has_value())
+    {
+        return cached;
+    }
+    std::vector<std::byte> bytes = sid; // PSID isn't const; LookupAccountSidW only reads it
+    AccountName name = lookUpAccount(m_Fns.token, bytes.data());
+    if (name.user.empty())
+    {
+        return std::nullopt;
+    }
+    m_AccountNames.store(sid, name, now);
+    return name;
+}
+
+std::optional<AccountName> WindowsProcessProbe::accountOfSidKey(const std::string& sidKey, std::chrono::steady_clock::time_point now)
+{
+    if (std::optional<AccountName> cached = m_AccountNames.findKey(sidKey, now); cached.has_value())
+    {
+        return cached;
+    }
+    std::vector<std::byte> sid(sidKey.size());
+    std::ranges::transform(sidKey, sid.begin(), [](char c) { return static_cast<std::byte>(c); });
+    return accountOfSid(sid, now);
+}
+
+std::vector<std::byte> WindowsProcessProbe::sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now)
+{
+    if (m_Fns.token.lookupAccountNameW == nullptr)
+    {
+        return {};
+    }
+    if (const auto known = m_AccountSids.find(name);
+        known != m_AccountSids.end() && (!known->second.sid.empty() || now < known->second.retry))
+    {
+        return known->second.sid;
+    }
+    std::vector<std::byte> sid = Windows::sidOfAccountName(m_Fns.token.lookupAccountNameW, name);
+    m_AccountSids.insert_or_assign(
+        name, AccountSid{.sid = sid, .retry = now + std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS}});
+    return sid;
+}
+
+void WindowsProcessProbe::inferOwner(const Windows::ProcessSnapshotEntry& entry,
+                                     std::span<const std::byte> snapshot,
+                                     ProcessCounters& counters)
+{
+    const auto cached = m_DetailCache.find({.pid = entry.pid, .startTimeTicks = counters.startTimeTicks});
+    if (cached == m_DetailCache.end())
+    {
+        return; // a pseudo-process, or one just gone
+    }
+    DetailCacheEntry& cache = cached->second;
+    const auto now = m_Fns.system.steadyNow();
+    constexpr int EARLY_LOOKS = 3;
+    if (cache.ownerLooks >= EARLY_LOOKS && now < cache.nextOwnerLook)
+    {
+        return;
+    }
+    cache.ownerLooks = std::min(cache.ownerLooks + 1, EARLY_LOOKS);
+    cache.nextOwnerLook = now + std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS};
+
+    const Windows::NameOfSid nameOf = [this, now](const std::vector<std::byte>& sid)
+    {
+        return accountOfSid(sid, now);
+    };
+    std::optional<AccountName> account;
+    if (Windows::hasSessionAccount(entry.imageName))
+    {
+        if (!m_KernelSystemDirectory.has_value())
+        {
+            m_KernelSystemDirectory = m_Fns.system.kernelSystemDirectory != nullptr ? m_Fns.system.kernelSystemDirectory() : std::wstring{};
+        }
+        const auto parent = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(entry.info.inheritedFromUniqueProcessId));
+        std::wstring parentPath;
+        Windows::forEachProcess(snapshot,
+                                [&](const Windows::ProcessSnapshotEntry& other)
+                                {
+                                    // Started first, or it is another process with the parent's number.
+                                    if (other.pid != parent || other.info.createTime.QuadPart > entry.info.createTime.QuadPart)
+                                    {
+                                        return true;
+                                    }
+                                    parentPath = Windows::kernelImagePath(m_Fns.system.ntQuerySystemInformation, parent);
+                                    return false;
+                                });
+        account = nameOf(Windows::sessionAccountSid(Windows::kernelImagePath(m_Fns.system.ntQuerySystemInformation, entry.pid),
+                                                    parentPath,
+                                                    *m_KernelSystemDirectory,
+                                                    entry.info.sessionId));
+    }
+    else if (m_ServiceAccounts.has_value())
+    {
+        const Windows::SidOfName sidOf = [this, now](const std::wstring& name)
+        {
+            return sidOfAccount(name, now);
+        };
+        account = m_ServiceAccounts->accountOf(entry.pid, nameOf, sidOf);
+    }
+    if (!account.has_value())
+    {
+        return;
+    }
+    counters.user = cache.user = std::move(account->user);
+    counters.userDomain = cache.userDomain = std::move(account->domain);
+    counters.userInferred = cache.userInferred = true;
+}
+
 void WindowsProcessProbe::updateSignature(DetailCacheEntry& cache, ProcessCounters& counters)
 {
-    if (m_Signatures == nullptr || !cache.image.read || cache.image.path.empty())
+    if (m_Signatures == nullptr)
+    {
+        return;
+    }
+    if (!cache.signature.has_value() && cache.image.path.empty() && (cache.openRefused || cache.pathUnread))
+    {
+        // Windows won't name its executable (#5169): the open is refused (most services, which run as other accounts,
+        // when TaskSmack isn't elevated), or it opens and the path query fails (system processes with no file). There is no file to check,
+        // so it says so, rather than "not checked yet" for good. Only with no path: a process whose path was read and whose open is refused
+        // later keeps waiting for its check. One check shared by every such process, made once. Not kept in the cache: a later open that
+        // succeeds asks for the real one.
+        static const SharedSignatureCheck PATH_REFUSED(
+            SignatureCheck{.signature = ImageSignature::Unknown, .note = SIGNATURE_PATH_REFUSED_NOTE, .signer = {}});
+        counters.signature = PATH_REFUSED;
+        return;
+    }
+    if (!cache.image.read || cache.image.path.empty())
     {
         return;
     }
@@ -1654,13 +1839,42 @@ void WindowsProcessProbe::lookForWindowAppIds(std::chrono::steady_clock::time_po
         return;
     }
     // A packaged process's app is its package; a process whose window already gave an ID keeps it.
-    const auto due = [now](const DetailCacheEntry& entry)
+    const auto looksForOne = [](const DetailCacheEntry& entry)
     {
-        return entry.packageFamily.empty() && entry.appUserModelId.empty() && now >= entry.nextWindowAppIdLook;
+        return entry.packageFamily.empty() && entry.appUserModelId.empty();
     };
-    m_WindowAppIdPids.clear();
-    for (const auto& [key, entry] : m_DetailCache)
+    const auto due = [now, &looksForOne](const DetailCacheEntry& entry)
     {
+        return looksForOne(entry) && now >= entry.nextWindowAppIdLook;
+    };
+
+    // Each process's windows in this sample's walk that the lookup reads: visible, unowned and answering (#5180). One
+    // that shows more of them than it has since its back-off last started over has opened a window, which may set an
+    // ID its others didn't: the back-off starts over, and it is looked at now. A popup (owned) never counts, and a
+    // window that closes and opens again doesn't go past the high-water mark, so neither makes it look more often.
+    m_WindowPids.clear();
+    for (const Windows::TopLevelWindow& window : m_Windows)
+    {
+        if (window.pid != 0 && !window.owned && !window.hung)
+        {
+            m_WindowPids.push_back(window.pid);
+        }
+    }
+    std::ranges::sort(m_WindowPids);
+    m_WindowAppIdPids.clear();
+    for (auto& [key, entry] : m_DetailCache)
+    {
+        if (!looksForOne(entry))
+        {
+            continue;
+        }
+        const std::size_t windows = std::ranges::equal_range(m_WindowPids, key.pid).size();
+        if (windows > entry.idWindowsHighWater)
+        {
+            entry.windowAppIdMisses = 0;
+            entry.nextWindowAppIdLook = now;
+            entry.idWindowsHighWater = windows;
+        }
         if (due(entry))
         {
             m_WindowAppIdPids.push_back(key.pid);
@@ -1686,7 +1900,19 @@ void WindowsProcessProbe::lookForWindowAppIds(std::chrono::steady_clock::time_po
         }
         else
         {
-            entry.nextWindowAppIdLook = now + m_HeavyDetailTTL; // No window sets one yet: look again later
+            // No window sets one yet: look again later, backing off (#5180). Most processes never set one.
+            constexpr int LONGEST_WAIT_MISSES = 3; // From the third miss on, every wait is the longest
+            entry.windowAppIdMisses = std::min(entry.windowAppIdMisses + 1, LONGEST_WAIT_MISSES);
+            std::chrono::steady_clock::duration wait = m_HeavyDetailTTL;
+            if (entry.windowAppIdMisses == 2)
+            {
+                wait = std::chrono::seconds{Domain::Sampling::WINDOW_APP_ID_SECOND_RETRY_SECONDS};
+            }
+            else if (entry.windowAppIdMisses == LONGEST_WAIT_MISSES)
+            {
+                wait = std::chrono::seconds{Domain::Sampling::WINDOW_APP_ID_LATER_RETRY_SECONDS};
+            }
+            entry.nextWindowAppIdLook = now + wait;
         }
     }
 }
@@ -1991,37 +2217,34 @@ namespace
 static_assert(TCP_STATE_ESTABLISHED == static_cast<std::uint32_t>(MIB_TCP_STATE_ESTAB),
               "TCP_STATE_ESTABLISHED must match MIB_TCP_STATE_ESTAB");
 
-/// Fetch one address family's GetExtendedTcpTable(TCP_TABLE_OWNER_PID_ALL) snapshot.
-/// Returns an empty buffer on any failure (the sample then has no rows for that family).
-/// Connections open between the size query and the fill, so a fill that reports the buffer is now
-/// too small is retried with the new size plus headroom rather than dropping the family's rows
-/// for the sample.
-[[nodiscard]] std::vector<unsigned char> readOwnerPidTcpTable(const WindowsProcessProbeFunctions::Network& fns, ULONG addressFamily)
+/// Copies one family's TCP table into @p buffer and hands each ESTABLISHED row to @p onRow: only those are actively
+/// transferring data; LISTEN, TIME_WAIT, CLOSE_WAIT, etc. have no meaningful byte counters, so they need no EStats calls.
+/// @p total counts every row. False when the table can't be read. A family this machine doesn't run
+/// (ERROR_NOT_SUPPORTED: IPv6 removed) has no rows, as the Connections tab reads it (#4266).
+template<typename RowT, typename OnRow>
+[[nodiscard]] bool forEachEstablishedRow(const WindowsProcessProbeFunctions::Network& fns,
+                                         Windows::SocketTable table,
+                                         std::vector<std::byte>& buffer,
+                                         std::size_t& total,
+                                         const OnRow& onRow)
 {
-    DWORD tableSize = 0;
-    DWORD status = fns.getExtendedTcpTable(nullptr, &tableSize, FALSE, addressFamily, TCP_TABLE_OWNER_PID_ALL, 0);
-    if (status != ERROR_INSUFFICIENT_BUFFER || tableSize == 0)
+    const Windows::SocketTableFunctions tables{.getExtendedTcpTable = fns.getExtendedTcpTable};
+    const Windows::SocketTableCopy copy = Windows::copySocketTable(tables, table, buffer);
+    if (!copy.ok)
     {
-        return {};
+        return copy.error == ERROR_NOT_SUPPORTED;
     }
-
-    std::vector<unsigned char> buffer;
-    for (int attempt = 0; attempt < 3; ++attempt)
+    const auto countRow = [&total, &onRow](const RowT& row)
     {
-        constexpr DWORD HEADROOM_BYTES = 4096; // Room for a few dozen connections opened meanwhile
-        buffer.assign(static_cast<std::size_t>(tableSize) + HEADROOM_BYTES, 0);
-        tableSize = static_cast<DWORD>(buffer.size());
-        status = fns.getExtendedTcpTable(buffer.data(), &tableSize, FALSE, addressFamily, TCP_TABLE_OWNER_PID_ALL, 0);
-        if (status != ERROR_INSUFFICIENT_BUFFER)
+        ++total;
+        if (row.dwState == TCP_STATE_ESTABLISHED)
         {
-            break;
+            onRow(row);
         }
-    }
-    if (status != NO_ERROR)
-    {
-        return {};
-    }
-    return buffer;
+    };
+    using TableT = std::conditional_t<std::is_same_v<RowT, MIB_TCP6ROW_OWNER_PID>, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID>;
+    Windows::forEachSocketRow<TableT, RowT>(copy.bytes, countRow);
+    return true;
 }
 
 // The pure EStats tallies (WindowsProcessProbeMath.h) spell these out to stay <windows.h>-free.
@@ -2048,8 +2271,8 @@ SocketTrafficReading WindowsProcessProbe::readSocketTraffic() const
     {
         // Both walks and the prune are one sample of the enable tracker (#1418).
         const std::scoped_lock lock(m_EStatsEnableMutex);
-        ipv4Complete = collectTcp4Reads(m_EStatsEnabled, reads, counts);
-        ipv6Complete = collectTcp6Reads(m_EStatsEnabled, reads, counts);
+        ipv4Complete = collectTcp4Reads(m_EStatsEnabled, m_TcpTable, reads, counts);
+        ipv6Complete = collectTcp6Reads(m_EStatsEnabled, m_TcpTable, reads, counts);
         m_EStatsEnabled.endSample(ipv4Complete && ipv6Complete);
     }
     if (!verifyEStats(counts))
@@ -2162,6 +2385,7 @@ bool WindowsProcessProbe::verifyEStats(const EStatsSampleCounts& counts) const
 }
 
 bool WindowsProcessProbe::collectTcp4Reads(EStatsEnableTracker& enabled,
+                                           std::vector<std::byte>& table,
                                            std::vector<EStatsConnectionRead>& reads,
                                            EStatsSampleCounts& counts) const
 {
@@ -2170,42 +2394,27 @@ bool WindowsProcessProbe::collectTcp4Reads(EStatsEnableTracker& enabled,
         return true;
     }
 
-    const std::vector<unsigned char> buffer = readOwnerPidTcpTable(m_Fns.network, AF_INET);
-    if (buffer.empty())
-    {
-        return false;
-    }
-
-    const auto* table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buffer.data());
-    counts.total += table->dwNumEntries;
-
-    for (DWORD i = 0; i < table->dwNumEntries; ++i)
-    {
-        const MIB_TCPROW_OWNER_PID& ownerRow = table->table[i];
-
-        // Only ESTABLISHED connections are actively transferring data; LISTEN, TIME_WAIT,
-        // CLOSE_WAIT, etc. have no meaningful byte counters, so skip the EStats calls entirely.
-        if (ownerRow.dwState != TCP_STATE_ESTABLISHED)
-        {
-            continue;
-        }
-
-        MIB_TCPROW row = toTcpRow(ownerRow);
-        readEStatsRow(row,
-                      estatsConnectionKey(toConnectionEndpoints(ownerRow)),
-                      ownerRow.dwOwningPid,
-                      ownerRow.dwState,
-                      m_EStats.setPerTcpConnectionEStats,
-                      m_EStats.getPerTcpConnectionEStats,
-                      enabled,
-                      reads,
-                      counts);
-    }
-
-    return true;
+    return forEachEstablishedRow<MIB_TCPROW_OWNER_PID>(m_Fns.network,
+                                                       Windows::SocketTable::Tcp4,
+                                                       table,
+                                                       counts.total,
+                                                       [&](const MIB_TCPROW_OWNER_PID& ownerRow)
+                                                       {
+                                                           MIB_TCPROW row = toTcpRow(ownerRow);
+                                                           readEStatsRow(row,
+                                                                         estatsConnectionKey(toConnectionEndpoints(ownerRow)),
+                                                                         ownerRow.dwOwningPid,
+                                                                         ownerRow.dwState,
+                                                                         m_EStats.setPerTcpConnectionEStats,
+                                                                         m_EStats.getPerTcpConnectionEStats,
+                                                                         enabled,
+                                                                         reads,
+                                                                         counts);
+                                                       });
 }
 
 bool WindowsProcessProbe::collectTcp6Reads(EStatsEnableTracker& enabled,
+                                           std::vector<std::byte>& table,
                                            std::vector<EStatsConnectionRead>& reads,
                                            EStatsSampleCounts& counts) const
 {
@@ -2214,37 +2423,23 @@ bool WindowsProcessProbe::collectTcp6Reads(EStatsEnableTracker& enabled,
         return true;
     }
 
-    const std::vector<unsigned char> buffer = readOwnerPidTcpTable(m_Fns.network, AF_INET6);
-    if (buffer.empty())
-    {
-        return false;
-    }
-
-    const auto* table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(buffer.data());
-    counts.total += table->dwNumEntries;
-
-    for (DWORD i = 0; i < table->dwNumEntries; ++i)
-    {
-        const MIB_TCP6ROW_OWNER_PID& ownerRow = table->table[i];
-
-        if (ownerRow.dwState != TCP_STATE_ESTABLISHED)
-        {
-            continue;
-        }
-
-        MIB_TCP6ROW row = toTcp6Row(ownerRow);
-        readEStatsRow(row,
-                      estatsConnectionKey(toConnectionEndpoints(ownerRow)),
-                      ownerRow.dwOwningPid,
-                      ownerRow.dwState,
-                      m_EStats.setPerTcp6ConnectionEStats,
-                      m_EStats.getPerTcp6ConnectionEStats,
-                      enabled,
-                      reads,
-                      counts);
-    }
-
-    return true;
+    return forEachEstablishedRow<MIB_TCP6ROW_OWNER_PID>(m_Fns.network,
+                                                        Windows::SocketTable::Tcp6,
+                                                        table,
+                                                        counts.total,
+                                                        [&](const MIB_TCP6ROW_OWNER_PID& ownerRow)
+                                                        {
+                                                            MIB_TCP6ROW row = toTcp6Row(ownerRow);
+                                                            readEStatsRow(row,
+                                                                          estatsConnectionKey(toConnectionEndpoints(ownerRow)),
+                                                                          ownerRow.dwOwningPid,
+                                                                          ownerRow.dwState,
+                                                                          m_EStats.setPerTcp6ConnectionEStats,
+                                                                          m_EStats.getPerTcp6ConnectionEStats,
+                                                                          enabled,
+                                                                          reads,
+                                                                          counts);
+                                                        });
 }
 
 // NOLINTEND(misc-include-cleaner)

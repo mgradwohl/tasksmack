@@ -65,11 +65,10 @@ std::mutex& dbghelpMutex()
 
 /// Task Manager's full dump: all of the process's memory, its handles, the modules it has unloaded,
 /// and its memory regions' and threads' details; memory that can't be read is skipped, not fatal.
-// NOLINTBEGIN(bugprone-signed-bitwise) - MINIDUMP_TYPE is a C enum of flags, ORed as dbghelp documents
+// MINIDUMP_TYPE is a C enum of flags, ORed as dbghelp documents
 constexpr auto DUMP_TYPE =
     static_cast<MINIDUMP_TYPE>(MiniDumpWithFullMemory | MiniDumpWithHandleData | MiniDumpWithUnloadedModules | MiniDumpWithFullMemoryInfo |
                                MiniDumpWithThreadInfo | MiniDumpIgnoreInaccessibleMemory);
-// NOLINTEND(bugprone-signed-bitwise)
 
 /// What the snapshot captures, and how (#2001): Microsoft's documented recipe for a MiniDumpWriteDump
 /// of a snapshot, which Task Manager follows, chosen for what DUMP_TYPE writes.
@@ -388,8 +387,7 @@ ProcessDumpResult writeProcessDump(
     callback.CallbackParam = &state;
 
     // A snapshot's handle stands in for the process's: dbghelp asks dumpCallback() which it is.
-    HANDLE readFrom =
-        fromSnapshot ? reinterpret_cast<HANDLE>(snapshot.get()) : process; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    HANDLE readFrom = fromSnapshot ? reinterpret_cast<HANDLE>(snapshot.get()) : process;
     BOOL written = FALSE;
     DWORD error = 0;
     {
@@ -444,8 +442,7 @@ std::optional<std::uint64_t> processPrivateBytes(HANDLE process)
     PROCESS_MEMORY_COUNTERS_EX counters{};
     counters.cb = sizeof(counters);
     // PROCESS_MEMORY_COUNTERS_EX is the documented extension GetProcessMemoryInfo() fills by its cb.
-    if (GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)) ==
-        0) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)) == 0)
     {
         return std::nullopt;
     }

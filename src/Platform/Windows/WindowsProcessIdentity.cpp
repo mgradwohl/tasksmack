@@ -2,6 +2,7 @@
 
 #include "Platform/IProcessActions.h"
 #include "WindowsConversions.h"
+#include "WindowsFinalPath.h"
 #include "WindowsHandles.h"
 
 // clang-format off
@@ -80,7 +81,6 @@ openProcessVerified(const ProcessIdentityFunctions& fns, const ProcessTarget& ta
 
 std::optional<std::wstring> processImagePath(HANDLE process, QueryFullProcessImageNameFn query)
 {
-    constexpr DWORD LONGEST_PATH = 32'768; // the longest path Windows allows, with its terminator
     for (const DWORD size : {DWORD{MAX_PATH}, LONGEST_PATH})
     {
         std::wstring path(size, L'\0');

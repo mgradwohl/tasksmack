@@ -17,6 +17,7 @@
 #pragma comment(lib, "wevtapi.lib")
 
 #include <cstdint>
+#include <expected>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,7 +32,7 @@ namespace
 constexpr DWORD NEXT_TIMEOUT_MS = 10'000;
 
 /// The newest matching event in the Diagnostics-Performance log, rendered as XML. Reads only.
-[[nodiscard]] bool newestEventXml(const std::string& xpath, std::string& xml, std::uint32_t& error)
+[[nodiscard]] std::expected<std::string, std::uint32_t> newestEventXml(const std::string& xpath)
 {
     const std::wstring channel = WinString::utf8ToWide(CHANNEL);
     const std::wstring query = WinString::utf8ToWide(xpath);
@@ -40,16 +41,14 @@ constexpr DWORD NEXT_TIMEOUT_MS = 10'000;
         nullptr, channel.c_str(), query.c_str(), static_cast<DWORD>(EvtQueryChannelPath) | static_cast<DWORD>(EvtQueryReverseDirection)));
     if (!results)
     {
-        error = GetLastError();
-        return false;
+        return std::unexpected(static_cast<std::uint32_t>(GetLastError()));
     }
     Windows::UniqueEvtHandle event;
     DWORD returned = 0;
     if (EvtNext(results.get(), 1, event.put(), NEXT_TIMEOUT_MS, 0, &returned) == FALSE || returned == 0 || !event)
     {
         const DWORD last = GetLastError(); // ERROR_NO_MORE_ITEMS when nothing matched
-        error = last == ERROR_SUCCESS ? ERROR_NO_MORE_ITEMS : last;
-        return false;
+        return std::unexpected(static_cast<std::uint32_t>(last == ERROR_SUCCESS ? ERROR_NO_MORE_ITEMS : last));
     }
     DWORD used = 0;
     DWORD properties = 0;
@@ -62,15 +61,14 @@ constexpr DWORD NEXT_TIMEOUT_MS = 10'000;
         const auto bytes = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
         rendered = EvtRender(nullptr, event.get(), EvtRenderEventXml, bytes, buffer.data(), &used, &properties) != FALSE;
     }
-    error = rendered ? 0 : GetLastError();
+    const DWORD error = rendered ? ERROR_SUCCESS : GetLastError();
     event.reset();
     results.reset();
     if (!rendered)
     {
-        return false;
+        return std::unexpected(static_cast<std::uint32_t>(error));
     }
-    xml = WinString::wideToUtf8(std::wstring_view(buffer.data(), wcsnlen(buffer.data(), buffer.size())));
-    return true;
+    return WinString::wideToUtf8(std::wstring_view(buffer.data(), wcsnlen(buffer.data(), buffer.size())));
 }
 
 } // namespace

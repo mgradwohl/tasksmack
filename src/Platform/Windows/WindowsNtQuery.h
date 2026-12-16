@@ -50,6 +50,9 @@ using NtProcessSuspendResumeFn = LONG(NTAPI*)(HANDLE process);
 using NtQueryInformationProcessFn = LONG(NTAPI*)(
     HANDLE process, ULONG processInformationClass, PVOID processInformation, ULONG processInformationLength, PULONG returnLength);
 
+/// ProcessBasicInformation, the class that fills PROCESS_BASIC_INFORMATION.
+inline constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0;
+
 /// NtSetInformationProcess, its class passed as a ULONG as NtQueryInformationProcessFn's is; the result
 /// is an NTSTATUS. ProcessIoPriority (class 33) sets a process's I/O priority hint (#3362).
 using NtSetInformationProcessFn = LONG(NTAPI*)(HANDLE process,

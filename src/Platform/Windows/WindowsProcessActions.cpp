@@ -42,6 +42,7 @@
 #endif
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
 #include <psapi.h>   // GetMappedFileNameW (K32GetMappedFileNameW, in kernel32), for the image hash (#3861)
+#include <appmodel.h> // GetPackageFullName, for the image hash's binding (#4075)
 // clang-format on
 
 #include <algorithm>
@@ -599,11 +600,21 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
 #ifdef TASKSMACK_NO_FILE_LOCATION
         .getMappedFileName = nullptr, // TaskSmackHelper.exe: no image hash (#3646)
         .virtualQueryEx = nullptr,
+        .readProcessMemory = nullptr,
+        .compareObjectHandles = nullptr,
         .localFile = {},
+        .reOpenFile = nullptr,
+        .userCouldHaveChanged = nullptr,
+        .getPackageFullName = nullptr,
 #else
         .getMappedFileName = &GetMappedFileNameW,
         .virtualQueryEx = &VirtualQueryEx,
+        .readProcessMemory = &ReadProcessMemory,
+        .compareObjectHandles = Windows::compareObjectHandlesFunction(),
         .localFile = Windows::systemLocalFileFunctions(),
+        .reOpenFile = &ReOpenFile,
+        .userCouldHaveChanged = &Windows::userCouldHaveChanged,
+        .getPackageFullName = &GetPackageFullName,
 #endif
 #ifdef TASKSMACK_NO_FILE_LOCATION
         .fileLocation = {}, // TaskSmackHelper.exe: no shell calls in the elevated image (#3426)
@@ -1545,14 +1556,20 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
         spdlog::warn("Not hashing the executable of PID {}: {}", target.pid, process.result.errorMessage);
         return std::unexpected(std::move(process.result.errorMessage));
     }
-    std::expected<Windows::UniqueHandle, std::string> image = Windows::openProcessImageFile(
+    std::expected<Windows::HeldImageFile, std::string> image = Windows::openProcessImageFile(
         {
             .ntQueryInformationProcess = m_Fns.ntQueryInformationProcess,
             .getMappedFileName = m_Fns.getMappedFileName,
             .virtualQueryEx = m_Fns.virtualQueryEx,
             .getExitCodeProcess = m_Fns.getExitCodeProcess,
             .getProcessInformation = m_Fns.getProcessInformation,
+            .readProcessMemory = m_Fns.readProcessMemory,
+            .openProcess = m_Fns.openProcess, // the comparison's reader and the handle Windows is asked through
+            .compareObjectHandles = m_Fns.compareObjectHandles,
             .localFile = m_Fns.localFile,
+            .reOpenFile = m_Fns.reOpenFile,
+            .userCouldHaveChanged = m_Fns.userCouldHaveChanged,
+            .getPackageFullName = m_Fns.getPackageFullName,
         },
         process.handle.get(),
         target.pid,
@@ -1562,7 +1579,11 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
         spdlog::warn("Not hashing the executable of PID {}: {}", target.pid, image.error());
         return std::unexpected(std::move(image.error()));
     }
-    std::expected<Sha256::Digest, std::string> digest = hashOpenFile(image->get(), stop);
+    if (!image->notCompared.empty())
+    {
+        spdlog::info("Hashing the executable of PID {}: {}", target.pid, image->notCompared);
+    }
+    std::expected<Sha256::Digest, std::string> digest = hashOpenFile(image->file.get(), stop);
     if (!digest.has_value() && stop.stop_requested())
     {
         return std::unexpected(std::move(digest.error())); // "Stopped": the worker's owner is going away

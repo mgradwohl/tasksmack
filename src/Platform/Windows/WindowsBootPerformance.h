@@ -15,6 +15,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <optional>
 #include <string>
@@ -33,9 +34,9 @@ inline constexpr std::uint32_t ERROR_EVT_CHANNEL_NOT_FOUND_CODE = 15007;
 /// The calls readBootPerformance() makes.
 struct Functions
 {
-    /// The newest event matching @p xpath in CHANNEL, rendered as XML (UTF-8). False with the Win32 error in
-    /// @p error when the log can't be queried or read, or ERROR_NO_MORE_ITEMS_CODE when no event matches.
-    bool (*newestEventXml)(const std::string& xpath, std::string& xml, std::uint32_t& error) = nullptr;
+    /// The newest event matching @p xpath in CHANNEL, rendered as XML (UTF-8); else the Win32 error when the log
+    /// can't be queried or read, or ERROR_NO_MORE_ITEMS_CODE when no event matches (#4432).
+    std::expected<std::string, std::uint32_t> (*newestEventXml)(const std::string& xpath) = nullptr;
 };
 
 /// The real table, over wevtapi (WindowsBootPerformance.cpp; Windows only).
@@ -150,14 +151,13 @@ inline void readBootPerformance(BootPerformanceInfo& info, const Functions& fns)
     constexpr std::uint64_t US_PER_MS = 1000;
     info.available = true;
     info.family = OsFamily::Windows;
-    std::string xml;
-    std::uint32_t error = 0;
-    if (!fns.newestEventXml(bootQueryXPath(), xml, error))
+    const std::expected<std::string, std::uint32_t> xml = fns.newestEventXml(bootQueryXPath());
+    if (!xml.has_value())
     {
-        info.unavailableReason = unavailableReason(error);
+        info.unavailableReason = unavailableReason(xml.error());
         return;
     }
-    const std::optional<BootEvent> event = parseBootEventXml(xml);
+    const std::optional<BootEvent> event = parseBootEventXml(*xml);
     if (!event.has_value())
     {
         info.unavailableReason = "The last boot's event has no boot time in it";
