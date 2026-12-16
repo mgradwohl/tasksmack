@@ -138,14 +138,12 @@ FetchContent_MakeAvailable(spdlog)
 if(TARGET spdlog_header_only)
     target_compile_definitions(spdlog_header_only INTERFACE
         SPDLOG_USE_STD_FORMAT
-        $<$<PLATFORM_ID:Windows>:_SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING>
         $<$<CONFIG:Release>:SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_WARN>)
 endif()
 
 if(TARGET spdlog)
     target_compile_definitions(spdlog PUBLIC
         SPDLOG_USE_STD_FORMAT
-        $<$<PLATFORM_ID:Windows>:_SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING>
         $<$<CONFIG:Release>:SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_WARN>)
 endif()
 
@@ -210,7 +208,7 @@ FetchContent_MakeAvailable(stb)
 FetchContent_Declare(
     SDL3
     GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-    GIT_TAG f00dc919ca35b9756316e86c4777392de442f9b2  # release-3.4.20 - pinned to SHA for supply chain security
+    GIT_TAG 4efb4a0d95e8187a77f2574d197e6843e483c5bf  # release-3.4.22 - pinned to SHA for supply chain security
     SYSTEM  # Treat as system headers to suppress warnings from SDL3
     BINARY_DIR "${TASKSMACK_DEPS_BINARY_DIR}/sdl3-build"  # per-preset build tree (#1308)
     SUBBUILD_DIR "${TASKSMACK_DEPS_SUBBUILD_DIR}/sdl3-subbuild"  # per-host sub-build (#2253)
@@ -392,9 +390,13 @@ target_include_directories(imgui_lib
         ${imgui_SOURCE_DIR}/misc/freetype
 )
 target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static glad_gl_core_33 Freetype::Freetype)
+# IMGUI_DISABLE_OBSOLETE_FUNCTIONS (#4431): a name Dear ImGui has marked obsolete fails to compile here, not in the
+# Renovate PR that bumps the pin past the version that removes it. PUBLIC, so ImGui, ImPlot and TaskSmack all see the
+# same declarations.
 target_compile_definitions(imgui_lib PUBLIC
     IMGUI_IMPL_OPENGL_LOADER_GLAD2
     IMGUI_ENABLE_FREETYPE
+    IMGUI_DISABLE_OBSOLETE_FUNCTIONS
 )
 set_target_properties(imgui_lib PROPERTIES FOLDER "third_party")
 

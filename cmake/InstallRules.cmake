@@ -146,6 +146,27 @@ if(UNIX AND NOT APPLE)
         DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
         RENAME app.tasksmack.TaskSmack.svg
     )
+    # The AppStream metadata software centers read (#4460). A release build (no version suffix) names its release; a
+    # -dev build names none, rather than claim to be a release whose tag doesn't exist yet. The date is
+    # string(TIMESTAMP)'s, which honors SOURCE_DATE_EPOCH: release builds set it from the tagged commit, so two builds
+    # of a tag match, and the date shown is the candidate commit's, which can be a few days before the tag.
+    set(TASKSMACK_METAINFO_RELEASES "")
+    if(TASKSMACK_RESOLVED_VERSION_SUFFIX STREQUAL "")
+        string(TIMESTAMP _ts_metainfo_date "%Y-%m-%d" UTC)
+        string(CONCAT TASKSMACK_METAINFO_RELEASES
+            "\n  <releases>"
+            "\n    <release version=\"${PROJECT_VERSION}\" date=\"${_ts_metainfo_date}\">"
+            "\n      <url type=\"details\">https://github.com/mgradwohl/tasksmack/releases/tag/v${PROJECT_VERSION}</url>"
+            "\n    </release>"
+            "\n  </releases>")
+    endif()
+    configure_file(${CMAKE_SOURCE_DIR}/assets/linux/app.tasksmack.TaskSmack.metainfo.xml.in
+        ${CMAKE_BINARY_DIR}/generated/app.tasksmack.TaskSmack.metainfo.xml
+        @ONLY
+    )
+    install(FILES ${CMAKE_BINARY_DIR}/generated/app.tasksmack.TaskSmack.metainfo.xml
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo
+    )
 endif()
 
 # "TaskSmack (Administrator)" (#3580): a second launcher that runs pkexec /usr/bin/TaskSmack, and the polkit

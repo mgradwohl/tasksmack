@@ -71,11 +71,13 @@ jobs:
     # workflow change) adds up to ~15 min on a cold result cache, and such a change often misses
     # the ccache too: Linux debug then built for 33 minutes and was cancelled at 55, 16 minutes into
     # tidy, on #4474 and #4286 (#4479). So a tidy job gets 75. The ARM64 runners (arm64.yml,
-    # #2214) get 60: their builds start from a cold ccache until main has saved one. The rest get 45:
-    # a new compiler misses the whole ccache, and the LLVM 23 move (#946) built Linux Release in
-    # 32 minutes at 13.5% hits, leaving its tests a minute or two of a 35-minute limit. A job
-    # cancelled at its limit saves no cache, so every later run would start cold again.
-    timeout-minutes: ${{ inputs.clang_tidy && 75 || (endsWith(inputs.os, '-arm') && 60 || 45) }}
+    # #2214) get 60: their builds start from a cold ccache until main has saved one. The rest get 60
+    # too, not 45: a change to a header nearly every file includes misses the whole ccache, as a new
+    # compiler does, and a cold Linux Release build took 32 to 38 minutes on main in December 2026
+    # (the LLVM 23 move, #946, took 32). #4929 built for 44 minutes and was cancelled at 45, twice, two
+    # links from the end. A job cancelled at its limit saves no cache, so every later run of that
+    # pull request starts cold again and is cancelled again.
+    timeout-minutes: ${{ inputs.clang_tidy && 75 || 60 }}
     permissions:
       contents: read
       checks: write
@@ -84,7 +86,7 @@ jobs:
       # One clang-tidy step per OS; the other OS's step always reports 'skipped'.
       tidy-outcome: ${{ runner.os == 'Windows' && steps.tidy.outcome || steps.tidy-linux.outcome }}
     env:
-      # See the Configure steps: PCH stays on only for the weekly unity build.
+      # See the Configure steps: PCH stays on only for the unity build.
       PCH: ${{ inputs.build_type == 'unity' && 'ON' || 'OFF' }}
       # Windows debug only, build speed only (#1875); the presets, and so local builds, are
       # unchanged. static-analysis.yml's Windows configure passes the same options, so both
@@ -192,7 +194,7 @@ jobs:
 
       # CI configures with precompiled headers OFF (#1406): ccache can't cache a TU that uses a PCH
       # without extra sloppiness settings, so with PCH on ~89% of compiles here were uncacheable and
-      # every build was effectively cold. The presets keep PCH on for local builds, and the weekly
+      # every build was effectively cold. The presets keep PCH on for local builds, and the
       # unity build and release.yml still build with PCH on. PCH off is also the stricter build:
       # a missing #include that the PCH would have supplied fails here.
       # Without a build (the nightly clang-tidy-only run) there is no ccache to use. The launcher
@@ -259,6 +261,14 @@ jobs:
         env:
           LLVM_ROOT: C:\Program Files\LLVM
         run: cmake --build --preset win-${{ inputs.build_type }}
+
+      # clang 23 miscompiled a catch block on Windows ARM64, in optimized code only (#5047).
+      - name: Check the catch blocks' generated code (Windows ARM64)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64' && inputs.build && inputs.build_type == 'release'
+        shell: pwsh
+        env:
+          BUILD_DIR: build/win-${{ inputs.build_type }}
+        run: python -I tools/check-arm64-catch-returns.py "$env:BUILD_DIR/bin/TaskSmack.exe" "$env:BUILD_DIR/bin/TaskSmackHelper.exe"
 
       # The runner has a desktop but no GPU: its only OpenGL is GDI Generic 1.1, below the 3.3 core
       # the window, title bar, HWND and GL icon suites need, so they skipped and Windows-only window
@@ -576,12 +586,14 @@ jobs:
             }
           }
           # Skips only the ARM64 leg expects: test name = the reason it can't run there, which the test's own skip message
-          # repeats. Today the two Open file location cases, which fail on ARM64 (#3979, found by #3823's ARM64 run): the
+          # repeats. The two Open file location cases, which fail on ARM64 (#3979, found by #3823's ARM64 run): the
           # shell's ShellWindows list has no desktop window there, so the unelevated open can't reach Explorer's
           # IShellDispatch2. They skip there until it's fixed. Applies on ARM64 only, so x64 still fails on that skip.
+          # And the notification, whose taskbar there takes no icon from any program (#5109).
           $arm64Skips = @{
             'CiRealSystemFileLocationTest.ExplorerShowsTheExecutablesFolder' = 'Open file location fails on ARM64: Explorer''s ShellWindows has no desktop window (FindWindowSW(SWC_DESKTOP) answers S_FALSE) though GetShellWindow() is set: #3979'
             'CiRealSystemFileLocationTest.ExplorerShowsAFolderWithSpacesAndNonAsciiInItsName' = 'Open file location fails on ARM64: Explorer''s ShellWindows has no desktop window (FindWindowSW(SWC_DESKTOP) answers S_FALSE) though GetShellWindow() is set: #3979'
+            'CiRealSystemDesktopNotifierTest.TheTaskbarTakesANotification' = 'the ARM64 runner''s taskbar takes no icon from any program: Shell_NotifyIconW(NIM_ADD) fails with E_FAIL (#5109)'
           }
           if ($env:RUNNER_ARCH -eq 'ARM64') {
             foreach ($name in $arm64Skips.Keys) {
@@ -725,7 +737,7 @@ jobs:
           always() && inputs.build &&
           (github.event_name != 'pull_request' ||
            github.event.pull_request.head.repo.full_name == github.repository)
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
         with:
           name: Test Results (${{ inputs.os }} ${{ inputs.build_type }})
           path: |

@@ -200,7 +200,7 @@ static void BM_GPUModel_HistoryTimestamps(benchmark::State& state)
     {
         const auto publication = model.publication();
         const auto it = publication->histories.find(gpuId);
-        const std::size_t size = (it != publication->histories.end()) ? it->second.timestamps.size() : 0;
+        std::size_t size = (it != publication->histories.end()) ? it->second.timestamps.size() : 0;
         benchmark::DoNotOptimize(size);
     }
 }
@@ -237,7 +237,7 @@ static void BM_GPUModel_UtilizationHistory(benchmark::State& state)
     {
         const auto publication = model.publication();
         const auto it = publication->histories.find(gpuId);
-        const std::size_t size = (it != publication->histories.end()) ? it->second.utilization.size() : 0;
+        std::size_t size = (it != publication->histories.end()) ? it->second.utilization.size() : 0;
         benchmark::DoNotOptimize(size);
     }
 }
