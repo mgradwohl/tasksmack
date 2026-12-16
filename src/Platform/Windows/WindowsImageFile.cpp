@@ -476,7 +476,7 @@ std::span<const DWORD> changeRights(PlacedObject kind) noexcept
     case PlacedObject::VolumeRoot:
         return ROOT_CHANGES;
     }
-    return FOLDER_CHANGES;
+    return FOLDER_CHANGES; // LCOV_EXCL_LINE - the switch above returns for every enum value
 }
 bool isPackagedProcess(const ImageFileFunctions& fns, HANDLE process)
 {
@@ -816,10 +816,13 @@ struct FsAttributeInformation
 /// fails answers no.
 [[nodiscard]] bool isFixedDiskWithPermissions(const ImageFileFunctions& fns, HANDLE root)
 {
+    // LCOV_EXCL_START - unreachable: openLocalNtFile() refuses a table without ntQueryVolumeInformationFile, so no root
+    // handle is ever got here without it (openNtName() fails first, "Windows' calls to open it aren't available")
     if (fns.localFile.ntQueryVolumeInformationFile == nullptr)
     {
         return false;
     }
+    // LCOV_EXCL_STOP
     IO_STATUS_BLOCK status{};
     FsDeviceInformation device{};
     if (fns.localFile.ntQueryVolumeInformationFile(root, &status, &device, sizeof(device), FS_DEVICE_INFORMATION_CLASS) < 0 ||

@@ -35,6 +35,7 @@
 #include <cstring>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -245,18 +246,22 @@ BOOL WINAPI fakeDeviceIoControl(
 
 EnergyMeterFunctions fakeApi()
 {
-    return {.enumerateMeters = &fakeEnumerate,
-            .createFile = &fakeCreateFile,
-            .deviceIoControl = &fakeDeviceIoControl,
-            .closeHandle = &fakeCloseHandle};
+    return {
+        .enumerateMeters = &fakeEnumerate,
+        .createFile = &fakeCreateFile,
+        .deviceIoControl = &fakeDeviceIoControl,
+        .closeHandle = &fakeCloseHandle,
+    };
 }
 
 /// An Intel-style meter: the package, its cores, its graphics and its DRAM.
 FakeDevice intelMeter(std::wstring path, std::uint64_t packagePwh)
 {
-    return FakeDevice{.path = std::move(path),
-                      .metadata = metadataV2({"RAPL_Package0_PKG", "RAPL_Package0_PP0", "RAPL_Package0_PP1", "RAPL_Package0_DRAM"}),
-                      .energiesPwh = {packagePwh, packagePwh / 2, packagePwh / 10, packagePwh / 5}};
+    return FakeDevice{
+        .path = std::move(path),
+        .metadata = metadataV2({"RAPL_Package0_PKG", "RAPL_Package0_PP0", "RAPL_Package0_PP1", "RAPL_Package0_DRAM"}),
+        .energiesPwh = {packagePwh, packagePwh / 2, packagePwh / 10, packagePwh / 5},
+    };
 }
 
 /// Polls @p condition for up to @p timeout.
@@ -334,7 +339,11 @@ TEST_F(WindowsEnergyMeterTest, AMeterWithoutAPackageChannelIsClosedAtOpen)
         FakeDevice{.path = L"\\\\?\\display-meter", .metadata = metadataV2({"Display", "Backlight"}), .energiesPwh = {1, 2}});
     // And one whose metadata can't be read at all.
     fake().devices.push_back(FakeDevice{
-        .path = L"\\\\?\\broken-meter", .metadata = metadataV2({"RAPL_Package0_PKG"}), .energiesPwh = {1}, .failMetadata = true});
+        .path = L"\\\\?\\broken-meter",
+        .metadata = metadataV2({"RAPL_Package0_PKG"}),
+        .energiesPwh = {1},
+        .failMetadata = true,
+    });
     // And one that won't open.
     fake().devices.push_back(
         FakeDevice{.path = L"\\\\?\\locked-meter", .metadata = metadataV2({"RAPL_Package0_PKG"}), .energiesPwh = {1}, .failOpen = true});
@@ -348,10 +357,11 @@ TEST_F(WindowsEnergyMeterTest, AMeterWithoutAPackageChannelIsClosedAtOpen)
 TEST_F(WindowsEnergyMeterTest, TwoPackagesOnOneDeviceAreOrderedByName)
 {
     // Listed out of order by the driver: Package1 before Package0, with the parts between.
-    fake().devices.push_back(
-        FakeDevice{.path = L"\\\\?\\two-socket",
-                   .metadata = metadataV2({"RAPL_Package1_PKG", "RAPL_Package1_PP0", "RAPL_Package0_PKG", "RAPL_Package0_PP0"}),
-                   .energiesPwh = {2'500'000, 1, 5'000'000, 2}});
+    fake().devices.push_back(FakeDevice{
+        .path = L"\\\\?\\two-socket",
+        .metadata = metadataV2({"RAPL_Package1_PKG", "RAPL_Package1_PP0", "RAPL_Package0_PKG", "RAPL_Package0_PP0"}),
+        .energiesPwh = {2'500'000, 1, 5'000'000, 2},
+    });
     EnergyMeter meter = EnergyMeter::open(fakeApi());
     ASSERT_EQ(meter.packageChannels().size(), 2U);
     EXPECT_EQ(meter.packageChannels()[0].name, "RAPL_Package0_PKG");
@@ -537,6 +547,22 @@ TEST_F(WindowsEnergyMeterTest, ProbeWithNoEnergyMeterFunctionsLooksForNone)
     EXPECT_FALSE(probe.capabilities().hasPowerUsage);
     EXPECT_FALSE(probe.readPackageEnergy().has_value());
     EXPECT_EQ(fake().enumerations.load(), 0);
+}
+
+// #5192: a meter enumeration that throws is logged and leaves the probe without power usage, as no meter does; the
+// opener's thread ends, and the probe is destroyed as usual.
+TEST_F(WindowsEnergyMeterTest, AnEnumerationThatThrowsLeavesTheProbeWithoutPowerUsage)
+{
+    EnergyMeterFunctions api = fakeApi();
+    api.enumerateMeters = [] -> std::vector<std::wstring>
+    {
+        ++fake().enumerations;
+        throw std::runtime_error("SetupAPI ran out of memory");
+    };
+    const WindowsProcessProbe probe(probeFunctions(api));
+    ASSERT_TRUE(waitFor([&] { return fake().enumerations.load() == 1; }));
+    EXPECT_FALSE(probe.capabilities().hasPowerUsage);
+    EXPECT_FALSE(probe.readPackageEnergy().has_value());
 }
 
 } // namespace

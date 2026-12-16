@@ -40,6 +40,7 @@
 #include <format>
 #include <fstream>
 #include <ios>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <print>
@@ -191,6 +192,20 @@ struct FakeProcess
     static inline ACCESS_MASK grantProbe = 0;                // except one for exactly this access
     static inline bool packaged = false;                     // whether GetPackageFullName finds a package
     static inline ReadRefusalEvidence evidence{};            // what the refusal evidence says
+    // Failure knobs (#5192): each is off after reset()
+    static inline DWORD vmReadError = ERROR_SUCCESS;       // OpenProcess for PROCESS_VM_READ fails with this
+    static inline DWORD askerError = ERROR_SUCCESS;        // OpenProcess for PROCESS_QUERY_INFORMATION fails with this
+    static inline int mappedFailFrom = 0;                  // GetMappedFileNameW fails from this call on (1 = the first)
+    static inline DWORD mappedError = ERROR_ACCESS_DENIED; // ... with this error
+    static inline int mappedCalls = 0;
+    static inline int differFromComparison = 0; // CompareObjectHandles says another process from this call on
+    static inline int queryFailFrom = 0;        // VirtualQueryEx fails from this call on
+    static inline int queryCalls = 0;
+    static inline bool basicQueryFails = false; // ProcessBasicInformation fails
+    static inline bool noPeb = false;           // ... or answers a null PEB
+    static inline bool pebUnreadable = false;   // the PEB's ImageBaseAddress can't be read
+    static inline bool memoryAsZeros = false;   // every other read of the image's memory gives zeros
+    static inline int creationQuery = 0;        // ProcessImageFileName: 0 answers, 1 fails, 2 answers no name
     static inline int kernelQuestions = 0;
     static inline int mappedQueries = 0;
     static inline int handleComparisons = 0;
@@ -220,6 +235,19 @@ struct FakeProcess
         grantProbe = 0;
         packaged = false;
         evidence = ReadRefusalEvidence{.tokenShowsPrivilege = false, .theirSession = 1, .ourSession = 1};
+        vmReadError = ERROR_SUCCESS;
+        askerError = ERROR_SUCCESS;
+        mappedFailFrom = 0;
+        mappedError = ERROR_ACCESS_DENIED;
+        mappedCalls = 0;
+        differFromComparison = 0;
+        queryFailFrom = 0;
+        queryCalls = 0;
+        basicQueryFails = false;
+        noPeb = false;
+        pebUnreadable = false;
+        memoryAsZeros = false;
+        creationQuery = 0;
         kernelQuestions = 0;
         mappedQueries = 0;
         handleComparisons = 0;
@@ -243,8 +271,12 @@ struct FakeProcess
         }
         if (infoClass == PROCESS_BASIC_INFORMATION_CLASS && length >= sizeof(PROCESS_BASIC_INFORMATION))
         {
+            if (basicQueryFails)
+            {
+                return STATUS_INVALID_INFO_CLASS_VALUE;
+            }
             PROCESS_BASIC_INFORMATION basic{};
-            basic.PebBaseAddress = static_cast<PPEB>(fakeAddress(FAKE_PEB));
+            basic.PebBaseAddress = noPeb ? nullptr : static_cast<PPEB>(fakeAddress(FAKE_PEB));
             std::memcpy(info, &basic, sizeof(basic));
             if (written != nullptr)
             {
@@ -254,6 +286,15 @@ struct FakeProcess
         }
         if (infoClass == PROCESS_IMAGE_FILE_NAME_CLASS)
         {
+            if (creationQuery == 1)
+            {
+                return STATUS_INVALID_INFO_CLASS_VALUE;
+            }
+            if (creationQuery == 2)
+            {
+                std::memset(info, 0, sizeof(UNICODE_STRING)); // no characters, no buffer
+                return 0;
+            }
             // As the kernel writes it: the UNICODE_STRING, then its characters right after it.
             const std::size_t bytes = creationName.size() * sizeof(wchar_t);
             if (length < sizeof(UNICODE_STRING) + bytes)
@@ -279,6 +320,11 @@ struct FakeProcess
     static DWORD WINAPI getMappedFileName(HANDLE /*process*/, LPVOID address, LPWSTR name, DWORD size)
     {
         const auto at = reinterpret_cast<std::uintptr_t>(address);
+        if (mappedFailFrom != 0 && ++mappedCalls >= mappedFailFrom)
+        {
+            SetLastError(mappedError);
+            return 0;
+        }
         if (at < EXE_BASE || at >= EXE_END)
         {
             SetLastError(ERROR_INVALID_ADDRESS);
@@ -292,6 +338,11 @@ struct FakeProcess
     static SIZE_T WINAPI virtualQueryEx(HANDLE /*process*/, LPCVOID address, PMEMORY_BASIC_INFORMATION info, SIZE_T size)
     {
         const auto at = reinterpret_cast<std::uintptr_t>(address);
+        if (queryFailFrom != 0 && ++queryCalls >= queryFailFrom)
+        {
+            SetLastError(ERROR_NOACCESS);
+            return 0;
+        }
         if (at >= SPACE_END || size < sizeof(MEMORY_BASIC_INFORMATION))
         {
             SetLastError(ERROR_INVALID_PARAMETER);
@@ -311,9 +362,15 @@ struct FakeProcess
     /// Only the PEB's ImageBaseAddress reads; the image's memory doesn't, so a comparison can't be made.
     static BOOL WINAPI readProcessMemory(HANDLE /*process*/, LPCVOID address, LPVOID buffer, SIZE_T size, SIZE_T* read)
     {
-        if (reinterpret_cast<std::uintptr_t>(address) == FAKE_PEB + (2 * sizeof(void*)) && size == sizeof(void*))
+        if (reinterpret_cast<std::uintptr_t>(address) == FAKE_PEB + (2 * sizeof(void*)) && size == sizeof(void*) && !pebUnreadable)
         {
             std::memcpy(buffer, &pebImageBase, sizeof(void*));
+            *read = size;
+            return TRUE;
+        }
+        if (memoryAsZeros)
+        {
+            std::memset(buffer, 0, size);
             *read = size;
             return TRUE;
         }
@@ -328,12 +385,22 @@ struct FakeProcess
             SetLastError(ERROR_ACCESS_DENIED);
             return nullptr;
         }
+        if (askerError != ERROR_SUCCESS && (access & PROCESS_QUERY_INFORMATION) != 0)
+        {
+            SetLastError(askerError);
+            return nullptr;
+        }
+        if (vmReadError != ERROR_SUCCESS && (access & PROCESS_VM_READ) != 0)
+        {
+            SetLastError(vmReadError);
+            return nullptr;
+        }
         return OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentProcessId());
     }
     static BOOL WINAPI compareObjectHandles(HANDLE /*first*/, HANDLE /*second*/)
     {
         ++handleComparisons;
-        return sameProcess ? TRUE : FALSE;
+        return (sameProcess && (differFromComparison == 0 || handleComparisons < differFromComparison)) ? TRUE : FALSE;
     }
     static HANDLE WINAPI reOpenFile(HANDLE file, DWORD access, DWORD share, DWORD flags)
     {
@@ -951,6 +1018,224 @@ TEST_F(WindowsImageBindingTest, AnOddAnswerRefusesTheImage)
     const auto sharing = bind(false);
     ASSERT_FALSE(sharing.has_value());
     EXPECT_EQ(sharing.error(), unconfirmed("its file can't be opened to ask: " + WinString::win32ErrorText(ERROR_SHARING_VIOLATION)));
+}
+
+// --- Failure branches (#5192) -----------------------------------------------------------------------------------
+
+/// The first @p bytes of a small system executable (all of it when 0), as the file the faked process's image is made
+/// from: a real PE file, which the comparison with the image's memory can read and the fake's zeros then differ from.
+void useSystemExeAsImage(const std::filesystem::path& image, std::size_t bytes)
+{
+    std::wstring directory(MAX_PATH, L'\0');
+    directory.resize(GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size())));
+    std::ifstream source(std::filesystem::path(directory) / L"attrib.exe", std::ios::binary);
+    const std::vector<char> content((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
+    ASSERT_GT(content.size(), std::size_t{0x400}) << "attrib.exe not read";
+    std::ofstream(image, std::ios::binary | std::ios::trunc)
+        .write(content.data(), static_cast<std::streamsize>(bytes != 0 ? bytes : content.size()));
+}
+
+// An image away from its entry point is found by the PEB's hint, and each thing that can go wrong on the way to it
+// refuses the image as not where Windows says it is, never as found elsewhere.
+TEST_F(WindowsImageBindingTest, AHintThatCantBeFollowedRefusesTheImage)
+{
+    const auto expectRefused = [this](const char* what)
+    {
+        const auto refused = bind(true);
+        ASSERT_FALSE(refused.has_value()) << what;
+        EXPECT_EQ(refused.error(), NOT_AT_ENTRY_POINT) << what;
+        FakeProcess::reset(m_Image);
+        FakeProcess::relocated = true;
+    };
+    FakeProcess::relocated = true;
+
+    FakeProcess::vmReadError = ERROR_ACCESS_DENIED;
+    expectRefused("a reader that can't be opened");
+
+    FakeProcess::sameProcess = false;
+    expectRefused("a PID that names another process now");
+
+    FakeProcess::basicQueryFails = true;
+    expectRefused("a PEB's address that can't be asked for");
+
+    FakeProcess::noPeb = true;
+    expectRefused("a null PEB");
+
+    FakeProcess::pebUnreadable = true;
+    expectRefused("an ImageBaseAddress that can't be read");
+
+    FakeProcess::mappedFailFrom = 1;
+    expectRefused("a mapping whose file name can't be read");
+}
+
+// What the image's memory is read with: a process that refuses a reader handle is read as far as Windows, not the
+// process itself, refused it (a note), else the image is unconfirmed, saying why; a PID that names another process, or
+// a base that can't be found, is unconfirmed too.
+TEST_F(WindowsImageBindingTest, AReaderThatCantBeOpenedOrFollowedLeavesTheImageUnconfirmedOrNoted)
+{
+    FakeProcess::vmReadError = ERROR_ACCESS_DENIED;
+    FakeProcess::evidence = {.tokenShowsPrivilege = true, .theirSession = 1, .ourSession = 1};
+    const auto privileged = bind(true);
+    ASSERT_TRUE(privileged.has_value());
+    EXPECT_EQ(privileged->notCompared,
+              "its image in memory wasn't compared with its file: it runs as another account or with more privilege, which only an "
+              "administrator can read");
+
+    FakeProcess::evidence = {.tokenShowsPrivilege = false, .theirSession = 1, .ourSession = 1};
+    const auto itself = bind(true);
+    ASSERT_FALSE(itself.has_value());
+    EXPECT_EQ(itself.error(), unconfirmed("the process refuses to let its memory be read"));
+
+    FakeProcess::vmReadError = ERROR_NOT_ENOUGH_MEMORY;
+    const auto other = bind(true);
+    ASSERT_FALSE(other.has_value());
+    EXPECT_EQ(other.error(), unconfirmed("its memory can't be opened: " + WinString::win32ErrorText(ERROR_NOT_ENOUGH_MEMORY)));
+
+    FakeProcess::reset(m_Image);
+    FakeProcess::differFromComparison = 2; // Windows' question was asked of the first; the reader is the second
+    const auto reused = bind(true);
+    ASSERT_FALSE(reused.has_value());
+    EXPECT_EQ(reused.error(), unconfirmed("its process ID now names another process"));
+    EXPECT_EQ(FakeProcess::handleComparisons, 2);
+
+    FakeProcess::reset(m_Image);
+    FakeProcess::queryFailFrom = 2; // the entry point's mapping was found; its base, from the reader, isn't
+    const auto noBase = bind(true);
+    ASSERT_FALSE(noBase.has_value());
+    EXPECT_EQ(noBase.error(), unconfirmed("its image's base can't be found: " + WinString::win32ErrorText(ERROR_NOACCESS)));
+}
+
+// The comparison with the image in memory, on a real executable's bytes and a memory of zeros: at its entry point a
+// difference says the image doesn't match its file; away from it (a loader that rewrites headers, #4075) it is only
+// unconfirmed; and a file too short to hold what its headers describe can't be compared at all.
+TEST_F(WindowsImageBindingTest, AFileThatDiffersFromItsImageIsRefusedAndOneThatCantBeReadIsUnconfirmed)
+{
+    useSystemExeAsImage(m_Image, 0);
+    FakeProcess::imageFileSize = 0; // no size to compare: the file is not 3 bytes now
+    FakeProcess::memoryAsZeros = true;
+    const auto differs = bind(true);
+    ASSERT_FALSE(differs.has_value());
+    EXPECT_TRUE(differs.error().starts_with("Its image in memory doesn't match its executable (")) << differs.error();
+
+    FakeProcess::reset(m_Image);
+    FakeProcess::imageFileSize = 0;
+    FakeProcess::memoryAsZeros = true;
+    FakeProcess::relocated = true;
+    const auto away = bind(true);
+    ASSERT_FALSE(away.has_value());
+    EXPECT_TRUE(away.error().starts_with(UNCONFIRMED)) << away.error();
+    EXPECT_FALSE(away.error().contains("doesn't match its executable")) << "not 'changed' when the loader may have rewritten it";
+
+    useSystemExeAsImage(m_Image, 0x40); // the DOS header only: the rest can't be read from the file
+    FakeProcess::reset(m_Image);
+    FakeProcess::imageFileSize = 0;
+    FakeProcess::memoryAsZeros = true;
+    const auto shortFile = bind(true);
+    ASSERT_FALSE(shortFile.has_value());
+    EXPECT_TRUE(shortFile.error().starts_with(UNCONFIRMED)) << shortFile.error();
+}
+
+// A process that can't be opened to ask Windows, for a reason that isn't a refusal, is unconfirmed with that reason.
+TEST_F(WindowsImageBindingTest, AProcessThatCantBeOpenedToAskIsUnconfirmedWithWhy)
+{
+    FakeProcess::askerError = ERROR_NOT_ENOUGH_MEMORY;
+    const auto failed = bind(false);
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error(), unconfirmed("the process can't be opened to ask: " + WinString::win32ErrorText(ERROR_NOT_ENOUGH_MEMORY)));
+}
+
+// Without the call that reads the image's information there's nothing to find it by.
+TEST_F(WindowsImageBindingTest, WithoutTheCallsToFindTheImageNoImageIsBound)
+{
+    Windows::ImageFileFunctions fns = FakeProcess::functions(false);
+    fns.ntQueryInformationProcess = nullptr;
+    const auto noQuery = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
+    ASSERT_FALSE(noQuery.has_value());
+    EXPECT_EQ(noQuery.error(), "Its executable can't be read: Windows' calls to find it aren't available");
+
+    fns = FakeProcess::functions(false);
+    fns.getMappedFileName = nullptr;
+    const auto noName = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
+    ASSERT_FALSE(noName.has_value());
+    EXPECT_EQ(noName.error(), "Its executable can't be read: Windows' calls to find it aren't available");
+}
+
+// Whether a process is a packaged app is false without the call, and true for either answer that means a package.
+TEST_F(WindowsImageBindingTest, AProcessIsPackagedOnlyWhenTheCallFindsAPackage)
+{
+    Windows::ImageFileFunctions fns = FakeProcess::functions(false);
+    fns.getPackageFullName = nullptr;
+    EXPECT_FALSE(Windows::isPackagedProcess(fns, GetCurrentProcess()));
+
+    fns = FakeProcess::functions(false);
+    EXPECT_FALSE(Windows::isPackagedProcess(fns, GetCurrentProcess()));
+    FakeProcess::packaged = true;
+    EXPECT_TRUE(Windows::isPackagedProcess(fns, GetCurrentProcess()));
+}
+
+// A refusal Windows made keeps the binding only when the name the kernel recorded can be read, and read as the NT name
+// of a file on a volume: every shape of a name that isn't one says it can't be read, in the refusal.
+TEST_F(WindowsImageBindingTest, ANameItWasStartedFromThatCantBeReadRefusesEveryKeptPath)
+{
+    constexpr std::string_view UNREADABLE = ", and the name it was started from can't be read";
+    const std::string unasked = "its file's permissions don't let TaskSmack ask";
+    const auto expectRefused = [&](const char* what)
+    {
+        FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+        const auto refused = bind(false);
+        ASSERT_FALSE(refused.has_value()) << what;
+        EXPECT_EQ(refused.error(), unconfirmed(unasked + std::string(UNREADABLE))) << what;
+    };
+
+    FakeProcess::creationQuery = 1;
+    expectRefused("a name Windows can't be asked for");
+    FakeProcess::creationQuery = 2;
+    expectRefused("an answer with no name in it");
+    FakeProcess::creationQuery = 0;
+    for (const wchar_t* name : {
+             L"C:\\Windows\\System32\\cmd.exe", // not an NT name
+             L"\\Device\\HarddiskVolume3",      // no folder or file under the volume
+             L"\\Device\\\\cmd.exe",            // no volume named
+             L"\\Device\\HarddiskVolume3\\",    // nothing under the volume
+             L"\\Device\\HarddiskVolume3\\a\\", // a trailing separator: no file named
+             L"\\Device\\HarddiskVolume3\\a\\\\b.exe",
+             L"\\Device\\HarddiskVolume3\\.\\b.exe",
+             L"\\Device\\HarddiskVolume3\\a\\..\\b.exe",
+         })
+    {
+        FakeProcess::creationName = name;
+        expectRefused(WinString::wideToUtf8(name).c_str());
+    }
+}
+
+// The file at the name the kernel recorded can be gone: the held file was renamed away and nothing is there.
+TEST_F(WindowsImageBindingTest, AFileThatIsntAtTheNameItWasStartedFromRefusesEveryKeptPath)
+{
+    FakeProcess::creationName = FakeProcess::mappedName + L".gone";
+    FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+    const auto refused = bind(false);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error().starts_with(
+        std::string(UNCONFIRMED) +
+        std::string("its file's permissions don't let TaskSmack ask, and the file at the name it was started from can't be opened: ")))
+        << refused.error();
+}
+
+// The evidence for a refusal is read from the process when the calls don't supply it: a handle that can't give its token
+// leaves the sessions to decide, and the same session is the process itself refusing.
+TEST_F(WindowsImageBindingTest, ARefusalOfAProcessWhoseTokenCantBeReadIsDecidedBySessions)
+{
+    FakeProcess::askerDenied = true;
+    Windows::ImageFileFunctions fns = FakeProcess::functions(false);
+    fns.refusalEvidence = nullptr;
+    const Windows::UniqueHandle synchronizeOnly(OpenProcess(SYNCHRONIZE, FALSE, GetCurrentProcessId()));
+    ASSERT_TRUE(synchronizeOnly);
+    // The handle and the PID are this process's: its session is ours, so the sessions say the process itself refused. (A process of another
+    // session can't be read here: ProcessIdToSessionId() answers only for the processes this account can open, so that branch has no live
+    // test.)
+    const auto refused = Windows::openProcessImageFile(fns, synchronizeOnly.get(), static_cast<std::int32_t>(GetCurrentProcessId()), {});
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error(), unconfirmed("the process refuses to be asked"));
 }
 
 /// This test process, with the real calls, three of them wrapped to stage an attack on it: ProcessImageInformation can
