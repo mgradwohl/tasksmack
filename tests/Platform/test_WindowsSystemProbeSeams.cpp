@@ -31,6 +31,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -1117,14 +1118,15 @@ TEST_F(WindowsSystemProbeSeamsTest, MemoryCompressionSlotNeverHandsOutATornReadi
 {
     Windows::MemoryCompressionSlot slot;
     std::atomic<bool> go{false};
-    std::atomic<bool> stop{false};
-    const auto writeFrom = [&slot, &go, &stop](std::uint64_t first)
+    // The writers stop on their jthread's stop token, so a throw before `go` is set (the second thread failing to
+    // start) still ends the first one: its destructor asks it to stop and joins.
+    const auto writeFrom = [&slot, &go](const std::stop_token& stopToken, std::uint64_t first)
     {
-        while (!go.load(std::memory_order_acquire))
+        while (!go.load(std::memory_order_acquire) && !stopToken.stop_requested())
         {
             std::this_thread::yield();
         }
-        for (std::uint64_t value = first; !stop.load(std::memory_order_relaxed); value += 2)
+        for (std::uint64_t value = first; !stopToken.stop_requested(); value += 2)
         {
             slot.publish({
                 .present = (value % 4U) < 2U,
@@ -1161,7 +1163,8 @@ TEST_F(WindowsSystemProbeSeamsTest, MemoryCompressionSlotNeverHandsOutATornReadi
             }
         }
     }
-    stop.store(true, std::memory_order_relaxed);
+    first.request_stop();
+    second.request_stop();
     first.join();
     second.join();
     EXPECT_EQ(mismatches, 0U) << "of " << reads << " reads";
