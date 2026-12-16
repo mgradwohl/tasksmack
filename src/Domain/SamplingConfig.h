@@ -40,9 +40,12 @@ inline constexpr int REFRESH_INTERVAL_DEFAULT_MS = 1000;
 inline constexpr int REFRESH_INTERVAL_MIN_MS = 100;
 inline constexpr int REFRESH_INTERVAL_MAX_MS = 5000;
 
-/// The shortest interval, in seconds, a delta is turned into a rate over: half the fastest refresh interval. A shorter
-/// one (an immediate first background poll, say) is treated as "no previous data", so a near-zero denominator can't
-/// make a startup spike. ProcessModel and SystemModel both use it (#4783: each had its own copy).
+/// The shortest interval, in seconds, a delta is turned into a rate over: half the fastest refresh interval, so a
+/// near-zero denominator can't make a startup spike (an immediate first background poll, say). The one copy (#4783,
+/// #4408). ProcessModel and SystemModel treat every shorter interval as "no previous data". StorageModel suppresses
+/// only its seed transition, the sampler's first pass straight after the synchronous seed read, and rates any later
+/// interval: BackgroundSampler holds a forced refresh until REFRESH_INTERVAL_MIN_MS after a pass starts, so a later
+/// one is never shorter in the app.
 inline constexpr double MIN_ELAPSED_FOR_RATES_SECONDS = static_cast<double>(REFRESH_INTERVAL_MIN_MS) / 2000.0;
 
 // -----------------------------------------------------------------------------
@@ -81,9 +84,13 @@ inline constexpr int NETWORK_ADAPTER_DEVICE_CACHE_TTL_SECONDS = 30;
 // the battery devices the last re-read left open and tagged (#4030).
 inline constexpr int BATTERY_INFO_REFRESH_SECONDS = 300;
 
+// The same while a battery is missing from that read: one taken out or swapped since, or one that was there but
+// didn't answer (#4054). One put into an empty bay later waits for the read above, unless the power source changes.
+inline constexpr int BATTERY_INFO_RETRY_SECONDS = 10;
+
 // How long WindowsProcessProbe reuses the account name LookupAccountSidW gave for a SID (seconds)
-// (#2982). The owner read asks the LSA to name each process's token user SID on every heavy detail
-// pass; that call was most of the pass, though a machine's processes are owned by a handful of
+// (#2982). The probe asks the LSA to name each process's token user SID on every heavy detail pass (the
+// token itself is read once a process, #5180); that call was most of the pass, though a machine's processes are owned by a handful of
 // accounts whose names barely change. A failed lookup is never kept, and a renamed account shows its
 // new name within this long.
 inline constexpr int ACCOUNT_NAME_CACHE_TTL_SECONDS = 300;
@@ -105,6 +112,20 @@ inline constexpr int OPEN_REFUSED_RETRY_SECONDS = 30;
 inline constexpr int KEYED_LOOKUP_EMPTY_RETRIES = 2;
 inline constexpr int KEYED_LOOKUP_FIRST_RETRY_SECONDS = 30;
 inline constexpr int KEYED_LOOKUP_LATER_RETRY_SECONDS = 300;
+
+// How often WindowsProcessProbe reads a process's command line again after its first read (seconds) (#5180,
+// the maintainer's decision of 2026-12-15). It is read when the process is first seen, then this often rather
+// than on every heavy detail refresh (4-15 s): a process can rewrite its PEB's command line, but few do, and the
+// read copies it out of the process's memory. A read that fails is tried again on the next heavy refresh.
+inline constexpr int PROCESS_COMMAND_LINE_REFRESH_SECONDS = 60;
+
+// How WindowsProcessProbe backs off looking at an unpackaged process's windows for an AppUserModelID (#5180, the
+// maintainer's decision of 2026-12-15): one heavy detail TTL after the first look that finds none, then
+// WINDOW_APP_ID_SECOND_RETRY_SECONDS, then every WINDOW_APP_ID_LATER_RETRY_SECONDS. Most processes never set one,
+// and each look asks every one of their windows. A new visible top-level window starts the steps over, since a
+// window that sets one is usually new. The steps are KeyedLookup's (above), which waits the same way on the shell.
+inline constexpr int WINDOW_APP_ID_SECOND_RETRY_SECONDS = KEYED_LOOKUP_FIRST_RETRY_SECONDS;
+inline constexpr int WINDOW_APP_ID_LATER_RETRY_SECONDS = KEYED_LOOKUP_LATER_RETRY_SECONDS;
 
 // The pause WindowsProcessProbe's signature worker (ts-sig-check, #3070) takes after checking each
 // process image's Authenticode signature (milliseconds). A check costs about 5-35 ms a file (a 100 MB
@@ -282,6 +303,13 @@ inline constexpr int DISK_DEVICE_RESCAN_INTERVAL_SECONDS = 10;
 // listing and the CPU lists wait for this.
 inline constexpr int NUMA_RESCAN_INTERVAL_SECONDS = 10;
 
+// Sensor link re-read interval (seconds) - fixed, not configurable (#4876)
+// How often the Linux sensor read re-reads what ties each sensor to its component: the disks under each hwmon chip,
+// each chip's PCI function, and each processor's package and core (/sys/devices/system/cpu/cpu*/topology). They
+// change only on hotplug; a new hwmon chip re-reads them in that sample. Each sample reads the sensors' values.
+// On Windows, how often that read looks for the disks again (#4893).
+inline constexpr int SENSOR_LINKS_RESCAN_INTERVAL_SECONDS = 10;
+
 // Network interface re-enumeration interval (seconds) - fixed, not configurable (#3713)
 // How often the Windows system probe lists the network interfaces (GetIfTable2Ex, without their
 // counters), so an added one -- a dock's adapter, a VPN's tunnel -- is found. Each sample reads the
@@ -295,6 +323,21 @@ inline constexpr int NETWORK_INTERFACE_RESCAN_INTERVAL_SECONDS = 10;
 // turned on is noticed. Once found, each sample reads its working set from its session's process list
 // alone; only the search, the costly whole snapshot, waits for this.
 inline constexpr int MEMORY_COMPRESSION_SEARCH_INTERVAL_SECONDS = 10;
+
+// How old the process sampler's Memory Compression reading may be, in the system sampler's own intervals,
+// for the system probe to use it rather than list the process's session itself (#5181). Both samplers run at
+// the Settings interval, so a healthy process sampler's reading is at most one interval old; two leave room
+// for a pass that runs late. Older, the process sampler is stopped or stalled, and the system probe reads
+// the value itself, so it never waits on the other sampler. The limit is counted in the interval the probe
+// last saw: in the first sample after Settings shortens the interval sharply, a reading up to about one
+// old interval old can still be used; from the next sample on, the new interval bounds it.
+inline constexpr int MEMORY_COMPRESSION_SHARED_MAX_AGE_INTERVALS = 2;
+
+// How many samples in a row the system probe must use the process sampler's Memory Compression reading
+// before it frees the process-list buffer its own read keeps (about 270 KB, #5181). A reading that
+// alternates between fresh and stale (a process sampler running late) then keeps the buffer, rather than
+// freeing and growing it again each sample.
+inline constexpr int MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE = 10;
 
 // Oldest per-process GPU publication ProcessModel still merges (#1417). The GPU sampler reads the
 // per-process GPU counters and publishes them; the process sampler, on its own cadence, merges the
@@ -456,5 +499,10 @@ template<typename T> [[nodiscard]] constexpr T clampChartTauMsMax(T value) noexc
 {
     return std::clamp(value, static_cast<T>(CHART_TAU_MS_MAX_BOUND), static_cast<T>(CHART_TAU_MS_MAX_MAX));
 }
+
+/// The longest time between two readings that still counts as the value staying where it was, for an alert's duration
+/// (#3078): three of the slowest refresh intervals. Longer, sampling stalled or (on Windows, whose steady_clock counts
+/// it) the machine slept.
+inline constexpr int ALERT_MAX_READING_GAP_MS = 3 * REFRESH_INTERVAL_MAX_MS;
 
 } // namespace Domain::Sampling

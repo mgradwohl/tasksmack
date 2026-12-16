@@ -2,6 +2,7 @@
 
 #include "Domain/ISamplable.h"
 #include "Domain/PublicationWake.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/ThreadApartment.h"
 #include "Platform/ThreadName.h"
 #include "SamplerTimingBoard.h"
@@ -211,7 +212,8 @@ void BackgroundSampler::start()
         return;
     }
 
-    spdlog::info("BackgroundSampler: starting with {}ms interval", m_Config.interval.count());
+    // Under the config lock (#4346, found by -Wthread-safety): setInterval() can change it from the UI thread.
+    spdlog::info("BackgroundSampler: starting with {}ms interval", interval().count());
     {
         const std::scoped_lock lock(m_MetricsMutex);
         m_Metrics = SamplerMetrics{};
@@ -595,11 +597,12 @@ void BackgroundSampler::samplerLoop(const std::stop_token& stopToken, std::strin
         auto currentInterval = timing.interval;
 
         // The fixed cadence, or a bounded backoff after a pass that overran its interval (#1416).
-        std::unique_lock wakeLock(m_WakeMutex);
+        UniqueLock wakeLock(m_WakeMutex);
         auto deadline = nextSampleTime(startTime, passDuration, currentInterval);
         while (!stopToken.stop_requested())
         {
-            m_WakeCondition.wait_until(wakeLock, stopToken, deadline, [this] { return m_RefreshRequested || m_IntervalChanged; });
+            m_WakeCondition.wait_until(
+                wakeLock.lock(), stopToken, deadline, [this] TS_REQUIRES(m_WakeMutex) { return m_RefreshRequested || m_IntervalChanged; });
 
             if (stopToken.stop_requested())
             {
@@ -617,7 +620,7 @@ void BackgroundSampler::samplerLoop(const std::stop_token& stopToken, std::strin
                 const auto earliest = startTime + std::chrono::milliseconds(Sampling::REFRESH_INTERVAL_MIN_MS);
                 if (std::chrono::steady_clock::now() < earliest)
                 {
-                    m_WakeCondition.wait_until(wakeLock, stopToken, earliest, [] { return false; });
+                    m_WakeCondition.wait_until(wakeLock.lock(), stopToken, earliest, [] { return false; });
                 }
                 break;
             }

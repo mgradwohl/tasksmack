@@ -12,6 +12,7 @@
 #include "SamplingConfig.h"
 #include "SharedHistory.h"
 #include "SystemSnapshot.h"
+#include "ThreadSafety.h"
 
 #include <spdlog/spdlog.h>
 
@@ -26,7 +27,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -145,7 +145,7 @@ void SystemModel::installProbes(std::unique_ptr<Platform::ISystemProbe> probe, s
     m_Probe = std::move(probe);
     m_PowerProbe = std::move(powerProbe);
     m_PowerCapabilities = powerCapabilities;
-    const std::unique_lock lock(m_Mutex);
+    const std::scoped_lock lock(m_Mutex);
     m_Capabilities = capabilities;
 }
 
@@ -345,8 +345,7 @@ void SystemModel::commitHistoryAppend(PendingHistory& pending,
     // Battery charge % (0-100), or NaN -- a gap, like every other unread value -- when there is no
     // battery or it gave no reading (the probe's -1). It used to be -1 here, which every reader had to
     // know to convert (#2159).
-    const bool hasCharge = snap.power.hasBattery && snap.power.chargePercent >= 0;
-    m_BatteryChargeHistory.push(hasCharge ? static_cast<float>(snap.power.chargePercent) : NO_READING);
+    m_BatteryChargeHistory.push(snap.power.chargePercent ? static_cast<float>(*snap.power.chargePercent) : NO_READING);
     m_NetRxHistory.push(pending.netRx);
     m_NetTxHistory.push(pending.netTx);
 
@@ -423,7 +422,7 @@ void SystemModel::commitHistoryAppend(PendingHistory& pending,
 
 double SystemModel::maxHistorySeconds() const
 {
-    const std::shared_lock lock(m_Mutex);
+    const SharedLock lock(m_Mutex);
     return m_MaxHistorySeconds;
 }
 
@@ -431,7 +430,7 @@ void SystemModel::setMaxHistorySeconds(double seconds)
 {
     const std::scoped_lock writerLock(m_WriterMutex);
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         m_MaxHistorySeconds = Domain::Sampling::clampHistorySeconds(seconds);
         applyHistoryCapacity();
 
@@ -504,7 +503,7 @@ void SystemModel::updateFromCounterSeries(const CounterSeriesSource& next)
     double nowSeconds = 0.0;
     bool applied = false;
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         while (next(counters, nowSeconds))
         {
             // Against the previous reading, not the history: after a lone seed reading the history is
@@ -525,6 +524,7 @@ void SystemModel::updateFromCounterSeries(const CounterSeriesSource& next)
     }
     if (applied)
     {
+        ++m_SampleVersion;
         publish();
     }
 }
@@ -545,7 +545,7 @@ void SystemModel::updateFromCountersLocked(const Platform::SystemCounters& count
 
     const std::scoped_lock writerLock(m_WriterMutex);
     {
-        const std::unique_lock lock(m_Mutex);
+        const std::scoped_lock lock(m_Mutex);
         computeSnapshot(counters, nowSeconds, powerStatus);
         // computeSnapshot() indexed these counters' interfaces; counters and index become the
         // previous pair together, without throwing.
@@ -553,13 +553,14 @@ void SystemModel::updateFromCountersLocked(const Platform::SystemCounters& count
         std::swap(m_PrevInterfaceIndex, m_InterfaceIndex);
         m_HasPrevious = true;
     }
+    ++m_SampleVersion;
     // Outside the exclusive lock: the history copies take a shared lock only (#868).
     publish();
 }
 
 SystemSnapshot SystemModel::snapshot() const
 {
-    std::shared_lock lock(m_Mutex); // NOLINT(misc-const-correctness) - lock guard pattern
+    const SharedLock lock(m_Mutex);
     return m_Snapshot;
 }
 
@@ -585,8 +586,9 @@ void SystemModel::publish()
     // the caller holds m_WriterMutex.
     auto publication = std::make_shared<SystemPublication>();
     {
-        const std::shared_lock stateLock(m_Mutex);
+        const SharedLock stateLock(m_Mutex);
         publication->version = m_PublicationVersion + 1;
+        publication->sampleVersion = m_SampleVersion;
         publication->snapshot = m_Snapshot;
         publication->timestamps = m_Timestamps.view();
         publication->cpuHistory = m_CpuHistory.view();
@@ -626,7 +628,7 @@ Platform::SystemCapabilities SystemModel::capabilities() const
 {
     // By value, under the shared lock: setProbes() can write it from the sampler thread while the UI
     // reads it (#2731).
-    const std::shared_lock lock(m_Mutex);
+    const SharedLock lock(m_Mutex);
     return m_Capabilities;
 }
 
@@ -1058,6 +1060,16 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
         return status;
     }
 
+    // The probe's counters mark a value they don't have as -1 (a percentage) or 0 (a time); a snapshot has none
+    const auto percent = [](int value)
+    {
+        return value >= 0 ? std::optional(value) : std::nullopt;
+    };
+    const auto seconds = [](std::uint64_t value)
+    {
+        return value > 0 ? std::optional(value) : std::nullopt;
+    };
+
     // Basic state
     status.isCharging = (counters.state == Platform::BatteryState::Charging);
     status.isDischarging = (counters.state == Platform::BatteryState::Discharging);
@@ -1065,17 +1077,33 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
     status.isNotCharging = (counters.state == Platform::BatteryState::NotCharging);
 
     // Charge percentage
-    status.chargePercent = counters.chargePercent;
+    status.chargePercent = percent(counters.chargePercent);
 
-    // Power consumption
-    status.powerWatts = counters.powerNowW;
+    // The live rate, charge and voltage
+    if (counters.gaveRate)
+    {
+        status.powerWatts = counters.powerNowW;
+        status.rateDirectionKnown = counters.rateDirectionKnown;
+    }
+    status.reportsRate = m_PowerCapabilities.hasPowerRate;
+    status.reportsRemaining = m_PowerCapabilities.hasChargeCapacity;
+    status.reportsVoltage = m_PowerCapabilities.hasVoltage;
+    if (counters.gaveCharge)
+    {
+        status.remainingWh = counters.chargeNowWh;
+    }
+    if (status.reportsVoltage && counters.voltageNowMv > 0)
+    {
+        status.voltageV = Numeric::toDouble(counters.voltageNowMv) / 1000.0;
+        status.voltageBattery = counters.voltageBattery;
+    }
 
     // Health percentage
-    status.healthPercent = counters.healthPercent;
+    status.healthPercent = percent(counters.healthPercent);
 
     // Time estimates
-    status.timeToEmptySec = counters.timeToEmptySec;
-    status.timeToFullSec = counters.timeToFullSec;
+    status.timeToEmptySec = seconds(counters.timeToEmptySec);
+    status.timeToFullSec = seconds(counters.timeToFullSec);
 
     // Battery details
     status.technology = counters.technology;

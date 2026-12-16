@@ -1,5 +1,6 @@
 #include "Platform/Factory.h"
 
+#include "LinuxDesktopNotifier.h"
 #include "LinuxDiskProbe.h"
 #include "LinuxGPUProbe.h"
 #include "LinuxHttpsClient.h"
@@ -25,6 +26,7 @@
 #include "LinuxSystemProbe.h"
 #include "LinuxUdpTrafficCollector.h"
 #include "LinuxUserSessions.h"
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IElevatedRestart.h"
 #include "Platform/IGPUProbe.h"
@@ -84,6 +86,11 @@ std::unique_ptr<IProcessActions> makeProcessActions()
     // Every one shares what Efficiency mode's on remembered (#3330): the Processes tab and Process Details each
     // have one, and an on from either is put back by an off from the other.
     return std::make_unique<LinuxProcessActions>(LinuxProcessControl::sharedEfficiencyMemory());
+}
+
+void beginPrivilegedBrokerCheck()
+{
+    // No helper to check for: see makePrivilegedBroker().
 }
 
 std::shared_ptr<IPrivilegedBroker> makePrivilegedBroker(void* /*ownerWindow*/)
@@ -164,6 +171,11 @@ std::unique_ptr<ISystemInfoProbe> makeSystemInfoProbe()
 std::unique_ptr<ISystemProbe> makeSystemProbe()
 {
     return std::make_unique<LinuxSystemProbe>();
+}
+
+std::unique_ptr<IDesktopNotifier> makeDesktopNotifier()
+{
+    return std::make_unique<LinuxDesktopNotifier>();
 }
 
 std::unique_ptr<IDiskProbe> makeDiskProbe()

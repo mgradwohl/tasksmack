@@ -100,7 +100,7 @@ void writeReport(int fd, SpawnFailure::Stage stage, int error) noexcept
 /// with EBADF, which is harmless.
 void setCloseOnExec(int fd) noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX fcntl() is variadic by definition
+    // POSIX fcntl() is variadic by definition
     static_cast<void>(::fcntl(fd, F_SETFD, FD_CLOEXEC));
 }
 
@@ -155,7 +155,7 @@ struct ChildPlan
 /// the directory could not be read to its end (no /proc, say).
 [[nodiscard]] bool markListedFdsCloseOnExec() noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic by definition
+    // POSIX open() is variadic by definition
     const int dir = ::open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir < 0)
     {
@@ -222,7 +222,7 @@ void markInheritedFdsCloseOnExec(const ChildPlan& plan) noexcept
 /// /dev/null, read-write and close-on-exec, for the detached child's stdin, stdout and stderr.
 [[nodiscard]] int openDevNull() noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic by definition
+    // POSIX open() is variadic by definition
     return ::open("/dev/null", O_RDWR | O_CLOEXEC);
 }
 
@@ -279,7 +279,7 @@ void markInheritedFdsCloseOnExec(const ChildPlan& plan) noexcept
     {
         return fd;
     }
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX fcntl() is variadic by definition
+    // POSIX fcntl() is variadic by definition
     const int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
     const int err = errno;
     ::close(fd);

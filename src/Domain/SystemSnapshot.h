@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,18 +44,26 @@ struct PowerStatus
     bool isFull = false;
     bool isNotCharging = false; // Plugged in but held below full (#1158)
 
-    // Charge percentage (0-100, or -1 if unavailable)
-    int chargePercent = -1;
+    // Charge percentage, 0-100; none when the battery didn't report it
+    std::optional<int> chargePercent;
 
-    // Power consumption in watts (positive = consuming, negative = charging)
-    double powerWatts = 0.0;
+    // The battery's live rate, charge and voltage, from one reading (#4054). The reports* flags are the probe's
+    // capabilities, as for the capacities below.
+    std::optional<double> powerWatts;  ///< Negative while charging, positive while discharging; none when this reading gave none
+    bool rateDirectionKnown = false;   ///< Whether powerWatts' sign is the battery's; otherwise only its size is (PowerCounters)
+    std::optional<double> remainingWh; ///< None when this reading gave none; 0 is a flat battery
+    std::optional<double> voltageV;    ///< The first battery's that reports one; none when not reported
+    std::string voltageBattery;        ///< The battery voltageV is from ("BAT0"); empty when the platform doesn't name it
+    bool reportsRate = false;          ///< Platform::PowerCapabilities::hasPowerRate
+    bool reportsRemaining = false;     ///< Platform::PowerCapabilities::hasChargeCapacity
+    bool reportsVoltage = false;       ///< Platform::PowerCapabilities::hasVoltage
 
-    // Battery health (0-100, or -1 if unavailable)
-    int healthPercent = -1;
+    // Battery health, 0-100; none when it can't be worked out
+    std::optional<int> healthPercent;
 
-    // Time remaining in seconds (0 if unavailable)
-    std::uint64_t timeToEmptySec = 0;
-    std::uint64_t timeToFullSec = 0;
+    // Time remaining in seconds, never 0: none when there's no estimate
+    std::optional<std::uint64_t> timeToEmptySec;
+    std::optional<std::uint64_t> timeToFullSec;
 
     // Battery details
     std::string technology;

@@ -3,9 +3,9 @@
 // NPUs and other compute accelerators on Linux (#1827, the Linux half of #1799), from the kernel's accel
 // subsystem: each /sys/class/accel/accelN is one device. Its driver names its kind -- intel_vpu (Intel's
 // NPU, "AI Boost") and amdxdna (AMD's XDNA NPU) are NPUs, anything else a compute accelerator -- and
-// Intel's driver exports a world-readable busy-time counter (npu_busy_time_us, kernel 6.11+), sampled
-// here into a utilization percent. AMD's driver has no unprivileged counter, so it is listed without live
-// figures. Neither driver reports per-process utilization. Per-process memory comes from DRM fdinfo
+// Intel's driver exports a world-readable busy-time counter (npu_busy_time_us, kernel 6.11+), published raw
+// with the time it was read, as one engine client, for Domain to turn into a utilization percent (#4388). AMD's driver has no unprivileged
+// counter, so it is listed without live figures. Neither driver reports per-process utilization. Per-process memory comes from DRM fdinfo
 // (#1827 PR 2b): the processes holding /dev/accel/accelN open are found by a walk of /proc/*/fd every
 // CLIENT_DISCOVERY_INTERVAL_NS, and each sample reads only those clients' fdinfo -- drm-resident-memory
 // (or drm-total-memory), once per drm-client-id however many fds share it, while the fd still links to
@@ -30,11 +30,6 @@ namespace Platform
 
 namespace AccelNpu
 {
-
-/// The share of the time the device was busy between two samples of its busy-time counter, in percent:
-/// @p busyDeltaUs microseconds busy out of @p wallDeltaNs nanoseconds, held to 0-100. nullopt without
-/// time between them, or when the counter went backwards (the device reset).
-[[nodiscard]] std::optional<double> busyPercent(std::uint64_t previousBusyUs, std::uint64_t busyUs, std::uint64_t wallDeltaNs) noexcept;
 
 /// The device's display name for its @p driver: "Intel NPU", "AMD NPU", else "Accelerator (<driver>)".
 [[nodiscard]] std::string displayName(const std::string& driver);
@@ -92,8 +87,6 @@ class AccelNpuProbe final : public IGPUProbe
         GPUInfo info;
         std::filesystem::path deviceDir; ///< .../accelN/device: the driver's attributes
         std::string nodePath;            ///< /dev/accel/accelN, as a client's fd link names it
-        std::optional<std::uint64_t> previousBusyUs;
-        std::uint64_t previousNs = 0;
     };
 
     /// One process's fd open on one of m_Devices.

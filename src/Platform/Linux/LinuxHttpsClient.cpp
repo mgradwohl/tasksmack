@@ -310,7 +310,7 @@ std::expected<HttpsResponse, std::string> LinuxHttpsClient::get(const HttpsReque
     std::array<char, CURL_ERROR_SIZE> detail{};
     const auto deadline = std::chrono::steady_clock::now() + request.timeout;
 
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg) - curl_easy_setopt is libcurl's variadic C API
+    // curl_easy_setopt is libcurl's variadic C API
     CURL* handle = curl.get();
     // https only, and the request isn't sent if libcurl can't promise it (an older libcurl.so.4 than the
     // headers, which doesn't know the option).
@@ -338,7 +338,6 @@ std::expected<HttpsResponse, std::string> LinuxHttpsClient::get(const HttpsReque
     curl_easy_setopt(handle, CURLOPT_XFERINFOFUNCTION, &onProgress);
     curl_easy_setopt(handle, CURLOPT_XFERINFODATA, &transfer);
     curl_easy_setopt(handle, CURLOPT_ERRORBUFFER, detail.data());
-    // NOLINTEND(cppcoreguidelines-pro-type-vararg)
 
     // One transfer of the chain followRedirects() walks: the same handle, each with the time left.
     const auto transferOne = [&](const std::string& target, std::chrono::milliseconds left) -> LinuxHttpsDetail::TransferStep
@@ -347,11 +346,10 @@ std::expected<HttpsResponse, std::string> LinuxHttpsClient::get(const HttpsReque
         const long leftMs = static_cast<long>(left.count());
         transfer.body.clear();
         detail.front() = '\0';
-        // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg) - libcurl's variadic C API
+        // libcurl's variadic C API
         curl_easy_setopt(handle, CURLOPT_URL, target.c_str());
         curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, leftMs);
         curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS, leftMs);
-        // NOLINTEND(cppcoreguidelines-pro-type-vararg)
         const CURLcode result = curl_easy_perform(handle);
         if (transfer.tooLong)
         {
@@ -375,10 +373,9 @@ std::expected<HttpsResponse, std::string> LinuxHttpsClient::get(const HttpsReque
         }
         long status = 0;
         const char* location = nullptr;
-        // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg) - libcurl's variadic C API
+        // libcurl's variadic C API
         curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &status);
         curl_easy_getinfo(handle, CURLINFO_REDIRECT_URL, &location);
-        // NOLINTEND(cppcoreguidelines-pro-type-vararg)
         return Step{
             .end = Step::End::Reply,
             .failure = {},

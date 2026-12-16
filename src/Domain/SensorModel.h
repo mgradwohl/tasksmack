@@ -7,8 +7,10 @@
 #include "Domain/ISamplable.h"
 #include "Domain/PublicationSlot.h"
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SensorTracker.h"
 #include "Platform/ISystemInfoProbe.h"
+#include "ThreadSafety.h"
 
 #include <atomic>
 #include <chrono>
@@ -31,6 +33,8 @@ struct SensorPublication
     std::map<std::string, SensorHistory> histories;
     /// The window the histories reach back (the Settings history duration, #2796): their charts' span.
     double historySeconds = Sampling::HISTORY_SECONDS_DEFAULT;
+    /// Each sensor's home tab (#4876): the component tabs draw these, and the System tab lists the rest.
+    SensorHomes homes;
 };
 
 /// Reads the sensors from a BackgroundSampler of its own, so a slow hwmon or thermal-zone read delays
@@ -52,7 +56,7 @@ class SensorModel : public ISamplable
 
     /// Reads the sensors and publishes them with the ranges and histories. Thread-safe; samples are
     /// serialised.
-    void sample() override;
+    void sample() override TS_EXCLUDES(m_SampleMutex);
 
     /// The sampler's new interval (the Settings refresh interval changed). Thread-safe.
     /// Clamped as BackgroundSampler clamps it.
@@ -85,10 +89,10 @@ class SensorModel : public ISamplable
     std::atomic<std::chrono::milliseconds::rep> m_IntervalMs;
     std::atomic<double> m_HistorySeconds{Sampling::HISTORY_SECONDS_DEFAULT};
     std::mutex m_SampleMutex;
-    Reader m_Reader;                 // made by the first sample(); used under m_SampleMutex only
-    bool m_ReaderAsked = false;      // the factory was called (once only, even if it made no reader)
-    SensorTracker m_Tracker;         // guarded by m_SampleMutex
-    std::uint64_t m_LastVersion = 0; // guarded by m_SampleMutex
+    Reader m_Reader TS_GUARDED_BY(m_SampleMutex);            // made by the first sample()
+    bool m_ReaderAsked TS_GUARDED_BY(m_SampleMutex) = false; // the factory was called (once only, even if it made no reader)
+    SensorTracker m_Tracker TS_GUARDED_BY(m_SampleMutex);
+    std::uint64_t m_LastVersion TS_GUARDED_BY(m_SampleMutex) = 0;
     PublicationSlot<SensorPublication> m_Slot;
 };
 

@@ -1,6 +1,8 @@
 #include "DRMGPUProbe.h"
 
 #include "AmdApu.h"
+#include "GpuNames.h"
+#include "LinuxOsInfo.h"
 #include "PciDisplayDevices.h"
 #include "PciRuntimePm.h"
 #include "Platform/AsciiTrim.h"
@@ -52,6 +54,24 @@ namespace Fs = std::filesystem;
 
 namespace
 {
+
+/// The root the ids files are under (#4395): the one @p drmBasePath's sys/class/drm hangs from ("/" in
+/// the app, a fixture tree's root in tests). A DRM path of another shape has none, and its cards are
+/// named by their PCI ids, so a test's fake cards are never named from the machine's own ids files.
+[[nodiscard]] std::optional<Fs::path> idsRoot(const std::string& drmBasePath)
+{
+    Fs::path base(drmBasePath);
+    if (!base.has_filename())
+    {
+        base = base.parent_path(); // a trailing '/'
+    }
+    if (base.filename() != "drm" || base.parent_path().filename() != "class" || base.parent_path().parent_path().filename() != "sys")
+    {
+        return std::nullopt;
+    }
+    return base.parent_path().parent_path().parent_path();
+}
+
 // PCI class codes: full 24-bit value (class | subclass | prog-if), mask off prog-if with 0xFFFF00
 // to get the class+subclass pair for comparison.
 constexpr uint32_t PCI_CLASS_SUBCLASS_MASK = 0xFFFF00U;
@@ -175,7 +195,7 @@ using PciDisplayDevices::PCI_VENDOR_INTEL;
 {
     while (true)
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg) -- ioctl(2) is variadic
+        // NOLINTNEXTLINE(hicpp-vararg) -- ioctl(2) is variadic
         const int ret = ::ioctl(fd, request, arg);
         if (ret != -1 || (errno != EINTR && errno != EAGAIN))
         {
@@ -246,14 +266,14 @@ bool DRMGPUProbe::initialize()
     m_Cards = discoverIntelCards();
     for (const auto& card : m_Cards)
     {
-        spdlog::debug("DRMGPUProbe: Found {} at {}", m_Kind == CardKind::Intel ? "Intel GPU" : "amdgpu card (clients)", card.cardPath);
+        spdlog::debug("DRMGPUProbe: Found {} at {}", m_Kind == CardKind::Intel ? "Intel GPU" : "amdgpu card", card.cardPath);
     }
     return !m_Cards.empty();
 }
 
 std::vector<DRMGPUProbe::DRMCard> DRMGPUProbe::discoverIntelCards() const
 {
-    // The kind's cards only: Intel's (i915, xe), or amdgpu's for their clients (#2589)
+    // The kind's cards only: Intel's (i915, xe), or amdgpu's (#2589, #4886)
     auto cards = discoverDRMCards();
     const CardKind kind = m_Kind;
     std::erase_if(cards, [kind](const DRMCard& card) { return kind == CardKind::Intel ? !isIntelGPU(card) : card.driver != "amdgpu"; });
@@ -283,7 +303,8 @@ bool DRMGPUProbe::rescanGPUs(GPURescan depth)
         // The energy counter and render node are found at discovery too: one that appears late (a
         // render node registered after the card) is a change, or the card would never get it (#1269, #1283).
         return lhs.gpuId == rhs.gpuId && lhs.cardPath == rhs.cardPath && lhs.hwmonPath == rhs.hwmonPath && lhs.driver == rhs.driver &&
-               lhs.energyPath == rhs.energyPath && lhs.temperaturePath == rhs.temperaturePath && lhs.renderNodePath == rhs.renderNodePath;
+               lhs.energyPath == rhs.energyPath && lhs.temperaturePath == rhs.temperaturePath && lhs.renderNodePath == rhs.renderNodePath &&
+               lhs.powerPath == rhs.powerPath && lhs.fanPath == rhs.fanPath;
     };
     if (std::ranges::equal(cards, m_Cards, sameCard))
     {
@@ -384,6 +405,17 @@ std::vector<DRMGPUProbe::DRMCard> DRMGPUProbe::discoverDRMCards() const
         card.energyPath = findEnergyPath(card.hwmonPath);
         card.temperaturePath = findTemperaturePath(card.hwmonPath);
         card.renderNodePath = findRenderNodePath(card.devicePath);
+        if (card.driver == "amdgpu")
+        {
+            // amdgpu's hwmon reports power, not energy, and the fan as a PWM duty (#4886). Like the
+            // other sensors, they're chosen by which files exist, not by reading them, which could wake
+            // a sleeping card; a file that can't be read is then unread each sample.
+            card.powerPath = findPowerPath(card.hwmonPath);
+            if (!card.hwmonPath.empty() && pathExists(card.hwmonPath + "/pwm1") && pathExists(card.hwmonPath + "/pwm1_max"))
+            {
+                card.fanPath = card.hwmonPath + "/pwm1";
+            }
+        }
 
         // Generate unique GPU ID (use PCI address if available, e.g. 0000:00:02.0), else cardX
         card.gpuId = symlinkTargetName(card.devicePath).value_or(cardName);
@@ -498,6 +530,24 @@ std::string DRMGPUProbe::findEnergyPath(const std::string& hwmonPath)
     return "";
 }
 
+std::string DRMGPUProbe::findPowerPath(const std::string& hwmonPath)
+{
+    // amdgpu_pm.c exposes power1_average on most cards, and only power1_input (the current socket
+    // power) on some newer ones; an APU may have neither, only power1_label (#2464, #4886).
+    if (hwmonPath.empty())
+    {
+        return "";
+    }
+    for (const char* name : {"/power1_average", "/power1_input"})
+    {
+        if (pathExists(hwmonPath + name))
+        {
+            return hwmonPath + name;
+        }
+    }
+    return "";
+}
+
 std::string DRMGPUProbe::findTemperaturePath(const std::string& hwmonPath)
 {
     // i915_hwmon.c exposes one unlabelled temp1_input. xe_hwmon.c labels its channels and numbers
@@ -543,6 +593,11 @@ std::string DRMGPUProbe::clockPath(const DRMCard& card)
     if (card.driver == "xe")
     {
         return card.devicePath + "/tile0/gt0/freq0/cur_freq";
+    }
+    if (card.driver == "amdgpu")
+    {
+        // The shader clock (label "sclk"), in Hz; the file ROCm SMI's current-frequency read agrees with (#4886)
+        return card.hwmonPath.empty() ? "" : card.hwmonPath + "/freq1_input";
     }
     return card.cardPath + "/gt_cur_freq_mhz";
 }
@@ -694,7 +749,7 @@ std::optional<DRMGPUProbe::VramInfo> DRMGPUProbe::queryVramByIoctl([[maybe_unuse
         return std::nullopt;
     }
     // Read-only is enough: DRM ioctls don't check the file mode, and both queries are DRM_RENDER_ALLOW.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg) -- open(2) is variadic
+    // NOLINTNEXTLINE(hicpp-vararg) -- open(2) is variadic
     const Posix::FdGuard fd(::open(renderNodePath.c_str(), O_RDONLY | O_CLOEXEC));
     if (fd.get() < 0)
     {
@@ -714,7 +769,7 @@ std::optional<DRMGPUProbe::VramInfo> DRMGPUProbe::queryVramByIoctl([[maybe_unuse
         }
         const std::size_t size = query.size;
         auto buffer = makeReplyBuffer(size);
-        query.data = reinterpret_cast<uintptr_t>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        query.data = reinterpret_cast<uintptr_t>(buffer.data());
         if (drmIoctl(fd.get(), DRM_IOCTL_XE_DEVICE_QUERY, &query) != 0)
         {
             return std::nullopt;
@@ -727,14 +782,14 @@ std::optional<DRMGPUProbe::VramInfo> DRMGPUProbe::queryVramByIoctl([[maybe_unuse
     item.query_id = DRM_I915_QUERY_MEMORY_REGIONS;
     drm_i915_query query{};
     query.num_items = 1;
-    query.items_ptr = reinterpret_cast<uintptr_t>(&item); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    query.items_ptr = reinterpret_cast<uintptr_t>(&item);
     if (drmIoctl(fd.get(), DRM_IOCTL_I915_QUERY, &query) != 0 || item.length <= 0)
     {
         return std::nullopt;
     }
     const auto size = static_cast<std::size_t>(item.length);
     auto buffer = makeReplyBuffer(size);
-    item.data_ptr = reinterpret_cast<uintptr_t>(buffer.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    item.data_ptr = reinterpret_cast<uintptr_t>(buffer.data());
     if (drmIoctl(fd.get(), DRM_IOCTL_I915_QUERY, &query) != 0 || item.length <= 0)
     {
         return std::nullopt;
@@ -1283,6 +1338,32 @@ bool DRMGPUProbe::detectIsIntegrated(
     return vramTotal == 0;
 }
 
+std::string DRMGPUProbe::nameCard(const DRMCard& card, std::optional<GpuNames::IdsFiles>& ids) const
+{
+    // amdgpu publishes the board's product name on cards whose VBIOS carries one (#4886); an APU has none.
+    if (card.driver == "amdgpu")
+    {
+        if (std::string productName = readSysfsString(card.devicePath + "/product_name"); !productName.empty())
+        {
+            return productName;
+        }
+    }
+    // PCI ids are 16 bits and the revision 8: the casts keep what sysfs holds.
+    const auto vendorId = static_cast<std::uint16_t>(LinuxOsInfo::hexValue(readSysfsString(card.devicePath + "/vendor")));
+    const auto deviceId = static_cast<std::uint16_t>(LinuxOsInfo::hexValue(readSysfsString(card.devicePath + "/device")));
+    const auto revision = static_cast<std::uint8_t>(LinuxOsInfo::hexValue(readSysfsString(card.devicePath + "/revision")));
+    const std::optional<Fs::path> root = idsRoot(m_DrmBasePath);
+    if (!root)
+    {
+        return GpuNames::pciIdName(vendorId, deviceId);
+    }
+    if (!ids)
+    {
+        ids.emplace(*root);
+    }
+    return ids->name(vendorId, deviceId, revision);
+}
+
 // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 GPUInfo DRMGPUProbe::cardToGPUInfo(const DRMCard& card) const
 {
@@ -1294,32 +1375,7 @@ GPUInfo DRMGPUProbe::cardToGPUInfo(const DRMCard& card) const
     const std::string vendorId = readSysfsString(vendorPath);
     info.vendor = getVendorName(vendorId);
 
-    // Read device name from sysfs (PCI device string)
-    const std::string devicePath = card.devicePath + "/device";
-    const std::string deviceId = readSysfsString(devicePath);
-
-    // Try to read a human-readable name from uevent
-    const std::string ueventPath = card.devicePath + "/uevent";
-    std::string deviceName = readSysfsString(ueventPath);
-
-    // If uevent doesn't give us a good name, use PCI IDs
-    if (deviceName.empty() || !deviceName.contains("PCI_ID"))
-    {
-        deviceName = info.vendor + " GPU (" + vendorId + ":" + deviceId + ")";
-    }
-    else
-    {
-        // Extract device name from uevent if available
-        // Format: PCI_ID=8086:XXXX
-        const auto pciIdPos = deviceName.find("PCI_ID=");
-        if (pciIdPos != std::string::npos)
-        {
-            const auto idStr = deviceName.substr(pciIdPos + 7, 9); // 8086:XXXX
-            deviceName = info.vendor + " GPU (" + idStr + ")";
-        }
-    }
-
-    info.name = deviceName;
+    info.name = card.name; // named by enumerateGPUs()
 
     // Dedicated memory, if the driver reports it (see readVramTotal(); the ioctl's total once queried).
     const uint64_t vramTotal = readVramTotal(card);
@@ -1343,7 +1399,8 @@ GPUInfo DRMGPUProbe::cardToGPUInfo(const DRMCard& card) const
     std::error_code fsErr;
     sensors.hasTemperature = !card.temperaturePath.empty(); // #1314
     sensors.hasClockSpeeds = Fs::exists(clockPath(card), fsErr);
-    sensors.hasPowerMetrics = !card.energyPath.empty();
+    sensors.hasPowerMetrics = !card.energyPath.empty() || !card.powerPath.empty();
+    sensors.hasFanSpeed = !card.fanPath.empty();
     info.sensorCapabilities = sensors;
 
     return info;
@@ -1356,15 +1413,20 @@ void DRMGPUProbe::setClientGpuIds(std::vector<std::pair<std::string, std::string
 
 std::vector<GPUInfo> DRMGPUProbe::enumerateGPUs()
 {
-    if (m_Kind == CardKind::AmdClients)
+    if (clientsOnly())
     {
         return {}; // ROCm SMI lists them (#2589)
     }
     std::vector<GPUInfo> gpus;
     gpus.reserve(m_Cards.size());
 
-    for (const auto& card : m_Cards)
+    std::optional<GpuNames::IdsFiles> ids; // read only if a card needs them
+    for (auto& card : m_Cards)
     {
+        if (card.name.empty())
+        {
+            card.name = nameCard(card, ids);
+        }
         gpus.push_back(cardToGPUInfo(card));
     }
 
@@ -1384,7 +1446,7 @@ std::vector<GPUCounters> DRMGPUProbe::readGPUCounters()
 
     for (auto& card : m_Cards)
     {
-        if (m_Kind == CardKind::AmdClients)
+        if (clientsOnly())
         {
             readClientsOnly(card);
             continue;
@@ -1427,6 +1489,20 @@ std::vector<GPUCounters> DRMGPUProbe::readGPUCounters()
             {
                 counter.temperatureAvailable = false;
             }
+        }
+
+        if (m_Kind == CardKind::Amd)
+        {
+            // amdgpu without ROCm SMI (#4886): the driver's own busy percent and VRAM figures, as ROCm SMI
+            // reads them. Its DRM clients are read for the per-process figures only; the card's
+            // utilization is gpu_busy_percent, so Domain isn't asked to derive one from them.
+            readAmdgpuSensors(card, counter);
+            readEngineClients(card, counter);
+            counter.engineBusyAvailable = false;
+            m_LastClients.push_back(CardClients{.gpuId = card.gpuId, .clients = std::move(counter.engineClients)});
+            counter.engineClients.clear();
+            counters.push_back(counter);
+            continue;
         }
 
         // GPU frequency in MHz: i915's cardX/gt_cur_freq_mhz, or xe's device/tile0/gt0/freq0/cur_freq (#1268).
@@ -1486,6 +1562,85 @@ std::vector<GPUCounters> DRMGPUProbe::readGPUCounters()
     return counters;
 }
 
+void DRMGPUProbe::readAmdgpuSensors(DRMCard& card, GPUCounters& counter)
+{
+    // The GPU's busy percent, which rsmi_dev_gpu_busy_percent_get() reads from the same file.
+    const std::optional<uint64_t> busy = readSysfsOptionalUint64(card.devicePath + "/gpu_busy_percent");
+    constexpr uint64_t MAX_PERCENT = 100;
+    if (busy.has_value() && *busy <= MAX_PERCENT)
+    {
+        counter.utilizationPercent = static_cast<double>(*busy); // 0-100: exact in a double
+    }
+    else
+    {
+        counter.utilizationAvailable = false; // Unread this sample: not a real 0% (#1111)
+    }
+
+    // VRAM used and total, as ROCm SMI reports them. An APU's is its BIOS carve-out: the card is still
+    // classed integrated (#1344), and its memory counted as ROCm SMI counts it (GPUInfo::memoryIsShared).
+    const std::optional<uint64_t> usedBytes = readSysfsOptionalUint64(card.devicePath + "/mem_info_vram_used");
+    const std::optional<uint64_t> totalBytes = readSysfsOptionalUint64(card.devicePath + "/mem_info_vram_total");
+    // The total is kept and published apart from the used figure: a failed used read is no reason to
+    // forget the capacity, which the GPU tab shows and a sleeping card reports.
+    if (totalBytes.has_value() && *totalBytes > 0)
+    {
+        card.lastMemoryTotalBytes = *totalBytes;
+    }
+    counter.memoryTotalBytes = card.lastMemoryTotalBytes;
+    if (usedBytes.has_value() && totalBytes.has_value() && *totalBytes > 0)
+    {
+        counter.memoryUsedBytes = *usedBytes;
+    }
+    else
+    {
+        counter.memoryAvailable = false;
+    }
+
+    // The shader clock, hwmon's freq1_input in Hz. A missing or malformed file is unread this sample.
+    constexpr uint64_t HZ_PER_MHZ = 1'000'000;
+    if (const std::optional<uint64_t> hz = readSysfsOptionalUint64(clockPath(card)))
+    {
+        counter.gpuClockMHz = static_cast<uint32_t>(std::min<uint64_t>(*hz / HZ_PER_MHZ, std::numeric_limits<uint32_t>::max()));
+    }
+    else
+    {
+        counter.gpuClockAvailable = false;
+    }
+
+    // Power in microwatts (power1_average, else power1_input) and its cap (power1_cap), as ROCm SMI reads
+    // them (#2464). A card with neither (most APUs) has no power; a failed read is unread this sample.
+    constexpr double MICROWATTS_PER_WATT = 1'000'000.0;
+    std::optional<uint64_t> powerMicroW = card.powerPath.empty() ? std::nullopt : readSysfsOptionalUint64(card.powerPath);
+    if (!powerMicroW.has_value() && !card.powerPath.empty() && card.powerPath.ends_with("/power1_average"))
+    {
+        // As ROCm SMI does (#2464): a power1_average that fails to read falls back to power1_input.
+        powerMicroW = readSysfsOptionalUint64(card.hwmonPath + "/power1_input");
+    }
+    counter.powerAvailable = powerMicroW.has_value();
+    counter.powerDrawWatts = static_cast<double>(powerMicroW.value_or(0)) / MICROWATTS_PER_WATT;
+    if (powerMicroW.has_value())
+    {
+        const std::optional<uint64_t> capMicroW = readSysfsOptionalUint64(card.hwmonPath + "/power1_cap");
+        counter.powerLimitWatts = static_cast<double>(capMicroW.value_or(0)) / MICROWATTS_PER_WATT;
+    }
+
+    // The fan's PWM duty against its maximum, the raw pair ROCm SMI reports and Domain makes a percent of (#734).
+    if (!card.fanPath.empty())
+    {
+        const std::optional<uint64_t> raw = readSysfsOptionalUint64(card.fanPath);
+        const std::optional<uint64_t> maxRaw = readSysfsOptionalUint64(card.fanPath + "_max");
+        constexpr uint64_t UINT32_LIMIT = std::numeric_limits<uint32_t>::max();
+        if (raw.has_value() && maxRaw.has_value() && *maxRaw > 0 && *raw <= UINT32_LIMIT && *maxRaw <= UINT32_LIMIT)
+        {
+            counter.fanSpeedRaw = static_cast<uint32_t>(*raw);       // <= UINT32_LIMIT, checked above
+            counter.fanSpeedMaxRaw = static_cast<uint32_t>(*maxRaw); // <= UINT32_LIMIT, checked above
+        }
+    }
+
+    // amdgpu reports no energy counter, and its video engines' use only per client.
+    counter.energyAvailable = false;
+}
+
 void DRMGPUProbe::readClientsOnly(DRMCard& card)
 {
     // An amdgpu card's clients, under the id ROCm gave the card (#2589): no sensors, no counters of its
@@ -1542,7 +1697,7 @@ GPUCapabilities DRMGPUProbe::capabilities() const
         return caps;
     }
 
-    if (m_Kind == CardKind::AmdClients)
+    if (clientsOnly())
     {
         // Per process only: ROCm SMI reads the cards themselves (#2589).
         caps.hasPerProcessMetrics = true;
@@ -1550,7 +1705,7 @@ GPUCapabilities DRMGPUProbe::capabilities() const
         return caps;
     }
 
-    // DRM probe supports temperature and clock speeds for Intel
+    // DRM probe supports temperature and clock speeds for Intel and amdgpu
     caps.hasTemperature = true;
     caps.hasClockSpeeds = true;
 
@@ -1559,9 +1714,10 @@ GPUCapabilities DRMGPUProbe::capabilities() const
     caps.supportsMultiGPU = m_Cards.size() > 1;
 
     // Limited capabilities compared to NVML/ROCm
-    // Power from the hwmon energy counter, where a card has one (#1269)
-    caps.hasPowerMetrics = std::ranges::any_of(m_Cards, [](const DRMCard& card) { return !card.energyPath.empty(); });
-    caps.hasFanSpeed = false;
+    // Power from the hwmon energy counter (Intel, #1269) or power reading (amdgpu, #4886), where a card has one
+    caps.hasPowerMetrics =
+        std::ranges::any_of(m_Cards, [](const DRMCard& card) { return !card.energyPath.empty() || !card.powerPath.empty(); });
+    caps.hasFanSpeed = std::ranges::any_of(m_Cards, [](const DRMCard& card) { return !card.fanPath.empty(); });
     caps.hasEngineUtilization = false;
     // Per process (#2589): each DRM client's memory and engine busyness, attributed to its process.
     caps.hasPerProcessMetrics = true;

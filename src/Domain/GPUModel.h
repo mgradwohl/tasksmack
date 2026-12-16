@@ -8,6 +8,7 @@
 #include "Platform/IGPUProbe.h"
 #include "PublicationSlot.h"
 #include "SamplingConfig.h"
+#include "ThreadSafety.h"
 
 #include <atomic>
 #include <chrono>
@@ -257,36 +258,36 @@ class GPUModel : public ISamplable
     };
 
     /// The four "known unsupported" flags from m_Capabilities, once they are known (under m_Mutex, unique).
-    void storePerProcessSupport() noexcept;
+    void storePerProcessSupport() noexcept TS_REQUIRES(m_Mutex);
 
-    // Set by the constructor or setProbe() (under m_ProbeMutex); refreshAt()'s null check reads it
-    // outside the lock, on the one sampling thread (the sampler's, which also runs setProbe() from its
-    // start hook), as before.
-    std::unique_ptr<Platform::IGPUProbe> m_Probe;
-    mutable std::mutex m_ProbeMutex;
+    // Set by setProbe(), and used only, null check included, with m_ProbeMutex held.
+    std::unique_ptr<Platform::IGPUProbe> m_Probe TS_GUARDED_BY(m_ProbeMutex);
+    mutable std::mutex m_ProbeMutex TS_ACQUIRED_BEFORE(m_Mutex);
     // The per-process GPU publication (#1417). Committed by refreshAt() while it holds m_ProbeMutex,
     // which therefore also guards the version counter and the failure streak flag: generations are
     // committed in read order even if two refreshes race. The slot's own lock is a leaf.
     PublicationSlot<ProcessGPUPublication> m_ProcessPublication;
-    std::uint64_t m_ProcessPublicationVersion = 0; // guarded by m_ProbeMutex
-    bool m_ProcessReadFailing = false;             // guarded by m_ProbeMutex; logs a failing read once per streak
+    std::uint64_t m_ProcessPublicationVersion TS_GUARDED_BY(m_ProbeMutex) = 0;
+    bool m_ProcessReadFailing TS_GUARDED_BY(m_ProbeMutex) = false; // logs a failing read once per streak
     // Each GPU's DRM clients at the last successful per-process read, by GPU id (guarded by m_ProbeMutex):
     // the baseline a DRM process's utilization is the change from (#3300).
-    std::unordered_map<std::string, std::vector<Platform::GPUEngineClientCounters>> m_PrevProcessEngineClients;
+    std::unordered_map<std::string, std::vector<Platform::GPUEngineClientCounters>> m_PrevProcessEngineClients TS_GUARDED_BY(m_ProbeMutex);
     // The GPU info, its known flag and the capabilities are written only by setProbe() (the constructor's
     // too) and by rescanGPUs() inside refreshAt(), each holding m_ProbeMutex and taking a unique m_Mutex
     // to write. So code holding m_ProbeMutex may read them without m_Mutex; anything else takes m_Mutex shared.
     // refreshAt() copies the GPU info it computes snapshots from while it holds m_ProbeMutex, so two
     // racing refreshes never read the list while the other replaces it (#2153).
-    std::vector<Platform::GPUInfo> m_GPUInfo;
+    // The analysis knows one guard per member (#4346): they are guarded by m_Mutex, and code holding only
+    // m_ProbeMutex reads them through the probeHeld...() accessors below, which say so.
+    std::vector<Platform::GPUInfo> m_GPUInfo TS_GUARDED_BY(m_Mutex);
     // False while no enumerateGPUs() has succeeded, leaving m_GPUInfo empty for a reason other
     // than there being no GPUs. Published as GPUPublication::gpuInfoKnown.
-    bool m_GPUInfoKnown = false;
-    Platform::GPUCapabilities m_Capabilities;
+    bool m_GPUInfoKnown TS_GUARDED_BY(m_Mutex) = false;
+    Platform::GPUCapabilities m_Capabilities TS_GUARDED_BY(m_Mutex);
     // False while no capabilities() query has succeeded, leaving m_Capabilities at its
     // default (all-false) values. The per-process read must not treat that as proof per-process
     // metrics are unsupported: a one-time query failure would silence a probe that has them (#862).
-    bool m_CapabilitiesKnown = false;
+    bool m_CapabilitiesKnown TS_GUARDED_BY(m_Mutex) = false;
     // m_CapabilitiesKnown && !m_Capabilities.hasPerProcessMetrics, kept in step with both
     // (written with them, under the unique m_Mutex). Each refresh's per-process read returns straight
     // away on a backend that has no per-process data, and ProcessModel reads it before the first
@@ -363,23 +364,23 @@ class GPUModel : public ISamplable
     using HistoryMap = std::unordered_map<std::string, GPUSeries, TransparentStringHash, TransparentStringEqual>;
     using CounterMap = std::unordered_map<std::string, Platform::GPUCounters, TransparentStringHash, TransparentStringEqual>;
 
-    SnapshotMap m_Snapshots;
+    SnapshotMap m_Snapshots TS_GUARDED_BY(m_Mutex);
 
     // History per GPU, from its first sample: a refresh it was missing from has a placeholder (#1146).
-    HistoryMap m_Histories;
+    HistoryMap m_Histories TS_GUARDED_BY(m_Mutex);
 
     // When the newest refresh that appended to the history ran (the per-GPU series carry their own
     // timestamps): setMaxHistorySeconds() trims to the window ending there. Empty before the first.
-    std::optional<double> m_LatestRefreshSeconds;
+    std::optional<double> m_LatestRefreshSeconds TS_GUARDED_BY(m_Mutex);
 
     // History window; ring capacities are sized from it by applyHistoryCapacity().
-    double m_MaxHistorySeconds = Sampling::HISTORY_SECONDS_DEFAULT;
+    double m_MaxHistorySeconds TS_GUARDED_BY(m_Mutex) = Sampling::HISTORY_SECONDS_DEFAULT;
 
     // Previous counters for rate calculation
-    CounterMap m_PrevCounters;
-    std::chrono::steady_clock::time_point m_PrevSampleTime;
+    CounterMap m_PrevCounters TS_GUARDED_BY(m_WriterMutex);
+    std::chrono::steady_clock::time_point m_PrevSampleTime TS_GUARDED_BY(m_WriterMutex);
     // When the probe last got a GPURescan::Full (construction counts as one).
-    std::chrono::steady_clock::time_point m_LastFullRescan;
+    std::chrono::steady_clock::time_point m_LastFullRescan TS_GUARDED_BY(m_ProbeMutex);
 
     // Thread safety. Lock order: m_WriterMutex -> m_Mutex -> the publication slot's mutex, and
     // m_ProbeMutex -> m_Mutex, and m_ProbeMutex -> m_ProcessPublication's mutex (a leaf); m_ProbeMutex and m_WriterMutex are never held
@@ -389,13 +390,13 @@ class GPUModel : public ISamplable
     // setMaxHistorySeconds(), through the publication commit, so generations are numbered and
     // committed in order. Readers never take it, and it is never taken while holding m_Mutex.
     // m_PrevCounters and m_PrevSampleTime are writer-only state under it.
-    std::mutex m_WriterMutex;
+    std::mutex m_WriterMutex TS_ACQUIRED_BEFORE(m_Mutex);
     // Guards the state above for the snapshot and GPU-info accessors: writers mutate it exclusively,
     // and publish() reads it under a shared lock, so neither publication() nor those accessors wait
     // on a publication's copy.
     mutable std::shared_mutex m_Mutex;
     PublicationSlot<GPUPublication> m_Publication;
-    std::uint64_t m_PublicationVersion = 0; // guarded by m_WriterMutex; the last committed generation
+    std::uint64_t m_PublicationVersion TS_GUARDED_BY(m_WriterMutex) = 0; // the last committed generation
 
     // Helper: compute snapshot from current/previous counters, naming the GPU from @p gpuInfo: the
     // GPU info copied under m_ProbeMutex with the counters, never m_GPUInfo itself (#2153)
@@ -406,22 +407,38 @@ class GPUModel : public ISamplable
 
     /// Build the next generation from the history state under a shared lock, then commit it.
     /// Requires m_WriterMutex held and m_Mutex not held.
-    void publish();
+    void publish() TS_REQUIRES(m_WriterMutex) TS_EXCLUDES(m_Mutex);
 
     /// The per-process counters and the support they were read under, for publishProcessGPUData(),
     /// which holds m_ProbeMutex. Never throws the probe's exception: it is carried in the result.
-    [[nodiscard]] ProcessGPUReading readProcessGPUDataLocked() const;
+    [[nodiscard]] ProcessGPUReading readProcessGPUDataLocked() const TS_REQUIRES(m_ProbeMutex);
 
     /// Read the per-process counters and commit them as the next ProcessGPUPublication, stamped
     /// @p now (#1417). Caller holds m_ProbeMutex. A failed probe read is published as readFailed; a
     /// failure to build the publication (bad_alloc) is logged and leaves the previous one in place.
-    void publishProcessGPUData(std::chrono::steady_clock::time_point now);
+    void publishProcessGPUData(std::chrono::steady_clock::time_point now) TS_REQUIRES(m_ProbeMutex);
 
     // Ask the probe whether the GPU set or its GPUInfo changed (a full rescan every
     // GPU_RESCAN_INTERVAL_SECONDS, a quick one otherwise) and, if so, re-enumerate and take the new
     // GPU info and capabilities (#1116, #1289). Also retries a failed startup enumeration or
     // capabilities query at the full-rescan rate. Caller holds m_ProbeMutex, not m_Mutex.
-    void rescanGPUs(std::chrono::steady_clock::time_point now);
+    void rescanGPUs(std::chrono::steady_clock::time_point now) TS_REQUIRES(m_ProbeMutex) TS_EXCLUDES(m_Mutex);
+
+    /// m_GPUInfo and the two known flags as code holding m_ProbeMutex reads them: every writer holds
+    /// it too, so such a read needs no m_Mutex (the comment on m_GPUInfo). The analysis can't see that rule, so these
+    /// bodies aren't checked (TS_NO_ANALYSIS); every caller is, for m_ProbeMutex.
+    [[nodiscard]] const std::vector<Platform::GPUInfo>& probeHeldGpuInfo() const noexcept TS_REQUIRES(m_ProbeMutex) TS_NO_ANALYSIS
+    {
+        return m_GPUInfo;
+    }
+    [[nodiscard]] bool probeHeldGpuInfoKnown() const noexcept TS_REQUIRES(m_ProbeMutex) TS_NO_ANALYSIS
+    {
+        return m_GPUInfoKnown;
+    }
+    [[nodiscard]] bool probeHeldCapabilitiesKnown() const noexcept TS_REQUIRES(m_ProbeMutex) TS_NO_ANALYSIS
+    {
+        return m_CapabilitiesKnown;
+    }
 
     /// One refresh's history append, staged: every allocation it needs is made here, so applying it
     /// cannot fail part way (#1412).
@@ -432,18 +449,18 @@ class GPUModel : public ISamplable
     /// Create the series of the GPUs @p snapshots introduces in @p pending, and reserve room for one
     /// more sample in every series and the hash buckets the new GPUs will use. May throw; changes
     /// nothing observable. Caller holds m_Mutex exclusively.
-    void stageHistoryAppend(PendingHistory& pending, const SnapshotMap& snapshots);
+    void stageHistoryAppend(PendingHistory& pending, const SnapshotMap& snapshots) TS_REQUIRES(m_Mutex);
     /// Apply a staged append: adopt the new GPUs' series, then append @p snapshots' samples, and a
     /// placeholder for every GPU with a history that is missing from them (#1146). Uses only what
     /// stageHistoryAppend() reserved, so it does not allocate or throw. Caller holds m_Mutex exclusively.
-    void commitHistoryAppend(PendingHistory& pending, const SnapshotMap& snapshots, double nowSeconds) noexcept;
+    void commitHistoryAppend(PendingHistory& pending, const SnapshotMap& snapshots, double nowSeconds) noexcept TS_REQUIRES(m_Mutex);
 
     // Size every history series for m_MaxHistorySeconds at the fastest refresh cadence (caller holds m_Mutex).
-    void applyHistoryCapacity() noexcept;
+    void applyHistoryCapacity() noexcept TS_REQUIRES(m_Mutex);
     // Drop samples older than m_MaxHistorySeconds before nowSeconds, except the newest of them while a
     // newer sample remains, like HistoryUtils::discardBefore (#1016), and forget a GPU whose window
     // holds only placeholders (caller holds m_Mutex).
-    void trimHistory(double nowSeconds) noexcept;
+    void trimHistory(double nowSeconds) noexcept TS_REQUIRES(m_Mutex);
 };
 
 } // namespace Domain

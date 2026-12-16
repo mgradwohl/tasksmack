@@ -6,9 +6,9 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <expected>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -74,7 +74,7 @@ namespace
 {
 
 /// @p readFn's throw as its message, caught on the thread that threw it (#1685, #1706).
-template<typename ReadFn> [[nodiscard]] std::optional<std::string> tryReading(ReadFn&& readFn)
+template<typename ReadFn> [[nodiscard]] std::expected<void, std::string> tryReading(ReadFn&& readFn)
 {
     try
     {
@@ -82,18 +82,18 @@ template<typename ReadFn> [[nodiscard]] std::optional<std::string> tryReading(Re
     }
     catch (const std::exception& e)
     {
-        return std::string(e.what());
+        return std::unexpected(std::string(e.what()));
     }
     catch (...)
     {
-        return std::string("unknown error");
+        return std::unexpected(std::string("unknown error"));
     }
-    return std::nullopt;
+    return {};
 }
 
 } // namespace
 
-std::optional<std::string> SystemInfoModel::tryRead()
+std::expected<void, std::string> SystemInfoModel::tryRead()
 {
     return tryReading([this] { read(); });
 }

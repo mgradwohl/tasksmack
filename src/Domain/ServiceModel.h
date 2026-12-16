@@ -3,6 +3,7 @@
 #include "Domain/ISamplable.h"
 #include "Domain/PublicationSlot.h"
 #include "Platform/IServiceProbe.h"
+#include "ThreadSafety.h"
 
 #include <atomic>
 #include <chrono>
@@ -66,7 +67,7 @@ class ServiceModel : public ISamplable
 
     /// Reads the services and publishes them. A failed read publishes the previous list again,
     /// marked stale with the reason. Thread-safe; samples are serialised.
-    void sample() override;
+    void sample() override TS_EXCLUDES(m_SampleMutex);
 
     /// The newest generation (an empty version-0 one before the first sample).
     [[nodiscard]] std::shared_ptr<const ServicePublication> publication() const noexcept
@@ -93,11 +94,11 @@ class ServiceModel : public ISamplable
     }
 
   private:
-    std::unique_ptr<Platform::IServiceProbe> m_Probe; // used under m_SampleMutex only
+    std::unique_ptr<Platform::IServiceProbe> m_Probe TS_PT_GUARDED_BY(m_SampleMutex);
     NowFunction m_Now;
     Platform::ServiceCapabilities m_Capabilities;
     std::mutex m_SampleMutex;
-    std::uint64_t m_LastVersion = 0; // guarded by m_SampleMutex
+    std::uint64_t m_LastVersion TS_GUARDED_BY(m_SampleMutex) = 0;
     std::atomic<bool> m_ConfigRereadRequested{false};
     PublicationSlot<ServicePublication> m_Slot;
 };
