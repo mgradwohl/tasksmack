@@ -5,7 +5,9 @@
 // recent ones, or a file chosen with Browse...), and "Run as administrator" where the platform can.
 
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
+#include "Domain/ThreadSafety.h"
 #include "Platform/IProcessActions.h"
+#include "UI/ModalPopupState.h"
 
 #include <imgui.h>
 
@@ -51,7 +53,7 @@ class RunTaskDialog
 
     [[nodiscard]] bool isOpen() const noexcept
     {
-        return m_ShowRequested || m_Open;
+        return m_Popup.pending();
     }
 
     /// Draws the dialog while it is open. Returns the program to run on the frame Run (or Enter in the
@@ -62,8 +64,8 @@ class RunTaskDialog
     struct BrowseSlot
     {
         std::mutex mutex;
-        std::optional<std::string> path; ///< What the file dialog chose, until the next render() takes it
-        bool pending = false;            ///< The file dialog is open
+        std::optional<std::string> path TS_GUARDED_BY(mutex); ///< What the file dialog chose, until the next render() takes it
+        bool pending TS_GUARDED_BY(mutex) = false;            ///< The file dialog is open
     };
 
     void takeBrowseResult();
@@ -78,8 +80,7 @@ class RunTaskDialog
     bool m_CanRunAsAdministrator = false;
     bool m_AlreadyAdministrator = false;
     bool m_AsksCredentials = false;
-    bool m_ShowRequested = false;
-    bool m_Open = false;
+    UI::Widgets::ModalPopupState m_Popup; // Requested, open (#4384)
     bool m_FocusCommand = false;
     ImVec2 m_LastWorkSize; // For UI::Widgets::centerNextDialog()
 };

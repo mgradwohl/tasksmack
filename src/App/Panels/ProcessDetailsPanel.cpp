@@ -1,5 +1,7 @@
 #include "ProcessDetailsPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/ProcessArchitectureNote.h"
@@ -18,6 +20,7 @@
 #include "Domain/Numeric.h"
 #include "Domain/ProcessServices.h"
 #include "Domain/ProcessSnapshot.h"
+#include "Domain/ProcessState.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/ServiceModel.h"
 #include "Platform/IProcessActions.h"
@@ -46,10 +49,13 @@
 #include "ProcessOpenFilesView.h"
 #include "ProcessOverviewCard.h"
 #include "ProcessPriorityView.h"
+#include "ProcessRowFormat.h"
 #include "ProcessRowSelection.h"
 #include "ProcessSecurityView.h"
 #include "ProcessSmoothedUsage.h"
 #include "ProcessThreadsView.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "ServicesView.h"
 #include "UI/ChartWidgets.h"
 #include "UI/Clipboard.h"
@@ -112,6 +118,11 @@ void ProcessDetailsPanel::setCrashHistory(std::shared_ptr<Domain::CrashHistory> 
 const ProcessModulesView& ProcessDetailsPanel::modulesViewForTesting() const noexcept
 {
     return m_Views->m_ModulesView;
+}
+
+const ProcessDetailsCharts& ProcessDetailsPanel::chartsForTesting() const noexcept
+{
+    return m_Views->m_Charts;
 }
 
 const ProcessMemoryMapView& ProcessDetailsPanel::memoryMapViewForTesting() const noexcept
@@ -263,6 +274,7 @@ void ProcessDetailsPanel::takeSamples(std::span<const Domain::ProcessSample> sam
 
     if (m_SampleIntake.lastVersion != versionBefore)
     {
+        m_Views->m_ActionsView.onSample();
         // The newest generation decides whether the process is still there.
         if (m_SampleIntake.present)
         {
@@ -363,9 +375,39 @@ ProcessChartContext ProcessDetailsPanel::chartContext() const
     };
 }
 
+namespace
+{
+
+/// The Services section as its Copy button copies it (#4033): each of @p names (ProcessSnapshot::services) with its
+/// display name and state, where @p list (null: none current) has them.
+[[nodiscard]] std::string servicesCopyText(std::string_view names, const Domain::ServicePublication* list)
+{
+    std::string text;
+    SectionCopyText::appendLine(text, {"NAME", "DISPLAY NAME", "STATE"});
+    while (!names.empty())
+    {
+        const std::string_view name = Domain::ProcessServices::takeName(names);
+        const Platform::ServiceInfo* const service = (list != nullptr) ? Domain::findService(*list, name) : nullptr;
+        SectionCopyText::appendLine(text,
+                                    {
+                                        name,
+                                        (service != nullptr) ? std::string_view{service->displayName} : std::string_view{},
+                                        (service != nullptr) ? serviceStateLabel(service->state) : std::string_view{},
+                                    });
+    }
+    return text;
+}
+
+} // namespace
+
 void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& proc)
 {
-    if (proc.services.empty() || !ImGui::CollapsingHeader(ICON_FA_GEARS "  Services###ProcessServices"))
+    if (proc.services.empty())
+    {
+        return;
+    }
+    SectionCopyButton::allowOverNextHeader();
+    if (!ImGui::CollapsingHeader(ICON_FA_GEARS "  Services###ProcessServices"))
     {
         return;
     }
@@ -381,17 +423,16 @@ void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& p
             list.reset();
         }
     }
+    SectionCopyButton::renderOverHeader("Services", true, [&proc, &list] { return servicesCopyText(proc.services, list.get()); });
     const auto& scheme = UI::Theme::get().scheme();
     // One line per service ("a.service, b.service" on a platform that hosts several in one process).
     std::string_view rest = proc.services;
     while (!rest.empty())
     {
-        const std::size_t comma = rest.find(", ");
-        const std::string name(rest.substr(0, comma));
-        rest = (comma == std::string_view::npos) ? std::string_view{} : rest.substr(comma + 2);
-        ImGui::PushID(name.c_str());
+        const std::string_view name = Domain::ProcessServices::takeName(rest); // a view: no string per service per frame (#4382)
+        ImGui::PushID(name.data(), name.data() + name.size());
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(name.c_str());
+        ImGui::TextUnformatted(name.data(), name.data() + name.size());
         if (const Platform::ServiceInfo* service = (list != nullptr) ? Domain::findService(*list, name) : nullptr; service != nullptr)
         {
             if (!service->displayName.empty())
@@ -408,7 +449,7 @@ void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& p
         ImGui::SameLine();
         if (ImGui::SmallButton(ICON_FA_ARROW_RIGHT "  Show in Services"))
         {
-            Core::ShowServiceEvent show(name);
+            Core::ShowServiceEvent show{std::string(name)};
             if (m_RaiseEvent)
             {
                 m_RaiseEvent(show);
@@ -418,7 +459,7 @@ void ProcessDetailsPanel::renderServicesSection(const Domain::ProcessSnapshot& p
                 Core::Application::get().raiseEvent(show);
             }
         }
-        ImGui::SetItemTooltip("Select %s in the Services tab", name.c_str());
+        ImGui::SetItemTooltip("Select %.*s in the Services tab", static_cast<int>(name.size()), name.data());
         ImGui::PopID();
     }
 }
@@ -670,10 +711,22 @@ void ProcessDetailsPanel::onEvent(Core::Event& event)
     Core::EventDispatcher dispatcher(event);
 
     // Listen for active tab changes
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
-            m_IsActiveTab = (e.tabName() == "ProcessDetails");
+            m_IsActiveTab = (e.tab() == MainTab::ProcessDetails);
+            return false;
+        });
+
+    // The tab a ShowProcessDetailsEvent names (TASKSMACK_DETAILS_TAB, a demo's details= step, #4603); the shell brings
+    // the Process Details main tab forward from the same event.
+    dispatcher.dispatch<Core::ShowProcessDetailsEvent>(
+        [this](Core::ShowProcessDetailsEvent& e)
+        {
+            if (const std::optional<SelectOverride::DetailsTab> tab = e.tab(); tab.has_value())
+            {
+                requestTab(*tab);
+            }
             return false;
         });
 
@@ -943,6 +996,7 @@ void ProcessDetailsPanel::renderBasicInfo(const Domain::ProcessSnapshot& proc)
         .label = "User",
         .value = text.user,
         .color = theme.scheme().textPrimary,
+        .tooltip = proc.userInferred ? std::string_view{ProcessRowFormat::USER_INFERRED_CELL_REASON} : std::string_view{}, // #4786
     });
     if (!proc.realUser.empty())
     {
@@ -1114,6 +1168,7 @@ void ProcessDetailsPanel::renderBasicInfo(const Domain::ProcessSnapshot& proc)
             .currentNice = m_HasSnapshot ? std::optional<std::int32_t>{proc.nice} : std::nullopt,
             .currentAffinity = m_HasSnapshot ? &proc.cpuAffinity : nullptr,
             .efficiencyMode = m_HasSnapshot && Detail::isInEfficiencyMode(proc),
+            .stateCode = m_HasSnapshot ? Detail::actionStateCode(proc) : Domain::UNKNOWN_PROCESS_STATE.code,
             .currentSchedPolicy = m_HasSnapshot ? proc.schedPolicy : Platform::SchedPolicy::Unknown,
             .currentRtPriority = m_HasSnapshot ? proc.rtPriority : 0U,
             // A priority change for this process running in the Processes table holds these controls (#3467).

@@ -121,7 +121,7 @@ void renderHeaderText(ImFont* titleFont)
 {
     if (titleFont != nullptr)
     {
-        ImGui::PushFont(titleFont);
+        ImGui::PushFont(titleFont, titleFont->LegacySize);
     }
     wrapped("TaskSmack");
     if (titleFont != nullptr)
@@ -148,7 +148,7 @@ void renderHeader(const UI::Texture& icon, float emPx)
     float titleWidth = ImGui::CalcTextSize("TaskSmack").x;
     if (titleFont != nullptr)
     {
-        ImGui::PushFont(titleFont);
+        ImGui::PushFont(titleFont, titleFont->LegacySize);
         titleHeight = ImGui::GetTextLineHeight();
         titleWidth = ImGui::CalcTextSize("TaskSmack").x;
         ImGui::PopFont();

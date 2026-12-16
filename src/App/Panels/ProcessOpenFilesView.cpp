@@ -3,7 +3,8 @@
 #include "AuthenticateToReadButton.h"
 #include "Core/AnimationRequest.h"
 #include "Platform/IProcessOpenFiles.h"
-#include "UI/Format.h"
+#include "SectionCopyButton.h"
+#include "SectionCopyText.h"
 #include "UI/FrameOutline.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/Theme.h"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <ctime>
 #include <format>
 #include <span>
 #include <string>
@@ -58,10 +60,12 @@ void ProcessOpenFilesView::render(bool hasOpenFiles)
     }
     const bool listed = m_HasRead && m_Status == Platform::OpenFilesReadStatus::Ok;
     // Collapsed by default, and nothing is read on opening either: only the scan button reads.
+    SectionCopyButton::allowOverNextHeader();
     if (!ImGui::CollapsingHeader(m_Header.label(listed, m_Rows.size(), ICON_FA_FILE "  Open files", "###ProcessOpenFiles")))
     {
         return;
     }
+    SectionCopyButton::renderOverHeader("OpenFiles", !m_Rows.empty(), [this] { return copyText(); });
     markDrawnOpen();
 
     if (scanning())
@@ -94,19 +98,14 @@ void ProcessOpenFilesView::render(bool hasOpenFiles)
         }
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(
-            UI::Theme::get().scheme().textMuted, "Scanned %s", UI::Format::formatEpochDateTimeShort(m_ScannedAtEpochSeconds).c_str());
+        refreshScannedText(std::time(nullptr));
+        ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", m_ScannedText.c_str());
     }
 
     if (m_Status != Platform::OpenFilesReadStatus::Ok)
     {
         // A muted note, not an empty table (which would read as "no files open") and not an error.
-        std::string text(Detail::openFilesStatusText(m_Status));
-        if (m_Status == Platform::OpenFilesReadStatus::Failed && !m_Detail.empty())
-        {
-            text += ": " + m_Detail;
-        }
-        mutedWrapped(text);
+        mutedWrapped(m_StatusText);
         // Another user's process: an administrator can read it (#2309).
         Detail::drawAuthenticateToReadButton(*this, "open_files");
         return;
@@ -202,6 +201,18 @@ void ProcessOpenFilesView::renderTable()
         }
     }
     ImGui::EndTable();
+}
+
+std::string ProcessOpenFilesView::copyText() const
+{
+    const bool modes = hasModes();
+    std::string text;
+    SectionCopyText::appendLine(text, {m_HexDescriptors ? "HANDLE" : "FD", "TYPE", SectionCopyText::cellIf(modes, "MODE"), "PATH"});
+    for (const Row& row : m_Rows)
+    {
+        SectionCopyText::appendLine(text, {row.descriptor, row.type, SectionCopyText::cellIf(modes, row.mode), row.path});
+    }
+    return text;
 }
 
 } // namespace App

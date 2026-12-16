@@ -1,7 +1,10 @@
 #include "CpuDetailsBlock.h"
 
 #include "App/Panels/CpuDetailsText.h"
+#include "App/Panels/ProcessOverviewCard.h"
+#include "App/Panels/SectionCopyButton.h"
 #include "UI/Card.h"
+#include "UI/CellText.h"
 #include "UI/ChromeWidgets.h"
 #include "UI/IconsFontAwesome6.h"
 #include "UI/LineLayout.h"
@@ -16,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace App::CpuDetailsBlock
@@ -124,25 +128,63 @@ bool render(const Content& content, MeasuredRows& measured)
     // cursor ends where the line of text would, so the collapsed block is exactly one text line.
     const ImVec2 lineStart = ImGui::GetCursorScreenPos();
     const float lineWidth = std::max(ImGui::GetContentRegionAvail().x, 1.0F);
+    SectionCopyButton::allowOverNextHeader(); // the Copy button sits on the toggle's line
     const bool toggled = ImGui::InvisibleButton("##CpuDetailsToggle", ImVec2(lineWidth, ImGui::GetTextLineHeight()));
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-    {
-        ImGui::SetTooltip("%s", content.expanded ? "Collapse CPU Details" : "Expand CPU Details");
-    }
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip);
     ImGui::SetCursorScreenPos(lineStart);
     ImGui::PushStyleColor(ImGuiCol_Text, theme.scheme().textMuted);
     textView(content.expanded ? std::string_view{ICON_FA_CARET_DOWN} : std::string_view{ICON_FA_CARET_RIGHT});
     ImGui::PopStyleColor();
     ImGui::SameLine();
-    (void) UI::Widgets::sectionHeader(ICON_FA_MICROCHIP, "CPU Details", content.expanded ? content.cpuModel : content.collapsedSummary);
+    (void) UI::Widgets::sectionHeader(ICON_FA_MICROCHIP, "CPU Details");
+    const std::string_view detail = content.expanded ? content.cpuModel : content.collapsedSummary;
+    const bool hasCopy = content.expanded && !content.rows.empty();
+    bool detailClipped = false;
+    if (!detail.empty())
+    {
+        // Cut short with an ellipsis where it would run under the Copy button or past the card.
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, theme.scheme().textMuted);
+        detailClipped =
+            UI::Widgets::cellText(detail,
+                                  {
+                                      .rightAligned = false,
+                                      .clippedTooltip = false, // in the toggle's own, below
+                                      .layoutFullText = false,
+                                      .trailingReservePx = hasCopy ? SectionCopyButton::width() + ImGui::GetStyle().ItemSpacing.x : 0.0F,
+                                  })
+                .clipped;
+        ImGui::PopStyleColor();
+    }
+    if (hovered && ImGui::BeginTooltip())
+    {
+        if (detailClipped)
+        {
+            textView(detail);
+        }
+        ImGui::TextUnformatted(content.expanded ? "Collapse CPU Details" : "Expand CPU Details");
+        ImGui::EndTooltip();
+    }
     // The heading line leaves the cursor where the button did (moving it there explicitly would
     // extend the window past its items, which ImGui rejects).
 
     if (content.expanded)
     {
+        SectionCopyButton::renderOverHeader("CpuDetails", hasCopy, [&content] { return copyText(content); });
         renderRows("##CpuDetails", content.rows, content.rowsGeneration, measured);
     }
     return toggled;
+}
+
+std::string copyText(const Content& content)
+{
+    std::string title("CPU Details");
+    if (!content.cpuModel.empty())
+    {
+        title += "\nModel: ";
+        title += content.cpuModel;
+    }
+    return ProcessOverviewCard::cardText(title, content.rows);
 }
 
 void renderRows(const char* tableId, std::span<const CpuDetailsText::Row> rows, std::uint64_t rowsGeneration, MeasuredRows& measured)

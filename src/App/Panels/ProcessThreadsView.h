@@ -141,6 +141,14 @@ threadCpuPercent(std::uint64_t deltaTicks, std::int64_t ticksPerSecond, double e
 class ProcessThreadsView
 {
   public:
+    ~ProcessThreadsView() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ProcessThreadsView(const ProcessThreadsView&) = delete;
+    ProcessThreadsView& operator=(const ProcessThreadsView&) = delete;
+    ProcessThreadsView(ProcessThreadsView&&) = delete;
+    ProcessThreadsView& operator=(ProcessThreadsView&&) = delete;
+
     /// One thread as the table shows it: the raw row (for sorting) and its text, formatted once per read.
     struct Row
     {
@@ -169,6 +177,10 @@ class ProcessThreadsView
     /// Draws the section: a collapsing "Threads (N)" header and, while it is open, the filter box and
     /// table, or the last read's status line. Draws nothing when @p hasThreads is false.
     void render(bool hasThreads);
+
+    /// The section's rows as its Copy button copies them (#4033): tab-separated under the column names, in the current
+    /// sort order, the ones the filter hides included.
+    [[nodiscard]] std::string copyText() const;
 
     /// The panel's per-frame update, as ProcessModulesView::update(), at @p refreshMs (the Settings
     /// interval). Never blocks. The caller must keep @p reader alive until a read in flight finishes (the

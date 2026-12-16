@@ -5,10 +5,9 @@
 // two charts, and the NPU tab's usage table and two charts (#1869), with their empty states.
 //
 // The view owns only its render state: the CPU chart's reduced points and scratch buffers, the
-// Network, GPU and NPU tabs' fill state, the GPU and NPU tabs' "No ... usage" text and the GPU tab's
-// debug-log throttle. The
-// history, the smoothed now-bar values and the snapshot stay the panel's, which passes them in each
-// frame (ProcessChartContext); nothing here keeps a pointer into the panel past the call.
+// Network, GPU and NPU tabs' fill state, the GPU and NPU tabs' "No ... usage" text, the per-GPU
+// breakdown's text (#5002) and the GPU tab's debug-log throttle. The history, the smoothed now-bar values and the snapshot stay the
+// panel's, which passes them in each frame (ProcessChartContext); nothing here keeps a pointer into the panel past the call.
 //
 // The pure pieces (NowBar columns, value text, axis targets, empty-state decisions) are in
 // ProcessDetailsChartHelpers.h, tested without ImGui (test_ProcessDetailsChartHelpers.cpp); the
@@ -23,6 +22,7 @@
 #include "UI/ChartWidgets.h"
 #include "UI/FillPlotLayout.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -41,7 +41,9 @@ struct ProcessChartContext
     const Detail::ProcessSmoothedUsage* smoothed = nullptr;
     const Domain::ProcessSnapshot* snapshot = nullptr; ///< The displayed sample
     /// Taken whenever the history changes (UI::Widgets::nextChartDataGeneration()), so each chart keeps
-    /// its reduced points until then (HistoryChartConfig::dataGeneration, #1139).
+    /// its reduced points until then (HistoryChartConfig::dataGeneration, #1139). The panel takes one with every sample
+    /// it adopts and at every selection, so it names the snapshot too: the per-GPU breakdown's text is kept on it
+    /// (#5002). 0 tracks nothing: nothing is kept.
     std::uint64_t historyGeneration = 0;
     double maxHistorySeconds = Domain::Numeric::toDouble(Domain::Sampling::HISTORY_SECONDS_DEFAULT);
     double peakMemoryBytes = 0.0; ///< Peak working set (never decreases)
@@ -74,6 +76,12 @@ class ProcessDetailsCharts
     /// The Network and I/O tab's body: its empty state, or the I/O and Network charts.
     void renderNetworkTab(const ProcessChartContext& ctx);
 
+    /// How often the per-GPU breakdown's text has been built (#5002): once per change of what it says, not once per frame.
+    [[nodiscard]] std::size_t gpuBreakdownTextBuildsForTesting() const noexcept
+    {
+        return m_GpuBreakdownTextBuilds;
+    }
+
   private:
     void renderCpuUsageSection(const ProcessChartContext& ctx, UI::Widgets::FillPlotLayout& fill);
     void drawCpuBandsAndLines(std::span<const double> timeData,
@@ -88,7 +96,8 @@ class ProcessDetailsCharts
     static void renderNetworkStats(const ProcessChartContext& ctx, UI::Widgets::FillPlotLayout& fill);
     void renderGpuUsage(const ProcessChartContext& ctx, UI::Widgets::FillPlotLayout& fill);
     static void renderGpuCurrentMetricsTable(const ProcessChartContext& ctx);
-    static void renderPerGpuBreakdown(const ProcessChartContext& ctx);
+    void renderPerGpuBreakdown(const ProcessChartContext& ctx);
+    void rebuildGpuBreakdownTextIfStale(const ProcessChartContext& ctx);
     static void renderGpuHistoryGraphs(const ProcessChartContext& ctx, UI::Widgets::FillPlotLayout& fill);
     static void renderNpuUsageCard(const ProcessChartContext& ctx);
     static void renderNpuHistoryGraphs(const ProcessChartContext& ctx, UI::Widgets::FillPlotLayout& fill);
@@ -119,6 +128,31 @@ class ProcessDetailsCharts
     // The NPU tab's "No NPU usage" explanation, kept the same way (#1869).
     std::string m_NoNpuUsageDetail;
     std::optional<std::int64_t> m_NoNpuUsageDetailKey;
+
+    // The per-GPU breakdown's text (#5002), one entry per GPU in the snapshot's order, built when the key changes rather
+    // than every frame. Each string is made of the snapshot's perGpuUsage, which historyGeneration names (it is unique in
+    // the process, so neither a new selection nor a restarted model can repeat one), and of whether the sample's
+    // utilization was a reading. The number punctuation they are written with is set once, before any window
+    // (UI::Format::setDisplayPunctuation()). Colours and widths are taken as it is drawn, so no theme or font is in it.
+    struct GpuBreakdownKey
+    {
+        std::uint64_t historyGeneration = 0;
+        std::size_t gpuCount = 0; ///< So that there is always an entry for each GPU drawn
+        bool utilizationIsReading = false;
+        bool operator==(const GpuBreakdownKey&) const = default;
+    };
+    struct GpuBreakdownText
+    {
+        std::string label; ///< The collapsing header's, which is its ImGui ID too
+        std::string utilization;
+        std::string memory;
+        std::string dedicated; ///< Empty, as shared is, where the total already says it (Detail::showsGpuMemoryKinds())
+        std::string shared;
+        std::string engines; ///< Empty with no active engine
+    };
+    std::vector<GpuBreakdownText> m_GpuBreakdownTexts;
+    std::optional<GpuBreakdownKey> m_GpuBreakdownTextsFor;
+    std::size_t m_GpuBreakdownTextBuilds = 0;
 
     // GPU logging throttle state (per-panel tracking)
     std::int32_t m_LastGpuLogPid = -1;

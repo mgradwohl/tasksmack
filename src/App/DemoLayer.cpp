@@ -57,11 +57,10 @@ class Issue
 
     void operator()(const DemoOverride::DetailsAction& action) const
     {
-        // The event the row menu's Details raises selects the Process Details tab (ShellLayer::onEvent);
-        // its own tab as TASKSMACK_DETAILS_TAB asks for one.
-        Core::ShowProcessDetailsEvent event;
+        // The event the row menu's Details raises selects the Process Details tab (ShellLayer::onEvent), and
+        // carries its own tab as TASKSMACK_DETAILS_TAB asks for one (#4603).
+        Core::ShowProcessDetailsEvent event(action.tab);
         Core::Application::get().raiseEvent(event);
-        m_Shell->requestDetailsTab(action.tab);
     }
 
     void operator()(const DemoOverride::MachineAction& action) const
@@ -78,7 +77,7 @@ class Issue
 
     void operator()(const DemoOverride::OpenAction& action) const
     {
-        // The events the title bar's buttons, F1, F2 and Settings raise (#172).
+        // The events the title bar's buttons, F1, F2, F3 and Settings raise (#172, #5170).
         switch (action.dialog)
         {
         case SelectOverride::StartupDialog::Help:
@@ -96,6 +95,12 @@ class Issue
         case SelectOverride::StartupDialog::Settings:
         {
             Core::OpenSettingsEvent event;
+            Core::Application::get().raiseEvent(event);
+            break;
+        }
+        case SelectOverride::StartupDialog::Alerts:
+        {
+            Core::OpenAlertsEvent event; // #5170
             Core::Application::get().raiseEvent(event);
             break;
         }

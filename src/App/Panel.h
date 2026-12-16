@@ -53,27 +53,8 @@ class Panel
         return m_Name;
     }
 
-    /// Check if the panel is currently visible.
-    [[nodiscard]] bool isVisible() const noexcept
-    {
-        return m_Visible;
-    }
-
-    /// Set panel visibility.
-    void setVisible(bool visible) noexcept
-    {
-        m_Visible = visible;
-    }
-
-    /// Toggle panel visibility.
-    void toggleVisible() noexcept
-    {
-        m_Visible = !m_Visible;
-    }
-
   protected:
     std::string m_Name;
-    bool m_Visible = true;
 };
 
 } // namespace App

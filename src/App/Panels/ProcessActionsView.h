@@ -19,7 +19,9 @@
 #include "App/Panels/ProcessSchedPolicyDialog.h"
 #include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/VirusTotalLookup.h"
+#include "Domain/ProcessState.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/CurrentProcess.h"
 #include "Platform/IProcessActions.h"
@@ -87,17 +89,6 @@ namespace Detail
     return false;
 }
 
-/// Whether @p captured (taken when a confirm was requested) and @p live are the same process: the same
-/// PID and, when both know it, the same start time, so a reused PID is not taken for it (#973).
-[[nodiscard]] constexpr bool isSameProcessTarget(const Platform::ProcessTarget& captured, const Platform::ProcessTarget& live) noexcept
-{
-    if (captured.pid != live.pid)
-    {
-        return false;
-    }
-    return captured.startTimeTicks == 0 || live.startTimeTicks == 0 || captured.startTimeTicks == live.startTimeTicks;
-}
-
 /// Whether F9 may ask to confirm Kill on @p target (#170): the platform can kill, there is a target
 /// (PID > 0), and no confirm is pending (@p confirmPending: requested, open, or holding a captured action
 /// and target), so the shortcut never replaces an action already being confirmed. Shared by the Actions
@@ -133,7 +124,7 @@ inline constexpr std::array<ActionButtonSpec, 4> ACTION_BUTTONS{
     },
 };
 
-/// How long a result line stays up after an action is dispatched, in seconds.
+/// How long a success's result line stays up, in seconds; a failure's stays (ResultLine.h, #4757).
 inline constexpr float ACTION_RESULT_SECONDS = 5.0F;
 
 /// The "Trace system calls (strace)" button's label, also its ImGui ID.
@@ -385,6 +376,15 @@ struct RealtimePriorityItem
 class ProcessActionsView
 {
   public:
+    ProcessActionsView() = default;
+    ~ProcessActionsView() = default;
+    // Immovable (#4383): the work in flight holds a callback that captures this, so a moved view would
+    // have its finish written through a dangling pointer. The panel holds it in place.
+    ProcessActionsView(const ProcessActionsView&) = delete;
+    ProcessActionsView& operator=(const ProcessActionsView&) = delete;
+    ProcessActionsView(ProcessActionsView&&) = delete;
+    ProcessActionsView& operator=(ProcessActionsView&&) = delete;
+
     /// Look up on VirusTotal's client and key (#3094), from Process Details each frame: the button shows only when
     /// VirusTotalLookup::offered() says so.
     void setVirusTotal(const VirusTotalLookup::Context& context)
@@ -434,6 +434,8 @@ class ProcessActionsView
     /// Then the Efficiency mode checkbox where the platform has it (#3071), placed the same way and
     /// checked when @p efficiencyMode: ticking it asks to confirm, as Task Manager does; unticking it
     /// turns Efficiency mode off at once (requestEfficiencyModeToggle()).
+    ///
+    /// @p stateCode (Domain::processStateCode()) disables Suspend or Resume where it would do nothing (#4757).
     void renderControls(Platform::IProcessActions* actions,
                         const Platform::ProcessActionCapabilities& capabilities,
                         const std::string& processName,
@@ -441,7 +443,8 @@ class ProcessActionsView
                         const Platform::CpuAffinity* currentAffinity = nullptr,
                         bool efficiencyMode = false,
                         Platform::SchedPolicy currentSchedPolicy = Platform::SchedPolicy::Unknown,
-                        std::uint32_t currentRtPriority = 0);
+                        std::uint32_t currentRtPriority = 0,
+                        char stateCode = Domain::UNKNOWN_PROCESS_STATE.code);
 
     /// Draws the last action's result line, when there is one, with "Authenticate and retry" beside a
     /// permission refusal the platform can retry as an administrator (#2308).
@@ -606,6 +609,15 @@ class ProcessActionsView
         }
     }
 
+    /// A new sample of the process was taken in: the state it was given before a Suspend or Resume ages out (#4757).
+    void onSample() noexcept
+    {
+        if (m_OldStateSamples > 0)
+        {
+            --m_OldStateSamples;
+        }
+    }
+
     /// A different process was selected: drop the pending confirm and its captured target, have the
     /// next render() close the dialog if ImGui still has it open, and drop the result line. A dismissal
     /// is queued only when a confirm was pending or open: queued with nothing to close, it would wait
@@ -616,6 +628,7 @@ class ProcessActionsView
         cancelConfirm();
         m_AffinityDialog.dismiss();
         m_SchedPolicyDialog.dismiss();
+        m_OldStateSamples = 0;
         m_DumpView.onSelectionChanged(); // its confirm only: a dump already running goes on
         m_LastResult = {};
         m_Offer.clear(); // never offer to retry an action on a process no longer shown
@@ -643,6 +656,21 @@ class ProcessActionsView
         m_ConfirmAction = action;
         m_ConfirmTarget = {.target = target, .processName = std::move(processName)};
         m_ShowConfirmDialog = true;
+    }
+
+    /// One of the block's buttons was pressed for @p target: asks to confirm @p action, or runs it at once through
+    /// @p actions (null: unavailable) when it needs no confirm (Detail::confirmsFirst(), #4757).
+    void pressAction(Platform::IProcessActions* actions,
+                     Detail::ProcessAction action,
+                     const Platform::ProcessTarget& target,
+                     std::string processName)
+    {
+        if (Detail::confirmsFirst(action))
+        {
+            requestAction(action, target, std::move(processName));
+            return;
+        }
+        runProcessAction(actions, action, target);
     }
 
     /// F9 (#170): ask to confirm Kill on @p target, as the Kill button does, capturing it now. Refused
@@ -673,7 +701,7 @@ class ProcessActionsView
     [[nodiscard]] bool takeDismiss(const Platform::ProcessTarget& liveTarget) noexcept
     {
         const bool selectionChanged = std::exchange(m_DismissPending, false);
-        const bool targetMoved = m_ShowConfirmDialog && !Detail::isSameProcessTarget(m_ConfirmTarget.target, liveTarget);
+        const bool targetMoved = m_ShowConfirmDialog && !Platform::mayStillBe(m_ConfirmTarget.target, liveTarget);
         if (targetMoved)
         {
             cancelConfirm();
@@ -789,6 +817,13 @@ class ProcessActionsView
         m_ActionRun.update();
     }
 
+    /// The result line's Dismiss (#4757): the line goes, with what it offered.
+    void dismissResult() noexcept
+    {
+        m_LastResult = {};
+        m_Offer.showLine(0.0F);
+    }
+
     /// The result line, empty when there is nothing to show.
     [[nodiscard]] const Detail::ActionResultMessage& lastResult() const noexcept
     {
@@ -844,6 +879,7 @@ class ProcessActionsView
         }
         m_RunGeneration = m_Generation;
         m_RunPriorityTarget = setsPriority ? std::optional<Platform::ProcessTarget>{retry->target} : std::nullopt;
+        m_RunChangesState = retry.has_value() && Detail::changesState(retry->kind);
         static_cast<void>(m_ActionRun.start(
             std::move(pending),
             std::move(work),
@@ -856,6 +892,10 @@ class ProcessActionsView
                     return; // the selection changed while it ran: not this process's result to show (#2389)
                 }
                 showResult(format(result));
+                if (m_RunChangesState && result.success)
+                {
+                    m_OldStateSamples = OLD_STATE_SAMPLES;
+                }
                 // Authenticate and retry through the helper, or with none, Restart as administrator... (#3658).
                 std::optional<Retry> redo;
                 if (retry.has_value())
@@ -883,6 +923,7 @@ class ProcessActionsView
         Retry retry = std::move(*taken);
         const std::optional<Platform::ProcessTarget> priorityTarget =
             Detail::changesPriority(retry.action.kind) ? std::optional<Platform::ProcessTarget>{retry.action.target} : std::nullopt;
+        const bool changesState = Detail::changesState(retry.action.kind);
         runAction(
             retry.actions,
             std::format("Waiting for authorization to act on PID {}...", retry.action.target.pid),
@@ -891,6 +932,7 @@ class ProcessActionsView
             std::move(retry.format),
             std::nullopt);                    // a refusal to the administrator isn't offered again
         m_RunPriorityTarget = priorityTarget; // runAction() can't tell from the retry it was given, which is none
+        m_RunChangesState = changesState;
     }
 
     /// Takes in the CPU layout's read once it has finished, and hands the layout to an affinity dialog
@@ -907,15 +949,18 @@ class ProcessActionsView
     void showResult(Detail::ActionResultMessage message) noexcept
     {
         m_LastResult = std::move(message);
-        m_Offer.showLine(Detail::ACTION_RESULT_SECONDS); // the last action's offer goes with its line
+        m_Offer.showLine(
+            ResultLine::secondsFor(m_LastResult.failed(), Detail::ACTION_RESULT_SECONDS)); // the last action's offer goes with its line
     }
 
     void renderResultFeedback();
     void renderConfirmDialog(Platform::IProcessActions* actions, const Platform::ProcessTarget& liveTarget);
     /// Returns whether any button was drawn, so the trace button knows whether to follow on the row.
-    bool renderButtons(const Platform::ProcessActionCapabilities& capabilities,
+    bool renderButtons(Platform::IProcessActions* actions,
+                       const Platform::ProcessActionCapabilities& capabilities,
                        const std::string& processName,
-                       const Platform::ProcessTarget& target);
+                       const Platform::ProcessTarget& target,
+                       char stateCode);
     /// Set affinity... (#1887): at the row's end at its own width, as the trace button is. A press opens
     /// the dialog with @p actions' CPU layout (null: none) to group its boxes by (#1881), as read once on
     /// its worker; before that has arrived, the dialog opens awaiting it (#3182).
@@ -999,6 +1044,11 @@ class ProcessActionsView
     std::uint64_t m_RunGeneration = 0; // m_Generation when the running action started
     // The process the running action sets the priority of: Set Realtime priority (#3429, #3467). None for any other.
     std::optional<Platform::ProcessTarget> m_RunPriorityTarget;
+    bool m_RunChangesState = false; // the running action is a Suspend or Resume (#4757)
+    // Samples still to come before the state can be trusted after a Suspend or Resume that worked: until then, both stay
+    // on (#4757). Two, since the first to arrive may have been read before the action.
+    static constexpr int OLD_STATE_SAMPLES = 2;
+    int m_OldStateSamples = 0;
     const char* m_PriorityHoldReason = nullptr;           // Another priority change runs: this view's wait, saying why (#3429, #3467)
     ProcessAffinityDialog m_AffinityDialog;               // Set affinity... (#1887)
     ProcessSchedPolicyDialog m_SchedPolicyDialog;         // Set scheduling policy... (#3086)
@@ -1010,8 +1060,8 @@ class ProcessActionsView
     // panel declares this view after its actions, so the view (and its destructor's wait) goes first.
     ProcessDumpView m_DumpView;
     // Analyze wait chain... (#3084). Its workers use the panel's IProcessActions until they finish, as the dump's does.
-    // Held by pointer: the dialog's End process finish refers to the dialog itself, so it never moves, while
-    // this view stays movable as the panel that holds it is.
+    // Held by pointer: the dialog's End process finish refers to the dialog itself, so it never moves. This view
+    // doesn't move either (#4383): its own finish captures it.
     std::unique_ptr<ProcessWaitChainDialog> m_WaitChainDialog = std::make_unique<ProcessWaitChainDialog>();
     // The confirmed action, trace launch or affinity change in flight (#2305). Its worker calls the
     // panel's IProcessActions until it finishes: last, so it is destroyed (and waited for) first, and the

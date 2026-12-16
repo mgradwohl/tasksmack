@@ -10,6 +10,7 @@
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "Platform/CpuAffinity.h"
 #include "Platform/IProcessActions.h"
+#include "UI/ModalPopupState.h"
 
 #include <imgui.h>
 
@@ -53,7 +54,7 @@ class ProcessAffinityDialog
     /// Whether the dialog has been asked for or is open: the panel asks for no other row action meanwhile.
     [[nodiscard]] bool isPending() const noexcept
     {
-        return m_ShowRequested || m_Open;
+        return m_Popup.pending();
     }
 
     /// Draws the dialog while it is open; call it every frame, outside any table, from the window the
@@ -66,8 +67,7 @@ class ProcessAffinityDialog
     /// request not yet opened is dropped.
     void dismiss() noexcept
     {
-        m_ShowRequested = false;
-        m_DismissRequested = m_Open;
+        m_Popup.dismiss();
     }
 
     /// Ticks or clears @p cpu's box, as a click does; a CPU the dialog doesn't offer is ignored.
@@ -125,13 +125,11 @@ class ProcessAffinityDialog
     std::vector<std::uint8_t> m_Offered; // Parallel to m_Chosen: 1 = the dialog has a box for it
     std::size_t m_OfferedCount = 0;
     std::vector<AffinityDialogSection> m_Sections;
-    std::size_t m_GroupCount = 0;    // Processor groups, for the CPU sets note
-    ImVec2 m_LastWorkSize;           // For UI::Widgets::centerNextDialog()
-    bool m_AppliedAsCpuSets = false; // Platform::CpuAffinityLayout::appliedAsCpuSets
-    bool m_AwaitingLayout = false;   // Opened by openAwaitingLayout(), and no setLayout() since (#3182)
-    bool m_ShowRequested = false;
-    bool m_DismissRequested = false;
-    bool m_Open = false; // As of the last render()
+    std::size_t m_GroupCount = 0;         // Processor groups, for the CPU sets note
+    ImVec2 m_LastWorkSize;                // For UI::Widgets::centerNextDialog()
+    bool m_AppliedAsCpuSets = false;      // Platform::CpuAffinityLayout::appliedAsCpuSets
+    bool m_AwaitingLayout = false;        // Opened by openAwaitingLayout(), and no setLayout() since (#3182)
+    UI::Widgets::ModalPopupState m_Popup; // Requested, open, dismissed (#4384)
 };
 
 /// The result line for setting @p cpus on @p name (PID @p pid): "CPU affinity of server (PID 4242) set

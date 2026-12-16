@@ -53,6 +53,13 @@ class ConnectionsPanel : public Panel
         return m_Model ? m_Model->version() : 0;
     }
 
+    /// Whether the panel has started its sampler (tests, #4360): it starts only when the tab first shows with a reader
+    /// that lists connections, so until then nothing can read.
+    [[nodiscard]] bool samplerStartedForTesting() const noexcept
+    {
+        return m_Sampler != nullptr;
+    }
+
     /// The Close connection control (tests: take a finished close in, press Authenticate and retry).
     [[nodiscard]] ConnectionCloseControl& closeControl() noexcept
     {

@@ -73,16 +73,17 @@ void AboutLayer::onEvent(Core::Event& event)
         });
 }
 
-// LCOV_EXCL_START - runs only after a GPU reset, which no test can cause (#3484)
 void AboutLayer::onGraphicsContextLost()
 {
     // The icon's texture was in the lost context, and its name may be reused by the new one's (the
-    // font atlas): drop it, so the dialog shows without the picture rather than with another texture.
-    // Not loaded again, which would read the file on the UI thread; a restart brings it back.
+    // font atlas): drop it, so the dialog never shows another texture in its place.
     m_Icon = UI::Texture{};
-    spdlog::info("About dialog icon dropped with the lost OpenGL context");
 }
-// LCOV_EXCL_STOP
+
+void AboutLayer::onGraphicsContextRestored()
+{
+    m_Icon = UI::uploadTexture(m_IconImage); // from the decoded image: no file is read on the UI thread (#5039)
+}
 
 void AboutLayer::requestOpen()
 {
@@ -105,7 +106,8 @@ void AboutLayer::loadIcon()
             continue;
         }
 
-        m_Icon = UI::loadTexture(iconPath);
+        m_IconImage = UI::decodeImage(iconPath);
+        m_Icon = UI::uploadTexture(m_IconImage);
         if (m_Icon.valid())
         {
             spdlog::info("Loaded About dialog icon: {} ({}x{})",

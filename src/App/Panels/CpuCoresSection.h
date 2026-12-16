@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Domain/SamplingConfig.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SystemModel.h"
 #include "Domain/SystemSnapshot.h"
 
@@ -32,6 +33,12 @@ struct RenderContext
 
     // Smoothed per-core CPU percentages (vector indexed by core ID)
     std::vector<double>* smoothedPerCore = nullptr;
+
+    // The sensors placed on CPU Cores (#4876): each core's temperature on its card, the CPU's own (its package)
+    // on a line under the model name. Null before the first sensor read.
+    const Domain::SensorHomes* sensorHomes = nullptr;
+    // The sensor publication's generation, combined with chartDataGeneration for the cards that draw a temperature.
+    std::uint64_t sensorDataGeneration = 0;
 };
 
 /// Render the CPU Cores section with per-core utilization charts.

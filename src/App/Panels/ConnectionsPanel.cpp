@@ -1,5 +1,7 @@
 #include "ConnectionsPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/ConnectionCloseControl.h"
@@ -7,6 +9,7 @@
 #include "App/Panels/ProcessActionConfirm.h"
 #include "App/Panels/ProcessDetailsPanel_ActionHelpers.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/SamplingGate.h"
 #include "App/SyntheticScenario.h"
 #include "Core/Application.h"
@@ -83,10 +86,26 @@ void ConnectionsPanel::onAttach()
 void ConnectionsPanel::onDetach()
 {
     m_Sampler.reset(); // joins the sampler thread: the one place it is waited for
-    m_CloseControl.cancel();
+    // A close still running, or a refused one's retry, holds a pointer to m_Actions, which a later onAttach() replaces
+    // (#4417): the control stops and waits for the close, and drops the retry, before the actions go. Waiting here is
+    // as the Processes table's row actions wait at its detach: detach is the exit, after the window is hidden, and no
+    // frame draws after it. The close is one helper round trip, and a UAC prompt's wait is stopped, not waited out.
+    m_CloseControl.shutdown();
+    m_Actions.reset();
+    m_CanClose = false;
+    m_CloseKey = Platform::ConnectionCloseKey::SocketInode;
     m_Gate.reset();
     m_Publication.reset();
     m_Model.reset();
+    // The table's rows were built against the old model's versions, and a new model counts from 1 again: its first
+    // generation would match them by number and the old rows would stay (#4417). The rows start over, as at the first
+    // attach. The user's sort and filter stay: the table keeps its sort indicator, and reads the sort only when the
+    // user changes it, so a reset sort would order the rows other than the header shows.
+    ConnectionsViewState fresh;
+    fresh.filter = std::move(m_ViewState.filter);
+    fresh.sortColumn = m_ViewState.sortColumn;
+    fresh.sortAscending = m_ViewState.sortAscending;
+    m_ViewState = std::move(fresh);
 }
 
 void ConnectionsPanel::onEvent(Core::Event& event)
@@ -103,10 +122,10 @@ void ConnectionsPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
-            setActive(e.tabName() == "Connections");
+            setActive(e.tab() == MainTab::Connections);
             return false;
         });
     // Sampled at the interval chosen in Settings, like every live figure (#2731).
@@ -190,6 +209,15 @@ void ConnectionsPanel::renderCloseResultLine()
     if (result.empty())
     {
         return;
+    }
+    if (result.failed())
+    {
+        if (ResultLine::drawDismiss())
+        {
+            m_CloseControl.dismissResult();
+            return;
+        }
+        ImGui::SameLine();
     }
     // The colour comes from the result's flag, not its text (#1203).
     ImGui::TextColored(result.ok ? scheme.textSuccess : scheme.textError, "%s", result.text.c_str());

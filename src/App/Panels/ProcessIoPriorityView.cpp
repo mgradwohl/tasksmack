@@ -60,7 +60,7 @@ void ProcessIoPriorityView::render(Platform::IProcessActions* actions,
     // Its own ID scope: the nice control above has an "Apply" button too.
     ImGui::PushID("io_priority");
 
-    const std::string currentDetail = currentText(currentNice, schedPolicy);
+    const std::string& currentDetail = cachedCurrentText(currentNice, schedPolicy);
 
     // One slider for class and level, highest priority at the left like the nice slider. Without the
     // privilege Realtime needs it starts at Best-effort 0, and a process already in Realtime shows beyond

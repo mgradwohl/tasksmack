@@ -1,6 +1,8 @@
 #include "ProcessesPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
 #include "App/KeyboardInput.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/ExitingProcessRows.h"
@@ -41,6 +43,7 @@
 #include "App/Panels/ProcessTypeColor.h"
 #include "App/Panels/ProcessWaitChainDialog.h"
 #include "App/Panels/RefusalOffer.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/RunTaskDialog.h"
 #include "App/Panels/RunTaskHistory.h"
 #include "App/Panels/SessionActionControl.h"
@@ -58,6 +61,7 @@
 #include "Core/ApplicationEvents.h"
 #include "Core/ConfigDirOverride.h"
 #include "Core/Event.h"
+#include "Domain/AlertTaps.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/DeferredProbe.h"
 #include "Domain/GPUModel.h"
@@ -140,7 +144,7 @@ constexpr std::string_view COLUMNS_LABEL = ICON_FA_TABLE_COLUMNS " Columns";
 constexpr const char* COLUMNS_POPUP_ID = "##ColumnsMenu";
 constexpr const char* SORT_MENU_POPUP_ID = "##SortMenu"; // F6 (#3097)
 constexpr const char* ROW_MENU_POPUP_ID = "##ProcessRowMenu";
-constexpr const char* FILTER_HINT = ICON_FA_MAGNIFYING_GLASS "  Filter by name, command or user...";
+constexpr const char* FILTER_HINT = ICON_FA_MAGNIFYING_GLASS "  Filter by name, PID, command or user...";
 // Tree view's Expand all and Collapse all (#838): icon buttons, explained by their tooltips.
 constexpr const char* EXPAND_ALL_BUTTON = ICON_FA_ANGLES_DOWN "##ExpandAll";
 constexpr const char* COLLAPSE_ALL_BUTTON = ICON_FA_ANGLES_UP "##CollapseAll";
@@ -205,7 +209,7 @@ void drawPrimaryRowMarker(const ImVec4& color)
     const ProcessRowSelection::Marker marker = ProcessRowSelection::markerFor(
         ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), drawList->GetClipRectMin().x, drawList->GetClipRectMax().x, ImGui::GetFontSize());
     const ImU32 col = ImGui::ColorConvertFloat4ToU32(color);
-    drawList->AddRect(marker.outlineMin, marker.outlineMax, col, 0.0F, ImDrawFlags_None, marker.outlineThickness);
+    drawList->AddRect(marker.outlineMin, marker.outlineMax, col, 0.0F, marker.outlineThickness);
     drawList->AddRectFilled(marker.barMin, marker.barMax, col);
     ImGui::TablePopBackgroundChannel();
 }
@@ -630,7 +634,7 @@ void priorityCell(const Domain::ProcessSnapshot& proc, const RowFormatCache& /*f
 
 /// The owner, left-aligned: its user name, or "CORP\alice" when two accounts with processes share that
 /// name (RowFormatCache::qualifiedUser, #3328). The unreadable dash, saying why on hover, when no account
-/// could be read for it (#4754).
+/// could be read for it (#4754). An account that was worked out, not read, says so on hover (#4786).
 void userCell(const Domain::ProcessSnapshot& proc, const RowFormatCache& fmt, const ProcessCellWidths& widths)
 {
     if (proc.user.empty())
@@ -639,6 +643,10 @@ void userCell(const Domain::ProcessSnapshot& proc, const RowFormatCache& fmt, co
         return;
     }
     renderLeftAlignedText(fmt.qualifiedUser.empty() ? std::string_view{proc.user} : std::string_view{fmt.qualifiedUser}, fmt.userWidth);
+    if (proc.userInferred)
+    {
+        setUnavailableReasonTooltip(ProcessRowFormat::USER_INFERRED_CELL_REASON);
+    }
 }
 
 /// The command line, left-aligned, or the name in brackets when there is none
@@ -1070,6 +1078,7 @@ ProcessesPanel::~ProcessesPanel()
         m_Sampler->stop();
         m_Sampler.reset();
     }
+    m_AlertTap.reset(); // it holds the model
     m_ProcessModel.reset();
 }
 
@@ -1215,6 +1224,11 @@ void ProcessesPanel::onAttach()
     };
     m_Sampler = std::make_unique<Domain::BackgroundSampler>(samplerCfg);
     m_Sampler->addSamplable(m_ProcessModel, "processes");
+    if (m_Alerts != nullptr)
+    {
+        m_AlertTap = Domain::makeProcessAlertTap(m_ProcessModel, m_Alerts);
+        m_Sampler->addSamplable(m_AlertTap, "alerts");
+    }
     m_Sampler->start();
 
     // The saved columns, handed to the table on its first frame as a Columns menu request is: ShellLayer
@@ -1291,6 +1305,8 @@ void ProcessesPanel::adoptPlatform()
     // The UDP event trace's collector (#1492), started by the hook if Settings had it on; the toggle
     // and detach go through this panel from here.
     m_UdpCollector = std::move(contents->udpCollector);
+    // A new collector's versions start over and may equal the last one's: read its problem afresh (#4382).
+    m_UdpProblemVersion = 0;
 #ifndef _WIN32
     // Adopted, and no collector: a Standard session, since only TaskSmack started as root loads the counter (#3580).
     // The setting stays on offer, and counts from the next Administrator session; Settings says what it needs. Only
@@ -1302,7 +1318,7 @@ void ProcessesPanel::adoptPlatform()
             .unsupported = false,
             .problem = "Needs TaskSmack started as administrator: TaskSmack (Administrator), or sudo",
         };
-        publishUdpCountingStatus(m_UdpStatus);
+        raiseUdpStatus();
     }
 #endif
     // The icons beside the names (#1800), loaded on their own worker as rows are first drawn.
@@ -1414,7 +1430,46 @@ void ProcessesPanel::onDetach()
         m_UdpCollector->stop();
     }
     m_UdpCollector.reset();
+    m_AlertTap.reset(); // it holds the model
     m_ProcessModel.reset();
+    forgetAdoptedGenerations();
+}
+
+void ProcessesPanel::forgetAdoptedGenerations()
+{
+    // A later onAttach() makes a new model, whose versions count from 0 again (#4417). Anything kept here keyed on the old
+    // model's versions would match the new one's by number: the first generation of the new model would read as adopted
+    // already (firstSnapshotAdopted() true at once, with the old capabilities), the generation numbered as the last one
+    // adopted would be skipped, and the cell texts, meters and app memberships stamped with it would be shown as current.
+    // So the panel goes back to how it was before its first attach, and the next attach adopts from the seed on.
+    m_CachedRenderSnapshots = std::make_shared<const std::vector<Domain::ProcessSnapshot>>();
+    m_CachedSnapshotVersion = std::numeric_limits<std::uint64_t>::max();
+    m_CachedCapabilities = {};
+    m_CachedGpuSupport = {};
+    m_CachedRowHistory.reset();
+    m_PlatformFailure.clear(); // the last start hook's failure isn't the next one's
+    m_AppGeneration.reset();
+    m_AppGenerationVersion = std::numeric_limits<std::uint64_t>::max();
+    m_AppMembership = {};
+    m_AppMembershipVersion = std::numeric_limits<std::uint64_t>::max();
+    m_AppMembershipPid = -1;
+    m_AppMembershipStartTicks = 0;
+    // The exited and stuck rows were worked out between the old model's generations.
+    m_PreviousGeneration.reset();
+    m_PreviousGenerationAdoptedAt = 0.0;
+    static_cast<void>(m_ExitingRows.clear());
+    m_StuckProcesses = {};
+    m_DisplaySnapshots = m_CachedRenderSnapshots;
+    m_LiveRowCount = 0;
+    m_DisplayBuiltForVersion = std::numeric_limits<std::uint64_t>::max(); // m_DisplayVersion keeps counting: never reused
+    // The rows shown changed (to none), so the filter, sort and tree caches keyed on the display rebuild: the frames
+    // drawn before the new seed would otherwise index the empty list through the old one's order.
+    ++m_DisplayVersion;
+    m_MeterMaximaVersion = std::numeric_limits<std::uint64_t>::max();
+    m_RowFormatCache.clear();
+    m_RowFormatCachePrunedVersion = std::numeric_limits<std::uint64_t>::max();
+    m_SharedUserNames.clear();
+    m_DisplayFreeze.reset();
 }
 
 void ProcessesPanel::applyUdpEventTrace(bool enabled)
@@ -1429,9 +1484,10 @@ void ProcessesPanel::logUdpSwitch(const std::optional<UdpTraceSwitch::Outcome>& 
 {
     // A start the OS refused is logged by the collector, with why; only a switch that threw or had no
     // thread to run on is logged here.
-    if (outcome.has_value() && !outcome->error.empty())
+    if (outcome.has_value() && !outcome->result.has_value())
     {
-        spdlog::warn("ProcessesPanel: couldn't {} the UDP event trace: {}", outcome->enabled ? "start" : "stop", outcome->error);
+        spdlog::warn(
+            "ProcessesPanel: couldn't {} the UDP event trace: {}", outcome->enabled ? "start" : "stop", outcome->result.error_or(""));
     }
 }
 
@@ -1453,12 +1509,12 @@ void ProcessesPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
             // Only the drawing follows the tab: the sampler runs at the refresh setting whichever tab
             // is shown (#2731), so there is no relaxed cadence to catch up from on coming back.
-            m_IsActiveTab = (e.tabName() == "Processes");
+            m_IsActiveTab = (e.tab() == MainTab::Processes);
             // A freeze belongs to the pane being looked at; leaving it must not leave it frozen (#928).
             m_DisplayFreeze.reset();
             return false;
@@ -1497,6 +1553,13 @@ void ProcessesPanel::onEvent(Core::Event& event)
     // format cache, and colours are read from the theme every frame. Neither needs new process data.
 }
 
+void ProcessesPanel::raiseUdpStatus()
+{
+    // For Settings, which keeps what the last one said (#3366, #4603).
+    Core::UdpCountingStatusChangedEvent event(m_UdpStatus.delivering, m_UdpStatus.unsupported, m_UdpStatus.problem);
+    raiseEvent(event);
+}
+
 void ProcessesPanel::onUpdate(float deltaTime)
 {
     // The UDP event trace's switch (#3155): a finished one taken in, and one asked for meanwhile started.
@@ -1504,15 +1567,29 @@ void ProcessesPanel::onUpdate(float deltaTime)
     // What the UDP counter is doing, for Settings (#3366): three reads under the collector's own short lock, no I/O.
     if (m_UdpCollector)
     {
-        UdpCountingStatus status{
-            .delivering = m_UdpCollector->isDelivering(),
-            .unsupported = m_UdpCollector->unsupported(),
-            .problem = m_UdpCollector->problem(),
-        };
-        if (status != m_UdpStatus)
+        // The problem text is read only when the collector says it changed (#4382): unelevated on Windows it is a
+        // 40-character string, which costs an allocation each frame. A collector with no version (0) is read every frame.
+        const std::uint64_t problemVersion = m_UdpCollector->problemVersion();
+        const bool problemStale = problemVersion == 0 || problemVersion != m_UdpProblemVersion;
+        const bool delivering = m_UdpCollector->isDelivering();
+        const bool unsupported = m_UdpCollector->unsupported();
+        std::string problem;
+        if (problemStale)
         {
-            m_UdpStatus = status;
-            publishUdpCountingStatus(std::move(status));
+            problem = m_UdpCollector->problem();
+            m_UdpProblemVersion = problemVersion;
+            ++m_UdpProblemReads;
+        }
+        if (delivering != m_UdpStatus.delivering || unsupported != m_UdpStatus.unsupported ||
+            (problemStale && problem != m_UdpStatus.problem))
+        {
+            m_UdpStatus.delivering = delivering;
+            m_UdpStatus.unsupported = unsupported;
+            if (problemStale)
+            {
+                m_UdpStatus.problem = std::move(problem);
+            }
+            raiseUdpStatus();
         }
     }
     static_cast<void>(m_RowOffer.tick(deltaTime)); // the line, and its offer, go when it runs out
@@ -1569,11 +1646,11 @@ void ProcessesPanel::onUpdate(float deltaTime)
     // each until it fires or gives up.
     if (m_StartupSelection.pending())
     {
-        applyPendingSelection(m_StartupSelection, m_StartupSelectionShowsDetails, "startup selection");
+        applyPendingSelection(m_StartupSelection, m_StartupSelectionShowsDetails, true, "startup selection");
     }
     if (m_RequestedSelection.pending())
     {
-        applyPendingSelection(m_RequestedSelection, false, "requested selection");
+        applyPendingSelection(m_RequestedSelection, false, false, "requested selection");
     }
 }
 
@@ -1588,7 +1665,10 @@ void ProcessesPanel::requestSelection(SelectOverride::Target target)
     m_RequestedSelection = SelectOverride::Pending(std::move(target));
 }
 
-void ProcessesPanel::applyPendingSelection(SelectOverride::Pending& pending, const bool showDetails, const std::string_view what)
+void ProcessesPanel::applyPendingSelection(SelectOverride::Pending& pending,
+                                           const bool showDetails,
+                                           const bool sendsTab,
+                                           const std::string_view what)
 {
     const std::vector<Domain::ProcessSnapshot>& snapshots = *m_CachedRenderSnapshots;
     const SelectOverride::Pending::Step step = pending.onSnapshot(m_CachedSnapshotVersion, snapshots);
@@ -1599,9 +1679,12 @@ void ProcessesPanel::applyPendingSelection(SelectOverride::Pending& pending, con
         spdlog::info("ProcessesPanel: {} found PID {} ({})", what, id.pid, snapshots[*step.match].name);
         m_Selection.selectOnly(id);
         selectProcess(id);
-        if (showDetails)
+        // The Process Details tab it asked for (TASKSMACK_DETAILS_TAB, #1559) rides on the same event (#4603): with
+        // showDetails, as the row menu's Details; without (TASKSMACK_TAB named another tab), it only picks the tab.
+        const std::optional<SelectOverride::DetailsTab> fired = pending.takeFiredTab();
+        if (const std::optional<SelectOverride::DetailsTab> tab = sendsTab ? fired : std::nullopt; showDetails || tab.has_value())
         {
-            Core::ShowProcessDetailsEvent event;
+            Core::ShowProcessDetailsEvent event(tab, showDetails);
             raiseEvent(event);
         }
     }
@@ -1621,9 +1704,14 @@ void ProcessesPanel::adoptNewerSnapshots()
     }
     // Detect and copy new data in a single lock acquisition. tryCopySnapshotsIfNewer() checks the
     // published version lock-free first, so a call with nothing new costs one atomic load.
+    // Before anything is adopted, the model's version 0 counts as seen: it is the empty list a model starts with, not a
+    // sample, and adopting it would make firstSnapshotAdopted() true with the default capabilities before the seed
+    // arrives, at the first attach and at a later one alike (#4417). The seed is version 1.
+    const bool adoptedAny = m_CachedSnapshotVersion != std::numeric_limits<std::uint64_t>::max();
+    const std::uint64_t lastSeenVersion = adoptedAny ? m_CachedSnapshotVersion : 0;
     std::uint64_t newVersion = m_CachedSnapshotVersion;
     if (m_ProcessModel->tryCopySnapshotsIfNewer(
-            m_CachedSnapshotVersion, m_CachedRenderSnapshots, newVersion, &m_CachedCapabilities, &m_CachedGpuSupport, &m_CachedRowHistory))
+            lastSeenVersion, m_CachedRenderSnapshots, newVersion, &m_CachedCapabilities, &m_CachedGpuSupport, &m_CachedRowHistory))
     {
         m_CachedSnapshotVersion = newVersion;
         // Which processes exited since the generation before, kept as dimmed rows for a moment (#3060): only
@@ -1865,11 +1953,13 @@ void ProcessesPanel::renderContent()
         m_CachedFilteredIndices.clear();
         m_CachedFilteredIndices.reserve(currentSnapshots.size());
 
-        // Case-insensitive, in the name, the command line or the owner's account, as the user guide says (#838, #3328)
+        // Case-insensitive, in the name, the command line or the owner's account, or the start of the PID, as the user
+        // guide says (#838, #3328, #4757)
         for (size_t i = 0; i < currentSnapshots.size(); ++i)
         {
             const Domain::ProcessSnapshot& candidate = currentSnapshots[i];
             if (ProcessFilterCache::matches(candidate.name, candidate.command, candidate.userDomain, candidate.user, searchTerm) ||
+                ProcessFilterCache::matchesPid(candidate.pid, searchTerm) ||
                 m_Pins.contains(candidate.name)) // a pinned process stays in view (#3061)
             {
                 m_CachedFilteredIndices.push_back(i);
@@ -1932,7 +2022,8 @@ void ProcessesPanel::renderContent()
     SessionActionControl* const sessionActions =
         (m_UserSessions != nullptr && m_GroupBy == ProcessGrouping::GroupBy::User) ? m_UserSessions->actions() : nullptr;
     const bool sessionBusy = sessionActions != nullptr && sessionActions->busy();
-    const bool showSessionResult = sessionActions != nullptr && !sessionBusy && !sessionActions->result().empty();
+    // Not while a row action runs: the line is its progress, and a session's retry beside it would read as its own (#4757).
+    const bool showSessionResult = sessionActions != nullptr && !sessionBusy && !rowActionRunning() && !sessionActions->result().empty();
     // "Authenticate and retry" beside a refused action's line (#2308) takes its room from the status, or, with no
     // helper to retry it, "Restart as administrator..." in its place (#3658): a row action's, or the Group: User
     // session action's (#3669).
@@ -1971,11 +2062,18 @@ void ProcessesPanel::renderContent()
                                 style.ItemSpacing.x + listSegmentWidth + treeSegmentWidth + foldButtonsWidth +
                                 (offerRetryButton ? retryButtonWidth + style.ItemSpacing.x : 0.0F);
 
+    // A failure stays until the next action or its Dismiss button (#4757), which takes its room from the status too.
+    const bool batchRunning = rowActionRunning();
+    const bool showActionResult = !batchRunning && m_RowOffer.lineShown() && !m_RowActionResult.empty();
+    const bool offerDismiss = !batchRunning && !sessionBusy &&
+                              (showSessionResult ? sessionActions->result().failed() : showActionResult && m_RowActionResult.failed());
+    const float dismissWidth =
+        offerDismiss ? ImGui::CalcTextSize(ResultLine::DISMISS_LABEL, nullptr, true).x + (style.FramePadding.x * 2.0F) + style.ItemSpacing.x
+                     : 0.0F;
+
     // An action's result takes no more room than the count text it stands in for, ellipsized with
     // the full text as its tooltip, so a long platform error cannot push the controls off-screen.
     // While a batch runs (#2142), its progress stands there instead, uncoloured.
-    const bool batchRunning = rowActionRunning();
-    const bool showActionResult = !batchRunning && m_RowOffer.lineShown() && !m_RowActionResult.empty();
     const std::string* statusSource = &m_CachedSummaryStr;
     const Detail::ActionResultMessage* shownResult = nullptr; // the result the line shows, in its colour
     if (batchRunning)
@@ -2004,7 +2102,7 @@ void ProcessesPanel::renderContent()
                           : summaryW;
     const float statusMinX = ImGui::GetCursorPosX();
     const ProcessTableLayout::ToolbarStatusLayout statusLayout =
-        ProcessTableLayout::layoutToolbarStatus(statusMinX, rightEdgeX, controlsWidth, style.ItemSpacing.x, textW, summaryW);
+        ProcessTableLayout::layoutToolbarStatus(statusMinX, rightEdgeX, controlsWidth + dismissWidth, style.ItemSpacing.x, textW, summaryW);
     // While Ctrl freezes the pane (#928) the paused label sits left of the status text, so the text
     // and the controls keep their places. On a row too narrow for the full label it shrinks to its icon.
     auto pausedForm = ProcessTableLayout::PausedLabelForm::Hidden;
@@ -2072,6 +2170,21 @@ void ProcessesPanel::renderContent()
             UI::setClipboardUtf8(m_RowWithheldPath);
         }
         ImGui::SetItemTooltip("Copy its path, to open it yourself");
+    }
+    if (offerDismiss)
+    {
+        ImGui::SameLine();
+        if (ResultLine::drawDismiss())
+        {
+            if (showSessionResult)
+            {
+                sessionActions->dismissResult();
+            }
+            else
+            {
+                dismissRowResult();
+            }
+        }
     }
 
     // Group by (#3068): processes under group header rows with Σ totals.
@@ -2614,11 +2727,6 @@ void ProcessesPanel::publishPriorityChanges()
 size_t ProcessesPanel::processCount() const
 {
     return m_ProcessModel ? m_ProcessModel->processCount() : 0;
-}
-
-bool ProcessesPanel::hasReducedPrivileges() const
-{
-    return processCapabilities().hasReducedPrivileges;
 }
 
 void ProcessesPanel::setGpuModel(const std::shared_ptr<const Domain::GPUModel>& gpuModel)
