@@ -16,6 +16,9 @@
 // incompatible function-pointer type is undefined behavior and fails indirect-call CFI. It must be
 // outside every namespace to be the same type as Xlib's ::_XDisplay.
 struct _XDisplay; // NOLINT(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp) -- Xlib's own name
+// Xlib's XErrorEvent, a typedef of an unnamed struct, which takes the typedef's name for linkage: declared the same way,
+// so an error handler's type matches Xlib's XErrorHandler exactly.
+struct XErrorEvent;
 #endif
 
 namespace Core::X11WindowManager
@@ -56,6 +59,16 @@ using XGetWindowPropertyFn = int (*)(::_XDisplay* display,
                                      unsigned long* bytesAfter,
                                      unsigned char** data);
 using XFreeFn = int (*)(void* data);
+using XErrorHandlerFn = int (*)(::_XDisplay* display, ::XErrorEvent* event);
+using XSetErrorHandlerFn = XErrorHandlerFn (*)(XErrorHandlerFn handler);
+using XSyncFn = int (*)(::_XDisplay* display, int discard);
+
+/// Ignores an X error: one a read of another client's window can raise (BadWindow once it is gone), which Xlib's
+/// default handler would answer with exit().
+int ignoreXError(::_XDisplay* /*display*/, ::XErrorEvent* /*event*/)
+{
+    return 0;
+}
 
 /// dlsym() into the already-loaded libX11, cast to `Fn`.
 template<typename Fn> [[nodiscard]] Fn lookup(void* library, const char* name) noexcept
@@ -160,9 +173,19 @@ std::optional<std::string> windowManagerName(SDL_Window* window)
     const auto rootWindow = lookup<XRootWindowFn>(library, "XRootWindow");
     const auto getWindowProperty = lookup<XGetWindowPropertyFn>(library, "XGetWindowProperty");
     const auto xFree = lookup<XFreeFn>(library, "XFree");
+    const auto setErrorHandler = lookup<XSetErrorHandlerFn>(library, "XSetErrorHandler");
+    const auto sync = lookup<XSyncFn>(library, "XSync");
     std::optional<std::string> name;
-    if (internAtom != nullptr && defaultRootWindow != nullptr && getWindowProperty != nullptr && xFree != nullptr)
+    if (internAtom != nullptr && defaultRootWindow != nullptr && getWindowProperty != nullptr && xFree != nullptr &&
+        setErrorHandler != nullptr && sync != nullptr)
     {
+        // The window the root names belongs to another client, the window manager, and may be gone (one that exited
+        // or was replaced can leave a stale id): a read of it raises BadWindow, which Xlib's default handler answers
+        // with exit(). So the reads run under a handler that ignores errors, the requests before them flushed to the
+        // handler in place, and theirs collected before it is put back. Process-wide while it runs: the main thread
+        // only, as SDL's X11 calls are.
+        static_cast<void>(sync(display, X_FALSE));
+        const XErrorHandlerFn previous = setErrorHandler(&ignoreXError);
         // One property of @p owner: its items' bytes when it has the type and format asked for, else nothing.
         const auto readProperty = [&](XWindowId owner, XAtom property, XAtom type, int format) -> std::optional<std::string>
         {
@@ -195,16 +218,29 @@ std::optional<std::string> windowManagerName(SDL_Window* window)
         const XAtom utf8String = internAtom(display, "UTF8_STRING", X_TRUE);
         const XWindowId root =
             (screenNumber >= 0 && rootWindow != nullptr) ? rootWindow(display, screenNumber) : defaultRootWindow(display);
+        // The window a _NET_SUPPORTING_WM_CHECK property names, or 0 for none.
+        const auto checkWindowOf = [&](XWindowId owner) -> XWindowId
+        {
+            const std::optional<std::string> check = readProperty(owner, supportingCheck, X_ATOM_TYPE_WINDOW, FORMAT_32);
+            XWindowId window = 0;
+            if (check.has_value() && check->size() == sizeof(window))
+            {
+                std::memcpy(&window, check->data(), sizeof(window));
+            }
+            return window;
+        };
         if (supportingCheck != 0 && wmName != 0 && utf8String != 0)
         {
-            const std::optional<std::string> check = readProperty(root, supportingCheck, X_ATOM_TYPE_WINDOW, FORMAT_32);
-            if (check.has_value() && check->size() == sizeof(unsigned long))
+            // EWMH: the check window names itself too, so a stale id (now another client's window, or none) is told
+            // from the window manager's own.
+            const XWindowId checkWindow = checkWindowOf(root);
+            if (checkWindow != 0 && checkWindowOf(checkWindow) == checkWindow)
             {
-                unsigned long checkWindow = 0;
-                std::memcpy(&checkWindow, check->data(), sizeof(checkWindow));
                 name = readProperty(checkWindow, wmName, utf8String, 8);
             }
         }
+        static_cast<void>(sync(display, X_FALSE));
+        static_cast<void>(setErrorHandler(previous));
     }
     dlclose(library); // Drops only the reference RTLD_NOLOAD added
     return name;
