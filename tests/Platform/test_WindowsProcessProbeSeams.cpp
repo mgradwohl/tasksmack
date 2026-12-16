@@ -1075,15 +1075,15 @@ TEST_F(WindowsProcessProbeSeamTest, AWorkedOutOwnerHasTheProcesssOwnReadTriedUnt
     EXPECT_EQ(find(probe.enumerate()).user, "alice");
     EXPECT_EQ(fake().tokenOpens, opens + 4);
 
-    fake().user = L"bob";
+    fake().user = L"bob"; // Its account renamed: the name follows, through the account name cache
     for (int refresh = 0; refresh < 3; ++refresh)
     {
         fake().now += std::chrono::hours{1};
         const ProcessCounters process = find(probe.enumerate());
-        EXPECT_EQ(process.user, "alice");
+        EXPECT_EQ(process.user, "bob");
         EXPECT_FALSE(process.userInferred);
     }
-    EXPECT_EQ(fake().tokenOpens, opens + 4) << "read once it succeeded, never again";
+    EXPECT_EQ(fake().tokenOpens, opens + 4) << "the token read once it gave the SID, never again";
 }
 
 TEST_F(WindowsProcessProbeSeamTest, AProcessThatCanBeReadIsNeverWorkedOut)
@@ -1936,52 +1936,51 @@ TEST_F(WindowsProcessProbeSeamTest, AFailedLookupIsNotCachedAndIsAskedAgain)
     EXPECT_EQ(fake().lookupCalls, 2);
 }
 
-// A process's owner is read once (#5180), so a renamed account shows its new name on the processes read after the
-// cached name expires; one read before keeps the name it was read with.
+// A running process shows its renamed account's new name once the cached name expires. Its token is read once
+// (#5180): later refreshes name the SID it gave through the account name cache.
 TEST_F(WindowsProcessProbeSeamTest, ARenamedAccountShowsItsNewNameOnceTheCachedNameExpires)
 {
     fake().sidRid = 1001;
     WindowsProcessProbe probe(fakeFunctions());
+    const int opens = fake().tokenOpens;
     EXPECT_EQ(find(probe.enumerate()).user, "alice");
 
     fake().user = L"alicia"; // The same SID, renamed
     fake().now += std::chrono::minutes(1);
-    fake().processes.push_back(processWithPid(PID + 4));
-    auto processes = probe.enumerate();
-    const auto byPid = [&processes](DWORD pid)
-    {
-        return std::ranges::find(processes, static_cast<std::int32_t>(pid), &ProcessCounters::pid)->user;
-    };
-    EXPECT_EQ(byPid(PID + 4), "alice") << "the cached name";
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
     EXPECT_EQ(fake().lookupCalls, 1);
 
     fake().now += std::chrono::seconds(Domain::Sampling::ACCOUNT_NAME_CACHE_TTL_SECONDS);
-    fake().processes.push_back(processWithPid(PID + 8));
-    processes = probe.enumerate();
-    EXPECT_EQ(byPid(PID + 8), "alicia");
-    EXPECT_EQ(byPid(PID), "alice") << "read once, before the rename";
+    EXPECT_EQ(find(probe.enumerate()).user, "alicia");
     EXPECT_EQ(fake().lookupCalls, 2);
+    EXPECT_EQ(fake().tokenOpens, opens + 1) << "the token read once";
 }
 
 // --- Owner and command line cadence (#5180) ------------------------------------------------------
 
-// The owner is read with a process's first details and never again: a primary token's user can't change.
+// The owner's token is read with a process's first details and never again: a primary token's user can't change.
+// Each later heavy refresh names the SID it gave through the account name cache, asking the LSA only once the cached
+// name is a TTL old.
 TEST_F(WindowsProcessProbeSeamTest, TheOwnerIsReadOnceItsReadSucceeds)
 {
     WindowsProcessProbe probe(fakeFunctions());
     const int opens = fake().tokenOpens; // The probe's own elevation check, at construction
     EXPECT_EQ(find(probe.enumerate()).user, "alice");
     EXPECT_EQ(fake().tokenOpens, opens + 1);
+    EXPECT_EQ(fake().lookupCalls, 1);
 
-    fake().user = L"bob";
     const int heavyReads = fake().affinityReads;
+    fake().now += 2 * heavyTtl(); // Past a heavy refresh, within the name cache's TTL
+    EXPECT_EQ(find(probe.enumerate()).user, "alice");
+    EXPECT_EQ(fake().lookupCalls, 1) << "named from the cache";
     for (int refresh = 0; refresh < 3; ++refresh)
     {
-        fake().now += std::chrono::hours(1); // Past every TTL
+        fake().now += std::chrono::hours(1); // Past every TTL, the name cache's too
         EXPECT_EQ(find(probe.enumerate()).user, "alice");
     }
-    EXPECT_EQ(fake().affinityReads, heavyReads + 3) << "three heavy refreshes";
-    EXPECT_EQ(fake().tokenOpens, opens + 1) << "none of which read the owner";
+    EXPECT_EQ(fake().affinityReads, heavyReads + 4) << "four heavy refreshes";
+    EXPECT_EQ(fake().lookupCalls, 4) << "named again once its cached name expired";
+    EXPECT_EQ(fake().tokenOpens, opens + 1) << "none of which read the token";
 }
 
 // A read that fails (here the token's user) is no owner: each heavy refresh reads it again until one succeeds.
@@ -3272,8 +3271,9 @@ std::vector<Windows::TopLevelWindow>& fakeWindows()
     return windows;
 }
 
-// #5180: a process that opens a new visible top-level window is looked at on the next sample, however long its wait,
-// and its back-off starts over. The same windows, or fewer, change nothing.
+// #5180: a process that shows more of the windows the lookup reads than it has since its back-off last started over is
+// looked at on that sample, however long its wait, and its back-off starts over. The same windows, fewer, or a window
+// closed and opened again change nothing.
 TEST_F(WindowsProcessAppIdentityTest, ANewVisibleWindowStartsTheBackOffOver)
 {
     const std::chrono::milliseconds ttl = heavyTtl();
@@ -3315,18 +3315,64 @@ TEST_F(WindowsProcessAppIdentityTest, ANewVisibleWindowStartsTheBackOffOver)
     (void) probe.enumerate();
     EXPECT_EQ(fakeApps().walks, 5);
     fake().now += std::chrono::seconds(1);
-    fakeWindows() = {{.pid = PID}, {.pid = PID}}; // And one opened again: a look
+    fakeWindows() = {{.pid = PID}, {.pid = PID}}; // And opened again: no more than it had, so no look
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 5);
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}, {.pid = PID}, {.pid = PID}}; // More than it had: a look
     (void) probe.enumerate();
     EXPECT_EQ(fakeApps().walks, 6);
 
     fakeApps().windowIds[PID] = "Contoso.Editor";
     fake().now += std::chrono::seconds(1);
-    fakeWindows() = {{.pid = PID}, {.pid = PID}, {.pid = PID}};
+    fakeWindows() = {{.pid = PID}, {.pid = PID}, {.pid = PID}, {.pid = PID}};
     EXPECT_EQ(find(probe.enumerate()).appUserModelId, "Contoso.Editor");
     fake().now += std::chrono::seconds(1);
-    fakeWindows() = {{.pid = PID}, {.pid = PID}, {.pid = PID}, {.pid = PID}};
+    fakeWindows() = {{.pid = PID}, {.pid = PID}, {.pid = PID}, {.pid = PID}, {.pid = PID}};
     (void) probe.enumerate();
     EXPECT_EQ(fakeApps().walks, 7) << "found once: no window makes it look again";
+}
+
+// #5180: windows the lookup never reads don't start the back-off over. An owned popup (a tooltip, menu or dropdown)
+// coming and going as the pointer moves, or a window that stops answering, leaves the process on its wait.
+TEST_F(WindowsProcessAppIdentityTest, APopupOrHungWindowComingAndGoingDoesntStartTheBackOffOver)
+{
+    const std::chrono::milliseconds ttl = heavyTtl();
+    fakeWindows() = {{.pid = PID}};
+    WindowsProcessProbeFunctions functions = appFunctions();
+    functions.system.topLevelWindows = [](std::vector<Windows::TopLevelWindow>& windows)
+    {
+        windows = fakeWindows();
+    };
+    WindowsProcessProbe probe(functions);
+    (void) probe.enumerate(); // Listed
+    (void) probe.enumerate();
+    fake().now += ttl;
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 2) << "two looks: the next waits WINDOW_APP_ID_SECOND_RETRY_SECONDS";
+
+    for (int second = 1; second < Domain::Sampling::WINDOW_APP_ID_SECOND_RETRY_SECONDS; ++second)
+    {
+        fake().now += std::chrono::seconds(1);
+        switch (second % 3)
+        {
+        case 0:
+            fakeWindows() = {{.pid = PID}, {.pid = PID, .owned = true}}; // A tooltip shows
+            break;
+        case 1:
+            fakeWindows() = {{.pid = PID}, {.pid = PID, .owned = true}, {.pid = PID, .owned = true}}; // And a menu
+            break;
+        default:
+            fakeWindows() = {{.pid = PID}, {.pid = PID, .hung = true}}; // A window that stopped answering
+            break;
+        }
+        (void) probe.enumerate();
+    }
+    EXPECT_EQ(fakeApps().walks, 2) << "none of them is a window the lookup reads";
+    fake().now += std::chrono::seconds(1);
+    fakeWindows() = {{.pid = PID}};
+    (void) probe.enumerate();
+    EXPECT_EQ(fakeApps().walks, 3) << "looked at once its wait has passed, as before";
 }
 
 // #3705: a sample that looks for window IDs walks the desktop once, the Not responding check and the lookup

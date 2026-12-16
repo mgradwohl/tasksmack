@@ -354,11 +354,13 @@ class WindowsProcessProbe : public IProcessProbe
         std::string user;
         std::string userDomain;
         bool userInferred = false; // user was worked out (#4786), not read from the process
-        // user was read from the process's token (#5180): final, as a primary token's user can't change, so it isn't
-        // read again. A failed read, or an owner only worked out, leaves it false and the next heavy refresh reads.
+        // The token gave the owner's SID, kept in ownerSidKey (#5180): the SID is final, as a primary token's user can't
+        // change, so the token isn't read again; later heavy refreshes name the SID through m_AccountNames. A failed read,
+        // or an owner only worked out, leaves it false and the next heavy refresh reads the token.
         bool ownerRead = false;
         int ownerLooks = 0; // How often inferOwner() has looked for it
         std::chrono::steady_clock::time_point nextOwnerLook;
+        std::string ownerSidKey; // AccountNameCache::keyOf() of the owner's SID, once ownerRead (#5180)
         std::string command;
         // When the command line is next read (#5180): at once for a process first seen, then
         // PROCESS_COMMAND_LINE_REFRESH_SECONDS after each read that succeeds. A failed one waits for the next heavy refresh.
@@ -388,7 +390,9 @@ class WindowsProcessProbe : public IProcessProbe
         bool appNameRead = false;                                  // Whether appUserModelId was named (an empty name is asked again)
         int windowAppIdMisses = 0;                                 // Looks in a row that found no ID since the last new window (#5180)
         std::chrono::steady_clock::time_point nextWindowAppIdLook; // When its windows are next looked at
-        std::size_t visibleWindows = 0;                            // Its visible top-level windows in the last sample's walk (#5180)
+        // The most windows the lookup reads (visible, unowned, answering) it has shown since its back-off last started
+        // over (#5180): only more than that starts it over again, so a popup that comes and goes doesn't.
+        std::size_t idWindowsHighWater = 0;
 
         /// Take @p id as the process's AppUserModelID; a different one than before drops the name read for the
         /// old one, so the name follows the ID (updateAppIdentity() reads it again).
@@ -436,7 +440,8 @@ class WindowsProcessProbe : public IProcessProbe
     /// One window walk for the processes seen last sample that are unpackaged, have no AppUserModelID yet,
     /// and are due to be looked for (#3457); found IDs go into their cache entries. No walk when none is due. One that
     /// finds none waits a heavy TTL, then WINDOW_APP_ID_SECOND_RETRY_SECONDS, then WINDOW_APP_ID_LATER_RETRY_SECONDS each
-    /// time, until the process shows more visible top-level windows than last sample, which makes it due again (#5180).
+    /// time, until the process shows more of the windows the lookup reads (visible, unowned, answering) than it has since its
+    /// back-off last started over, which makes it due again (#5180).
     void lookForWindowAppIds(std::chrono::steady_clock::time_point now);
 
     /// Refresh TTL-cached details for a single process (opens a handle only when a TTL expired, or
@@ -455,6 +460,9 @@ class WindowsProcessProbe : public IProcessProbe
     /// it in the detail cache. One it can't name is looked at in its first samples, as a service may be listed a moment
     /// after its process starts, then every OPEN_REFUSED_RETRY_SECONDS. @p snapshot is the list @p entry is in.
     void inferOwner(const Windows::ProcessSnapshotEntry& entry, std::span<const std::byte> snapshot, ProcessCounters& counters);
+    /// The account the SID whose AccountNameCache::keyOf() is @p sidKey names, through m_AccountNames (#5180): the cached
+    /// name while it is fresh, else accountOfSid()'s lookup; nullopt without one.
+    [[nodiscard]] std::optional<AccountName> accountOfSidKey(const std::string& sidKey, std::chrono::steady_clock::time_point now);
     /// The account @p sid names, through m_AccountNames; nullopt without one.
     [[nodiscard]] std::optional<AccountName> accountOfSid(const std::vector<std::byte>& sid, std::chrono::steady_clock::time_point now);
     /// The SID of the account called @p name, through m_AccountSids; empty when it can't be found.

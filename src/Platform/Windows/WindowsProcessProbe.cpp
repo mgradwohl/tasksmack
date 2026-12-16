@@ -158,9 +158,19 @@ void leaveAppNameWork()
     return {.user = WinString::wideToUtf8(userName.data()), .domain = WinString::wideToUtf8(domainName.data())};
 }
 
+/// A process's owner as its token gives it: the account's name, and the SID it was named from (#5180).
+struct ProcessOwner
+{
+    AccountName name;
+    /// AccountNameCache::keyOf() of the token user's SID; empty without a name cache, or when the SID couldn't be
+    /// taken whole from the read.
+    std::string sidKey;
+};
+
 /// Get the account (owner) of a process: its user name and domain (#3310). With @p names, a SID it named
-/// less than its TTL before @p now isn't looked up again, and a successful lookup is stored in it (#2982).
-[[nodiscard]] AccountName
+/// less than its TTL before @p now isn't looked up again, and a successful lookup is stored in it (#2982), and the
+/// SID's key comes back with the name, so a later refresh can name it again without the token (#5180).
+[[nodiscard]] ProcessOwner
 getProcessOwner(const TokenFunctions& fns, HANDLE hProcess, AccountNameCache* names, std::chrono::steady_clock::time_point now)
 {
     if (hProcess == nullptr)
@@ -200,18 +210,20 @@ getProcessOwner(const TokenFunctions& fns, HANDLE hProcess, AccountNameCache* na
     TOKEN_USER tokenUser{};
     std::memcpy(&tokenUser, tokenInfo.data(), sizeof(TOKEN_USER));
     const std::span<const std::byte> sid = (names != nullptr) ? sidBytesIn(tokenInfo, tokenUser.User.Sid) : std::span<const std::byte>{};
+    ProcessOwner owner{.name = {}, .sidKey = AccountNameCache::keyOf(sid)};
     if (names != nullptr && !sid.empty())
     {
-        if (std::optional<AccountName> cached = names->find(sid, now))
+        if (std::optional<AccountName> cached = names->findKey(owner.sidKey, now))
         {
-            return std::move(*cached);
+            owner.name = std::move(*cached);
+            return owner;
         }
     }
 
-    AccountName owner = lookUpAccount(fns, tokenUser.User.Sid);
+    owner.name = lookUpAccount(fns, tokenUser.User.Sid);
     if (names != nullptr && !sid.empty())
     {
-        names->store(sid, owner, now);
+        names->store(sid, owner.name, now);
     }
     return owner;
 }
@@ -708,6 +720,7 @@ void collectTopLevelWindow(HWND window, std::vector<Windows::TopLevelWindow>& wi
     {
         found.pid = pid; // Whose window it is: the window AppUserModelID lookup counts each process's (#5180)
     }
+    found.owned = GetWindow(window, GW_OWNER) != nullptr; // Owned windows (popups) set no app ID the lookup reads
     found.hung = IsHungAppWindow(window) != FALSE;
     HWND hung = found.hung ? window : nullptr;
     if (hung == nullptr)
@@ -805,7 +818,7 @@ readThreadGroupAffinities(const ProcessFunctions& fns, std::span<const std::byte
 
 std::string WindowsProcessDetailReads::owner(const WindowsProcessProbeFunctions::Token& fns, HANDLE hProcess)
 {
-    return getProcessOwner(fns, hProcess, nullptr, {}).user;
+    return getProcessOwner(fns, hProcess, nullptr, {}).name.user;
 }
 
 std::string WindowsProcessDetailReads::owner(const WindowsProcessProbeFunctions::Token& fns,
@@ -813,7 +826,7 @@ std::string WindowsProcessDetailReads::owner(const WindowsProcessProbeFunctions:
                                              AccountNameCache& names,
                                              std::chrono::steady_clock::time_point now)
 {
-    return getProcessOwner(fns, hProcess, &names, now).user;
+    return getProcessOwner(fns, hProcess, &names, now).name.user;
 }
 
 std::wstring WindowsProcessDetailReads::imagePath(const WindowsProcessProbeFunctions::Process& fns, HANDLE hProcess)
@@ -1425,18 +1438,30 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         {
             updateSignature(cache, counters); // Asks for the image's check once its path is known (#3070)
         }
-        // The owner is read until a read succeeds, then never again (#5180): a primary token's user can't change.
-        // One only worked out (#4786) isn't final, so the process's own is still read on each heavy refresh.
+        // The token is read until it gives the owner's SID, then never again (#5180): a primary token's user can't
+        // change. Its name can (a renamed account), so each later heavy refresh names the kept SID through the account
+        // name cache, which opens no token and asks the LSA only once its entry is a TTL old. A name that can't be had
+        // then keeps the last one. One only worked out (#4786) isn't final: the process's own is still read.
         if (!cache.ownerRead)
         {
-            AccountName owner = getProcessOwner(m_Fns.token, hProcess, &m_AccountNames, now);
-            cache.ownerRead = canCache && !owner.user.empty();
-            if (!owner.user.empty() || !counters.userInferred) // what was worked out stays until the process's own is read
+            ProcessOwner owner = getProcessOwner(m_Fns.token, hProcess, &m_AccountNames, now);
+            if (canCache && !owner.sidKey.empty())
             {
-                counters.user = std::move(owner.user);
-                counters.userDomain = std::move(owner.domain);
+                cache.ownerSidKey = std::move(owner.sidKey);
+                cache.ownerRead = true;
+            }
+            if (!owner.name.user.empty() || !counters.userInferred) // what was worked out stays until the process's own is read
+            {
+                counters.user = std::move(owner.name.user);
+                counters.userDomain = std::move(owner.name.domain);
                 counters.userInferred = false;
             }
+        }
+        else if (std::optional<AccountName> name = accountOfSidKey(cache.ownerSidKey, now))
+        {
+            counters.user = std::move(name->user);
+            counters.userDomain = std::move(name->domain);
+            counters.userInferred = false;
         }
 
         // The command line, as Linux shows it (#1156); the image path where it can't be read. Read when the process is
@@ -1574,6 +1599,17 @@ std::optional<AccountName> WindowsProcessProbe::accountOfSid(const std::vector<s
     }
     m_AccountNames.store(sid, name, now);
     return name;
+}
+
+std::optional<AccountName> WindowsProcessProbe::accountOfSidKey(const std::string& sidKey, std::chrono::steady_clock::time_point now)
+{
+    if (std::optional<AccountName> cached = m_AccountNames.findKey(sidKey, now); cached.has_value())
+    {
+        return cached;
+    }
+    std::vector<std::byte> sid(sidKey.size());
+    std::ranges::transform(sidKey, sid.begin(), [](char c) { return static_cast<std::byte>(c); });
+    return accountOfSid(sid, now);
 }
 
 std::vector<std::byte> WindowsProcessProbe::sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now)
@@ -1781,12 +1817,14 @@ void WindowsProcessProbe::lookForWindowAppIds(std::chrono::steady_clock::time_po
         return looksForOne(entry) && now >= entry.nextWindowAppIdLook;
     };
 
-    // Each process's visible top-level windows in this sample's walk (#5180). One that shows more than last sample has
-    // opened a window, which may set an ID its others didn't: its back-off starts over, and it is looked at now.
+    // Each process's windows in this sample's walk that the lookup reads: visible, unowned and answering (#5180). One
+    // that shows more of them than it has since its back-off last started over has opened a window, which may set an
+    // ID its others didn't: the back-off starts over, and it is looked at now. A popup (owned) never counts, and a
+    // window that closes and opens again doesn't go past the high-water mark, so neither makes it look more often.
     m_WindowPids.clear();
     for (const Windows::TopLevelWindow& window : m_Windows)
     {
-        if (window.pid != 0)
+        if (window.pid != 0 && !window.owned && !window.hung)
         {
             m_WindowPids.push_back(window.pid);
         }
@@ -1800,12 +1838,12 @@ void WindowsProcessProbe::lookForWindowAppIds(std::chrono::steady_clock::time_po
             continue;
         }
         const std::size_t windows = std::ranges::equal_range(m_WindowPids, key.pid).size();
-        if (windows > entry.visibleWindows)
+        if (windows > entry.idWindowsHighWater)
         {
             entry.windowAppIdMisses = 0;
             entry.nextWindowAppIdLook = now;
+            entry.idWindowsHighWater = windows;
         }
-        entry.visibleWindows = windows;
         if (due(entry))
         {
             m_WindowAppIdPids.push_back(key.pid);

@@ -89,8 +89,8 @@ inline constexpr int BATTERY_INFO_REFRESH_SECONDS = 300;
 inline constexpr int BATTERY_INFO_RETRY_SECONDS = 10;
 
 // How long WindowsProcessProbe reuses the account name LookupAccountSidW gave for a SID (seconds)
-// (#2982). The owner read asks the LSA to name each process's token user SID on every heavy detail
-// pass; that call was most of the pass, though a machine's processes are owned by a handful of
+// (#2982). The probe asks the LSA to name each process's token user SID on every heavy detail pass (the
+// token itself is read once a process, #5180); that call was most of the pass, though a machine's processes are owned by a handful of
 // accounts whose names barely change. A failed lookup is never kept, and a renamed account shows its
 // new name within this long.
 inline constexpr int ACCOUNT_NAME_CACHE_TTL_SECONDS = 300;

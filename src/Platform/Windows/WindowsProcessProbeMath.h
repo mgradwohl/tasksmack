@@ -1009,7 +1009,8 @@ struct AccountName
 ///  - Only a lookup that succeeded is stored (the caller's rule; an empty SID or user name isn't kept), so a
 ///    failed one is asked again on the next read.
 ///  - An entry is reused for one TTL from when it was stored, so a renamed account shows its new name
-///    within that long.
+///    within that long: the probe reads a process's token once (#5180) and names its SID through this
+///    cache on every heavy refresh after, so a running process's name follows a rename too.
 ///  - Bounded: storing a new SID into a full cache clears it first.
 /// Not thread-safe: WindowsProcessProbe uses it from enumerate() only, as it does its detail cache.
 class AccountNameCache
@@ -1023,7 +1024,14 @@ class AccountNameCache
     /// The name stored for @p sid, if it was stored less than one TTL before @p now.
     [[nodiscard]] std::optional<AccountName> find(std::span<const std::byte> sid, std::chrono::steady_clock::time_point now) const
     {
-        const auto it = m_Names.find(key(sid));
+        return findKey(keyOf(sid), now);
+    }
+
+    /// The same for the SID whose keyOf() is @p sidKey, which a caller that asks often keeps rather than make it
+    /// on every ask (#5180).
+    [[nodiscard]] std::optional<AccountName> findKey(const std::string& sidKey, std::chrono::steady_clock::time_point now) const
+    {
+        const auto it = m_Names.find(sidKey);
         if (it == m_Names.end() || now >= it->second.expires)
         {
             return std::nullopt;
@@ -1038,7 +1046,7 @@ class AccountNameCache
         {
             return;
         }
-        std::string sidKey = key(sid);
+        std::string sidKey = keyOf(sid);
         if (m_Names.size() >= MAX_ENTRIES && !m_Names.contains(sidKey))
         {
             m_Names.clear();
@@ -1051,19 +1059,20 @@ class AccountNameCache
         return m_Names.size();
     }
 
+    /// The key a SID is stored under: its bytes, as they are.
+    [[nodiscard]] static std::string keyOf(std::span<const std::byte> sid)
+    {
+        std::string bytes(sid.size(), '\0');
+        std::ranges::transform(sid, bytes.begin(), [](std::byte b) { return static_cast<char>(b); });
+        return bytes;
+    }
+
   private:
     struct Entry
     {
         AccountName name;
         std::chrono::steady_clock::time_point expires;
     };
-
-    [[nodiscard]] static std::string key(std::span<const std::byte> sid)
-    {
-        std::string bytes(sid.size(), '\0');
-        std::ranges::transform(sid, bytes.begin(), [](std::byte b) { return static_cast<char>(b); });
-        return bytes;
-    }
 
     std::chrono::steady_clock::duration m_Ttl;
     std::unordered_map<std::string, Entry> m_Names;
