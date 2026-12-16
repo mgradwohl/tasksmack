@@ -12,6 +12,7 @@
 #include "Platform/SystemTypes.h"
 #include "Platform/Windows/ProcessorPerformanceCounter.h" // IWYU pragma: keep (destroys the null counter)
 #include "Platform/Windows/WindowsCommitPaging.h"
+#include "Platform/Windows/WindowsMemoryCompressionSlot.h"
 #include "Platform/Windows/WindowsProcessSnapshotSize.h"
 #include "Platform/Windows/WindowsSystemProbe.h"
 #include "Platform/Windows/WindowsSystemProbeMath.h"
@@ -20,15 +21,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -145,6 +150,7 @@ struct FakeSystem // NOLINT(clang-analyzer-optin.performance.Padding)
     bool sessionListTooSmallAnswersBufferTooSmall = false;
     int sessionListQueries = 0;
     ULONG lastSessionQueried = 0xFFFFFFFF;
+    ULONG lastSessionBufferBytes = 0; // The buffer size the last session list request named (#5181)
     // NUMA (#3088): the nodes by number (GetNumaHighestNodeNumber is the last one's), whether
     // GetNumaNodeProcessorMask2 is there and whether the node count answers, and how many times the
     // processor masks and the memory were asked for. By default one node holding every processor.
@@ -436,6 +442,7 @@ LONG sessionListQuery(PVOID request, ULONG length, PULONG returned)
     WindowsCommitPaging::SessionProcessRequest session{};
     std::memcpy(&session, request, sizeof(session));
     f.lastSessionQueried = session.sessionId;
+    f.lastSessionBufferBytes = session.bufferBytes;
     const bool withIdle = session.sessionId == 0;
     const bool withCompression = f.compressionWorkingSet != 0 && session.sessionId == f.compressionSessionId;
     if (!withIdle && !withCompression)
@@ -870,6 +877,298 @@ TEST_F(WindowsSystemProbeSeamsTest, CompressedMemoryIsHiddenOnFailureAndFallsBac
     }
     EXPECT_EQ(fake().sessionListQueries, 1) << "tried once";
     EXPECT_EQ(fake().processListQueries, 3) << "then the whole snapshot each sample";
+}
+
+namespace
+{
+/// The process sampler's reading (#5181) for a probe whose table carries @p slot.
+[[nodiscard]] WindowsSystemProbe makeProbeWith(const std::shared_ptr<Windows::MemoryCompressionSlot>& slot)
+{
+    WindowsSystemProbeFunctions functions = fakeFunctions();
+    functions.memoryCompression = slot;
+    return {2'000, nullptr, functions};
+}
+
+void publishAt(Windows::MemoryCompressionSlot& slot, std::optional<std::uint64_t> workingSet, std::chrono::steady_clock::time_point at)
+{
+    slot.publish({.present = workingSet.has_value(), .workingSet = workingSet.value_or(0), .takenAt = at});
+}
+} // namespace
+
+// #5181: once the probe has an interval of its own, a reading the process sampler published within two of them
+// stands for the sample: no process list is asked for. The first read has no interval, so it reads its own.
+TEST_F(WindowsSystemProbeSeamsTest, CompressedMemoryUsesTheProcessSamplersFreshReading)
+{
+    const auto slot = std::make_shared<Windows::MemoryCompressionSlot>();
+    fake().compressionWorkingSet = 300ULL << 20U;
+    auto probe = makeProbeWith(slot);
+    publishAt(*slot, 999ULL << 20U, fakeClock());
+    SystemCounters counters = probe.read();
+    EXPECT_EQ(counters.memory.memoryCompressionBytes, 300ULL << 20U) << "the first read is the probe's own";
+    EXPECT_EQ(fake().processListQueries, 1);
+
+    for (int sample = 0; sample < 5; ++sample)
+    {
+        fakeClock() += std::chrono::seconds{1};
+        const std::uint64_t published = (400ULL + static_cast<std::uint64_t>(sample)) << 20U;
+        publishAt(*slot, published, fakeClock() - std::chrono::milliseconds{700}); // Taken before this read
+        counters = probe.read();
+        ASSERT_TRUE(counters.memory.hasMemoryCompression) << "sample " << sample;
+        EXPECT_EQ(counters.memory.memoryCompressionBytes, published) << "sample " << sample;
+    }
+    EXPECT_EQ(fake().processListQueries, 1);
+    EXPECT_EQ(fake().sessionListQueries, 0) << "no process list while the reading is fresh";
+
+    fakeClock() += std::chrono::seconds{1};
+    publishAt(*slot, 500ULL << 20U, fakeClock() + std::chrono::milliseconds{5}); // Timed just after this read's clock
+    EXPECT_EQ(probe.read().memory.memoryCompressionBytes, 500ULL << 20U);
+    EXPECT_EQ(fake().sessionListQueries, 0);
+}
+
+// #5181: a reading older than two of the probe's intervals (the process sampler stopped or stalled), or none at all,
+// leaves the probe to read the value itself, from the session list as before; a fresh one is used again at once.
+TEST_F(WindowsSystemProbeSeamsTest, CompressedMemoryReadsItselfWhenTheProcessSamplersReadingIsStaleOrMissing)
+{
+    const auto slot = std::make_shared<Windows::MemoryCompressionSlot>();
+    fake().compressionWorkingSet = 300ULL << 20U;
+    auto probe = makeProbeWith(slot);
+    (void) probe.read();
+
+    fakeClock() += std::chrono::seconds{1};
+    fake().compressionWorkingSet = 310ULL << 20U;
+    SystemCounters counters = probe.read();
+    EXPECT_EQ(counters.memory.memoryCompressionBytes, 310ULL << 20U) << "nothing published";
+    EXPECT_EQ(fake().sessionListQueries, 1);
+
+    const auto interval = std::chrono::seconds{1};
+    publishAt(*slot, 999ULL << 20U, fakeClock() - interval - std::chrono::nanoseconds{1}); // Two intervals and a tick old at the next read
+    fakeClock() += interval;
+    fake().compressionWorkingSet = 320ULL << 20U;
+    counters = probe.read();
+    EXPECT_EQ(counters.memory.memoryCompressionBytes, 320ULL << 20U) << "stale";
+    EXPECT_EQ(fake().sessionListQueries, 2);
+    EXPECT_EQ(fake().processListQueries, 1) << "the process it knew is still there, so no whole snapshot";
+
+    publishAt(*slot, 330ULL << 20U, fakeClock());
+    fakeClock() += interval;
+    EXPECT_EQ(probe.read().memory.memoryCompressionBytes, 330ULL << 20U) << "fresh again";
+    EXPECT_EQ(fake().sessionListQueries, 2);
+
+    auto withoutSlot = makeProbeWith(nullptr);
+    (void) withoutSlot.read();
+    fakeClock() += interval;
+    publishAt(*slot, 1, fakeClock());
+    EXPECT_EQ(withoutSlot.read().memory.memoryCompressionBytes, 320ULL << 20U) << "no slot: always its own read";
+}
+
+// #5181: the process sampler's snapshot without the process (compression off) hides the value, as the probe's
+// own search would, and asks for no process list.
+TEST_F(WindowsSystemProbeSeamsTest, CompressedMemoryIsHiddenWhenTheProcessSamplerFindsNoProcess)
+{
+    const auto slot = std::make_shared<Windows::MemoryCompressionSlot>();
+    fake().compressionWorkingSet = 300ULL << 20U;
+    auto probe = makeProbeWith(slot);
+    ASSERT_TRUE(probe.read().memory.hasMemoryCompression);
+
+    fakeClock() += std::chrono::seconds{1};
+    publishAt(*slot, std::nullopt, fakeClock());
+    const SystemCounters counters = probe.read();
+    EXPECT_FALSE(counters.memory.hasMemoryCompression);
+    EXPECT_EQ(counters.memory.memoryCompressionBytes, 0U);
+    EXPECT_EQ(fake().processListQueries, 1);
+    EXPECT_EQ(fake().sessionListQueries, 0);
+}
+
+// #5181: compression restarted under a new id while the process sampler's reading stood in: when that reading goes
+// stale, the probe's own read finds the old id gone from the session list and the new one in the whole snapshot.
+TEST_F(WindowsSystemProbeSeamsTest, CompressedMemoryFindsARestartedProcessWhenTheReadingGoesStale)
+{
+    const auto slot = std::make_shared<Windows::MemoryCompressionSlot>();
+    fake().compressionWorkingSet = 300ULL << 20U;
+    auto probe = makeProbeWith(slot);
+    (void) probe.read();
+    fakeClock() += std::chrono::seconds{1};
+    publishAt(*slot, 300ULL << 20U, fakeClock());
+    (void) probe.read();
+
+    fake().compressionProcessId = 9100;
+    fake().compressionWorkingSet = 50ULL << 20U;
+    for (int sample = 0; sample < 2; ++sample) // The process sampler stopped: its reading stands for two intervals
+    {
+        fakeClock() += std::chrono::seconds{1};
+        EXPECT_EQ(probe.read().memory.memoryCompressionBytes, 300ULL << 20U) << "sample " << sample;
+    }
+    EXPECT_EQ(fake().sessionListQueries, 0);
+    fakeClock() += std::chrono::seconds{1};
+    const SystemCounters counters = probe.read();
+    EXPECT_TRUE(counters.memory.hasMemoryCompression);
+    EXPECT_EQ(counters.memory.memoryCompressionBytes, 50ULL << 20U);
+    EXPECT_EQ(fake().sessionListQueries, 1) << "the old id was looked for in the session list";
+    EXPECT_EQ(fake().processListQueries, 2) << "then found again in the whole snapshot";
+}
+
+// #5181: the slot. Nothing before the first publish; the last publish after it; and the real table has the shared slot.
+TEST_F(WindowsSystemProbeSeamsTest, MemoryCompressionSlotHoldsTheLastReading)
+{
+    Windows::MemoryCompressionSlot slot;
+    EXPECT_FALSE(slot.read().has_value());
+    const auto at = std::chrono::steady_clock::time_point{} + std::chrono::seconds{7};
+    publishAt(slot, 12, at);
+    publishAt(slot, 34, at + std::chrono::seconds{1});
+    const std::optional<Windows::MemoryCompressionReading> reading = slot.read();
+    ASSERT_TRUE(reading.has_value());
+    EXPECT_TRUE(reading.value_or(Windows::MemoryCompressionReading{}).present);
+    EXPECT_EQ(reading.value_or(Windows::MemoryCompressionReading{}).workingSet, 34U);
+    EXPECT_EQ(reading.value_or(Windows::MemoryCompressionReading{}).takenAt, at + std::chrono::seconds{1});
+
+    EXPECT_EQ(WindowsSystemProbe::systemFunctions().memoryCompression, Windows::sharedMemoryCompressionSlot());
+    EXPECT_NE(Windows::sharedMemoryCompressionSlot(), nullptr);
+}
+
+// #5181: a reading is fresh up to and including maxIntervals of the reader's interval, and when timed after now by
+// no more than one interval; one timed further ahead is on another clock (a test's fake one) and isn't used.
+TEST_F(WindowsSystemProbeSeamsTest, MemoryCompressionReadingFreshnessIsCountedInTheReadersIntervals)
+{
+    const auto now = std::chrono::steady_clock::time_point{} + std::chrono::hours{1};
+    const auto previous = now - std::chrono::seconds{2};
+    const auto readingAt = [](std::chrono::steady_clock::time_point at)
+    {
+        return Windows::MemoryCompressionReading{.present = true, .workingSet = 1, .takenAt = at};
+    };
+    EXPECT_TRUE(Windows::isFreshMemoryCompressionReading(readingAt(now - std::chrono::seconds{4}), now, previous, 2));
+    EXPECT_FALSE(
+        Windows::isFreshMemoryCompressionReading(readingAt(now - std::chrono::seconds{4} - std::chrono::nanoseconds{1}), now, previous, 2));
+    EXPECT_TRUE(Windows::isFreshMemoryCompressionReading(readingAt(now), now, previous, 2));
+    EXPECT_TRUE(Windows::isFreshMemoryCompressionReading(readingAt(now + std::chrono::seconds{2}), now, previous, 2));
+    EXPECT_FALSE(
+        Windows::isFreshMemoryCompressionReading(readingAt(now + std::chrono::seconds{2} + std::chrono::nanoseconds{1}), now, previous, 2))
+        << "more than one interval ahead";
+    EXPECT_FALSE(Windows::isFreshMemoryCompressionReading(readingAt(now + std::chrono::hours{24}), now, previous, 2))
+        << "a reading on another clock";
+    EXPECT_FALSE(Windows::isFreshMemoryCompressionReading(readingAt(now - std::chrono::nanoseconds{1}), now, now, 2))
+        << "no interval: only a reading timed at now";
+    EXPECT_FALSE(Windows::isFreshMemoryCompressionReading(readingAt(now + std::chrono::nanoseconds{1}), now, now, 2));
+}
+
+// #5181: a reading on the real clock, as a real process probe earlier in the run leaves in the shared slot, isn't
+// used by a probe on a fake clock an hour past the epoch, however the clocks compare.
+TEST_F(WindowsSystemProbeSeamsTest, CompressedMemoryIgnoresAReadingOnAnotherClock)
+{
+    const auto slot = std::make_shared<Windows::MemoryCompressionSlot>();
+    fake().compressionWorkingSet = 300ULL << 20U;
+    auto probe = makeProbeWith(slot);
+    (void) probe.read();
+    fakeClock() += std::chrono::seconds{1};
+    publishAt(*slot, 999ULL << 20U, std::chrono::steady_clock::now() + std::chrono::hours{24 * 365});
+    EXPECT_EQ(probe.read().memory.memoryCompressionBytes, 300ULL << 20U);
+    EXPECT_EQ(fake().sessionListQueries, 1);
+}
+
+// #5181: the buffer the probe's own read keeps is freed only once the process sampler's reading has stood in for
+// MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE samples in a row. A reading that alternates fresh and stale keeps it,
+// so the session list isn't given a freshly grown buffer each sample.
+TEST_F(WindowsSystemProbeSeamsTest, CompressedMemoryKeepsItsBufferUntilTheReadingHasBeenFreshForAWhile)
+{
+    const auto slot = std::make_shared<Windows::MemoryCompressionSlot>();
+    fake().compressionWorkingSet = 300ULL << 20U;
+    fake().processListMismatchFirst = true; // The whole snapshot grows the buffer past the first size
+    auto probe = makeProbeWith(slot);
+    (void) probe.read();
+    (void) probe.read(); // No reading yet: the session list, into the buffer the whole snapshot grew
+    const ULONG grown = fake().lastSessionBufferBytes;
+    ASSERT_GT(grown, WindowsCommitPaging::PROCESS_INFORMATION_INITIAL_BYTES);
+
+    const auto step = std::chrono::seconds{1};
+    const auto freshSample = [&]
+    {
+        fakeClock() += step;
+        publishAt(*slot, 400ULL << 20U, fakeClock());
+        return probe.read().memory.memoryCompressionBytes;
+    };
+    const auto staleSample = [&]
+    {
+        fakeClock() += step;
+        publishAt(*slot, 400ULL << 20U, fakeClock() - (3 * step)); // Older than two intervals
+        return probe.read().memory.memoryCompressionBytes;
+    };
+
+    for (int round = 0; round < 3; ++round)
+    {
+        for (int fresh = 0; fresh + 1 < Domain::Sampling::MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE; ++fresh)
+        {
+            EXPECT_EQ(freshSample(), 400ULL << 20U);
+        }
+        EXPECT_EQ(staleSample(), 300ULL << 20U) << "round " << round;
+        EXPECT_EQ(fake().lastSessionBufferBytes, grown) << "kept: round " << round;
+    }
+
+    for (int fresh = 0; fresh < Domain::Sampling::MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE; ++fresh)
+    {
+        EXPECT_EQ(freshSample(), 400ULL << 20U);
+    }
+    EXPECT_EQ(staleSample(), 300ULL << 20U);
+    EXPECT_EQ(fake().lastSessionBufferBytes, WindowsCommitPaging::PROCESS_INFORMATION_INITIAL_BYTES)
+        << "freed after the fresh run, so the session list started from the first size again";
+}
+
+// #5181: neither side waits, and a read never returns a torn reading: two writers publish readings whose working set
+// and time agree while a reader checks every one it gets. All three start together, and the writers keep publishing
+// until the reader has seen the reading change many times (or a second has passed), so the sides really overlap.
+TEST_F(WindowsSystemProbeSeamsTest, MemoryCompressionSlotNeverHandsOutATornReading)
+{
+    Windows::MemoryCompressionSlot slot;
+    std::atomic<bool> go{false};
+    // The writers stop on their jthread's stop token, so a throw before `go` is set (the second thread failing to
+    // start) still ends the first one: its destructor asks it to stop and joins.
+    const auto writeFrom = [&slot, &go](const std::stop_token& stopToken, std::uint64_t first)
+    {
+        while (!go.load(std::memory_order_acquire) && !stopToken.stop_requested())
+        {
+            std::this_thread::yield();
+        }
+        for (std::uint64_t value = first; !stopToken.stop_requested(); value += 2)
+        {
+            slot.publish({
+                .present = (value % 4U) < 2U,
+                .workingSet = value,
+                .takenAt = std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(static_cast<std::int64_t>(value))),
+            });
+        }
+    };
+    std::jthread first(writeFrom, std::uint64_t{1});
+    std::jthread second(writeFrom, std::uint64_t{2});
+
+    constexpr std::uint64_t ENOUGH_CHANGES = 20'000;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{1};
+    std::uint64_t reads = 0;
+    std::uint64_t changes = 0;
+    std::uint64_t mismatches = 0;
+    std::uint64_t last = 0;
+    go.store(true, std::memory_order_release);
+    while (changes < ENOUGH_CHANGES && std::chrono::steady_clock::now() < deadline)
+    {
+        if (const std::optional<Windows::MemoryCompressionReading> reading = slot.read(); reading.has_value())
+        {
+            ++reads;
+            const Windows::MemoryCompressionReading got = reading.value_or(Windows::MemoryCompressionReading{});
+            const auto ticks = static_cast<std::uint64_t>(got.takenAt.time_since_epoch().count());
+            if (ticks != got.workingSet || got.present != ((got.workingSet % 4U) < 2U))
+            {
+                ++mismatches;
+            }
+            if (got.workingSet != last)
+            {
+                ++changes;
+                last = got.workingSet;
+            }
+        }
+    }
+    first.request_stop();
+    second.request_stop();
+    first.join();
+    second.join();
+    EXPECT_EQ(mismatches, 0U) << "of " << reads << " reads";
+    EXPECT_GT(changes, 0U) << "the reader saw no publish while it read";
 }
 
 // #3483: the session list grows its buffer on STATUS_BUFFER_TOO_SMALL as well as on

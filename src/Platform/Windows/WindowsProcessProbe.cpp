@@ -44,6 +44,7 @@
 #include "WindowsElevation.h"
 #include "WindowsHandles.h"
 #include "WindowsImageFile.h"
+#include "WindowsMemoryCompressionSlot.h"
 #include "WindowsNtQuery.h"
 #include "WindowsProcAddress.h"
 #include "WindowsProcessIdentity.h"
@@ -994,6 +995,7 @@ WindowsProcessProbeFunctions WindowsProcessProbe::systemFunctions()
                 .maxPaths = static_cast<std::size_t>(Domain::Sampling::SIGNATURE_CACHE_MAX_FILES),
                 .onWorkerStart = &enterBackgroundMode,
             },
+        .memoryCompression = Windows::sharedMemoryCompressionSlot(), // For the system probe (#5181)
     };
 }
 
@@ -1144,6 +1146,9 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
                       static_cast<std::uint32_t>(snapshot.error()));
         return results;
     }
+    // When the snapshot was taken, and the Memory Compression process's entry in it, for the system probe (#5181)
+    const std::chrono::steady_clock::time_point snapshotTakenAt = m_Fns.system.steadyNow();
+    std::optional<std::uint64_t> compressionWorkingSet;
 
     // Per-process network counters are read for every process or for none (#1285); read the flag
     // once so every process in this sample agrees with it.
@@ -1234,6 +1239,11 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         counters.notResponding = std::ranges::binary_search(m_HungWindowPids, pid);
 
         const std::wstring_view imageName = entry.imageName;
+        if (!compressionWorkingSet.has_value() && imageName == Windows::MEMORY_COMPRESSION_PROCESS_NAME)
+        {
+            // The first, as WindowsCommitPaging::findMemoryCompressionProcess() takes, and the same field
+            compressionWorkingSet = static_cast<std::uint64_t>(info.workingSetSize);
+        }
         if (entry.imageNameRejected)
         {
             spdlog::debug("WindowsProcessProbe: rejecting a malformed imageName for pid {}", pid);
@@ -1258,6 +1268,13 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         return true;
     };
     Windows::forEachProcess(*snapshot, addProcess);
+
+    // None in the list is an answer too: compression is off (#5181)
+    if (m_Fns.memoryCompression != nullptr)
+    {
+        m_Fns.memoryCompression->publish(
+            {.present = compressionWorkingSet.has_value(), .workingSet = compressionWorkingSet.value_or(0), .takenAt = snapshotTakenAt});
+    }
 
     m_LastEnumeratedProcessCount = std::max<std::size_t>(results.size(), std::size_t{64});
 
