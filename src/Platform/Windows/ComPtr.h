@@ -19,13 +19,9 @@ template<typename T> class ComPtr
     ComPtr(std::nullptr_t) noexcept
     {}
 
-    ComPtr(const ComPtr& other) noexcept : m_Ptr(other.m_Ptr)
-    {
-        if (m_Ptr != nullptr)
-        {
-            m_Ptr->AddRef();
-        }
-    }
+    // Move-only, like UniqueResource (#4433): nothing copies a COM pointer, so no untested AddRef path is kept.
+    ComPtr(const ComPtr&) = delete;
+    ComPtr& operator=(const ComPtr&) = delete;
 
     ComPtr(ComPtr&& other) noexcept : m_Ptr(other.m_Ptr)
     {
@@ -35,21 +31,6 @@ template<typename T> class ComPtr
     ~ComPtr()
     {
         reset();
-    }
-
-    ComPtr& operator=(const ComPtr& other) noexcept
-    {
-        if (this != &other)
-        {
-            T* newPtr = other.m_Ptr;
-            if (newPtr != nullptr)
-            {
-                newPtr->AddRef();
-            }
-            reset();
-            m_Ptr = newPtr;
-        }
-        return *this;
     }
 
     ComPtr& operator=(ComPtr&& other) noexcept

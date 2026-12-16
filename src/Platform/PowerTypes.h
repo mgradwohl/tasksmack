@@ -37,12 +37,22 @@ struct PowerCounters
     // Positive = discharging/consuming, negative = charging
     double powerNowW = 0.0;
 
+    // Whether this reading gave the rate and the remaining charge, so that a 0 above is a real zero (#4054), and a sum
+    // over several batteries counts every one of them. The capabilities say only that the platform offers them.
+    bool gaveRate = false;
+    bool gaveCharge = false;
+    // Whether powerNowW's sign is the battery's. Windows' always is; Linux's drivers give only the size, so there it
+    // is known only while every battery that gives a rate says it's charging or discharging.
+    bool rateDirectionKnown = false;
+
     // Remaining time estimates in seconds (or 0 if unavailable)
     std::uint64_t timeToEmptySec = 0;
     std::uint64_t timeToFullSec = 0;
 
     // Voltage (mV)
     std::uint64_t voltageNowMv = 0;
+    // The battery it was read from, by the platform's own name for it ("BAT0"); empty when there's none to give
+    std::string voltageBattery;
 
     // Battery technology/chemistry (e.g., "Li-ion", "Li-poly")
     std::string technology;

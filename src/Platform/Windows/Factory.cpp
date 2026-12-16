@@ -1,6 +1,7 @@
 #include "Platform/Factory.h"
 
 #include "OrdinalCase.h"
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/IDiskProbe.h"
 #include "Platform/IElevatedRestart.h"
 #include "Platform/IGPUProbe.h"
@@ -41,6 +42,7 @@
 #include "Platform/Windows/WindowsProcessIdentity.h"
 #include "WinString.h"
 #include "WindowsDebugPrivilege.h"
+#include "WindowsDesktopNotifier.h"
 #include "WindowsDiskProbe.h"
 #include "WindowsElevation.h"
 #include "WindowsEtwNetCollector.h"
@@ -98,6 +100,18 @@
 namespace Platform
 {
 
+namespace
+{
+
+/// The process's one check of whether the helper can serve this copy (#4185), shared by everything made here.
+[[nodiscard]] Windows::HelperLauncher::AvailabilityCheck& helperAvailabilityCheck()
+{
+    static Windows::HelperLauncher::AvailabilityCheck check([] { return Windows::HelperLauncher::availability(); });
+    return check;
+}
+
+} // namespace
+
 std::unique_ptr<IProcessProbe> makeProcessProbe()
 {
     return std::make_unique<WindowsProcessProbe>();
@@ -113,12 +127,17 @@ std::unique_ptr<IProcessActions> makeProcessActions()
     return std::make_unique<WindowsProcessActions>();
 }
 
+void beginPrivilegedBrokerCheck()
+{
+    helperAvailabilityCheck().begin();
+}
+
 std::shared_ptr<IPrivilegedBroker> makePrivilegedBroker(void* ownerWindow)
 {
     // As on Linux, nothing is offered that can't work (#2550): an elevated TaskSmack needs no helper, a
     // build without TaskSmackHelper.exe has none, and the helper refuses a TaskSmack its user can change
     // (#2572), which a portable or per-user copy is. That is asked now, before any UAC prompt.
-    if (const auto available = Windows::HelperLauncher::availability(); !available.has_value())
+    if (const auto& available = helperAvailabilityCheck().result(); !available.has_value())
     {
         spdlog::info("Acting as an administrator isn't offered: {}", available.error());
         return nullptr;
@@ -212,6 +231,11 @@ std::unique_ptr<ISystemInfoProbe> makeSystemInfoProbe()
 std::unique_ptr<ISystemProbe> makeSystemProbe()
 {
     return std::make_unique<WindowsSystemProbe>();
+}
+
+std::unique_ptr<IDesktopNotifier> makeDesktopNotifier()
+{
+    return std::make_unique<Windows::WindowsDesktopNotifier>();
 }
 
 std::unique_ptr<IDiskProbe> makeDiskProbe()
@@ -362,7 +386,7 @@ std::shared_ptr<ITaskManagerReplacement> makeTaskManagerReplacement(const std::s
     }
     else
     {
-        const auto available = Windows::HelperLauncher::availability();
+        const auto& available = helperAvailabilityCheck().result();
         setup.unavailableReason = "Replacing Task Manager needs TaskSmack's administrator helper, which this copy can't use" +
                                   (available.has_value() ? std::string() : ": " + available.error());
     }

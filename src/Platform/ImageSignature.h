@@ -34,7 +34,7 @@ enum class ImageSignature : std::uint8_t
 struct SignatureCheck
 {
     ImageSignature signature = ImageSignature::NotChecked;
-    std::string note;   ///< Untrusted or Unknown: the failing result's text
+    std::string note;   ///< Untrusted or Unknown: the failing result's text; otherwise what wasn't done beside it (#4022)
     std::string signer; ///< Embedded or Catalog: the signing certificate's name ("Microsoft Windows")
 
     friend bool operator==(const SignatureCheck&, const SignatureCheck&) = default;
@@ -70,10 +70,18 @@ class SharedSignatureCheck
 };
 
 /// What a signature not checked yet says (the Signature cell's dash, Process Details' row): the check runs in
-/// the background, one file at a time, and never comes for a process whose executable path can't be read.
-inline constexpr const char* SIGNATURE_NOT_CHECKED_NOTE =
-    "Not checked yet: signatures are checked in the background, one file at a time. A protected process's "
-    "executable can't be read, so its signature is never checked.";
+/// the background, one file at a time. One Windows won't name the executable of is Unknown instead, with
+/// SIGNATURE_PATH_REFUSED_NOTE (#5169), so this never promises a check that won't come.
+inline constexpr const char* SIGNATURE_NOT_CHECKED_NOTE = "Not checked yet: signatures are checked in the background, one file at a time.";
+
+/// The note of an Unknown check for a process whose executable Windows won't name to TaskSmack (#5169): most
+/// services, which run as other accounts, when TaskSmack isn't elevated; and a system process with no executable
+/// file at all (System Idle Process, System, Registry), however TaskSmack runs. Follows "The signature couldn't
+/// be checked: " (signatureTooltip()).
+inline constexpr const char* SIGNATURE_PATH_REFUSED_NOTE =
+    "Windows doesn't show TaskSmack this process's executable, so there is no file to check. Another account's "
+    "process, such as a service, is shown only to an administrator; a system process such as System or Registry "
+    "has no executable file";
 
 /// Whether @p signature is a trusted one, embedded or through a catalog.
 [[nodiscard]] constexpr bool isVerifiedSignature(ImageSignature signature) noexcept
@@ -106,6 +114,13 @@ inline constexpr const char* SIGNATURE_NOT_CHECKED_NOTE =
     return {};
 }
 
+/// A verified or unsigned check's note on its own line ("\n<note>."), or nothing: a note there says what wasn't done
+/// beside the check, such as its image in memory not being compared with the file (#4022).
+[[nodiscard]] inline std::string withNote(const SignatureCheck& check)
+{
+    return check.note.empty() ? std::string{} : std::format("\n{}.", check.note);
+}
+
 /// What hovering the Signature cell or Process Details' row says: how the image is signed and by whom, or
 /// why it isn't verified. Revocation isn't checked (the check never goes to the network), so it says so.
 [[nodiscard]] inline std::string signatureTooltip(const SignatureCheck& check)
@@ -115,11 +130,11 @@ inline constexpr const char* SIGNATURE_NOT_CHECKED_NOTE =
     switch (check.signature)
     {
     case ImageSignature::Embedded:
-        return std::format("Verified: the file carries an Authenticode signature by {}.\n{}", signer, OFFLINE);
+        return std::format("Verified: the file carries an Authenticode signature by {}.\n{}{}", signer, OFFLINE, withNote(check));
     case ImageSignature::Catalog:
-        return std::format("Verified: the file's hash is in a Windows catalog signed by {}.\n{}", signer, OFFLINE);
+        return std::format("Verified: the file's hash is in a Windows catalog signed by {}.\n{}{}", signer, OFFLINE, withNote(check));
     case ImageSignature::Unsigned:
-        return "Not signed: the file carries no signature, and no Windows catalog holds its hash.";
+        return std::format("Not signed: the file carries no signature, and no Windows catalog holds its hash.{}", withNote(check));
     case ImageSignature::Untrusted:
         return check.note.empty() ? std::string("Invalid or untrusted signature.")
                                   : std::format("Invalid or untrusted signature: {}.", check.note);

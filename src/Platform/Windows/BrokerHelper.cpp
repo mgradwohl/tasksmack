@@ -82,11 +82,6 @@ constexpr std::wstring_view BROKER_FLAG = L"--broker";
     return value;
 }
 
-[[nodiscard]] std::string lastErrorText(DWORD error)
-{
-    return Platform::WinString::win32ErrorText(error);
-}
-
 /// The final path of the file at @p path: what it names once "..", short names, links and case are
 /// resolved, with the \\?\ prefix Windows gives it. nullopt when it can't be opened.
 [[nodiscard]] std::optional<std::wstring> finalPathOf(const std::wstring& path)
@@ -141,7 +136,7 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
     BOOL status = FALSE;
     if (AccessCheck(descriptor, token, MAXIMUM_ALLOWED, &mapping, &privileges.set, &privilegesLength, &granted, &status) == FALSE)
     {
-        return std::unexpected(std::format("couldn't tell who may change {}: {}", name, lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't tell who may change {}: {}", name, WinString::win32ErrorText(GetLastError())));
     }
     return status != FALSE ? granted : DWORD{0};
 }
@@ -185,10 +180,14 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
 {
     PSID owner = nullptr;
     BOOL ownerDefaulted = FALSE;
+    // AccessCheck, which checkDescriptor() ran on this descriptor first, fails one without an owner, so these guards
+    // can't be reached (ADescriptorWithoutAnOwnerOrAnAccessListIsRefusedBeforeEitherIsRead, #5193).
+    // LCOV_EXCL_START
     if (GetSecurityDescriptorOwner(descriptor, &owner, &ownerDefaulted) == FALSE || owner == nullptr)
     {
         return std::unexpected(std::format("couldn't tell who owns {}", name));
     }
+    // LCOV_EXCL_STOP
     if (!isAdministrative(owner))
     {
         return std::unexpected(std::format("{} owns {}, so it can change it", sidText(owner), name));
@@ -196,6 +195,9 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
     BOOL present = FALSE;
     PACL dacl = nullptr;
     BOOL daclDefaulted = FALSE;
+    // A descriptor without an access list gives everyone every right, so checkDescriptor() has refused it for the
+    // user's before this runs, and a descriptor AccessCheck read can be read again: unreachable (#5193, as above).
+    // LCOV_EXCL_START
     if (GetSecurityDescriptorDacl(descriptor, &present, &dacl, &daclDefaulted) == FALSE)
     {
         return std::unexpected(std::format("couldn't read who may change {}", name));
@@ -204,13 +206,16 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
     {
         return std::unexpected(std::format("{} has no access list, so anyone can change it", name));
     }
+    // LCOV_EXCL_STOP
     for (DWORD index = 0; index < dacl->AceCount; ++index)
     {
         void* ace = nullptr;
+        // LCOV_EXCL_START - an index below AceCount of an access list AccessCheck read is an ACE GetAce() finds
         if (GetAce(dacl, index, &ace) == FALSE)
         {
             return std::unexpected(std::format("couldn't read who may change {}", name));
         }
+        // LCOV_EXCL_STOP
         const auto* const header = static_cast<const ACE_HEADER*>(ace);
         if ((header->AceFlags & INHERIT_ONLY_ACE) != 0)
         {
@@ -280,7 +285,7 @@ constexpr GENERIC_MAPPING FILE_MAPPING{
                                        &descriptor);
     if (read != ERROR_SUCCESS)
     {
-        return std::unexpected(std::format("couldn't read who may change {}: {}", text, lastErrorText(read)));
+        return std::unexpected(std::format("couldn't read who may change {}: {}", text, WinString::win32ErrorText(read)));
     }
     const std::unique_ptr<void, LocalFreer> owned(descriptor);
     return checkDescriptor(token, descriptor, rights, text);
@@ -297,7 +302,7 @@ checkOne(HANDLE token, const std::wstring& file, bool mustBeNamedSo, const Insta
     const UniqueHandle held = openHeld(file, false);
     if (!held)
     {
-        return std::unexpected(std::format("couldn't open {}: {}", WinString::wideToUtf8(file), lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't open {}: {}", WinString::wideToUtf8(file), WinString::win32ErrorText(GetLastError())));
     }
     const auto final = finalPathOfHandle(held.get(), functions);
     if (!final.has_value())
@@ -322,7 +327,7 @@ checkOne(HANDLE token, const std::wstring& file, bool mustBeNamedSo, const Insta
         if (!handle)
         {
             return std::unexpected(
-                std::format("couldn't open {}: {}", WinString::wideToUtf8(folder.wstring()), lastErrorText(GetLastError())));
+                std::format("couldn't open {}: {}", WinString::wideToUtf8(folder.wstring()), WinString::win32ErrorText(GetLastError())));
         }
         const auto folderFinal = finalPathOfHandle(handle.get(), functions);
         if (!folderFinal.has_value() || !samePathIgnoringTrailingSeparators(*folderFinal, folder.wstring()))
@@ -347,7 +352,8 @@ checkOne(HANDLE token, const std::wstring& file, bool mustBeNamedSo, const Insta
     }
     for (std::size_t index = 0; index < folders.size(); ++index)
     {
-        const DWORD rights = index == 0 ? FOLDER_CHANGE_RIGHTS : ANCESTOR_CHANGE_RIGHTS;
+        // The last folder held is the root: the walk above stops at the one with no relative path.
+        const DWORD rights = folderChangeRights(index == 0, index + 1 == folders.size());
         if (auto checked = checkHeld(token, folders[index].handle.get(), rights, folders[index].path.wstring()); !checked.has_value())
         {
             return checked;
@@ -371,7 +377,6 @@ static_assert(sizeof(BasicInformation) == sizeof(PROCESS_BASIC_INFORMATION));
 
 using NtQueryInformationProcessFn =
     LONG(NTAPI*)(HANDLE process, ULONG informationClass, PVOID information, ULONG length, PULONG returnLength);
-constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0; // ProcessBasicInformation
 
 /// The PID of the process that created this one, or nullopt if it can't be read.
 [[nodiscard]] std::optional<DWORD> creatorPid()
@@ -396,7 +401,7 @@ constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0; // ProcessBasicInformation
 {
     switch (failure.kind)
     {
-    case IdentityFailureKind::InvalidPid:
+    case IdentityFailureKind::InvalidPid: // LCOV_EXCL_LINE - openParent() refuses a PID that isn't one first
     case IdentityFailureKind::IdentityUnknown:
         return "TaskSmack's process wasn't named";
     case IdentityFailureKind::ProcessGone:
@@ -409,7 +414,7 @@ constexpr ULONG PROCESS_BASIC_INFORMATION_CLASS = 0; // ProcessBasicInformation
     case IdentityFailureKind::TimesFailed:
         break;
     }
-    return std::format("couldn't open TaskSmack's process: {}", lastErrorText(failure.win32Error));
+    return std::format("couldn't open TaskSmack's process: {}", WinString::win32ErrorText(failure.win32Error));
 }
 
 } // namespace
@@ -459,13 +464,18 @@ std::expected<UniqueHandle, std::string> openParent(DWORD pid, std::uint64_t sta
     return UniqueHandle(process->release());
 }
 
-std::optional<std::wstring> ownImage(GetModuleFileNameFn getModuleFileName)
+std::expected<std::wstring, DWORD> ownImage(GetModuleFileNameFn getModuleFileName)
 {
     // A path that doesn't fit comes back truncated, with the size tried: moduleImagePath() tries the longest.
-    return moduleImagePath(getModuleFileName);
+    std::optional<std::wstring> image = moduleImagePath(getModuleFileName);
+    if (!image.has_value())
+    {
+        return std::unexpected(GetLastError()); // read before anything else can change it
+    }
+    return std::move(*image);
 }
 
-std::optional<std::uint64_t> startTicksOf(HANDLE process)
+std::expected<std::uint64_t, DWORD> startTicksOf(HANDLE process)
 {
     FILETIME creation{};
     FILETIME exitTime{};
@@ -473,7 +483,7 @@ std::optional<std::uint64_t> startTicksOf(HANDLE process)
     FILETIME userTime{};
     if (GetProcessTimes(process, &creation, &exitTime, &kernelTime, &userTime) == FALSE)
     {
-        return std::nullopt;
+        return std::unexpected(GetLastError());
     }
     return fileTimeTicks(creation);
 }
@@ -583,13 +593,13 @@ std::expected<void, std::string> checkUnchangeableByParent(HANDLE parent, std::s
     HANDLE primary = nullptr;
     if (OpenProcessToken(parent, TOKEN_QUERY | TOKEN_DUPLICATE, &primary) == FALSE)
     {
-        return std::unexpected(std::format("couldn't open TaskSmack's token: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't open TaskSmack's token: {}", WinString::win32ErrorText(GetLastError())));
     }
     const UniqueHandle primaryToken(primary);
     HANDLE identification = nullptr;
     if (DuplicateToken(primaryToken.get(), SecurityIdentification, &identification) == FALSE)
     {
-        return std::unexpected(std::format("couldn't copy TaskSmack's token: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't copy TaskSmack's token: {}", WinString::win32ErrorText(GetLastError())));
     }
     const UniqueHandle identificationToken(identification);
     return checkUnchangeableBy(identificationToken.get(), files);
@@ -600,7 +610,7 @@ std::expected<Self, std::string> readSelf()
     const auto image = ownImage();
     if (!image.has_value())
     {
-        return std::unexpected(std::format("couldn't read the helper's own path: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't read the helper's own path: {}", WinString::win32ErrorText(image.error())));
     }
     std::wstring taskSmack = besidePath(*image, TASKSMACK_FILE_NAME);
     if (taskSmack.empty())
@@ -615,7 +625,7 @@ std::expected<Self, std::string> readSelf()
     const auto ticks = startTicksOf(GetCurrentProcess());
     if (!ticks.has_value())
     {
-        return std::unexpected(std::format("couldn't read the helper's start time: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't read the helper's start time: {}", WinString::win32ErrorText(ticks.error())));
     }
     return Self{
         .taskSmackPath = std::move(taskSmack),
@@ -645,7 +655,7 @@ std::expected<void, std::string> checkParentIsTaskSmack(HANDLE parent, const Arg
     const auto image = processImagePath(parent);
     if (!image.has_value())
     {
-        return std::unexpected(std::format("couldn't read the parent's executable: {}", lastErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't read the parent's executable: {}", WinString::win32ErrorText(GetLastError())));
     }
     if (self.taskSmackPath.empty() || !sameFile(*image, self.taskSmackPath))
     {
@@ -822,8 +832,9 @@ BrokerPipeServer::RequestHandler readsOnlyOwnProcesses(BrokerPipeServer::Request
             }
             return Broker::ThreadsReply{.result = {.status = ThreadsReadStatus::Failed, .threads = {}, .detail = refusal}};
         }
-        // Any read kind not named above: fails closed.
-        return Broker::ErrorReply{.message = refusal};
+        // Any read kind not named above: fails closed. Every Read-category kind is named above, so this is reached only
+        // once a new read kind is added without a branch of its own.
+        return Broker::ErrorReply{.message = refusal}; // LCOV_EXCL_LINE
     };
 }
 
@@ -860,7 +871,7 @@ ProcessWatch::ProcessWatch(HANDLE process, const std::stop_token& outer, WaitFor
 {
     if (!m_Wake)
     {
-        throw std::runtime_error(std::format("couldn't watch TaskSmack's process: {}", lastErrorText(GetLastError())));
+        throw std::runtime_error(std::format("couldn't watch TaskSmack's process: {}", WinString::win32ErrorText(GetLastError())));
     }
     // Queued: the job's body runs (#3472), unless this watch goes first. Anything else (Closed: no thread
     // could be started; Refused: no memory to queue it) means nothing would watch, so the session never

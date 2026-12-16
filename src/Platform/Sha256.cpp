@@ -118,7 +118,7 @@ void Hasher::update(std::span<const std::uint8_t> data) noexcept
 
 void Hasher::update(std::string_view text) noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): a char's bytes as the unsigned bytes they are
+    // a char's bytes as the unsigned bytes they are
     update(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
 }
 
@@ -203,7 +203,7 @@ std::expected<Digest, std::string> hashFile(const std::filesystem::path& path, c
     // read(2), not an ifstream (#4422): libc++'s file buffer doesn't report a failed read as badbit, so a read that
     // failed part-way (EIO on a failing disk, ESTALE on NFS, EISDIR) ended the loop like the end of the file, and the
     // digest of the bytes read so far came back as the file's (the one VirusTotal is then asked about).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
+    // POSIX open() is variadic
     const Posix::FdGuard fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
     if (fd.get() < 0)
     {

@@ -2,6 +2,7 @@
 
 #include "Platform/BrokerProtocol.h"
 #include "Platform/IPrivilegedBroker.h"
+#include "Platform/ThreadName.h"
 #include "Platform/Windows/BrokerHelper.h"
 #include "Platform/Windows/PipeBroker.h"
 #include "Platform/Windows/WinString.h"
@@ -13,12 +14,15 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -26,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -176,7 +181,7 @@ launch(const std::wstring& pipeName, const std::stop_token& stopToken, const Fun
     const auto image = BrokerHelper::ownImage(functions.getModuleFileName);
     if (!image.has_value())
     {
-        return std::unexpected(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(GetLastError())));
+        return std::unexpected(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(image.error())));
     }
     const std::wstring helper = BrokerHelper::besidePath(*image, HELPER_FILE_NAME);
     if (helper.empty())
@@ -187,7 +192,7 @@ launch(const std::wstring& pipeName, const std::stop_token& stopToken, const Fun
     const auto ticks = BrokerHelper::startTicksOf(GetCurrentProcess());
     if (!ticks.has_value())
     {
-        return std::unexpected(std::string("couldn't read TaskSmack's start time"));
+        return std::unexpected(std::format("couldn't read TaskSmack's start time: {}", Platform::WinString::win32ErrorText(ticks.error())));
     }
     const auto line = parameters({.pipeName = pipeName, .parentPid = GetCurrentProcessId(), .parentStartTicks = *ticks});
     if (!line.has_value())
@@ -386,6 +391,92 @@ std::expected<void, std::string> availability()
         return std::unexpected(std::string("couldn't tell where TaskSmack is"));
     }
     return availability(isProcessElevated(), *image, &BrokerHelper::checkUnchangeableByParent);
+}
+
+namespace
+{
+
+/// The answer for a check that threw. Never throws itself: with no memory for the text, it is an empty one.
+[[nodiscard]] std::unexpected<std::string> checkFailed(const char* what) noexcept
+{
+    try
+    {
+        return std::unexpected(std::format("couldn't check the helper: {}", what));
+    }
+    catch (...)
+    {
+        return std::unexpected(std::string{});
+    }
+}
+
+/// Runs on a detached thread, so nothing may escape it: any exception is an error answer (#5141).
+void runAvailabilityCheck(AvailabilityCheck::State& state) noexcept
+{
+    std::expected<void, std::string> answer;
+    try
+    {
+        answer = state.check();
+    }
+    catch (const std::exception& error)
+    {
+        answer = checkFailed(error.what());
+    }
+    catch (...)
+    {
+        answer = checkFailed("an unknown error");
+    }
+    {
+        const std::scoped_lock lock(state.mutex);
+        state.answer = std::move(answer);
+        state.done = true;
+    }
+    state.answered.notify_all();
+}
+
+} // namespace
+
+AvailabilityCheck::AvailabilityCheck(Check check) : m_State(std::make_shared<State>())
+{
+    m_State->check = std::move(check);
+}
+
+void AvailabilityCheck::begin()
+{
+    std::call_once(m_Begun,
+                   [this]
+                   {
+                       // Detached, not joined (#5141): the check can walk slow folders (a network share, a virus scan), and
+                       // exit doesn't wait for it. The thread shares the state, so it may outlive this object.
+                       try
+                       {
+                           std::thread(
+                               [state = m_State]
+                               {
+                                   // Named here, not in runAvailabilityCheck(): run in place, it mustn't rename its caller.
+                                   static_cast<void>(setCurrentThreadName(HELPER_CHECK_THREAD_NAME));
+                                   runAvailabilityCheck(*state);
+                               })
+                               .detach();
+                       }
+                       catch (const std::system_error&)
+                       {
+                           // No thread to be had: whoever asks for the answer works it out, not this caller, which is on
+                           // the way to the window.
+                           m_NoWorker = true;
+                       }
+                   });
+}
+
+const std::expected<void, std::string>& AvailabilityCheck::result()
+{
+    begin();
+    if (m_NoWorker) // written in begin()'s call_once, which every caller has passed
+    {
+        std::call_once(m_RanHere, [this] { runAvailabilityCheck(*m_State); });
+    }
+    std::unique_lock lock(m_State->mutex);
+    m_State->answered.wait(lock, [this] { return m_State->done; });
+    return m_State->answer; // set once and never changed again: the reference stays good
 }
 
 } // namespace Platform::Windows::HelperLauncher

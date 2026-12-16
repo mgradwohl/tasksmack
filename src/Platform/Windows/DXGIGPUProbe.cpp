@@ -209,7 +209,8 @@ bool DXGIGPUProbe::createDXCoreFactory()
 
 bool DXGIGPUProbe::initialize()
 {
-    // Create DXGI factory for GPU enumeration
+    // Create DXGI factory for GPU enumeration. (Called from the constructor's initializer list,
+    // before the members declared after m_Initialized exist: m_Adapters starts unset anyway.)
     m_Factory = m_CreateFactory ? m_CreateFactory() : ComPtr<IDXGIFactory1>{};
     if (!m_Factory)
     {
@@ -252,6 +253,9 @@ bool DXGIGPUProbe::rescanGPUs(GPURescan depth)
     m_ListedByLuid.clear();
     m_IntegratedByLuid.clear();
     m_IdByLuid.clear();
+    // The new factory's adapters are listed afresh, by the enumeration this change asks for or by the
+    // next readGPUCounters(), whichever comes first (#5178).
+    m_Adapters.reset();
     if (m_DXCoreModule != nullptr && !createDXCoreFactory())
     {
         spdlog::debug("DXGIGPUProbe: DXCore adapter factory unavailable; classifying adapters by their descriptor");
@@ -363,7 +367,9 @@ std::vector<GPUInfo> DXGIGPUProbe::enumerateGPUs()
         return gpus;
     }
 
-    // Enumerate all adapters
+    // Enumerate all adapters, keeping each one's id and memory size for readGPUCounters() (#5178)
+    std::vector<AdapterEntry> entries;
+    bool complete = true; // Every adapter walked and described, so the entries can be kept
     UINT adapterIndex = 0;
     ComPtr<IDXGIAdapter1> adapter;
 
@@ -371,11 +377,13 @@ std::vector<GPUInfo> DXGIGPUProbe::enumerateGPUs()
     {
         if (!adapter)
         {
+            complete = false;
             break;
         }
 
         DXGI_ADAPTER_DESC1 desc{};
         const HRESULT hr = adapter->GetDesc1(&desc);
+        complete = complete && SUCCEEDED(hr);
 
         if (SUCCEEDED(hr))
         {
@@ -435,6 +443,10 @@ std::vector<GPUInfo> DXGIGPUProbe::enumerateGPUs()
                                                : std::string("unknown"),
                               info.isIntegrated);
 
+                entries.push_back({
+                    .id = info.id,
+                    .memoryTotalBytes = adapterMemoryTotalBytes(info.isIntegrated, desc.DedicatedVideoMemory, desc.SharedSystemMemory),
+                });
                 gpus.push_back(std::move(info));
             }
         }
@@ -442,6 +454,16 @@ std::vector<GPUInfo> DXGIGPUProbe::enumerateGPUs()
         ++adapterIndex;
     }
 
+    // Only a complete walk is kept: one cut short by a transient failure would leave the missing
+    // adapters' counters out until the factory changes, so the next sample walks again (#5178).
+    if (complete)
+    {
+        m_Adapters = std::move(entries);
+    }
+    else
+    {
+        m_Adapters.reset();
+    }
     spdlog::info("DXGIGPUProbe: Enumerated {} GPU(s)", gpus.size());
     return gpus;
 }
@@ -455,6 +477,34 @@ std::vector<GPUCounters> DXGIGPUProbe::readGPUCounters()
         return counters;
     }
 
+    // Each listed adapter's id and memory size, as the last enumeration (or the walk below) found
+    // them: neither changes while the factory is current, and a full rescan that replaces it forgets
+    // them (#5178). Nothing DXGI reports changes between samples -- utilization and memory in use are
+    // PDH's or NVML's -- so the adapters aren't walked again every sample.
+    // A walk cut short by a failure reports what it found this sample, as every sample's walk did
+    // before, but isn't kept: the next sample walks again.
+    AdapterListing listing;
+    if (!m_Adapters.has_value())
+    {
+        listing = listAdapterEntries();
+        if (listing.complete)
+        {
+            m_Adapters = std::move(listing.entries);
+        }
+    }
+    const std::vector<AdapterEntry>& adapters = m_Adapters.has_value() ? *m_Adapters : listing.entries;
+    counters.reserve(adapters.size());
+    for (const auto& adapter : adapters)
+    {
+        counters.push_back(makeDXGIAdapterCounters(adapter.id, adapter.memoryTotalBytes));
+    }
+    return counters;
+}
+
+DXGIGPUProbe::AdapterListing DXGIGPUProbe::listAdapterEntries()
+{
+    AdapterListing listing;
+
     // Enumerate adapters and read memory info
     UINT adapterIndex = 0;
     ComPtr<IDXGIAdapter1> adapter;
@@ -463,11 +513,13 @@ std::vector<GPUCounters> DXGIGPUProbe::readGPUCounters()
     {
         if (!adapter)
         {
+            listing.complete = false;
             break;
         }
 
         DXGI_ADAPTER_DESC1 desc{};
         const HRESULT hrDesc = adapter->GetDesc1(&desc);
+        listing.complete = listing.complete && SUCCEEDED(hrDesc);
 
         if (SUCCEEDED(hrDesc))
         {
@@ -493,15 +545,17 @@ std::vector<GPUCounters> DXGIGPUProbe::readGPUCounters()
                                            static_cast<std::int32_t>(luid.HighPart),
                                            static_cast<std::uint32_t>(luid.LowPart),
                                            [this, &luid] { return adapterPciLocation(luid, *m_D3DKMT); });
-                counters.push_back(makeDXGIAdapterCounters(
-                    std::move(id), adapterMemoryTotalBytes(integrated, desc.DedicatedVideoMemory, desc.SharedSystemMemory)));
+                listing.entries.push_back({
+                    .id = std::move(id),
+                    .memoryTotalBytes = adapterMemoryTotalBytes(integrated, desc.DedicatedVideoMemory, desc.SharedSystemMemory),
+                });
             }
         }
 
         ++adapterIndex;
     }
 
-    return counters;
+    return listing;
 }
 
 std::vector<DXCoreAdapterRecord> DXGIGPUProbe::listDXCoreAccelerators() const

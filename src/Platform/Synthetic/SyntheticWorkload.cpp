@@ -1561,7 +1561,6 @@ void Workload::diskCountersAt(double uptime, SystemDiskCounters& out) const
         disk.writeSectors = toCounter(writeBytes / SECTOR_BYTES);
         disk.writesCompleted = toCounter(writeBytes / BYTES_PER_OPERATION);
         disk.writeTimeMs = toCounter(writeBytes / BYTES_PER_OPERATION * MS_PER_OPERATION);
-        disk.ioInProgressMs = 0;
         disk.ioTimeMs = toCounter(busySeconds * 1000.0);
         disk.weightedIoTimeMs = toCounter(busySeconds * 1500.0);
         disk.sectorSize = static_cast<std::uint64_t>(SECTOR_BYTES);

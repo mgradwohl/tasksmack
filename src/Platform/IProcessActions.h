@@ -110,9 +110,25 @@ struct ProcessTarget
     std::uint64_t startTimeTicks = 0; ///< 0 means unknown; an action on an unknown identity is refused.
 
     /// The same process: the same PID and the same start time. The Processes table's selection is
-    /// keyed on this exact identity, never on a hash of it (#1503).
+    /// keyed on this exact identity, never on a hash of it (#1503). An unknown start time (0) matches only
+    /// another unknown one; mayStillBe() is the looser rule (#4385).
     [[nodiscard]] friend constexpr bool operator==(const ProcessTarget&, const ProcessTarget&) noexcept = default;
 };
+
+/// Whether a dialog or confirm opened for @p captured may stay open while @p live is shown: the same PID and,
+/// when both know it, the same start time, so a reused PID is not taken for it (#973). A start time of 0 on either
+/// side matches any. This decides only whether the dialog stays; it never authorizes an action. The action goes
+/// to @p captured, and the platform checks that identity against the process it is about to act on: every
+/// IProcessActions refuses a captured start time of 0, and checks a known one (#4385). Use == where identity
+/// must be exact.
+[[nodiscard]] constexpr bool mayStillBe(const ProcessTarget& captured, const ProcessTarget& live) noexcept
+{
+    if (captured.pid != live.pid)
+    {
+        return false;
+    }
+    return captured.startTimeTicks == 0 || live.startTimeTicks == 0 || captured.startTimeTicks == live.startTimeTicks;
+}
 
 /// An IPv4 TCP connection, by its endpoints: what closeTcpConnection() closes (#3358). Windows names no socket by
 /// an inode, and SetTcpEntry() takes the four endpoint values, so they are the connection's name. Addresses in
@@ -256,11 +272,13 @@ struct DumpSpace
 /// IProcessActions::dumpFolderAccess() finds it.
 enum class DumpFolderAccess : std::uint8_t
 {
-    NotChecked,         ///< Not read: an unelevated session's folder, or a platform that doesn't check
-    AdministratorsOnly, ///< None of the less-privileged accounts the check looks for can list, read or change the folder
-    ReadableByUser,     ///< Programs running as the signed-in user can list or read the folder, or can change who may
-    Unknown,            ///< Its permissions couldn't be read
-    Refused,            ///< The dump would refuse the folder: a junction or link, or not where its path says (problem)
+    NotChecked, ///< Not read: an unelevated session's folder, or a platform that doesn't check
+    /// None of the less-privileged accounts the check looks for can list, read or change the folder (Windows, elevated);
+    /// on Linux as root run for a user, that user can't open it (#4765)
+    AdministratorsOnly,
+    ReadableByUser, ///< Programs running as the signed-in user can list or read the folder, or can change who may
+    Unknown,        ///< Its permissions couldn't be read
+    Refused,        ///< The dump would refuse the folder: a junction or link, or not where its path says (problem)
     /// Linux, not root (#4761): the folder's filesystem may ignore Linux permissions (a Windows drive under WSL, a share,
     /// a FAT, exFAT or NTFS disk), so others who can read that drive could read a dump there. A hint: the dump is kept.
     MayIgnorePermissions,
@@ -315,14 +333,12 @@ struct AuthorizedAction
         SetPriority,       ///< nice
         SetIoPriority,     ///< ioClass and level
         SetAffinity,       ///< cpus
-        SendSignal,        ///< signal (#3063)
         SetEfficiencyMode, ///< efficiencyMode (#3071)
         CloseConnection,   ///< tcpConnection (#3358); the helper closes by IPv4 TCP endpoints only
         ThreadAction,      ///< tid and threadAction (#3069)
     };
     Kind kind = Kind::Terminate;
     ProcessTarget target;
-    ProcessSignal signal = ProcessSignal::Hangup;
     bool efficiencyMode = false;   ///< SetEfficiencyMode: on (true) or off
     std::uint64_t socketInode = 0; ///< CloseConnection, Linux (#3066): the socket, by inode. Never sent to the helper (#3784).
     /// CloseConnection on Windows (#3358): the IPv4 TCP connection, by its endpoints, which is all the helper closes
@@ -440,10 +456,10 @@ class IProcessActions
     virtual ~IProcessActions() = default;
 
     IProcessActions() = default;
-    IProcessActions(const IProcessActions&) = default;
-    IProcessActions& operator=(const IProcessActions&) = default;
-    IProcessActions(IProcessActions&&) = default;
-    IProcessActions& operator=(IProcessActions&&) = default;
+    IProcessActions(const IProcessActions&) = delete;
+    IProcessActions& operator=(const IProcessActions&) = delete;
+    IProcessActions(IProcessActions&&) = delete;
+    IProcessActions& operator=(IProcessActions&&) = delete;
 
     /// What actions this platform supports. Cheap and non-blocking: Process Details asks every frame, on
     /// the UI thread, so it reports what was found at construction and never reads a file, asks the
@@ -595,8 +611,9 @@ class IProcessActions
 
     /// Whether less-privileged programs can open @p directory itself, for the dump's confirm to hint
     /// (#4164); or why createDump() would refuse the folder. Read where createDump() holds and checks the folder
-    /// (Windows, elevated), and on Linux, not root, whether its filesystem may ignore permissions (#4761); NotChecked
-    /// elsewhere. Reads the file system: on the confirm's worker, never the UI thread.
+    /// (Windows, elevated); on Linux as root run for a user, whether that user can open it (#4765); and on Linux, not
+    /// root, whether its filesystem may ignore permissions (#4761). NotChecked elsewhere. Reads the file system: on
+    /// the confirm's worker, never the UI thread.
     /// The default checks nothing.
     [[nodiscard]] virtual DumpFolderCheck dumpFolderAccess(const std::filesystem::path& directory)
     {

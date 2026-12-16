@@ -75,6 +75,14 @@ class IUdpTrafficCollector
         return {};
     }
 
+    /// Changes whenever problem() may have changed (#4382), so a caller reads the string only then: the UI thread
+    /// asks every frame, and a problem past the small-string buffer would cost an allocation each time. 0 (the
+    /// default) says the collector keeps no version: read problem() every time.
+    [[nodiscard]] virtual std::uint64_t problemVersion() const noexcept
+    {
+        return 0;
+    }
+
     /// Whether counting can't work on this system as it is (Linux: the helper couldn't load or read its counter), so
     /// the UI shouldn't offer to turn it on. False by default (#3366).
     [[nodiscard]] virtual bool unsupported() const
