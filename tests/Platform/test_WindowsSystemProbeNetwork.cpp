@@ -192,6 +192,7 @@ class WindowsSystemProbeNetworkTest : public ::testing::Test
         fns.network.readAdapterDeviceInstanceId = &fakeReadAdapterDeviceInstanceId;
         fns.network.devicePresence = &fakeDevicePresence;
         fns.now = &fakeNow;
+        fns.memoryCompression = nullptr; // A real process probe's reading is timed on the real clock, not this one (#5181)
         return {2'000, nullptr, fns};
     }
 

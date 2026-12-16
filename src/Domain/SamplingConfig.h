@@ -328,8 +328,16 @@ inline constexpr int MEMORY_COMPRESSION_SEARCH_INTERVAL_SECONDS = 10;
 // for the system probe to use it rather than list the process's session itself (#5181). Both samplers run at
 // the Settings interval, so a healthy process sampler's reading is at most one interval old; two leave room
 // for a pass that runs late. Older, the process sampler is stopped or stalled, and the system probe reads
-// the value itself, so it never waits on the other sampler and never shows a stale one.
+// the value itself, so it never waits on the other sampler. The limit is counted in the interval the probe
+// last saw: in the first sample after Settings shortens the interval sharply, a reading up to about one
+// old interval old can still be used; from the next sample on, the new interval bounds it.
 inline constexpr int MEMORY_COMPRESSION_SHARED_MAX_AGE_INTERVALS = 2;
+
+// How many samples in a row the system probe must use the process sampler's Memory Compression reading
+// before it frees the process-list buffer its own read keeps (about 270 KB, #5181). A reading that
+// alternates between fresh and stale (a process sampler running late) then keeps the buffer, rather than
+// freeing and growing it again each sample.
+inline constexpr int MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE = 10;
 
 // Oldest per-process GPU publication ProcessModel still merges (#1417). The GPU sampler reads the
 // per-process GPU counters and publishes them; the process sampler, on its own cadence, merges the

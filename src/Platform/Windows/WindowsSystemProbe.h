@@ -291,12 +291,15 @@ class WindowsSystemProbe : public ISystemProbe
     bool m_InterfacesListed = false;
     // The process list readOwnMemoryCompression() reads (#3363): the whole SystemProcessInformation snapshot
     // when it searches, else the Memory Compression process's session's (#3483). Kept between samples so
-    // it isn't allocated again once grown, and freed while the process sampler's reading is used (#5181).
+    // it isn't allocated again once grown, and freed once the process sampler's reading has been used for a while (#5181).
     // Sampler thread only.
     std::vector<std::byte> m_ProcessSnapshot;
     // When readMemoryCompression() last ran, which times this probe's own interval (#5181); nullopt before
     // the first read(). Sampler thread only.
     std::optional<std::chrono::steady_clock::time_point> m_LastCompressionRead;
+    // How many samples in a row have used the process sampler's reading (#5181): m_ProcessSnapshot is freed
+    // at MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE. Sampler thread only.
+    int m_FreshCompressionReadings = 0;
     // The Memory Compression process the last search found (#3483): its id and session, which each sample
     // reads; nullopt while none is known. Sampler thread only.
     struct MemoryCompressionTarget

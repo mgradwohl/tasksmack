@@ -41,8 +41,11 @@ class MemoryCompressionSlot
     void publish(const MemoryCompressionReading& reading) noexcept
     {
         std::uint64_t sequence = m_Sequence.load(std::memory_order_relaxed);
+        // Acquire on the claim: it reads the count the last writer's release store left, so that writer's field
+        // stores happen before this one's. Relaxed, two writers' stores to the fields would be unordered, and a
+        // reader could pair one's working set with the other's time.
         if ((sequence & 1U) != 0U ||
-            !m_Sequence.compare_exchange_strong(sequence, sequence + 1, std::memory_order_relaxed, std::memory_order_relaxed))
+            !m_Sequence.compare_exchange_strong(sequence, sequence + 1, std::memory_order_acquire, std::memory_order_relaxed))
         {
             return;
         }
@@ -92,17 +95,19 @@ class MemoryCompressionSlot
 
 /// Whether @p reading is young enough to stand for a sample taken at @p now: no older than
 /// @p maxIntervals of the reader's own interval, @p now less @p previousRead. A snapshot timed after @p now
-/// (the two samplers' clocks are read on different threads) is fresh.
+/// (the two samplers' clocks are read on different threads) is fresh only up to one such interval ahead:
+/// further ahead, it was timed on another clock than the reader's (a test's fake one), and isn't used.
 [[nodiscard]] inline bool isFreshMemoryCompressionReading(const MemoryCompressionReading& reading,
                                                           std::chrono::steady_clock::time_point now,
                                                           std::chrono::steady_clock::time_point previousRead,
                                                           int maxIntervals) noexcept
 {
+    const auto interval = now - previousRead;
     if (reading.takenAt >= now)
     {
-        return true;
+        return reading.takenAt - now <= interval;
     }
-    return now - reading.takenAt <= (now - previousRead) * maxIntervals;
+    return now - reading.takenAt <= interval * maxIntervals;
 }
 
 } // namespace Platform::Windows

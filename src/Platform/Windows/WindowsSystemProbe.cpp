@@ -891,13 +891,16 @@ void WindowsSystemProbe::readMemoryCompression(SystemCounters& counters)
         {
             counters.memory.hasMemoryCompression = reading->present;
             counters.memory.memoryCompressionBytes = reading->present ? reading->workingSet : 0;
-            if (m_ProcessSnapshot.capacity() != 0)
+            // The buffer the probe's own read grew, hundreds of KB, goes once the reading has stood in for a while
+            if (++m_FreshCompressionReadings >= Domain::Sampling::MEMORY_COMPRESSION_FRESH_READS_BEFORE_FREE &&
+                m_ProcessSnapshot.capacity() != 0)
             {
-                std::vector<std::byte>().swap(m_ProcessSnapshot); // Hundreds of KB the probe's own read grew
+                std::vector<std::byte>().swap(m_ProcessSnapshot);
             }
             return;
         }
     }
+    m_FreshCompressionReadings = 0;
     readOwnMemoryCompression(counters, now);
 }
 
