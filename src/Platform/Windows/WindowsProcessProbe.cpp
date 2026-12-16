@@ -1022,8 +1022,17 @@ WindowsProcessProbe::WindowsProcessProbe(const WindowsProcessProbeFunctions& fun
         spdlog::debug("Per-process network counters not available (EStats unsupported or access denied)");
     }
 
-    // Tune detail cache TTLs based on total physical RAM
-    calculateDetailTTLsFromTotalRAM(m_LightDetailTTL, m_HeavyDetailTTL);
+    // Tune detail cache TTLs based on total physical RAM: the machine's, or the one a test pins (#5180)
+    if (m_Fns.system.totalPhysicalMemory != nullptr)
+    {
+        const DetailCacheTTLs ttls = calculateDetailTTLsFromTotalRAMBytes(m_Fns.system.totalPhysicalMemory());
+        m_LightDetailTTL = ttls.light;
+        m_HeavyDetailTTL = ttls.heavy;
+    }
+    else
+    {
+        calculateDetailTTLsFromTotalRAM(m_LightDetailTTL, m_HeavyDetailTTL);
+    }
     spdlog::debug(
         "Detail cache TTLs tuned for total physical RAM: light={}ms, heavy={}ms", m_LightDetailTTL.count(), m_HeavyDetailTTL.count());
 
@@ -1567,13 +1576,18 @@ bool WindowsProcessProbe::getProcessDetails(uint32_t pid,
         {
             // Staggered (#5180): the first heavy read is made at once, so a new process's details show on the sample
             // that lists it, but the second waits a TTL plus the process's place in it (heavyRefreshPhase()). Each
-            // later one is a TTL after the last, so it keeps that place. Without it the processes first seen in one
-            // sample (all of them, at startup) would fall due together every TTL, one slow sample among quick ones.
-            cache.nextHeavyRefresh = now + m_HeavyDetailTTL;
+            // later one is due whole TTLs after the last deadline, not after this sample (nextHeavyRefreshAfter()),
+            // so it keeps that place even when a sample comes late and finds every process overdue. Without it the
+            // processes first seen in one sample (all of them, at startup) would fall due together every TTL, one slow
+            // sample among quick ones.
             if (!cache.heavyPhased)
             {
-                cache.nextHeavyRefresh += heavyRefreshPhase(pid, m_HeavyDetailTTL);
+                cache.nextHeavyRefresh = now + m_HeavyDetailTTL + heavyRefreshPhase(pid, m_HeavyDetailTTL);
                 cache.heavyPhased = true;
+            }
+            else
+            {
+                cache.nextHeavyRefresh = nextHeavyRefreshAfter(cache.nextHeavyRefresh, now, m_HeavyDetailTTL);
             }
         }
     }

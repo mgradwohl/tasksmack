@@ -125,6 +125,37 @@ TEST(HeavyRefreshPhaseTest, ARunOfPidsIsSpreadEvenlyOverTheTtl)
 }
 
 // ---------------------------------------------------------------------------
+// nextHeavyRefreshAfter (#5180): a staggered process's next deadline keeps its place in the TTL
+// ---------------------------------------------------------------------------
+
+TEST(NextHeavyRefreshAfterTest, ARefreshOnTimeIsDueOneTtlAfterItsDeadline)
+{
+    using std::chrono::milliseconds;
+    const std::chrono::steady_clock::time_point deadline{std::chrono::seconds(100)};
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline, milliseconds(4000)), deadline + milliseconds(4000));
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline + milliseconds(700), milliseconds(4000)), deadline + milliseconds(4000))
+        << "a sample after the deadline doesn't move the next one";
+}
+
+TEST(NextHeavyRefreshAfterTest, ALateRefreshSkipsTheTtlsItMissedAndKeepsItsPlace)
+{
+    using std::chrono::milliseconds;
+    const std::chrono::steady_clock::time_point deadline{std::chrono::seconds(100)};
+    const auto late = deadline + milliseconds(3 * 4000) + milliseconds(250);
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, late, milliseconds(4000)), deadline + milliseconds(4 * 4000));
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline + milliseconds(8000), milliseconds(4000)), deadline + milliseconds(12000))
+        << "a deadline that lands on the sample is past, so the next is a TTL on";
+}
+
+TEST(NextHeavyRefreshAfterTest, ADeadlineNotReachedStandsAndNoTtlIsDueAtOnce)
+{
+    using std::chrono::milliseconds;
+    const std::chrono::steady_clock::time_point deadline{std::chrono::seconds(100)};
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline - milliseconds(1), milliseconds(4000)), deadline);
+    EXPECT_EQ(nextHeavyRefreshAfter(deadline, deadline + milliseconds(5), milliseconds(0)), deadline + milliseconds(5));
+}
+
+// ---------------------------------------------------------------------------
 // classifyEStatsRow (#1100): the per-row decision shared by the IPv4 and IPv6 EStats walks
 // ---------------------------------------------------------------------------
 

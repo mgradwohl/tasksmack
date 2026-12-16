@@ -262,6 +262,29 @@ struct DetailRefreshPlan
     return std::chrono::milliseconds{static_cast<std::int64_t>((fraction * ttl) >> FRACTION_BITS)};
 }
 
+/// When a staggered process's next heavy refresh is due, after one made at @p now for the deadline @p previous (#5180):
+/// @p previous moved on by whole @p heavyTtl periods until it is past @p now. A refresh made on time is due one TTL
+/// after its deadline; one made late (a sample that came long after the last, a pass that took long) skips the
+/// periods it missed rather than restart from @p now, so the process keeps its place in the TTL (heavyRefreshPhase())
+/// and the processes it was spread among don't all fall due together from then on. A TTL of zero or less is due at
+/// once, @p now.
+[[nodiscard]] constexpr std::chrono::steady_clock::time_point nextHeavyRefreshAfter(std::chrono::steady_clock::time_point previous,
+                                                                                    std::chrono::steady_clock::time_point now,
+                                                                                    std::chrono::milliseconds heavyTtl) noexcept
+{
+    if (heavyTtl.count() <= 0)
+    {
+        return now;
+    }
+    const std::chrono::steady_clock::duration period = heavyTtl;
+    if (previous > now)
+    {
+        return previous; // Not due yet (a refresh for another reason): its deadline stands
+    }
+    const auto missed = (now - previous) / period; // Whole periods past the deadline
+    return previous + ((missed + 1) * period);
+}
+
 /// Mark which of one process's readings the Windows probe took (#1285, the Windows half of #1110).
 ///  - Handle count and I/O bytes come from the SystemProcessInformation snapshot, which the kernel
 ///    fills for every process without an access check -- protected and other users' processes

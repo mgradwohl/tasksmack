@@ -225,13 +225,26 @@ FakeWin& fake()
     return state;
 }
 
-/// The heavy detail TTL a probe on this machine uses: its RAM tier's (calculateDetailTTLsFromTotalRAMBytes()).
+/// The total physical memory the fake probes report (#5180): fixed, so their detail TTLs, and so which sample each
+/// heavy refresh lands on, are the same on every machine, not the RAM tier of the one running the tests (a 16 GB
+/// machine can read as just under it, another tier). The tests that step through refreshes hold under every
+/// tier's TTLs; this keeps them from depending on it.
+std::uint64_t fakeTotalPhysicalMemory()
+{
+    constexpr std::uint64_t GIB = 1024ULL * 1024 * 1024;
+    return 32 * GIB;
+}
+
+/// The heavy detail TTL the fake probes use: their pinned RAM tier's (calculateDetailTTLsFromTotalRAMBytes()).
 std::chrono::milliseconds heavyTtl()
 {
-    MEMORYSTATUSEX memory{};
-    memory.dwLength = sizeof(memory);
-    return (GlobalMemoryStatusEx(&memory) != 0) ? calculateDetailTTLsFromTotalRAMBytes(memory.ullTotalPhys).heavy
-                                                : std::chrono::milliseconds(5000);
+    return calculateDetailTTLsFromTotalRAMBytes(fakeTotalPhysicalMemory()).heavy;
+}
+
+/// The light detail TTL the fake probes use, as heavyTtl().
+std::chrono::milliseconds lightTtl()
+{
+    return calculateDetailTTLsFromTotalRAMBytes(fakeTotalPhysicalMemory()).light;
 }
 
 HANDLE newHandle()
@@ -858,6 +871,7 @@ WindowsProcessProbeFunctions fakeFunctions()
                 .steadyNow = &fakeSteadyNow,
                 .nativeMachine = &fakeNativeMachine,
                 .kernelSystemDirectory = &fakeSystemDirectory,
+                .totalPhysicalMemory = &fakeTotalPhysicalMemory,
             },
         .token =
             {
@@ -1747,9 +1761,17 @@ TEST_F(WindowsProcessProbeSeamTest, ARefusedGdiFallbackOpenIsRememberedAndTriedA
     EXPECT_EQ(fake().openProcessCalls, 2) << "the refusal isn't asked again every sample";
     EXPECT_EQ(fake().gdiReads, 1);
 
-    fake().failQueryInfoOpen = false; // The reason has passed
-    fake().now += std::chrono::seconds(1);
-    EXPECT_EQ(find(probe.enumerate()).gdiObjectCount, 7);
+    // The reason has passed. Both are tried again on the first light refresh once the window is over: at most a
+    // light TTL later, since a staggered heavy refresh (#5180) restarts the light cadence off whole seconds.
+    fake().failQueryInfoOpen = false;
+    const auto retryDue = fake().now + std::chrono::seconds(1);
+    std::optional<std::int32_t> gdi;
+    while (!gdi.has_value() && fake().now < retryDue + lightTtl())
+    {
+        fake().now += std::chrono::seconds(1);
+        gdi = find(probe.enumerate()).gdiObjectCount;
+    }
+    EXPECT_EQ(gdi, 7) << "tried again within a light TTL of the retry window";
     EXPECT_EQ(fake().openProcessCalls, 3);
     EXPECT_EQ(fake().gdiReads, 3) << "the limited handle asked again, then the fuller one";
     EXPECT_EQ(fake().processHandlesHeld.size(), 1U);
@@ -2089,6 +2111,44 @@ TEST_F(WindowsProcessProbeSeamTest, HeavyRefreshesOfProcessesFirstSeenTogetherAr
     EXPECT_EQ(std::ranges::fold_left(perSample, 0, std::plus<>{}), PROCESSES) << "each once in the TTL after";
     EXPECT_LE(std::ranges::max(perSample), PROCESSES / 2) << "spread, not all in one sample";
     EXPECT_GE(std::ranges::count_if(perSample, [](int reads) { return reads > 0; }), std::min(ttlSeconds, 4)) << "over the TTL's samples";
+}
+
+// A sample that comes long after the last (a stalled pass, a machine waking up) finds every process overdue and
+// refreshes them all, but each keeps its place in the TTL: their next refreshes are as spread as before, not all due
+// together a TTL after that sample.
+TEST_F(WindowsProcessProbeSeamTest, HeavyRefreshesStaySpreadAfterALateSample)
+{
+    constexpr int PROCESSES = 16;
+    fake().processes.clear();
+    for (DWORD i = 0; i < PROCESSES; ++i)
+    {
+        fake().processes.push_back(processWithPid(1000 + (i * 4)));
+    }
+    const auto ttlSeconds = static_cast<int>(std::chrono::ceil<std::chrono::seconds>(heavyTtl()).count());
+    WindowsProcessProbe probe(fakeFunctions());
+    (void) probe.enumerate();
+    for (int second = 1; second <= 2 * ttlSeconds; ++second) // Each process's staggered second refresh
+    {
+        fake().now += std::chrono::seconds(1);
+        (void) probe.enumerate();
+    }
+
+    fake().now += 3 * heavyTtl(); // A late sample: every process is overdue
+    int before = fake().affinityReads;
+    (void) probe.enumerate();
+    EXPECT_EQ(fake().affinityReads - before, PROCESSES) << "every overdue process refreshed";
+
+    std::vector<int> perSample;
+    for (int second = 1; second <= ttlSeconds; ++second)
+    {
+        before = fake().affinityReads;
+        fake().now += std::chrono::seconds(1);
+        (void) probe.enumerate();
+        perSample.push_back(fake().affinityReads - before);
+    }
+    EXPECT_EQ(std::ranges::fold_left(perSample, 0, std::plus<>{}), PROCESSES) << "each once in the TTL after it";
+    EXPECT_LE(std::ranges::max(perSample), PROCESSES / 2) << "still spread, not all in one sample";
+    EXPECT_GE(std::ranges::count_if(perSample, [](int reads) { return reads > 0; }), std::min(ttlSeconds, 4));
 }
 
 // --- Image path and publisher (#2982) ---------------------------------------------------------------

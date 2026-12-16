@@ -114,6 +114,10 @@ struct WindowsProcessProbeFunctions
         /// Windows::kernelSystemDirectory(), against which dwm.exe's and fontdrvhost.exe's paths are checked (#4786).
         /// Nullable: neither's account is then worked out.
         std::wstring (*kernelSystemDirectory)() = nullptr;
+        /// The machine's total physical memory in bytes, which picks the detail caches' TTLs
+        /// (calculateDetailTTLsFromTotalRAMBytes()), read once at construction. Nullable: GlobalMemoryStatusEx is
+        /// read. A test pins it, so its TTLs (and the heavy refreshes' stagger, #5180) are the same on every machine.
+        std::uint64_t (*totalPhysicalMemory)() = nullptr;
     } system;
 
     struct Token
