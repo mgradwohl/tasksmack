@@ -6,6 +6,7 @@
 #include "Core/Application.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/EnvRead.h"
+#include "Core/Event.h"
 #include "Core/Layer.h"
 #include "Core/ResizePerfOperation.h"
 #include "Core/Utf8Path.h"
@@ -179,7 +180,8 @@ void TitleBarLayer::loadIconTexture(const int pixelSize)
     // Remembered even when loading fails, so a missing file is not retried every frame.
     m_IconTexturePx = pixelSize;
     const auto iconPath = UI::findAssetsDir() / "icons" / std::format("tasksmack-{}.png", pixelSize);
-    m_IconTexture = UI::loadTexture(iconPath);
+    m_IconImage = UI::decodeImage(iconPath);
+    m_IconTexture = UI::uploadTexture(m_IconImage);
     if (m_IconTexture.valid())
     {
         spdlog::info("Loaded title bar icon: {}x{}", static_cast<int>(m_IconTexture.size().x), static_cast<int>(m_IconTexture.size().y));
@@ -190,16 +192,17 @@ void TitleBarLayer::loadIconTexture(const int pixelSize)
     }
 }
 
-// LCOV_EXCL_START - runs only after a GPU reset, which no test can cause (#3484)
 void TitleBarLayer::onGraphicsContextLost()
 {
-    // The icon's texture was in the lost context: drop it while that context is still current. The
-    // bar draws without it until the drawn size next changes (a display-scale change loads the file
-    // then, as it always has) or a restart, rather than read the file on the UI thread now.
+    // The icon's texture was in the lost context: drop it while that context is still current.
     m_IconTexture = UI::Texture{};
-    spdlog::info("Title bar icon dropped with the lost OpenGL context");
 }
-// LCOV_EXCL_STOP
+
+void TitleBarLayer::onGraphicsContextRestored()
+{
+    // From the decoded image, so no file is read on the UI thread (#5039). None if no frame has loaded one yet.
+    m_IconTexture = UI::uploadTexture(m_IconImage);
+}
 
 void TitleBarLayer::onDetach()
 {
@@ -208,6 +211,8 @@ void TitleBarLayer::onDetach()
     // Release the OpenGL resource now, while the GL context is still guaranteed valid,
     // rather than deferring to the (default) destructor's timing.
     m_IconTexture = UI::Texture{};
+    m_IconImage = {};
+    m_IconTexturePx = 0; // none loaded: the next frame after a later attach loads it (#5015)
 
     destroySystemCursors();
 
@@ -223,6 +228,17 @@ void TitleBarLayer::onUpdate([[maybe_unused]] float deltaTime)
 void TitleBarLayer::onPostRender()
 {
     updateResizeCursor();
+}
+
+void TitleBarLayer::onEvent(Core::Event& event)
+{
+    Core::EventDispatcher dispatcher(event);
+    dispatcher.dispatch<Core::UpdateCheckStatusEvent>(
+        [this](Core::UpdateCheckStatusEvent& e)
+        {
+            m_UpdateButton = e.button();
+            return false;
+        });
 }
 
 void TitleBarLayer::onSDLEvent(SDL_Event* event)
@@ -441,7 +457,8 @@ void TitleBarLayer::beginWindowInteraction(const SDL_Event& event)
                        globalMouseX,
                        globalMouseY,
                        {.x = windowOriginX, .y = windowOriginY, .width = windowWidth, .height = windowHeight},
-                       Core::Application::getTime());
+                       Core::Application::getTime(),
+                       !Core::VideoBackend::isWindows()); // Windows leaves a window wherever it is put (#5151)
         return;
     }
 
@@ -657,23 +674,30 @@ void TitleBarLayer::updateResize(
     // than the wanted minimum, the drag keeps the window's size there rather than jumping it (#1945).
     const auto [minimumWidth, minimumHeight] = window.getMinimumSize();
     const ResizeTracker::Step step = m_Resize.step(mx, my, minimumWidth, minimumHeight, Core::Application::getTime());
-    if (step.move)
+    if (const auto moveTo = step.moveTo; moveTo.has_value())
     {
-        timedOp(m_TraceEnabled, setPositionMs, [&] { window.setPosition(step.x, step.y); });
+        // Shrunk before it moves, so it never reaches past its far edge, where a window manager would pull
+        // it back (#5151). Only a move the tracker held back (moveWithShrink) has one.
+        if (const auto first = step.sizeFirst; first.has_value())
+        {
+            timedOp(m_TraceEnabled, setSizeMs, [&] { SDL_SetWindowSize(window.getHandle(), first->first, first->second); });
+        }
+        timedOp(m_TraceEnabled, setPositionMs, [&] { window.setPosition(moveTo->first, moveTo->second); });
         Core::Application::get().signalWindowGeometryChanged();
     }
-    if (!step.commitSize)
+    if (!step.size.has_value())
     {
         return;
     }
+    const auto [width, height] = *step.size;
     timedOp(m_TraceEnabled,
             setSizeMs,
             [&]
             {
                 Core::traceResizePerfSDL(Core::ResizePerfOperation::SizeCommit,
-                                         step.width,
-                                         step.height,
-                                         [&] { return SDL_SetWindowSize(window.getHandle(), step.width, step.height); });
+                                         width,
+                                         height,
+                                         [&] { return SDL_SetWindowSize(window.getHandle(), width, height); });
             });
     Core::Application::get().signalWindowGeometryChanged();
 
@@ -761,9 +785,19 @@ void TitleBarLayer::endWindowInteraction()
     if (const std::optional<std::pair<int, int>> pending = m_Resize.pendingSize();
         m_InteractionMode == InteractionMode::Resize && pending.has_value())
     {
-        if (SDL_Window* sdlWindow = Core::Application::get().getWindow().getHandle(); sdlWindow != nullptr)
+        const Core::Window& window = Core::Application::get().getWindow();
+        if (SDL_Window* sdlWindow = window.getHandle(); sdlWindow != nullptr)
         {
             const auto [width, height] = *pending;
+            // A move held back with that size, after the window is shrunk (#5151, as updateResize())
+            if (const std::optional<std::pair<int, int>> move = m_Resize.pendingMove(); move.has_value())
+            {
+                if (const std::optional<std::pair<int, int>> first = m_Resize.pendingSizeFirst(); first.has_value())
+                {
+                    SDL_SetWindowSize(sdlWindow, first->first, first->second);
+                }
+                window.setPosition(move->first, move->second);
+            }
             Core::traceResizePerfSDL(
                 Core::ResizePerfOperation::FinalSizeCommit, width, height, [&] { return SDL_SetWindowSize(sdlWindow, width, height); });
         }
@@ -1056,6 +1090,12 @@ void TitleBarLayer::renderTitleBar()
         Core::Application::get().raiseEvent(event);
         break;
     }
+    case TitleBarView::Action::Alerts:
+    {
+        Core::OpenAlertsEvent event; // #5170
+        Core::Application::get().raiseEvent(event);
+        break;
+    }
     case TitleBarView::Action::Help:
     {
         Core::OpenHelpEvent event;
@@ -1135,7 +1175,5 @@ TitleBarView::Action TitleBarLayer::showNativeSystemMenu(bool maximized)
 }
 // LCOV_EXCL_STOP
 #endif
-
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static) - Intentionally non-static for OOP consistency
 
 } // namespace App

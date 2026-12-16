@@ -14,6 +14,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 
 namespace App
 {
@@ -135,10 +136,10 @@ inline constexpr float RESIZE_BORDER_REFERENCE_PX = 8.0F;
     return std::round(RESIZE_BORDER_REFERENCE_PX * scale);
 }
 
-/// How many buttons the title bar always draws at its right: About, Help and Settings, then a gap, then
-/// Minimize, Maximize and Close (#1600 gave About its own button). The update button (#3373), left of
+/// How many buttons the title bar always draws at its right: About, Help, Alerts and Settings, then a gap, then
+/// Minimize, Maximize and Close (#1600 gave About its own button, #5170 Alerts). The update button (#3373), left of
 /// About, is drawn only where the update check is offered, and is not counted here.
-inline constexpr int TITLE_BAR_BUTTON_COUNT = 6;
+inline constexpr int TITLE_BAR_BUTTON_COUNT = 7;
 
 /// Width the title bar's own content needs: the icon, the wordmark, and the TITLE_BAR_BUTTON_COUNT
 /// buttons, one more with @p updateButton, with the gaps the bar draws between them.
@@ -451,7 +452,7 @@ inline constexpr ChartBlockLead NETWORK_FIRST_CHART_LEAD{.textLines = 1, .frameR
                                                            : Core::WindowGeometry::MinimumSizeChange::KeepSize;
 }
 
-/// Screen-space rectangle for a title-bar button's hit area (icon, update, about, help, settings,
+/// Screen-space rectangle for a title-bar button's hit area (icon, update, about, help, alerts, settings,
 /// minimize, maximize, close). A non-positive width (maxX <= minX) is treated as "not set"
 /// by computeIsPointInBounds below, so a default-constructed ButtonBounds never matches.
 struct ButtonBounds
@@ -476,13 +477,14 @@ struct ButtonBounds
 /// Where the title bar's right-hand buttons are, in window coordinates: what TitleBarLayer draws them
 /// at and what its hit testing excludes from the drag area, from one computation so the two cannot
 /// drift apart. Left to right: Update (the circled arrow, #3373; only where the update check is
-/// offered, and otherwise default-constructed, so it takes no point), About (i), Help (?), Settings
-/// (gear), a gap, Minimize, Maximize, Close.
+/// offered, and otherwise default-constructed, so it takes no point), About (i), Help (?), Alerts (the
+/// warning triangle, #5170), Settings (gear), a gap, Minimize, Maximize, Close.
 struct TitleBarButtonLayout
 {
     ButtonBounds update;
     ButtonBounds about;
     ButtonBounds help;
+    ButtonBounds alerts;
     ButtonBounds settings;
     ButtonBounds minimize;
     ButtonBounds maximize;
@@ -518,6 +520,7 @@ struct TitleBarButtonLayout
     layout.minimize = next();
     rightPx -= separatorGapPx;
     layout.settings = next();
+    layout.alerts = next();
     layout.help = next();
     layout.about = next();
     if (updateButton)
@@ -533,9 +536,9 @@ struct TitleBarButtonLayout
 [[nodiscard]] inline auto computeIsPointOnTitleBarButton(const float x, const float y, const TitleBarButtonLayout& layout) -> bool
 {
     return computeIsPointInBounds(x, y, layout.update) || computeIsPointInBounds(x, y, layout.about) ||
-           computeIsPointInBounds(x, y, layout.help) || computeIsPointInBounds(x, y, layout.settings) ||
-           computeIsPointInBounds(x, y, layout.minimize) || computeIsPointInBounds(x, y, layout.maximize) ||
-           computeIsPointInBounds(x, y, layout.close);
+           computeIsPointInBounds(x, y, layout.help) || computeIsPointInBounds(x, y, layout.alerts) ||
+           computeIsPointInBounds(x, y, layout.settings) || computeIsPointInBounds(x, y, layout.minimize) ||
+           computeIsPointInBounds(x, y, layout.maximize) || computeIsPointInBounds(x, y, layout.close);
 }
 
 /// Pure decision for TitleBarLayer::detectResizeEdge(): which window edge/corner (x, y) is
@@ -599,6 +602,22 @@ struct WindowRect
     int width = 0;
     int height = 0;
 };
+
+/// The size to give the window before a resize step moves it, or nullopt when the step only grows it
+/// (#5151). Moved first at its old size, a window shrinking from its left or top edge reaches past its
+/// right or bottom one for a moment; a window manager that keeps windows on the display (GNOME's)
+/// pulls it back there, and the edge across from the pointer then creeps the other way. Shrunk first
+/// to the smaller of the two sizes on each side, it stays inside its old and new rectangles throughout.
+[[nodiscard]] constexpr auto sizeBeforeResizeMove(const std::pair<int, int> current, const std::pair<int, int> next) noexcept
+    -> std::optional<std::pair<int, int>>
+{
+    const std::pair<int, int> shrunk{std::min(current.first, next.first), std::min(current.second, next.second)};
+    if (shrunk == current)
+    {
+        return std::nullopt;
+    }
+    return shrunk;
+}
 
 /// Pure geometry function: given the active resize edge and the mouse delta
 /// from drag start, compute the clamped window rect. No member state — pure

@@ -13,6 +13,7 @@
 #include "Core/Utf8Path.h"
 #include "Core/WindowConstants.h"
 #include "Core/WindowGeometry.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/Numeric.h"
 #include "Domain/SamplingConfig.h"
 #include "Domain/UpdateCheck.h"
@@ -20,7 +21,8 @@
 #include "Platform/IHandedOverFolder.h"
 #include "Platform/ThreadName.h"
 #include "ProcessColumnConfig.h"
-#include "UI/ChartWidgets.h"
+#include "UI/ChartAntiAliasing.h"
+#include "UI/ChartSmoothing.h"
 #include "UI/FontPointSize.h"
 #include "UI/InterfaceScale.h"
 #include "UI/Theme.h"
@@ -28,10 +30,12 @@
 #include <spdlog/spdlog.h>
 #include <toml++/toml.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <locale>
@@ -63,6 +67,7 @@
 #else
 #include "App/NewFileOwner.h"
 #include "Platform/ConfigDirectory.h"
+#include "Platform/Linux/PosixGuards.h"
 #include "Platform/Linux/SessionUser.h"
 #include "Platform/Linux/UserNameLookup.h"
 #include "Platform/Linux/UserPermissionsOnly.h"
@@ -212,10 +217,71 @@ constexpr std::size_t MAX_BUILD_TEXT_BYTES = 256;
 }
 #endif
 
+/// An alert's name in [alerts] (#3078): "<name>" is its switch, "<name>_threshold" and "<name>_seconds" the rest.
+[[nodiscard]] constexpr std::string_view alertConfigName(Domain::AlertKind kind) noexcept
+{
+    switch (kind)
+    {
+    case Domain::AlertKind::Cpu:
+        return "cpu";
+    case Domain::AlertKind::Memory:
+        return "memory";
+    case Domain::AlertKind::CpuTemperature:
+        return "cpu_temperature";
+    case Domain::AlertKind::ProcessCpu:
+        return "process_cpu";
+    case Domain::AlertKind::Count:
+        break;
+    }
+    return {};
+}
+
+void readAlerts(const toml::table& config, Domain::AlertSettings& alerts)
+{
+    for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
+    {
+        const auto kind = static_cast<Domain::AlertKind>(index);
+        const std::string name(alertConfigName(kind));
+        Domain::AlertSetting& alert = alerts[kind];
+        if (const auto enabled = config["alerts"][name].value<bool>())
+        {
+            alert.enabled = *enabled;
+        }
+        const Domain::AlertThresholdRange range = Domain::alertThresholdRange(kind);
+        UserConfigHelpers::loadAndNarrowIntWithClamp(
+            config, "alerts", name + "_threshold", alert.threshold, alert.threshold, range.min, range.max);
+        UserConfigHelpers::loadAndNarrowIntWithClamp(config,
+                                                     "alerts",
+                                                     name + "_seconds",
+                                                     alert.holdSeconds,
+                                                     alert.holdSeconds,
+                                                     Domain::ALERT_HOLD_SECONDS_MIN,
+                                                     Domain::ALERT_HOLD_SECONDS_MAX);
+    }
+}
+
+[[nodiscard]] toml::table alertsTable(const Domain::AlertSettings& alerts, bool notify)
+{
+    toml::table table{{"notify", notify}};
+    for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
+    {
+        const auto kind = static_cast<Domain::AlertKind>(index);
+        const std::string name(alertConfigName(kind));
+        const Domain::AlertSetting& alert = alerts[kind];
+        const Domain::AlertThresholdRange range = Domain::alertThresholdRange(kind);
+        table.insert(name, alert.enabled);
+        table.insert(name + "_threshold", std::clamp(alert.threshold, range.min, range.max));
+        table.insert(name + "_seconds", std::clamp(alert.holdSeconds, Domain::ALERT_HOLD_SECONDS_MIN, Domain::ALERT_HOLD_SECONDS_MAX));
+    }
+    return table;
+}
+
 /// Reads every setting present in `config` into `settings`; keys that are absent leave the
 /// existing value alone.
 void readSettings(const toml::table& config, UserSettings& settings)
 {
+    readAlerts(config, settings.alerts);
+    settings.alertNotifications = config["alerts"]["notify"].value<bool>().value_or(settings.alertNotifications);
 
     // Sampling / refresh interval
     UserConfigHelpers::loadAndNarrowInt64(config,
@@ -320,31 +386,25 @@ void readSettings(const toml::table& config, UserSettings& settings)
     {
         settings.windowScale.reset();
     }
-    if (auto val = config["window"]["x"].value<std::int64_t>())
+    const auto rawX = config["window"]["x"].value<std::int64_t>();
+    const auto rawY = config["window"]["y"].value<std::int64_t>();
+    if (rawX.has_value() || rawY.has_value())
     {
-        // Use default x position of 100 if narrowOr fails
-        const int x = Domain::Numeric::narrowOr<int>(*val, 100);
-        if (isSaneWindowPositionComponent(x))
+        // Both or neither (#4415): one missing, or either out of bounds, reads as no position, so the window
+        // opens where it is created. narrowOr()'s 100 stands in for a value beyond int, as it always has.
+        const auto sane = [](const std::optional<std::int64_t>& raw) -> std::optional<int>
         {
-            settings.windowPosX = x;
-        }
-        else
-        {
-            settings.windowPosX.reset();
-        }
-    }
-    if (auto val = config["window"]["y"].value<std::int64_t>())
-    {
-        // Use default y position of 100 if narrowOr fails
-        const int y = Domain::Numeric::narrowOr<int>(*val, 100);
-        if (isSaneWindowPositionComponent(y))
-        {
-            settings.windowPosY = y;
-        }
-        else
-        {
-            settings.windowPosY.reset();
-        }
+            if (!raw.has_value())
+            {
+                return std::nullopt;
+            }
+            const int value = Domain::Numeric::narrowOr<int>(*raw, 100);
+            return isSaneWindowPositionComponent(value) ? std::optional<int>{value} : std::nullopt;
+        };
+        const std::optional<int> x = sane(rawX);
+        const std::optional<int> y = sane(rawY);
+        settings.windowPosition =
+            x.has_value() && y.has_value() ? std::optional<WindowPosition>{WindowPosition{.x = *x, .y = *y}} : std::nullopt;
     }
     if (auto val = config["window"]["maximized"].value<bool>())
     {
@@ -424,12 +484,17 @@ void readSettings(const toml::table& config, UserSettings& settings)
     // it, and Replace Task Manager. The build is capped here; it is only compared.
     if (auto val = config["windows"]["start_at_sign_in"].value<bool>())
     {
-        settings.startAtSignIn = *val;
-    }
-    if (auto build = config["windows"]["start_at_sign_in_seen_by"].value<std::string>();
-        build.has_value() && build->size() <= MAX_BUILD_TEXT_BYTES)
-    {
-        settings.startAtSignInSeenBy = std::move(*build);
+        settings.startAtSignIn = std::nullopt;
+        if (*val)
+        {
+            std::string seenBy;
+            if (auto build = config["windows"]["start_at_sign_in_seen_by"].value<std::string>();
+                build.has_value() && build->size() <= MAX_BUILD_TEXT_BYTES)
+            {
+                seenBy = std::move(*build);
+            }
+            settings.startAtSignIn = StartAtSignIn{.seenBy = std::move(seenBy)};
+        }
     }
     if (auto val = config["windows"]["replace_task_manager"].value<bool>())
     {
@@ -575,13 +640,10 @@ void readSettings(const toml::table& config, UserSettings& settings)
         {"force_native_decorations_on_wayland", settings.forceNativeWindowDecorationsOnWayland},
     };
 
-    if (settings.windowPosX.has_value())
+    if (settings.windowPosition.has_value())
     {
-        windowTable.insert("x", *settings.windowPosX);
-    }
-    if (settings.windowPosY.has_value())
-    {
-        windowTable.insert("y", *settings.windowPosY);
+        windowTable.insert("x", settings.windowPosition->x);
+        windowTable.insert("y", settings.windowPosition->y);
     }
     if (settings.windowScale.has_value())
     {
@@ -618,6 +680,7 @@ void readSettings(const toml::table& config, UserSettings& settings)
                 {"interface_scale", settings.interfaceScalePercent},
             },
         },
+        {"alerts", alertsTable(settings.alerts, settings.alertNotifications)},
         {"theme", toml::table{{"id", settings.themeId}}},
         {"font", toml::table{{"point_size", UI::clampFontPointSize(settings.fontPointSize)}}},
         {"window", windowTable},
@@ -638,12 +701,12 @@ void readSettings(const toml::table& config, UserSettings& settings)
     };
     // Only while on (#3276), so a first run's file, and every file on Linux, has no [windows] table.
     auto windowsTable = toml::table{};
-    if (settings.startAtSignIn)
+    if (settings.startAtSignIn.has_value())
     {
         windowsTable.insert("start_at_sign_in", true);
-        if (!settings.startAtSignInSeenBy.empty())
+        if (const std::string& seenBy = settings.startAtSignIn->seenBy; !seenBy.empty())
         {
-            windowsTable.insert("start_at_sign_in_seen_by", settings.startAtSignInSeenBy);
+            windowsTable.insert("start_at_sign_in_seen_by", seenBy);
         }
     }
     if (settings.replaceTaskManager)
@@ -719,6 +782,9 @@ renderConfig(toml::table& document, bool fileExists, const UserSettings& setting
     text << "#   [sampling] udp_event_trace: count UDP per process (true/false, default false: TCP only): on Windows "
             "through a kernel network event trace when TaskSmack runs as administrator, on Linux through an "
             "eBPF counter in an Administrator session\n";
+    text << "#   [alerts] cpu, memory, cpu_temperature, process_cpu: each alert on or off (true/false, default false), with "
+            "<name>_threshold (percent; degrees Celsius for the temperature) and <name>_seconds, how long it must last; notify: a desktop "
+            "notification when one starts (true/false, default true)\n";
     text << "#   [metrics] max_sane_rate_bps: network rate ceiling for process and interface rates "
             "(1e9-1e11 bytes/sec); a higher rate is taken for a bad reading and shown as 0 (an interface's is also "
             "a gap in its chart); read at startup\n";
@@ -924,8 +990,9 @@ constexpr std::size_t MAX_CONFIG_FILE_BYTES = std::size_t{4} * 1024U * 1024U;
 /// would otherwise take the directory's group, whose members could then read it (#1222 review).
 using NewFileOwner::FileOwner;
 
-/// @p fails(step): whether a test made that step fail (UserConfig::failSaveStepForTesting(); sets errno).
-[[nodiscard]] bool writeAllAndClose(int fd,
+/// @p fails(step): whether a test made that step fail (UserConfig::failSaveStepForTesting(); sets errno). @p fd is owned
+/// here (#4414), so a caller holds it in an FdGuard from the moment it is opened.
+[[nodiscard]] bool writeAllAndClose(Platform::Posix::FdGuard fd,
                                     std::string_view contents,
                                     std::optional<FileOwner> owner,
                                     std::optional<mode_t> mode,
@@ -937,7 +1004,7 @@ using NewFileOwner::FileOwner;
     bool ok = true;
     while (ok && !contents.empty())
     {
-        const auto n = fails(SaveStep::Write) ? -1 : ::write(fd, contents.data(), contents.size());
+        const auto n = fails(SaveStep::Write) ? -1 : ::write(fd.get(), contents.data(), contents.size());
         if (n < 0)
         {
             ok = (errno == EINTR);
@@ -946,7 +1013,7 @@ using NewFileOwner::FileOwner;
         contents.remove_prefix(static_cast<std::size_t>(n));
     }
     // Owner first: changing it can clear mode bits, and the ACL's owning-group entry refers to it.
-    if (ok && owner.has_value() && (fails(SaveStep::Chown) || ::fchown(fd, owner->uid, owner->gid) != 0))
+    if (ok && owner.has_value() && (fails(SaveStep::Chown) || ::fchown(fd.get(), owner->uid, owner->gid) != 0))
     {
         ok = false;
     }
@@ -959,9 +1026,9 @@ using NewFileOwner::FileOwner;
     {
         if (!accessAcl->empty())
         {
-            ok = !fails(SaveStep::Acl) && ::fsetxattr(fd, POSIX_ACL_ACCESS_XATTR, accessAcl->data(), accessAcl->size(), 0) == 0;
+            ok = !fails(SaveStep::Acl) && ::fsetxattr(fd.get(), POSIX_ACL_ACCESS_XATTR, accessAcl->data(), accessAcl->size(), 0) == 0;
         }
-        else if (fails(SaveStep::Acl) || ::fremovexattr(fd, POSIX_ACL_ACCESS_XATTR) != 0)
+        else if (fails(SaveStep::Acl) || ::fremovexattr(fd.get(), POSIX_ACL_ACCESS_XATTR) != 0)
         {
             ok = (errno == ENODATA || errno == ENOTSUP);
         }
@@ -969,17 +1036,17 @@ using NewFileOwner::FileOwner;
 #else
     (void) accessAcl;
 #endif
-    if (ok && mode.has_value() && (fails(SaveStep::Chmod) || ::fchmod(fd, *mode) != 0))
+    if (ok && mode.has_value() && (fails(SaveStep::Chmod) || ::fchmod(fd.get(), *mode) != 0))
     {
         ok = false;
     }
     // On disk before it is renamed over the config (#4542), so a crash can't leave an empty config.toml in its place.
-    if (ok && syncBeforeClose && ::fsync(fd) != 0)
+    if (ok && syncBeforeClose && ::fsync(fd.get()) != 0)
     {
         ok = false;
     }
-    // Closed whatever a test asks for, so the descriptor never leaks.
-    if (::close(fd) != 0 || fails(SaveStep::Close))
+    // Closed here, whatever a test asks for, so its close() can fail the save.
+    if (::close(fd.release()) != 0 || fails(SaveStep::Close))
     {
         ok = false;
     }
@@ -1102,6 +1169,7 @@ std::string UserConfig::fileProblem() const
 void UserConfig::setFileProblem(std::string problem)
 {
     const std::scoped_lock lock(m_FileProblemMutex);
+    m_FileProblemGiven = true;
     m_FileProblemIsLoads = !problem.empty();
     if (m_FileProblem != problem)
     {
@@ -1113,12 +1181,29 @@ void UserConfig::setFileProblem(std::string problem)
 void UserConfig::setSaveRefusal(std::string problem)
 {
     const std::scoped_lock lock(m_FileProblemMutex);
+    m_FileProblemGiven = true;
     if (m_FileProblemIsLoads || m_FileProblem == problem)
     {
         return;
     }
     m_FileProblem = std::move(problem);
     m_FileProblemVersion.fetch_add(1, std::memory_order_release);
+}
+
+void UserConfig::setUnexplainedSaveFailure()
+{
+    std::string problem = ConfigFileProblem::couldNotSave(Core::pathToUtf8(m_ConfigPath), "couldn't be written; the log says why");
+    const std::scoped_lock lock(m_FileProblemMutex);
+    if (m_FileProblemGiven || (m_FileProblemIsLoads && !m_WriteReadFile))
+    {
+        return;
+    }
+    m_FileProblemIsLoads = false;
+    if (m_FileProblem != problem)
+    {
+        m_FileProblem = std::move(problem);
+        m_FileProblemVersion.fetch_add(1, std::memory_order_release);
+    }
 }
 
 auto UserConfig::parseSettings(std::string_view tomlText, UserSettings& settings) -> bool
@@ -1150,6 +1235,30 @@ bool UserConfig::writeSettings(const UserSettings& settings)
 {
     // One write at a time, a background one or save()'s, and m_Synced with it.
     const std::scoped_lock writeLock(m_WriteMutex);
+    m_WriteReadFile = false;
+    {
+        const std::scoped_lock lock(m_FileProblemMutex);
+        m_FileProblemGiven = false;
+    }
+    try
+    {
+        if (writeConfigFile(settings))
+        {
+            return true;
+        }
+    }
+    catch (const std::exception& err)
+    {
+        spdlog::error("Not saving settings to {}: {}", Core::pathToUtf8(m_ConfigPath), err.what());
+    }
+    // Every failure is said (#5119), here so no step can miss it: a full disk or a read-only folder loses the session's
+    // changes as a refusal does. Under the write lock, so a later save that works clears it.
+    setUnexplainedSaveFailure();
+    return false;
+}
+
+bool UserConfig::writeConfigFile(const UserSettings& settings)
+{
 #ifdef __linux__
     // The user's own permissions for the whole write (#4802): a capabilities session's CAP_DAC_OVERRIDE, if it was given
     // one, can't write into a folder the user couldn't. A root session isn't touched (its held folder, #4670).
@@ -1180,9 +1289,9 @@ bool UserConfig::writeSettings(const UserSettings& settings)
 #ifndef _WIN32
         // Run as root for a user, the folder held is theirs (App::LinuxHeldFolder, #4167): saved through its descriptor
         // by writeIntoFolderFd(), which keeps the old config.toml's owner, mode and access control list (#4546).
-        if (const int folderFd = held->posixFolderFd(); folderFd >= 0)
+        if (const std::optional<int> folderFd = held->posixFolderFd(); folderFd.has_value())
         {
-            return writeIntoFolderFd(folderFd, settings, std::nullopt);
+            return writeIntoFolderFd(*folderFd, settings, std::nullopt);
         }
 #endif
         return writeIntoHandedOver(*held, settings);
@@ -1327,6 +1436,7 @@ bool UserConfig::writeSettings(const UserSettings& settings)
         try
         {
             document = toml::parse(*existing, Core::pathToUtf8(m_ConfigPath));
+            m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
         }
         catch (const toml::parse_error& err)
         {
@@ -1347,6 +1457,7 @@ bool UserConfig::writeSettings(const UserSettings& settings)
         originalPermissions = status.permissions();
     }
 
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
@@ -1457,26 +1568,28 @@ bool UserConfig::writeSettings(const UserSettings& settings)
         accessAcl = std::vector<char>{}; // no extended ACL: an empty one removes any the file had or inherits (#3094)
     }
 #endif
-    int fd = -1;
-    for (int attempt = 0; attempt < 8 && fd < 0; ++attempt)
+    Platform::Posix::FdGuard fd;
+    for (int attempt = 0; attempt < 8 && !fd.valid(); ++attempt)
     {
         tempPath = nextTempPath();
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX open() is variadic
-        fd = saveStepFails(SaveStep::CreateStaging) ? -1
-                                                    : ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
-        if (fd < 0 && errno != EEXIST)
+        // POSIX open() is variadic
+        fd = Platform::Posix::FdGuard(saveStepFails(SaveStep::CreateStaging)
+                                          ? -1
+                                          : ::open(tempPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR));
+        if (!fd.valid() && errno != EEXIST)
         {
             break;
         }
     }
-    if (fd < 0)
+    if (!fd.valid())
     {
         spdlog::error(
             "Failed to create a temporary file beside {}: {}", Core::pathToUtf8(m_ConfigPath), std::system_category().message(errno));
         return false;
     }
     stagingGuard.created(tempPath);
-    const bool written = writeAllAndClose(fd, contents, owner, mode, accessAcl, [this](SaveStep step) { return saveStepFails(step); });
+    const bool written =
+        writeAllAndClose(std::move(fd), contents, owner, mode, accessAcl, [this](SaveStep step) { return saveStepFails(step); });
 #else
     std::ofstream file;
     for (int attempt = 0; attempt < 8 && !file.is_open(); ++attempt)
@@ -1586,6 +1699,7 @@ bool UserConfig::writeIntoHandedOver(const Platform::IHandedOverFolder& folder, 
         try
         {
             document = toml::parse(**existing, Core::pathToUtf8(m_ConfigPath));
+            m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
         }
         catch (const toml::parse_error& err)
         {
@@ -1595,6 +1709,7 @@ bool UserConfig::writeIntoHandedOver(const Platform::IHandedOverFolder& folder, 
             return false;
         }
     }
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
@@ -1648,7 +1763,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
     std::optional<mode_t> mode;
     std::optional<std::vector<char>> accessAcl;
     {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+        // POSIX openat() is variadic
         const int existingFd = ::openat(folderFd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (existingFd < 0 && errno != ENOENT)
         {
@@ -1686,6 +1801,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
             try
             {
                 document = toml::parse(*existing, shown);
+                m_WriteReadFile = true; // whatever fails from here on, the file reads (#5119)
             }
             catch (const toml::parse_error& err)
             {
@@ -1708,6 +1824,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
         }
     }
 
+    m_WriteReadFile = true; // a new file too: there was none to mend
     const std::optional<std::string> rendered = renderConfig(document, fileExists, settings, m_Synced);
     if (!rendered.has_value())
     {
@@ -1728,20 +1845,21 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
     // The staging file: made here, exclusively, owner-only, never through a link, and written through its descriptor.
     std::random_device random;
     std::string tempName;
-    int fd = -1;
-    for (int attempt = 0; attempt < 8 && fd < 0; ++attempt)
+    Platform::Posix::FdGuard fd;
+    for (int attempt = 0; attempt < 8 && !fd.valid(); ++attempt)
     {
         tempName = std::format(".tasksmack-config.{:08x}.tmp", m_TempNameSource ? m_TempNameSource() : random());
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
-        fd = saveStepFails(SaveStep::CreateStaging)
-               ? -1
-               : ::openat(folderFd, tempName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
-        if (fd < 0 && errno != EEXIST)
+        // POSIX openat() is variadic
+        fd = Platform::Posix::FdGuard(
+            saveStepFails(SaveStep::CreateStaging)
+                ? -1
+                : ::openat(folderFd, tempName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR));
+        if (!fd.valid() && errno != EEXIST)
         {
             break;
         }
     }
-    if (fd < 0)
+    if (!fd.valid())
     {
         spdlog::error("Failed to create a temporary file beside {}: {}", shown, std::system_category().message(errno));
         return false;
@@ -1752,14 +1870,14 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
     };
     // Theirs from the start (the #4542 review): a staging file they moved aside while it was root's would stay root's if
     // the write then failed. writeAllAndClose() sets the owner again after writing, which changes nothing.
-    if (owner.has_value() && (saveStepFails(SaveStep::Chown) || ::fchown(fd, owner->uid, owner->gid) != 0))
+    if (owner.has_value() && (saveStepFails(SaveStep::Chown) || ::fchown(fd.get(), owner->uid, owner->gid) != 0))
     {
         spdlog::error("Not saving settings: the new {} can't be given to its user: {}", shown, std::system_category().message(errno));
-        ::close(fd);
+        fd = Platform::Posix::FdGuard(); // closed before it is removed, as before
         discard();
         return false;
     }
-    if (!writeAllAndClose(fd, *rendered, owner, mode, accessAcl, [this](SaveStep step) { return saveStepFails(step); }, true))
+    if (!writeAllAndClose(std::move(fd), *rendered, owner, mode, accessAcl, [this](SaveStep step) { return saveStepFails(step); }, true))
     {
         spdlog::error("Not saving settings: couldn't write the new {} or give it the old one's owner and permissions", shown);
         discard();
@@ -1772,7 +1890,7 @@ bool UserConfig::writeIntoFolderFd(int folderFd, const UserSettings& settings, s
         return false;
     }
     // The rename itself on disk too. The folder descriptor is O_PATH, which fsync() can't use: reopen it for reading.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg) - POSIX openat() is variadic
+    // POSIX openat() is variadic
     if (const NewFileOwner::DirectoryFd folder(::openat(folderFd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)); folder.get() >= 0)
     {
         ::fsync(folder.get());

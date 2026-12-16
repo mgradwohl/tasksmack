@@ -14,6 +14,7 @@
 #include "Platform/NativeId.h"
 #include "Platform/ThreadName.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -58,10 +59,8 @@ struct ServiceActionMessage
 namespace ServiceActionsDetail
 {
 
-/// How long a finished action's result line stays up, in seconds.
+/// How long a success's result line stays up, in seconds; a failure's stays (ResultLine.h, #4757).
 inline constexpr float RESULT_SECONDS = 8.0F;
-/// How long a result that offers "Restart as administrator..." stays up: long enough to read it and decide (#3669).
-inline constexpr float AUTHORIZE_RESULT_SECONDS = 30.0F;
 
 /// Whether stopping @p name (a short name, case-insensitive) or a service of @p serviceType ("Driver":
 /// a kernel or file-system driver) can destabilise Windows: RpcSs, EventLog, Winmgmt and the like.
@@ -124,6 +123,12 @@ class ServiceActionsView
     /// caller can have the list re-read.
     [[nodiscard]] bool takeFinished();
 
+    /// How often the progress line has been built (#4382): once per run(), not once per frame.
+    [[nodiscard]] std::size_t progressTextBuildsForTesting() const noexcept
+    {
+        return m_ProgressTextBuilds;
+    }
+
     [[nodiscard]] bool busy() const noexcept
     {
         return m_Worker.busy();
@@ -155,6 +160,8 @@ class ServiceActionsView
     {
         return m_Confirm;
     }
+    /// The result line's Dismiss (#4757).
+    void dismissResult() noexcept;
     [[nodiscard]] const ServiceActionMessage& lastResult() const noexcept
     {
         return m_Result;
@@ -174,6 +181,8 @@ class ServiceActionsView
     /// The running action; a new stop token per action.
     BackgroundTask<Platform::ServiceActionResult> m_Worker{Platform::SERVICE_ACTION_THREAD_NAME, &Platform::ServiceActionResult::failed};
     ServiceActionRequest m_Running;
+    std::string m_ProgressText; // the progress line of m_Running, built when it starts (#4382)
+    std::size_t m_ProgressTextBuilds = 0;
     ServiceActionMessage m_Result;
     float m_ResultSecondsLeft = 0.0F;
 };

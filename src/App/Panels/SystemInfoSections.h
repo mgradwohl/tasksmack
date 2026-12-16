@@ -8,6 +8,7 @@
 // line in buildSystemInfoSections() (CONTRIBUTING.md, "Adding a System Information section").
 
 #include "Core/GraphicsHostInfo.h"
+#include "Domain/SensorHomes.h"
 #include "Domain/SensorModel.h"
 #include "Domain/SensorTracker.h"
 #include "Domain/SystemInfoModel.h"
@@ -92,6 +93,9 @@ struct Row
     /// row. The "= {}" lets a designated initializer leave it out.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string rawHex = {};
+    /// A sensor drawn on its component's tab (#4876): kept in Copy all and the saved report, so they still hold
+    /// every reading, but not drawn on the System tab (visibleSections() leaves it out).
+    bool reportOnly = false;
 
     [[nodiscard]] bool available() const noexcept
     {
@@ -280,12 +284,21 @@ struct VisibleSection
 /// has two reads, or while it hasn't changed (#1522).
 [[nodiscard]] std::string formatSensorRange(const Platform::SensorReading& reading, const Domain::SensorRange& range);
 
-/// The Sensors section (#1522): one row per reading, labelled "device: sensor" ("coretemp: Package id
-/// 0"), devices in the OS's order, with its range since the page first read it (@p ranges) once that
-/// has moved. None exposed (common in VMs and WSL) shows one muted row saying so. On Windows a last row
-/// says that most motherboard sensors need a vendor driver.
+/// Where the sensors with a home are shown (#4876), as one sentence ("Core temperatures on CPU Cores and disk
+/// temperatures on their cards on Network and I/O"); empty when no sensor has one. Without @p cpuCoresTab (one CPU,
+/// #5101) that tab isn't named: of the CPU's, only the temperature the Overview draws is elsewhere.
+[[nodiscard]] std::string sensorsElsewhereText(const Domain::SensorHomes& homes, bool cpuCoresTab = true);
+
+/// The Sensors section (#1522): one row per reading with no component tab to show it (#4876,
+/// Domain::placeSensors()), labelled "device: sensor" ("dell_smm: fan1"), devices in the OS's order, with its
+/// range since the page first read it (@p ranges) once that has moved; then a row saying where the others are.
+/// None exposed (common in VMs and WSL) shows one muted row saying so. On Windows a last row says that most
+/// motherboard sensors need a vendor driver. @p cpuCoresTab is whether the machine tab has its CPU Cores tab, which a
+/// machine with one CPU doesn't (CpuCoresSection::showCpuCoresTab()): the CPU's sensors are then listed here, but
+/// for the one the Overview's CPU chart draws (#5101).
 [[nodiscard]] Section buildSensorsSection(const Platform::SensorsInfo& sensors,
-                                          const std::map<std::string, Domain::SensorRange>& ranges = {});
+                                          const std::map<std::string, Domain::SensorRange>& ranges = {},
+                                          bool cpuCoresTab = true);
 
 /// A device's name: its vendor (unless the name already starts with it) and name, then its ids,
 /// "Intel Corporation Wi-Fi 6E AX211 (8086:51F0)"; "Unknown device (8086:51F0)" without names.
@@ -409,11 +422,13 @@ void redactUserPaths(std::span<Section> sections, const Platform::OsInfo& os);
 /// The page's sections, in display order, with redactUserPaths() applied to them all. Empty before the
 /// first read. @p host is Core's graphics facts for the Graphics & displays section, captured on the UI
 /// thread; @p capabilities what the probe can read; @p sensors the sensor sampler's newest read (#2737),
-/// whose sensors and ranges the Sensors section shows once it has one (the page's own read until then).
+/// whose sensors and ranges the Sensors section shows once it has one (the page's own read until then); @p cpuCoresTab
+/// buildSensorsSection()'s.
 [[nodiscard]] std::vector<Section> buildSystemInfoSections(const Domain::SystemInfoSnapshot& snapshot,
                                                            const Core::GraphicsHostInfo& host = {},
                                                            const Platform::SystemInfoCapabilities& capabilities = {},
-                                                           const Domain::SensorPublication* sensors = nullptr);
+                                                           const Domain::SensorPublication* sensors = nullptr,
+                                                           bool cpuCoresTab = true);
 
 /// The sections and rows to draw: hidden identifiers left out, then, with a filter, a section whose
 /// title matches keeps all its rows and otherwise only rows whose shown label or value matches (ASCII

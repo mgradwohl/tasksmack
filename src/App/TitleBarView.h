@@ -56,6 +56,7 @@ enum class Action : std::uint8_t
     Restore,
     Minimize,
     Settings,
+    Alerts, ///< The warning triangle (#5170): the Alerts dialog
     Help,
     About,
     OpenUpdate, ///< The active update button (#3373): open the newer release's page

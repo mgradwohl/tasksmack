@@ -12,6 +12,7 @@
 #include "Platform/IStartupProbe.h"
 #include "Platform/ThreadName.h"
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,7 +39,7 @@ struct StartupActionMessage
 namespace StartupActionsDetail
 {
 
-/// How long a finished action's result line stays up, in seconds (as on the Services tab).
+/// How long a success's result line stays up, in seconds (as on the Services tab); a failure's stays (ResultLine.h, #4757).
 inline constexpr float RESULT_SECONDS = 8.0F;
 
 /// Why a per-user entry can't be changed in a TaskSmack elevated as another account (#3671): the menu, the bar,
@@ -123,6 +124,12 @@ class StartupActionsView
     /// caller can have the list re-read.
     [[nodiscard]] bool takeFinished();
 
+    /// How often the progress line has been built (#4382): once per run(), not once per frame.
+    [[nodiscard]] std::size_t progressTextBuildsForTesting() const noexcept
+    {
+        return m_ProgressTextBuilds;
+    }
+
     [[nodiscard]] bool busy() const noexcept
     {
         return m_Worker.busy();
@@ -153,7 +160,7 @@ class StartupActionsView
     /// The line saying whose the per-user entries are, in a TaskSmack elevated as another account (#3671).
     void renderAccountNote() const;
     /// The progress or result line, when there is one.
-    void renderResultLine() const;
+    void renderResultLine();
     /// The confirm dialog while one is pending; call every frame outside the table.
     void renderConfirmation();
 
@@ -165,6 +172,8 @@ class StartupActionsView
     {
         return m_Confirm;
     }
+    /// The result line's Dismiss (#4757).
+    void dismissResult() noexcept;
     [[nodiscard]] const StartupActionMessage& lastResult() const noexcept
     {
         return m_Result;
@@ -185,6 +194,8 @@ class StartupActionsView
     std::string m_ConfirmQuestion;
     BackgroundTask<Platform::StartupActionResult> m_Worker{Platform::STARTUP_ACTION_THREAD_NAME, &Platform::StartupActionResult::failed};
     StartupActionRequest m_Running;
+    std::string m_ProgressText; // the progress line of m_Running, built when it starts (#4382)
+    std::size_t m_ProgressTextBuilds = 0;
     StartupActionMessage m_Result;
     float m_ResultSecondsLeft = 0.0F;
 };

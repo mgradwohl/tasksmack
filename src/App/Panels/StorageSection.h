@@ -1,11 +1,15 @@
 #pragma once
 
+#include "Domain/SensorHomes.h"
 #include "Domain/StorageModel.h"
 #include "UI/FillPlotLayout.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace App::StorageSection
@@ -49,7 +53,35 @@ struct RenderContext
     // The tab's shared chart height (#959). Used by the single-disk chart; the per-disk grid takes
     // whatever height is left instead. Null keeps the fixed default height.
     UI::Widgets::FillPlotLayout* fill = nullptr;
+
+    // The disks' own sensors (#4876): each disk's temperature, drawn on its card (or on the one chart when there
+    // is one disk) against a right-hand 0-100°C axis. Null before the first sensor read.
+    const Domain::SensorHomes* sensorHomes = nullptr;
+    // The sensor publication's generation, combined with chartDataGeneration for a chart that draws a temperature.
+    std::uint64_t sensorDataGeneration = 0;
 };
+
+/// @p disk's temperature from @p homes ("nvme0n1" or "0 C:": its drive's "Composite" or "Temperature"), or nullptr without one.
+[[nodiscard]] inline const Domain::HomedSensor* diskTemperature(const Domain::SensorHomes* homes, std::string_view disk)
+{
+    if (homes == nullptr)
+    {
+        return nullptr;
+    }
+    const auto it = homes->disks.find(Domain::sensorDiskName(disk));
+    return it == homes->disks.end() ? nullptr : Domain::firstTemperature(it->second);
+}
+
+/// Every sensor of @p disk's drive from @p homes (an NVMe drive's "Composite", "Sensor 1", "Sensor 2"), or none.
+[[nodiscard]] inline std::span<const Domain::HomedSensor> diskSensors(const Domain::SensorHomes* homes, std::string_view disk)
+{
+    if (homes == nullptr)
+    {
+        return {};
+    }
+    const auto it = homes->disks.find(Domain::sensorDiskName(disk));
+    return it == homes->disks.end() ? std::span<const Domain::HomedSensor>{} : std::span<const Domain::HomedSensor>(it->second);
+}
 
 /// Whether the section shows one chart per disk in a grid that fills the remaining height, rather
 /// than a single aggregate chart.
@@ -67,6 +99,10 @@ struct RenderContext
 /// Render the Disk I/O section with history chart and now bars.
 /// @param ctx Render context containing model and smoothed values
 void renderStorageSection(RenderContext& ctx);
+
+/// The now-bar columns the one-disk chart draws: Read and Write, and the disk's temperature where it reports one
+/// (#5171). The Network Throughput chart above it reserves as many, so the two charts' plots and bars line up.
+[[nodiscard]] std::size_t diskChartBarColumns(const RenderContext& ctx);
 
 /// Update smoothed disk I/O values for external callers (e.g., Overview tab). A target of NaN is no
 /// reading (#3025): the smoothed value becomes NaN, shown as N/A, and the first reading after it

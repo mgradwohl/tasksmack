@@ -1,5 +1,7 @@
 #include "SystemInfoPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/SystemInfoSections.h"
@@ -12,6 +14,7 @@
 #include "Core/SaveFileDialog.h"
 #include "Core/Utf8Path.h"
 #include "Core/Window.h"
+#include "Domain/AlertTaps.h"
 #include "Domain/BackgroundSampler.h"
 #include "Domain/Numeric.h"
 #include "Domain/SamplingConfig.h"
@@ -44,7 +47,6 @@ namespace App
 
 namespace
 {
-constexpr const char* TAB_EVENT_NAME = "SystemInfo";
 // How many numbered names ("report (2).txt", ...) are tried before giving up on a free one (#2144).
 constexpr int MAX_NUMBERED_REPORT_NAMES = 999;
 
@@ -168,6 +170,11 @@ void SystemInfoPanel::onAttach()
         .threadName = std::string(Platform::SENSOR_SAMPLER_THREAD_NAME),
     });
     m_SensorSampler->addSamplable(m_Sensors, "sensors");
+    if (m_Alerts != nullptr)
+    {
+        m_AlertTap = Domain::makeSensorAlertTap(m_Sensors, m_Alerts);
+        m_SensorSampler->addSamplable(m_AlertTap, "alerts");
+    }
     m_SensorSampler->start();
 }
 
@@ -184,6 +191,7 @@ void SystemInfoPanel::onDetach()
         m_SensorSampler->stop();
         m_SensorSampler.reset();
     }
+    m_AlertTap.reset(); // it holds the model
     m_SensorPublication.reset();
     m_Sensors.reset();
     m_ViewState = {}; // a later attach's models count their versions from 1 again
@@ -203,11 +211,11 @@ void SystemInfoPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
             // Static facts: read the first time the tab shows, then only on Refresh.
-            if (e.tabName() == TAB_EVENT_NAME && m_Model && m_Model->version() == 0)
+            if (e.tab() == MainTab::SystemInfo && m_Model && m_Model->version() == 0)
             {
                 startRead();
             }
@@ -251,7 +259,7 @@ void SystemInfoPanel::startRead()
     // A failed read comes back as its message, copied on the worker (SystemInfoModel::tryRead()).
     if (const auto failed = m_Pending.start([model = m_Model](const std::stop_token& /*stop*/) { return model->tryRead(); }))
     {
-        spdlog::warn("System Information: couldn't start a read: {}", failed->value_or(std::string()));
+        spdlog::warn("System Information: couldn't start a read: {}", failed->has_value() ? std::string() : failed->error());
         return;
     }
 }
@@ -260,9 +268,9 @@ void SystemInfoPanel::finishRead(bool wait)
 {
     // Only building a failed read's message (bad_alloc) can fail past tryRead(): BackgroundTask makes
     // that "unknown error", never reading an exception thrown on the worker (#1685, #1706).
-    if (const auto finished = m_Pending.poll(wait); finished.has_value() && finished->has_value())
+    if (const auto finished = m_Pending.poll(wait); finished.has_value() && !finished->has_value())
     {
-        spdlog::warn("System Information: read failed: {}", **finished);
+        spdlog::warn("System Information: read failed: {}", finished->error());
     }
 }
 

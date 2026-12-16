@@ -1,10 +1,12 @@
 #pragma once
 
+#include "AlertsDialog.h"
 #include "BackgroundOpen.h"
 #include "Core/Layer.h"
 #include "FpsCounter.h"
 #include "KeyboardShortcuts.h"
 #include "MainTabBarView.h"
+#include "MainTabId.h"
 #include "PanelTabs.h"
 #include "Platform/IHttpsClient.h"
 #include "Platform/ProcessTypes.h"
@@ -82,9 +84,9 @@ class ShellLayer : public Core::Layer
         return m_Panels.processes();
     }
 
-    /// Each tab's event name and the name of the panel it shows, in tab order: the tabs take their panels by position in
+    /// Each tab's id and the name of the panel it shows, in tab order: the tabs take their panels by position in
     /// ShellPanels::inTabOrder() (#3717), so a test checks the two lists still agree.
-    [[nodiscard]] std::vector<std::pair<std::string, std::string>> tabPanelsForTesting() const;
+    [[nodiscard]] std::vector<std::pair<MainTab, std::string>> tabPanelsForTesting() const;
 
     /// The Process Details tab's panel, for tests that check what it took in while hidden (#3156).
     [[nodiscard]] const ProcessDetailsPanel& processDetailsPanelForTesting() const noexcept
@@ -109,10 +111,6 @@ class ShellLayer : public Core::Layer
     /// click does; the main tab stays (ProcessesPanel::requestSelection()).
     void requestSelection(const SelectOverride::Target& target);
 
-    /// Brings @p tab of Process Details forward the next time its tabs are drawn, as TASKSMACK_DETAILS_TAB
-    /// does; the Process Details main tab itself is selected by a ShowProcessDetailsEvent.
-    void requestDetailsTab(SelectOverride::DetailsTab tab);
-
     /// Brings @p tab of the machine (hostname) tab forward, asked for until it shows, as
     /// TASKSMACK_MACHINE_TAB does (#2869); the machine tab itself is requestMainTab("machine")'s.
     void requestMachineTab(SelectOverride::MachineTab tab);
@@ -128,6 +126,12 @@ class ShellLayer : public Core::Layer
     [[nodiscard]] UpdateChecker& updateCheckerForTesting() noexcept
     {
         return m_Updates;
+    }
+
+    /// How often the update notice has been decided (#4382): when its persisted fields change, not every frame.
+    [[nodiscard]] std::size_t updateNoticeBuildsForTesting() const noexcept
+    {
+        return m_UpdateNoticeBuilds;
     }
 
     /// What the title bar's update button was last told (#3373), for tests; hidden before the first update.
@@ -155,6 +159,26 @@ class ShellLayer : public Core::Layer
     static constexpr const char* UPDATE_WITHHELD_WINDOW = "##UpdateWithheld";
     static constexpr const char* UPDATE_WITHHELD_CLOSE_LABEL = ICON_FA_XMARK " Close##UpdateWithheld";
 
+    /// onAttach()'s tab label step alone (#4417), for tests: a whole onAttach() attaches every panel on the real
+    /// platform, which the tests don't.
+    void buildTabLabelsForTesting()
+    {
+        buildTabLabels();
+    }
+
+    /// The labels the tab bar's minimum width is measured with each frame (#1939), for tests: each points into a tab's
+    /// own label, or the Process Details tab's no-selection one (detailsTabNoSelectionLabelForTesting()).
+    [[nodiscard]] const std::vector<const char*>& tabBarMinimumLabelsForTesting() const noexcept
+    {
+        return m_TabBarMinimumLabels;
+    }
+
+    /// The Process Details tab's label as it reads with no process selected, which the minimum labels point into.
+    [[nodiscard]] const std::string& detailsTabNoSelectionLabelForTesting() const noexcept
+    {
+        return m_DetailsTabNoSelectionLabel;
+    }
+
     /// Whether the Render Metrics overlay is shown: by the chord, TASKSMACK_RENDER_METRICS or a metrics= step.
     [[nodiscard]] bool renderMetricsShown() const noexcept
     {
@@ -165,7 +189,7 @@ class ShellLayer : public Core::Layer
     /// Every registered tab's id and visible text, for TASKSMACK_TAB and the demo's tab= to resolve against.
     [[nodiscard]] std::vector<SelectOverride::TabInfo> tabInfos() const;
     /// The htop-style function keys (#170) that do not depend on the tab: F1 Help (with the shortcut
-    /// list, #172), F2 Settings, F10 Quit (the normal close request). At the start of onRender().
+    /// list, #172), F2 Settings, F3 Alerts (#5170), F10 Quit (the normal close request). At the start of onRender().
     void handleGlobalShortcut(KeyboardShortcuts::ShortcutAction action);
     /// F5 (tree view) and F9 (Kill, confirm dialog only), to the tab drawn this frame: called after
     /// renderTabBar() and before the tabs draw, whose render takes the request this frame.
@@ -244,6 +268,12 @@ class ShellLayer : public Core::Layer
     std::uint64_t m_ConfigProblemVersion = 0;
     std::string m_ConfigProblem;
 
+    // The alerts (#3078): their dialog (settings and list, #5170), and the status bar button's label, made again when the
+    // list changes.
+    AlertsDialog::State m_AlertsDialog;
+    std::string m_AlertsLabel;
+    std::uint64_t m_AlertsLabelVersion = 0;
+
     // Set by a ShowProcessDetailsEvent (#1209): the next tab bar selects the Process Details tab.
     /// What the exit needs from the window before it goes (#4590): the settings captured from the app, the window's
     /// geometry and the Processes table's layout, then the window hidden. Once, at AppExitingEvent or else onDetach().
@@ -272,6 +302,9 @@ class ShellLayer : public Core::Layer
     /// Rebuilds m_CachedSystemTabLabel and m_TabBarMinimumLabels when the hostname differs from the one
     /// the label shows; otherwise one string compare.
     void updateSystemTabLabel();
+    /// onAttach()'s tab labels: the Process Details tab's two, then the system tab's and the minimum labels, always
+    /// rebuilt, since they point into the strings this assigns (#4417).
+    void buildTabLabels();
     TabLabel::CachedLabel m_DetailsTabLabel; // ICON + process name: rebuilt when the name changes
     // The Process Details tab with the program's own icon (#1800): spaces the icon is drawn over, then
     // the name. Rebuilt when the name, or the number of spaces the icon takes, changes.
@@ -298,15 +331,25 @@ class ShellLayer : public Core::Layer
         bool checking = false;
         std::uint64_t outcomeGeneration = 0;
     };
+    // What the notice was last decided from (#4382): the persisted fields noticeFor() reads.
+    struct UpdateNoticeKey
+    {
+        bool enabled = false;
+        std::string latestVersion;
+        std::string latestUrl;
+        std::string dismissedVersion;
+    };
+    std::optional<UpdateNoticeKey> m_UpdateNoticeKey;
+    std::optional<Domain::UpdateCheck::Notice> m_UpdateNotice;
+    std::size_t m_UpdateNoticeBuilds = 0;
     std::string m_UpdateNoticeLabel;
     std::string m_UpdateNoticeUrl;
     std::string m_UpdateNoticeVersion;
     std::optional<UpdateStatus> m_RaisedUpdateStatus;
     // The title bar's update button (#3373), and what it was last decided from: decided again only when
-    // a check starts or ends, the setting or the checking state moves, or the title bar is (re)set.
+    // a check starts or ends, or the setting or the checking state moves.
     struct UpdateButtonKey
     {
-        TitleBarLayer* titleBar = nullptr;
         bool enabled = false;
         bool checking = false;
 

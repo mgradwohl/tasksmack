@@ -1,5 +1,8 @@
 #include "ShellLayer.h"
 
+#include "ActiveTabChangedEvent.h"
+#include "AlertText.h"
+#include "AlertsDialog.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/EnvRead.h"
 #include "Core/Event.h"
@@ -7,12 +10,14 @@
 #include "Core/Utf8Path.h"
 #include "Core/WindowConstants.h"
 #include "Core/WindowGeometry.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/ProcessSnapshot.h"
 #include "Domain/UpdateCheck.h"
 #include "FontSizeChange.h"
 #include "KeyboardInput.h"
 #include "KeyboardShortcuts.h"
 #include "MainTabBarView.h"
+#include "MainTabId.h"
 #include "Panels/NiceStep.h"
 #include "Panels/ProcessDetailsPanel.h"
 #include "Panels/ProcessIconView.h"
@@ -104,44 +109,44 @@ ShellLayer::ShellLayer(std::unique_ptr<IShellHost> host,
       m_Tabs({
           {
               .panel = *m_Panels.inTabOrder().at(0),
-              .eventName = "SystemOverview",
+              .id = MainTab::SystemOverview,
               .label = [this] { return m_CachedSystemTabLabel.c_str(); },
               .text = [this] { return std::string_view(m_Panels.hostname()); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(1),
-              .eventName = "Processes",
+              .id = MainTab::Processes,
               .label = [] { return PROCESSES_TAB_LABEL; },
               .text = [] { return std::string_view(PROCESSES_TAB_TEXT); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(2),
-              .eventName = "ProcessDetails",
+              .id = MainTab::ProcessDetails,
               .label = [this]
               { return (m_DetailsTabIcon != ImTextureID_Invalid ? m_DetailsTabIconLabel : m_DetailsTabLabel).label().c_str(); },
               .text = [this] { return std::string_view(m_ProcessDetailsPanel.tabLabel()); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(3),
-              .eventName = "Services",
+              .id = MainTab::Services,
               .label = [] { return SERVICES_TAB_LABEL; },
               .text = [] { return std::string_view(SERVICES_TAB_TEXT); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(4),
-              .eventName = "Startup",
+              .id = MainTab::Startup,
               .label = [] { return STARTUP_TAB_LABEL; },
               .text = [] { return std::string_view(STARTUP_TAB_TEXT); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(5),
-              .eventName = "Connections",
+              .id = MainTab::Connections,
               .label = [] { return CONNECTIONS_TAB_LABEL; },
               .text = [] { return std::string_view(CONNECTIONS_TAB_TEXT); },
           },
           {
               .panel = *m_Panels.inTabOrder().at(6),
-              .eventName = "SystemInfo",
+              .id = MainTab::SystemInfo,
               .label = [] { return SYSTEM_INFO_TAB_LABEL; },
               .text = [] { return std::string_view(SYSTEM_INFO_TAB_TEXT); },
           },
@@ -151,12 +156,12 @@ ShellLayer::ShellLayer(std::unique_ptr<IShellHost> host,
     // Processes panel's to the Services and Startup tabs.
 }
 
-std::vector<std::pair<std::string, std::string>> ShellLayer::tabPanelsForTesting() const
+std::vector<std::pair<MainTab, std::string>> ShellLayer::tabPanelsForTesting() const
 {
-    std::vector<std::pair<std::string, std::string>> pairs;
+    std::vector<std::pair<MainTab, std::string>> pairs;
     for (const auto& tab : m_Tabs.tabs())
     {
-        pairs.emplace_back(tab.eventName, tab.panel.get().name());
+        pairs.emplace_back(tab.id, tab.panel.get().name());
     }
     return pairs;
 }
@@ -238,12 +243,7 @@ void ShellLayer::onAttach()
 
     spdlog::info("Panels initialized");
 
-    // Build stable tab labels. The system tab's carries the hostname, which the System panel learns
-    // from its first sample, on its sampler thread (#2731): "System" now, the hostname once it is
-    // adopted (updateSystemTabLabel() in onUpdate()), and unchanged for the rest of the process.
-    m_DetailsTabLabel.get(m_ProcessDetailsPanel.tabLabel(), makeDetailsTabLabel);
-    m_DetailsTabNoSelectionLabel = makeDetailsTabLabel(ProcessDetailsPanel::NO_SELECTION_TAB_TEXT);
-    updateSystemTabLabel();
+    buildTabLabels();
 
     // Trigger the startup notice if wanted. The status bar's lock icon reads the live value instead
     // (#1254); the notice itself is a one-off at startup. Whether the probe has reduced privileges is
@@ -253,11 +253,30 @@ void ShellLayer::onAttach()
     // Not while any test hook is set (#1559, #1569): the modal would cover the unattended capture,
     // and dismissing it needs input.
     m_PendingPrivilegeNotice = UserConfig::get().settings().showPrivilegeNotice && !SelectOverride::testHookActive();
+
+    // TASKSMACK_OPEN=alerts (#5170): the Alerts dialog at startup, as Help, About and Settings open theirs.
+    if (SelectOverride::startupDialog() == SelectOverride::StartupDialog::Alerts)
+    {
+        AlertsDialog::requestOpen(m_AlertsDialog, UserConfig::get().settings());
+    }
 }
 
 bool ShellLayer::isAdministratorSession(const Platform::ProcessCapabilities& capabilities)
 {
     return !capabilities.hasReducedPrivileges && Synthetic::activeScenario() == nullptr;
+}
+
+void ShellLayer::buildTabLabels()
+{
+    // Build stable tab labels. The system tab's carries the hostname, which the System panel learns
+    // from its first sample, on its sampler thread (#2731): "System" now, the hostname once it is
+    // adopted (updateSystemTabLabel() in onUpdate()), and unchanged for the rest of the process.
+    m_DetailsTabLabel.get(m_ProcessDetailsPanel.tabLabel(), makeDetailsTabLabel);
+    m_DetailsTabNoSelectionLabel = makeDetailsTabLabel(ProcessDetailsPanel::NO_SELECTION_TAB_TEXT);
+    // The minimum labels point into the string just assigned, whose old buffer is gone (#4417): rebuilt with the
+    // system tab's label even when the hostname is the one it was built from, as on a second attach.
+    m_SystemTabLabelBuilt = false;
+    updateSystemTabLabel();
 }
 
 void ShellLayer::updateSystemTabLabel()
@@ -278,7 +297,7 @@ void ShellLayer::updateSystemTabLabel()
     m_TabBarMinimumLabels.clear();
     for (const auto& tab : m_Tabs.tabs())
     {
-        m_TabBarMinimumLabels.push_back(tab.eventName == "ProcessDetails" ? m_DetailsTabNoSelectionLabel.c_str() : tab.label());
+        m_TabBarMinimumLabels.push_back(tab.id == MainTab::ProcessDetails ? m_DetailsTabNoSelectionLabel.c_str() : tab.label());
     }
 }
 
@@ -287,7 +306,7 @@ std::vector<SelectOverride::TabInfo> ShellLayer::tabInfos() const
     std::vector<SelectOverride::TabInfo> infos;
     for (const auto& tab : m_Tabs.tabs())
     {
-        infos.push_back({.id = tab.eventName, .text = tab.text ? tab.text() : std::string_view{}});
+        infos.push_back({.id = tab.id, .text = tab.text ? tab.text() : std::string_view{}});
     }
     return infos;
 }
@@ -302,18 +321,13 @@ bool ShellLayer::requestMainTab(const std::string_view name)
     {
         return false;
     }
-    m_DemoTab = SelectOverride::PendingMainTab(std::string(infos[*index].id));
+    m_DemoTab = SelectOverride::PendingMainTab(infos[*index].id);
     return true;
 }
 
 void ShellLayer::requestSelection(const SelectOverride::Target& target)
 {
     m_Panels.requestProcessSelection(target);
-}
-
-void ShellLayer::requestDetailsTab(const SelectOverride::DetailsTab tab)
-{
-    m_ProcessDetailsPanel.requestTab(tab);
 }
 
 void ShellLayer::requestMachineTab(const SelectOverride::MachineTab tab)
@@ -441,6 +455,11 @@ void ShellLayer::onDetach()
     // How long the panels took to stop, the part of the exit the user used to wait on (#4590).
     spdlog::info("Exit: the panels stopped in {} ms",
                  std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - panelsStopping).count());
+    // Nothing points into the tab labels once detached (#4417): a later onAttach() builds them, and the minimum labels
+    // into them, again. And that attach's detach prepares the exit again: it reads the window and the table then.
+    m_TabBarMinimumLabels.clear();
+    m_SystemTabLabelBuilt = false;
+    m_ExitPrepared = false;
 
     // Synchronous, as nothing draws after it. save() first waits for a background save still in
     // flight or queued (a click just before exit), then writes these settings over it: nothing is
@@ -474,10 +493,13 @@ void ShellLayer::onEvent(Core::Event& event)
     // selection itself travels as the ProcessSelectedEvent raised before it.
     Core::EventDispatcher dispatcher(event);
     dispatcher.dispatch<Core::ShowProcessDetailsEvent>(
-        [this](Core::ShowProcessDetailsEvent& /*e*/)
+        [this](Core::ShowProcessDetailsEvent& e)
         {
-            m_ShowDetailsTabRequested = true;
-            return false;
+            if (e.bringForward())
+            {
+                m_ShowDetailsTabRequested = true;
+            }
+            return false; // Process Details picks the tab it names from the same event
         });
     // A request to see a service, from Process Details' Services section (#1886): the Services panel
     // selects it from the same event.
@@ -492,6 +514,21 @@ void ShellLayer::onEvent(Core::Event& event)
         [this](Core::RefreshRateChangedEvent& e)
         {
             m_RefreshIntervalMs = e.getIntervalMs();
+            return false;
+        });
+    // The Alerts dialog (#5170), from F3, the title bar's warning button and the status bar's alerts button: it opens on the
+    // stored settings, read from memory.
+    dispatcher.dispatch<Core::OpenAlertsEvent>(
+        [this](Core::OpenAlertsEvent& /*e*/)
+        {
+            AlertsDialog::requestOpen(m_AlertsDialog, UserConfig::get().settings());
+            return false;
+        });
+    // TASKSMACK_DEMO's close=dialog (#2827) closes the Alerts dialog as Cancel does.
+    dispatcher.dispatch<Core::CloseDialogEvent>(
+        [this](Core::CloseDialogEvent& /*e*/)
+        {
+            m_AlertsDialog.closeRequested = true;
             return false;
         });
     // Settings' Check now (#3093): the next update starts the check.
@@ -540,7 +577,8 @@ void ShellLayer::onSDLEvent(SDL_Event* event)
 
 void ShellLayer::onHiddenUpdate()
 {
-    // Nothing else of onUpdate() has to happen without frames (#3156): the startup settings and notice
+    // The alerts' notifications and the watched process's samples. Nothing else of onUpdate() has to happen without
+    // frames (#3156): the startup settings and notice
     // wait for the first frame, which the loop always draws; the panels adopt the newest publication
     // when they next draw; and the rest follows input, which a hidden window doesn't get.
     m_Panels.updateWhileHidden();
@@ -677,7 +715,7 @@ void ShellLayer::onRender()
     // being pushed (and therefore rendered) before ShellLayer -- see main.cpp's pushLayer order.
     UI::RenderMetrics::get().beginFrame(ImGui::GetFrameCount());
 
-    // The function keys, read once. F1, F2 and F10 act now; F5 and F9 depend on the tab on show, so
+    // The function keys, read once. F1, F2, F3 and F10 act now; F5 and F9 depend on the tab on show, so
     // they wait for the tab bar to take this frame's tab click (#170).
     const KeyboardShortcuts::ShortcutAction shortcut = KeyboardInput::pollFunctionKeys();
     handleGlobalShortcut(shortcut);
@@ -820,6 +858,12 @@ void ShellLayer::handleGlobalShortcut(KeyboardShortcuts::ShortcutAction action)
         m_Host->raiseEvent(event);
         break;
     }
+    case ShortcutAction::OpenAlerts:
+    {
+        Core::OpenAlertsEvent event; // #5170
+        m_Host->raiseEvent(event);
+        break;
+    }
     case ShortcutAction::ToggleTreeView:
     case ShortcutAction::SortMenu:
     case ShortcutAction::RaisePriority:
@@ -840,7 +884,7 @@ void ShellLayer::handleTabShortcut(KeyboardShortcuts::ShortcutAction action)
     // F5 only where the table is on screen (a hidden view change would be a surprise later); F9 to the
     // panel showing the selection, which opens its own confirm dialog -- neither kills without the
     // dialog's own Kill button. The request is taken by that panel's render this frame.
-    switch (KeyboardShortcuts::tabShortcutTarget(action, m_Tabs.activeTab().eventName))
+    switch (KeyboardShortcuts::tabShortcutTarget(action, m_Tabs.activeTab().id))
     {
     case KeyboardShortcuts::ShortcutTarget::Processes:
         if (action == KeyboardShortcuts::ShortcutAction::ToggleTreeView)
@@ -917,11 +961,11 @@ void ShellLayer::renderTabBar()
     m_TabBarItems.clear();
     for (const auto& tab : m_Tabs.tabs())
     {
-        const bool details = tab.eventName == "ProcessDetails";
+        const bool details = tab.id == MainTab::ProcessDetails;
         m_TabBarItems.push_back({
             .label = tab.label(),
-            .selectRequested = (m_ShowDetailsTabRequested && details) || (m_ShowServicesTabRequested && tab.eventName == "Services") ||
-                               m_StartupTab.wantsSelected(tab.eventName) || m_DemoTab.wantsSelected(tab.eventName),
+            .selectRequested = (m_ShowDetailsTabRequested && details) || (m_ShowServicesTabRequested && tab.id == MainTab::Services) ||
+                               m_StartupTab.wantsSelected(tab.id) || m_DemoTab.wantsSelected(tab.id),
             .icon = details ? m_DetailsTabIcon : ImTextureID_Invalid,
             .iconSize = details ? m_DetailsTabIconSize : 0.0F,
         });
@@ -935,8 +979,8 @@ void ShellLayer::renderTabBar()
     std::size_t index = 0;
     for (const auto& tab : m_Tabs.tabs())
     {
-        m_StartupTab.onTabSubmitted(tab.eventName, bar.selected == index);
-        m_DemoTab.onTabSubmitted(tab.eventName, bar.selected == index);
+        m_StartupTab.onTabSubmitted(tab.id, bar.selected == index);
+        m_DemoTab.onTabSubmitted(tab.id, bar.selected == index);
         ++index;
     }
     if (bar.selected.has_value())
@@ -945,22 +989,23 @@ void ShellLayer::renderTabBar()
     }
     m_ShowDetailsTabRequested = false;
     m_ShowServicesTabRequested = false;
-    if (const std::optional<std::string> dropped = m_StartupTab.onFrameEnd(); dropped.has_value())
+    if (const std::optional<MainTab> dropped = m_StartupTab.onFrameEnd(); dropped.has_value())
     {
         spdlog::warn("{}: tab '{}' was not selected after {} frames; ignored",
                      SelectOverride::MAIN_TAB_ENV_VAR,
-                     *dropped,
+                     mainTabName(*dropped),
                      SelectOverride::MAX_MAIN_TAB_FRAMES);
     }
-    if (const std::optional<std::string> dropped = m_DemoTab.onFrameEnd(); dropped.has_value())
+    if (const std::optional<MainTab> dropped = m_DemoTab.onFrameEnd(); dropped.has_value())
     {
-        spdlog::warn("Requested tab '{}' was not selected after {} frames; ignored", *dropped, SelectOverride::MAX_MAIN_TAB_FRAMES);
+        spdlog::warn(
+            "Requested tab '{}' was not selected after {} frames; ignored", mainTabName(*dropped), SelectOverride::MAX_MAIN_TAB_FRAMES);
     }
 
     // Emit ActiveTabChangedEvent when tab selection changes
     if (previousTab != &m_Tabs.activeTab())
     {
-        Core::ActiveTabChangedEvent evt(m_Tabs.activeTab().eventName);
+        ActiveTabChangedEvent evt(m_Tabs.activeTab().id);
         m_Host->raiseEvent(evt);
     }
 }
@@ -975,20 +1020,34 @@ void ShellLayer::updateUpdateCheck()
         config.saveInBackground(); // the last check's time and what it saw, never written on this thread (#2916)
     }
 
-    // The title bar's update button (#3373), decided again only when what it is decided from may have moved.
-    if (const UpdateButtonKey key{.titleBar = m_TitleBar, .enabled = state.enabled, .checking = m_Updates.checking()};
-        checkChanged || m_UpdateButtonKey != key)
+    // The title bar's update button (#3373), decided again only when what it is decided from may have moved. The
+    // title bar hears it in the UpdateCheckStatusEvent below (#4603).
+    bool buttonChanged = false;
+    if (const UpdateButtonKey key{.enabled = state.enabled, .checking = m_Updates.checking()}; checkChanged || m_UpdateButtonKey != key)
     {
         m_UpdateButtonKey = key;
-        m_UpdateButton = m_Updates.titleBarButton(state);
-        if (m_TitleBar != nullptr)
-        {
-            m_TitleBar->setUpdateButton(m_UpdateButton);
-        }
+        TitleBarButtons::UpdateButton button = m_Updates.titleBarButton(state);
+        buttonChanged = button != m_UpdateButton;
+        m_UpdateButton = std::move(button);
     }
 
-    // The notice's label, rebuilt only when what it offers changes.
-    if (const std::optional<Domain::UpdateCheck::Notice> notice = m_Updates.notice(state); notice.has_value())
+    // The notice (a URL string and two version parses) is decided again only when the persisted fields it is decided
+    // from move (#4382): Settings and the dismiss X change them outside a check, so they are compared each frame, which
+    // allocates nothing. Its label is rebuilt only when what it offers changes.
+    if (!m_UpdateNoticeKey.has_value() || m_UpdateNoticeKey->enabled != state.enabled ||
+        m_UpdateNoticeKey->latestVersion != state.latestVersion || m_UpdateNoticeKey->latestUrl != state.latestUrl ||
+        m_UpdateNoticeKey->dismissedVersion != state.dismissedVersion)
+    {
+        m_UpdateNoticeKey = UpdateNoticeKey{
+            .enabled = state.enabled,
+            .latestVersion = state.latestVersion,
+            .latestUrl = state.latestUrl,
+            .dismissedVersion = state.dismissedVersion,
+        };
+        m_UpdateNotice = m_Updates.notice(state);
+        ++m_UpdateNoticeBuilds;
+    }
+    if (const std::optional<Domain::UpdateCheck::Notice>& notice = m_UpdateNotice; notice.has_value())
     {
         if (m_UpdateNoticeLabel.empty() || m_UpdateNoticeUrl != notice->url || m_UpdateNoticeVersion != notice->version)
         {
@@ -1005,21 +1064,28 @@ void ShellLayer::updateUpdateCheck()
         m_UpdateNoticeVersion.clear();
     }
 
-    // Settings' rows and Check now follow the checker; told only when that changes.
-    // The summary (a std::format once a check has finished) is built only when what it is built from moved (#3882).
+    // Settings' rows and Check now follow the checker, and the title bar its button: one event, raised only when
+    // either changes (#4603). The summary (a std::format once a check has finished) is built only when what it is
+    // built from moved (#3882).
     const bool offered = m_Updates.offered();
     const bool checking = m_Updates.checking();
     const std::uint64_t outcomeGeneration = m_Updates.outcomeGeneration();
-    if (m_RaisedUpdateStatus.has_value() && m_RaisedUpdateStatus->offered == offered && m_RaisedUpdateStatus->checking == checking &&
-        m_RaisedUpdateStatus->outcomeGeneration == outcomeGeneration)
+    const bool statusMoved = !m_RaisedUpdateStatus.has_value() || m_RaisedUpdateStatus->offered != offered ||
+                             m_RaisedUpdateStatus->checking != checking || m_RaisedUpdateStatus->outcomeGeneration != outcomeGeneration;
+    if (!buttonChanged && !statusMoved)
     {
         return;
     }
-    UpdateStatus status{.summary = m_Updates.summary(), .offered = offered, .checking = checking, .outcomeGeneration = outcomeGeneration};
-    if (!m_RaisedUpdateStatus.has_value() || m_RaisedUpdateStatus->summary != status.summary ||
+    UpdateStatus status{
+        .summary = statusMoved ? m_Updates.summary() : m_RaisedUpdateStatus->summary,
+        .offered = offered,
+        .checking = checking,
+        .outcomeGeneration = outcomeGeneration,
+    };
+    if (buttonChanged || !m_RaisedUpdateStatus.has_value() || m_RaisedUpdateStatus->summary != status.summary ||
         m_RaisedUpdateStatus->offered != status.offered || m_RaisedUpdateStatus->checking != status.checking)
     {
-        Core::UpdateCheckStatusEvent event(status.offered, status.checking, status.summary);
+        Core::UpdateCheckStatusEvent event(status.offered, status.checking, status.summary, m_UpdateButton);
         m_RaisedUpdateStatus = std::move(status);
         m_Host->raiseEvent(event);
     }
@@ -1061,10 +1127,18 @@ void ShellLayer::renderStatusBar()
         m_ConfigProblemVersion = version;
         m_ConfigProblem = UserConfig::get().fileProblem();
     }
+    const std::shared_ptr<const Domain::AlertPublication> alerts = m_Panels.alerts();
+    if (alerts->version != m_AlertsLabelVersion)
+    {
+        m_AlertsLabelVersion = alerts->version;
+        m_AlertsLabel = AlertText::statusLabel(*alerts);
+    }
     const StatusBarView::Action action = StatusBarView::render({
         .access = access,
         .networkCountersBlocked = capabilities.networkCountersBlocked,
         .configProblem = m_ConfigProblem,
+        .alerts = m_AlertsLabel.empty() ? nullptr : m_AlertsLabel.c_str(),
+        .alertActive = alerts->activeCount > 0,
         .processText = m_StatusProcessText,
         .intervalText = m_StatusIntervalText,
         .showControls = !m_Host->isBorderless(),
@@ -1111,11 +1185,28 @@ void ShellLayer::renderStatusBar()
         Core::OpenHelpEvent event;
         m_Host->raiseEvent(event);
     }
+    else if (action == StatusBarView::Action::Alerts)
+    {
+        Core::OpenAlertsEvent event; // the same dialog as F3 and the title bar's button (#5170)
+        m_Host->raiseEvent(event);
+    }
     else if (action == StatusBarView::Action::Access)
     {
         // The startup notice again, whatever its "Don't show this again": the user asked for it.
         Core::OpenElevationNoticeEvent event(capabilities.missingPrivileges);
         m_Host->raiseEvent(event);
+    }
+    if (AlertsDialog::render(m_AlertsDialog, *alerts) == AlertsDialog::Action::Save)
+    {
+        // Only the alerts' fields are written, so nothing Settings saved is undone (#5170). ShellPanels hands them to the
+        // monitor on its next update; the file is written on the settings worker (#2916). Every Save writes it, edits or
+        // not, as Settings' does: a write that failed before is tried again, though the live settings already match.
+        auto& config = UserConfig::get();
+        if (AlertsDialog::apply(m_AlertsDialog, config.settings()))
+        {
+            spdlog::info("Alerts: settings changed");
+        }
+        config.saveInBackground();
     }
 }
 

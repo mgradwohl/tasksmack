@@ -63,6 +63,10 @@ struct PciLocation
     std::uint32_t bus = 0;
     std::uint32_t device = 0;
     std::optional<std::uint32_t> function;
+    /// The PCI domain (segment), where the source reads it: Linux's sysfs addresses, ROCm SMI and NVML on Linux
+    /// (#4876), so two GPUs at the same bus in different domains stay apart. Windows' sources leave it unknown.
+    // NOLINTNEXTLINE(readability-redundant-member-init) - the "= {}" lets a designated initializer leave it out
+    std::optional<std::uint32_t> domain = {};
     bool operator==(const PciLocation&) const = default;
 };
 
@@ -72,7 +76,8 @@ struct PciLocation
 /// device; the stricter operator== is for comparing fully read locations.
 [[nodiscard]] constexpr bool samePciLocation(const PciLocation& a, const PciLocation& b) noexcept
 {
-    return a.bus == b.bus && a.device == b.device && (!a.function.has_value() || !b.function.has_value() || *a.function == *b.function);
+    return a.bus == b.bus && a.device == b.device && (!a.function.has_value() || !b.function.has_value() || *a.function == *b.function) &&
+           (!a.domain.has_value() || !b.domain.has_value() || *a.domain == *b.domain);
 }
 
 /// What kind of adapter a GPUInfo describes (#1799). GPUs and the compute-only accelerators Windows
@@ -163,6 +168,10 @@ struct GPUEngineClientCounters
     std::int32_t pid = 0;
     std::uint64_t dedicatedMemoryBytes = 0;
     std::uint64_t sharedMemoryBytes = 0;
+    // The busy counters restart from 0 when the device resets (an NPU's npu_busy_time_us, #4388), so a drop is a new
+    // baseline. False for DRM clients, whose usage-stats contract lets a counter dip briefly and asks userspace to keep
+    // the larger value until it catches up.
+    bool restartsOnReset = false;
 };
 
 // Raw GPU counters (Platform layer provides raw values only)
@@ -194,7 +203,7 @@ struct GPUCounters
 
     // Utilization (instantaneous snapshot, 0-100, provided by hardware/driver)
     double utilizationPercent = 0.0; // GPU usage reported by hardware
-    // Note: memoryUtilPercent computed by Domain layer from memoryUsedBytes/memoryTotalBytes
+    // Note: memoryUsedPercent computed by Domain layer from memoryUsedBytes/memoryTotalBytes
 
     // Memory (bytes - raw counters)
     std::uint64_t memoryUsedBytes = 0;

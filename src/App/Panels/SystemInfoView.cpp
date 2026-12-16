@@ -23,6 +23,7 @@
 #include <imgui.h>
 // imgui_stdlib.h extends imgui.h's API for std::string, so it follows it.
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -69,23 +70,29 @@ void rebuildIfStale(const Domain::SystemInfoSnapshot& snapshot,
 {
     const std::uint64_t sensorsVersion = sensors != nullptr ? sensors->version : 0;
     const bool newRead = state.sectionsVersion != snapshot.version;
-    if (!newRead && state.sectionsSensorsVersion != sensorsVersion)
+    const auto sensorsStale = [&]
     {
-        // Only the sensors changed, at the Settings interval: just their section is built again, when it
+        return state.sectionsSensorsVersion != sensorsVersion || state.sectionsCpuCoresTab != state.cpuCoresTab;
+    };
+    if (!newRead && sensorsStale())
+    {
+        // Only the sensors changed (or where they are shown), at the Settings interval: just their section is built again, when it
         // is there and still has readings to show.
         const auto sensorsSection = std::ranges::find(state.sections, SystemInfo::SENSORS_SECTION_TITLE, &SystemInfo::Section::title);
         if (sensorsSection != state.sections.end() && sensors != nullptr && sensors->sensors.available)
         {
-            *sensorsSection = SystemInfo::buildSensorsSection(sensors->sensors, sensors->ranges);
+            *sensorsSection = SystemInfo::buildSensorsSection(sensors->sensors, sensors->ranges, state.cpuCoresTab);
             state.sectionsSensorsVersion = sensorsVersion;
+            state.sectionsCpuCoresTab = state.cpuCoresTab;
             ++state.sectionsGeneration;
         }
     }
-    if (newRead || state.sectionsSensorsVersion != sensorsVersion)
+    if (newRead || sensorsStale())
     {
-        state.sections = SystemInfo::buildSystemInfoSections(snapshot, state.host, capabilities, sensors);
+        state.sections = SystemInfo::buildSystemInfoSections(snapshot, state.host, capabilities, sensors, state.cpuCoresTab);
         state.sectionsVersion = snapshot.version;
         state.sectionsSensorsVersion = sensorsVersion;
+        state.sectionsCpuCoresTab = state.cpuCoresTab;
         ++state.sectionsGeneration;
     }
     if (newRead)
@@ -99,6 +106,7 @@ void rebuildIfStale(const Domain::SystemInfoSnapshot& snapshot,
         return;
     }
     state.visible = SystemInfo::visibleSections(state.sections, state.filter, state.showIdentifiers);
+    ++state.visibleBuilds;
     state.visibleVersion = state.sectionsGeneration;
     state.visibleFilter = state.filter;
     state.visibleShowIdentifiers = state.showIdentifiers;
@@ -460,16 +468,35 @@ SystemInfoViewResult renderSystemInfoView(const Domain::SystemInfoSnapshot* snap
     bool publicIp = false;
     if (ImGui::BeginChild("##SystemInfoSections", ImVec2(0.0F, 0.0F)))
     {
-        float widestLabel = 0.0F;
-        for (const auto& visible : state.visible)
+        // Measured again only when the visible rows or the font change, not every frame (#4382).
+        const ImFont* const font = ImGui::GetFont();
+        const std::uint64_t fontGeneration = UI::Theme::get().fontGeneration();
+        // The size is compared by bit pattern: identity is the intent (any change of size re-measures, a missed one would
+        // leave a stale width), and a float == would be a rounding-tolerance question nobody is asking.
+        const bool sameFontSize = std::bit_cast<std::uint32_t>(state.widest.fontSize) == std::bit_cast<std::uint32_t>(ImGui::GetFontSize());
+        if (state.widest.builtFor != state.visibleBuilds || state.widest.font != font || state.widest.fontGeneration != fontGeneration ||
+            !sameFontSize)
         {
-            for (const std::size_t index : visible.rows)
+            float measured = 0.0F;
+            for (const auto& visible : state.visible)
             {
-                widestLabel =
-                    std::max(widestLabel,
-                             ImGui::CalcTextSize(state.sections[visible.section].rows[index].shownLabel(state.showIdentifiers).c_str()).x);
+                for (const std::size_t index : visible.rows)
+                {
+                    measured = std::max(
+                        measured,
+                        ImGui::CalcTextSize(state.sections[visible.section].rows[index].shownLabel(state.showIdentifiers).c_str()).x);
+                }
             }
+            state.widest = {
+                .width = measured,
+                .builtFor = state.visibleBuilds,
+                .font = font,
+                .fontGeneration = fontGeneration,
+                .fontSize = ImGui::GetFontSize(),
+            };
+            ++state.widestLabelMeasures;
         }
+        const float widestLabel = state.widest.width;
         const float labelWidth = UI::LineLayout::labelColumnWidth(widestLabel, ImGui::GetFontSize());
         for (const auto& visible : state.visible)
         {

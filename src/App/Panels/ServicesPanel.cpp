@@ -1,5 +1,7 @@
 #include "ServicesPanel.h"
 
+#include "App/ActiveTabChangedEvent.h"
+#include "App/MainTabId.h"
 #include "App/Panel.h"
 #include "App/PanelPlatforms.h"
 #include "App/Panels/ProcessIconView.h"
@@ -64,6 +66,14 @@ void ServicesPanel::onDetach()
     m_BackgroundDemand = false;
     m_Publication.reset();
     m_Model.reset();
+    // The table's rows index the old model's services and are keyed on its versions; a new model counts from 1 again,
+    // so its first list would match them by number and be read through the old indices (#4417). The rows start over;
+    // the user's sort and filter stay, since the table keeps its sort indicator and reads the sort only when it changes.
+    ServicesViewState fresh;
+    fresh.filter = std::move(m_ViewState.filter);
+    fresh.sortColumn = m_ViewState.sortColumn;
+    fresh.ascending = m_ViewState.ascending;
+    m_ViewState = std::move(fresh);
 }
 
 void ServicesPanel::onEvent(Core::Event& event)
@@ -80,10 +90,10 @@ void ServicesPanel::onEvent(Core::Event& event)
             }
             return false;
         });
-    dispatcher.dispatch<Core::ActiveTabChangedEvent>(
-        [this](Core::ActiveTabChangedEvent& e)
+    dispatcher.dispatch<ActiveTabChangedEvent>(
+        [this](ActiveTabChangedEvent& e)
         {
-            const bool shown = e.tabName() == "Services";
+            const bool shown = e.tab() == MainTab::Services;
             const bool showing = shown && !m_TabShown;
             m_TabShown = shown;
             updateSampling(showing); // current as soon as the tab shows again

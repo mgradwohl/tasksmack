@@ -1,9 +1,11 @@
 #include "ShellPanels.h"
 
+#include "App/AlertNotifications.h"
 #include "App/PanelPlatforms.h"
 #include "Core/ApplicationEvents.h"
 #include "Core/Event.h"
 #include "Core/WindowConstants.h"
+#include "Domain/AlertMonitor.h"
 #include "Domain/CrashHistory.h"
 #include "Domain/ProcessModel.h"
 #include "Domain/ProcessSnapshot.h"
@@ -18,6 +20,7 @@
 #include "Panels/SystemInfoPanel.h"
 #include "Panels/SystemMetricsPanel.h"
 #include "Panels/UserSessionsFeed.h"
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/ISystemInfoProbe.h"
 #include "Platform/ProcessTypes.h"
 #include "ProcessColumnConfig.h"
@@ -46,6 +49,14 @@ namespace App
 // reverse, so the sessions' feed and the priority changes still outlive the panels that point at them.
 struct ShellPanels::Impl
 {
+    Impl(std::function<ProcessesPanelPlatform()> makeProcessesPlatform, std::function<void(Core::Event&)> raiseProcessesEvent)
+        : m_Processes(std::move(makeProcessesPlatform), std::move(raiseProcessesEvent))
+    {}
+
+    // The alerts (#3078), shared with the panels whose samplers hand them their readings.
+    std::shared_ptr<Domain::AlertMonitor> m_Alerts = std::make_shared<Domain::AlertMonitor>();
+    Domain::AlertSettings m_AlertSettings; ///< What it was last given
+    AlertNotifications m_AlertNotifications{makeDesktopNotifier(Synthetic::activeScenario())};
     // The signed-in sessions, before the Processes panel that shows them, so it outlives it (#3377): the
     // table's Group: User. The Processes panel starts and stops it, at its attach and detach.
     UserSessionsFeed m_UserSessions;
@@ -64,7 +75,7 @@ struct ShellPanels::Impl
 
     // The PID the process model watches for Process Details, and the scratch buffer its new samples
     // are collected into each update, reused to avoid allocating.
-    std::int32_t m_WatchedPid = -1;
+    std::int32_t m_WatchedPid = -1; // for the model connectModels() last connected: a new one watches nothing yet
     std::vector<Domain::ProcessSample> m_PendingSamples;
 
     // GPU debug logging throttling.
@@ -72,7 +83,12 @@ struct ShellPanels::Impl
     bool m_LastGpuLogHasData = false;
 };
 
-ShellPanels::ShellPanels() : m_Impl(std::make_unique<Impl>())
+ShellPanels::ShellPanels() : ShellPanels(std::function<ProcessesPanelPlatform()>{}, std::function<void(Core::Event&)>{})
+{}
+
+ShellPanels::ShellPanels(std::function<ProcessesPanelPlatform()> makeProcessesPlatform,
+                         std::function<void(Core::Event&)> raiseProcessesEvent)
+    : m_Impl(std::make_unique<Impl>(std::move(makeProcessesPlatform), std::move(raiseProcessesEvent)))
 {
     m_Impl->m_Services.setIconView(&m_Impl->m_Processes.iconView());
     m_Impl->m_Startup.setIconView(&m_Impl->m_Processes.iconView());
@@ -81,6 +97,10 @@ ShellPanels::ShellPanels() : m_Impl(std::make_unique<Impl>())
     m_Impl->m_ProcessDetails.setPriorityChanges(&m_Impl->m_PriorityChanges);
     // Group: User draws each account's sessions under its header, with their actions (#3377).
     m_Impl->m_Processes.setUserSessions(&m_Impl->m_UserSessions);
+    // Each alert is judged on the sampler that reads its metric (#3078).
+    m_Impl->m_SystemMetrics.setAlertMonitor(m_Impl->m_Alerts);
+    m_Impl->m_Processes.setAlertMonitor(m_Impl->m_Alerts);
+    m_Impl->m_SystemInfo.setAlertMonitor(m_Impl->m_Alerts);
 }
 
 ShellPanels::~ShellPanels() = default;
@@ -239,11 +259,28 @@ std::array<Panel*, 7> ShellPanels::inTabOrder() noexcept
     };
 }
 
+void ShellPanels::setDesktopNotifierForTesting(std::shared_ptr<Platform::IDesktopNotifier> notifier)
+{
+    m_Impl->m_AlertNotifications = AlertNotifications(std::move(notifier));
+}
+
+Domain::AlertMonitor& ShellPanels::alertMonitorForTesting() noexcept
+{
+    return *m_Impl->m_Alerts;
+}
+
+std::shared_ptr<const Domain::AlertPublication> ShellPanels::alerts() const noexcept
+{
+    return m_Impl->m_Alerts->publication();
+}
+
 void ShellPanels::prepareAttach()
 {
     // What the panel platforms share and must be made on this thread, before the samplers' threads build
     // the rest of them (#2731).
     preparePanelPlatforms(Synthetic::activeScenario());
+    m_Impl->m_AlertSettings = UserConfig::get().settings().alerts;
+    m_Impl->m_Alerts->setSettings(m_Impl->m_AlertSettings); // before the samplers judge by them (#3078)
     std::shared_ptr<Platform::ISystemInfoProbe> probe = makeCrashHistoryProbe(Synthetic::activeScenario());
     if (probe == nullptr)
     {
@@ -262,6 +299,12 @@ void ShellPanels::connectModels()
 {
     if (const auto processModel = m_Impl->m_Processes.processModel(); processModel != nullptr)
     {
+        // The model is new at every attach and counts its generations from 1 again (#5015): it has been told to watch
+        // nothing, and Process Details' count of the samples it took from the old one would skip the new one's. The
+        // selection made before a detach is then watched again by the next update(), and keeps updating.
+        m_Impl->m_WatchedPid = -1;
+        m_Impl->m_ProcessDetails.restartSampleIntake();
+
         m_Impl->m_SystemMetrics.setProcessModel(processModel);
 
         // Share GPU model with ProcessModel for per-process GPU data
@@ -283,6 +326,9 @@ void ShellPanels::connectModels()
         }
     }
 
+    // The sensors with a home on the machine tab (#4876) are drawn there from the System Information tab's sampler.
+    m_Impl->m_SystemMetrics.setSensorModel(m_Impl->m_SystemInfo.sensorModel());
+
     // The details pane draws only the series the process probe can fill (#1028, #1035). Refreshed
     // every update too, since a probe can withdraw a capability after the first sample (#1254).
     m_Impl->m_ProcessDetails.setProcessCapabilities(m_Impl->m_Processes.processCapabilities());
@@ -290,18 +336,26 @@ void ShellPanels::connectModels()
 
 void ShellPanels::update(float deltaTime)
 {
-    // TASKSMACK_DETAILS_TAB (#1559): handed over only once the startup selection fired, so a selection
-    // that gave up leaves no stale tab request behind.
-    if (const std::optional<SelectOverride::DetailsTab> startupTab = m_Impl->m_Processes.takeStartupDetailsTab(); startupTab.has_value())
+
+    // The alerts as the Alerts dialog saved them (#3078, #5170) reach the monitor when they change, and only then:
+    // giving them takes the lock the samplers judge under.
+    if (const Domain::AlertSettings& alerts = UserConfig::get().settings().alerts; alerts != m_Impl->m_AlertSettings)
     {
-        m_Impl->m_ProcessDetails.requestTab(*startupTab);
+        m_Impl->m_AlertSettings = alerts;
+        m_Impl->m_Alerts->setSettings(alerts);
     }
+    m_Impl->m_AlertNotifications.update(*m_Impl->m_Alerts->publication(), UserConfig::get().settings().alertNotifications);
 
     // The details pane follows the capabilities published with the latest generation (#1254): a
     // plain copy of what ProcessesPanel fetched with its snapshots, so no lock is taken here.
     m_Impl->m_ProcessDetails.setProcessCapabilities(m_Impl->m_Processes.processCapabilities());
     // Its NPU tab shows while the machine lists an NPU or compute accelerator, as the machine view's does (#1869).
     m_Impl->m_ProcessDetails.setHasAccelerator(m_Impl->m_Processes.hasAccelerator());
+    // Without its CPU Cores tab, the machine tab leaves the CPU's sensors to the System tab (#5101).
+    if (const std::optional<bool> cpuCoresTab = m_Impl->m_SystemMetrics.showsCpuCoresTab(); cpuCoresTab.has_value())
+    {
+        m_Impl->m_SystemInfo.setCpuCoresTabShown(*cpuCoresTab);
+    }
     // With several processes selected, the Details tab names the shown one's PID (#1926).
     m_Impl->m_ProcessDetails.setSelectionCount(m_Impl->m_Processes.selectionCount());
     // Per-process GPU support reaches the details pane with each sample, as of the generation it
@@ -368,6 +422,9 @@ static_assert(Core::WINDOW_HIDDEN_WAIT_TIMEOUT < std::chrono::milliseconds(Domai
 
 void ShellPanels::updateWhileHidden()
 {
+    // An alert is told of most usefully while the window can't be seen (#3078).
+    m_Impl->m_AlertNotifications.update(*m_Impl->m_Alerts->publication(), UserConfig::get().settings().alertNotifications);
+
     // The PID watched since the last frame's update(): a selection only changes in a frame.
     const std::int32_t selectedPid = m_Impl->m_ProcessDetails.selectedPid();
     m_Impl->m_PendingSamples.clear();
