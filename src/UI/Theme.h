@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -249,6 +250,14 @@ struct DiscoveredTheme
     std::filesystem::path path; ///< Full path to the TOML file
 };
 
+/// A theme as loaded: its metadata and its colours, from one parse of its file (#4429). One list of these, not two
+/// parallel ones, so a theme's name and colours can't come apart.
+struct LoadedTheme
+{
+    DiscoveredTheme info;
+    ColorScheme scheme;
+};
+
 /// Global theme manager - provides access to color schemes and font settings
 class Theme
 {
@@ -282,11 +291,25 @@ class Theme
     /// handed-over config folder, read through the folder held (#3774). @p themesDir names them in the log.
     void loadThemes(const std::vector<ThemeSource>& sources, const std::filesystem::path& themesDir);
 
-    /// Get list of discovered themes
-    [[nodiscard]] auto discoveredThemes() const -> const std::vector<DiscoveredTheme>&
+    /// Each discovered theme's metadata: a view of the loaded themes, which hold it with their colours (#4429). It copies
+    /// nothing, and a reference or pointer into it lasts as long as the themes do. Copy it with std::ranges::to to keep it.
+    [[nodiscard]] auto discoveredThemes() const
     {
-        return m_DiscoveredThemes;
+        return std::views::transform(m_Themes, &LoadedTheme::info);
     }
+
+    /// Each theme file in @p themesDir that loadThemes() couldn't load, and why, as Settings says it (#5124):
+    /// "mytheme.toml couldn't be loaded: line 12: expected a value", or the folder's own, and any noteLoadProblem()
+    /// added. In the order found; empty when every one loaded. Loading a folder again replaces what its last load
+    /// found, so a file is never listed twice.
+    [[nodiscard]] auto loadProblems(const std::filesystem::path& themesDir) const -> std::vector<std::string>;
+
+    /// Forgets what earlier loads of @p themesDir found, for a load that may not call loadThemes() (#5124).
+    void clearLoadProblems(const std::filesystem::path& themesDir);
+
+    /// Adds @p text to @p themesDir's problems: one found outside loadThemes(), such as a folder that couldn't be read
+    /// or a handed-over file that couldn't be (#5124).
+    void noteLoadProblem(const std::filesystem::path& themesDir, std::string text);
 
     /// Get current theme ID (filename without extension)
     [[nodiscard]] auto currentThemeId() const -> const std::string&;
@@ -515,12 +538,18 @@ class Theme
     Theme();
     ~Theme() = default;
 
-    /// Takes @p discovered and @p loaded, the themes read from @p themesDir, in place of a lone fallback or over
-    /// what is loaded, by id (#1127); keeps what is loaded when they are empty.
-    void adoptThemes(std::vector<DiscoveredTheme> discovered, std::vector<ColorScheme> loaded, const std::filesystem::path& themesDir);
+    /// Takes @p loaded, the themes read from @p themesDir with their colours, in place of a lone fallback or over what
+    /// is loaded, by id (#1127); keeps what is loaded when it is empty.
+    void adoptThemes(std::vector<LoadedTheme> loaded, const std::filesystem::path& themesDir);
 
-    std::vector<DiscoveredTheme> m_DiscoveredThemes;
-    std::vector<ColorScheme> m_LoadedSchemes;
+    std::vector<LoadedTheme> m_Themes; // Sorted by name; each theme's metadata with its colours (#4429)
+    /// loadProblems(), with the folder each was found in: replaced by that folder's next load (#5124).
+    struct LoadProblem
+    {
+        std::filesystem::path themesDir;
+        std::string text;
+    };
+    std::vector<LoadProblem> m_LoadProblems;
     std::size_t m_CurrentThemeIndex = 0;
     std::optional<std::size_t> m_PendingThemeIndex; // Deferred theme change (applied next frame)
     // Set when a font-size or display-scale change needs the style rebuilt; flushed at the next
@@ -555,15 +584,6 @@ class Theme
 
     void loadDefaultFallbackTheme();
 };
-
-// Helper to convert hex color to ImVec4 (compile-time friendly)
-constexpr ImVec4 hexToImVec4(std::uint32_t hex)
-{
-    return {static_cast<float>((hex >> 16) & 0xFF) / 255.0F,
-            static_cast<float>((hex >> 8) & 0xFF) / 255.0F,
-            static_cast<float>(hex & 0xFF) / 255.0F,
-            1.0F};
-}
 
 /// One em of chart text (axis labels, legends, hints) at the current font size and display scale. Call
 /// it outside a PlotFontGuard: it scales the body em, ImGui::GetFontSize(), by chartFontScale().
