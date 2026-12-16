@@ -838,6 +838,131 @@ TEST(BrokerHelperTest, TheDescriptorCheckRefusesWhatItCantReadAndReadsConditiona
     EXPECT_TRUE(changeable.error().contains("can change the file")) << changeable.error();
 }
 
+namespace
+{
+
+/// A stand-in for GetFinalPathNameByHandleW that answers for the file's handle only (the first it is asked
+/// about) and leaves every folder's real, for refusals the other stand-in can't make (#5193). Plain function
+/// pointers can't capture, so the state is here; each test resets it.
+struct FileAnswerFake
+{
+    int calls = 0;
+    HANDLE fileHandle = nullptr;
+    bool failFile = false;   ///< The file's reads fail, as for a handle whose path can't be told
+    std::wstring fileAnswer; ///< Else its reads answer this path (with the \\?\ prefix); empty for the real one
+};
+FileAnswerFake g_FileAnswerFake; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables) - the stand-in's, reset per test
+
+DWORD WINAPI fileAnswerFinalPath(HANDLE handle, LPWSTR buffer, DWORD size, DWORD flags)
+{
+    FileAnswerFake& fake = g_FileAnswerFake;
+    if (++fake.calls == 1)
+    {
+        fake.fileHandle = handle; // the file is read first
+    }
+    if (handle == fake.fileHandle)
+    {
+        if (fake.failFile)
+        {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return 0;
+        }
+        if (!fake.fileAnswer.empty())
+        {
+            return writeFinalPath(fake.fileAnswer, buffer, size);
+        }
+    }
+    return ::GetFinalPathNameByHandleW(handle, buffer, size, flags);
+}
+
+} // namespace
+
+// #5193: a file whose final path can't be read is refused, naming it, rather than checked as if it were where it was named.
+TEST(BrokerHelperTest, AnInstallWhoseFinalPathCantBeToldIsRefused)
+{
+    const UniqueHandle token = standardUserToken();
+    ASSERT_TRUE(token);
+    g_FileAnswerFake = {};
+    g_FileAnswerFake.failFile = true;
+    const std::wstring file = systemFile(L"cmd.exe");
+    const std::array<std::wstring, 1> files{file};
+    BrokerHelper::InstallCheckFunctions functions;
+    functions.getFinalPath = &fileAnswerFinalPath;
+    const auto checked = BrokerHelper::checkUnchangeableBy(token.get(), files, functions);
+    ASSERT_FALSE(checked.has_value());
+    EXPECT_EQ(checked.error(), "couldn't tell where " + WinString::wideToUtf8(file) + " is");
+    EXPECT_EQ(g_FileAnswerFake.calls, 1) << "refused at the first read, before any folder is opened";
+}
+
+// #5193: a folder above the file that can't be opened refuses the install, naming it.
+TEST(BrokerHelperTest, AnInstallInAFolderThatCantBeOpenedIsRefused)
+{
+    const UniqueHandle token = standardUserToken();
+    ASSERT_TRUE(token);
+    const std::wstring name = freshName();
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path().root_path() / (L"TaskSmack5193Missing." + name.substr(name.rfind(L'.') + 1));
+    ASSERT_FALSE(std::filesystem::exists(folder));
+    g_FileAnswerFake = {};
+    g_FileAnswerFake.fileAnswer = LR"(\\?\)" + (folder / L"TaskSmack.exe").wstring();
+    const std::array<std::wstring, 1> files{systemFile(L"cmd.exe")};
+    BrokerHelper::InstallCheckFunctions functions;
+    functions.getFinalPath = &fileAnswerFinalPath;
+    const auto checked = BrokerHelper::checkUnchangeableBy(token.get(), files, functions);
+    ASSERT_FALSE(checked.has_value());
+    EXPECT_TRUE(checked.error().starts_with("couldn't open " + WinString::wideToUtf8(folder.wstring()) + ": ")) << checked.error();
+}
+
+// #5193: the folder the file is in is checked on its own: a file only administrators change, said to be in a folder the
+// user can, is refused for the folder, not the file. (The file is System32's cmd.exe, whose final path is answered as a
+// file in the test's own temp folder.)
+TEST(BrokerHelperTest, AnInstallInAFolderItsUserCanChangeIsRefusedForTheFolder)
+{
+    const UniqueHandle token = standardUserToken();
+    ASSERT_TRUE(token);
+    const std::wstring name = freshName();
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / (L"TaskSmack5193Folder." + name.substr(name.rfind(L'.') + 1));
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    ASSERT_FALSE(error) << error.message();
+    const std::filesystem::path stand = folder / L"TaskSmack.exe";
+    std::ofstream(stand) << "not TaskSmack";
+    const auto real = BrokerHelper::finalPath(stand.wstring());
+    ASSERT_TRUE(real.has_value());
+    g_FileAnswerFake = {};
+    const std::wstring realPath = real.value_or(L"");
+    g_FileAnswerFake.fileAnswer = LR"(\\?\)" + realPath;
+    const std::array<std::wstring, 1> files{systemFile(L"cmd.exe")};
+    BrokerHelper::InstallCheckFunctions functions;
+    functions.getFinalPath = &fileAnswerFinalPath;
+    const auto checked = BrokerHelper::checkUnchangeableBy(token.get(), files, functions);
+    std::filesystem::remove_all(folder, error);
+    ASSERT_FALSE(checked.has_value());
+    const std::string folderText = WinString::wideToUtf8(std::filesystem::path(realPath).parent_path().wstring());
+    EXPECT_TRUE(checked.error().starts_with("TaskSmack's user can change " + folderText + ": it may ")) << checked.error();
+}
+
+// #5193: checkOnlyAdministrators() reads the owner and the access list it is handed, which AccessCheck has already read
+// from the same descriptor. A descriptor without an owner fails AccessCheck, and one without an access list (everyone
+// may do anything) gives the user the rights: each is refused there, so the reads' own failures can't be reached.
+TEST(BrokerHelperTest, ADescriptorWithoutAnOwnerOrAnAccessListIsRefusedBeforeEitherIsRead)
+{
+    const UniqueHandle token = standardUserToken();
+    ASSERT_TRUE(token);
+    const auto noOwner = descriptorOf(L"G:SYD:PAI(A;;FA;;;SY)(A;;FA;;;BA)");
+    ASSERT_NE(noOwner, nullptr);
+    const auto unowned = BrokerHelper::checkDescriptor(token.get(), noOwner.get(), BrokerHelper::FILE_CHANGE_RIGHTS, "the file");
+    ASSERT_FALSE(unowned.has_value());
+    EXPECT_TRUE(unowned.error().starts_with("couldn't tell who may change the file")) << unowned.error();
+
+    const auto noDacl = descriptorOf(L"O:BAG:SY");
+    ASSERT_NE(noDacl, nullptr);
+    const auto open = BrokerHelper::checkDescriptor(token.get(), noDacl.get(), BrokerHelper::FILE_CHANGE_RIGHTS, "the file");
+    ASSERT_FALSE(open.has_value());
+    EXPECT_TRUE(open.error().starts_with("TaskSmack's user can change the file: it may ")) << open.error();
+}
+
 // #4850: a volume root can't be deleted or renamed, so DELETE over it is left out; every other right still counts.
 TEST(BrokerHelperTest, AVolumeRootsDeleteRightIsLeftOutAndNoOtherRight)
 {

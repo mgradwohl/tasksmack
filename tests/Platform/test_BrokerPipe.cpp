@@ -904,6 +904,134 @@ TEST(BrokerPipeTest, AClosedPipeIsTheEndOfTheSession)
     EXPECT_FALSE(BrokerPipe::bytesWaiting(pair.server.get()).has_value());
 }
 
+// --- The calls that fail before a frame moves (#5193) ---------------------------------------------------
+
+/// How many handles this process holds. A test that makes a call fail repeatedly checks this stays put: a
+/// failed call must close what it opened.
+[[nodiscard]] DWORD handlesHeld()
+{
+    DWORD count = 0;
+    EXPECT_NE(GetProcessHandleCount(GetCurrentProcess(), &count), FALSE);
+    return count;
+}
+
+TEST(BrokerPipeTest, ATokenThatCantBeReadHasNoUserSid)
+{
+    const UniqueHandle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    ASSERT_TRUE(event);
+    for (HANDLE notAToken : {HANDLE{nullptr}, event.get()})
+    {
+        const auto sid = BrokerPipe::userSidOfToken(notAToken);
+        ASSERT_FALSE(sid.has_value());
+        EXPECT_TRUE(sid.error().starts_with("couldn't read the token's user: ")) << sid.error();
+    }
+}
+
+TEST(BrokerPipeTest, AProcessWhoseTokenCantBeOpenedHasNoUserSid)
+{
+    // SYNCHRONIZE alone: the token is opened through the process, which must allow PROCESS_QUERY_LIMITED_INFORMATION.
+    const UniqueHandle waitOnly(OpenProcess(SYNCHRONIZE, FALSE, GetCurrentProcessId()));
+    ASSERT_TRUE(waitOnly);
+    const DWORD before = handlesHeld();
+    const auto sid = BrokerPipe::userSidOfProcess(waitOnly.get());
+    ASSERT_FALSE(sid.has_value());
+    EXPECT_TRUE(sid.error().starts_with("couldn't open the process's token: ")) << sid.error();
+    EXPECT_EQ(handlesHeld(), before) << "nothing was left open";
+}
+
+TEST(BrokerPipeTest, ASidWithAnotherRevisionIsNotASid)
+{
+    // The right length for its subauthorities and a SID's other bytes, but revision 2: IsValidSid() refuses it.
+    BrokerPipe::Sid sid = sidFromText(L"S-1-5-21-1-2-3-1001");
+    ASSERT_GE(sid.size(), 8U);
+    ASSERT_TRUE(BrokerPipe::checkUserSid(sid).has_value());
+    sid[0] = std::byte{2};
+    const auto checked = BrokerPipe::checkUserSid(sid);
+    ASSERT_FALSE(checked.has_value());
+    EXPECT_EQ(checked.error(), "not a SID");
+    EXPECT_FALSE(BrokerPipe::pipeSecurityDescriptor(sid).has_value()) << "no pipe is made for it";
+}
+
+TEST(BrokerPipeTest, AHandleThatIsNoPipeHasNeitherClientNorServer)
+{
+    const UniqueHandle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    ASSERT_TRUE(event);
+    const auto client = BrokerPipe::checkClientProcess(event.get(), GetCurrentProcessId());
+    ASSERT_FALSE(client.has_value());
+    EXPECT_TRUE(client.error().starts_with("couldn't tell who opened the pipe: ")) << client.error();
+    const auto server = BrokerPipe::checkServerProcess(event.get(), GetCurrentProcessId());
+    ASSERT_FALSE(server.has_value());
+    EXPECT_TRUE(server.error().starts_with("couldn't tell who made the pipe: ")) << server.error();
+}
+
+TEST(BrokerPipeTest, AClientThatClosedBeforeTheServerWaitedIsNotWaitedFor)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    const std::wstring name = freshName();
+    const auto server = BrokerPipe::createServerPipe(name, mySid());
+    ASSERT_TRUE(server.has_value()) << server.error();
+    const UniqueHandle process = ownProcess();
+    {
+        // Opened and closed with nobody listening yet: ConnectNamedPipe then says the pipe is closing, at once.
+        auto client = BrokerPipe::connectToServer(name, GetCurrentProcessId(), process.get(), WAIT, {});
+        ASSERT_TRUE(client.has_value()) << client.error();
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const auto accepted = BrokerPipe::acceptClient(server->get(), self(), WAIT, {});
+    ASSERT_FALSE(accepted.has_value());
+    EXPECT_TRUE(accepted.error().starts_with("waiting for TaskSmack to open the pipe failed: ")) << accepted.error();
+    EXPECT_LT(since(start), WAIT) << "refused at once, not at the timeout";
+}
+
+TEST(BrokerPipeTest, APipeThatCantBeListenedOnIsNotWaitedOn)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    // A client's end can't listen for a client: ConnectNamedPipe fails with an error that is neither pending nor connected.
+    const PipePair pair = connectedPair();
+    ASSERT_TRUE(pair.server && pair.client);
+    const DWORD before = handlesHeld();
+    const auto accepted = BrokerPipe::acceptClient(pair.client.get(), self(), WAIT, {});
+    ASSERT_FALSE(accepted.has_value());
+    EXPECT_TRUE(accepted.error().starts_with("waiting for TaskSmack to open the pipe failed: ")) << accepted.error();
+    EXPECT_EQ(handlesHeld(), before) << "the wait's event is closed";
+}
+
+TEST(BrokerPipeTest, AStoppedConnectIsCancelledBeforeAnythingIsOpened)
+{
+    std::stop_source stop;
+    stop.request_stop();
+    const UniqueHandle process = ownProcess();
+    const DWORD before = handlesHeld();
+    const auto client = BrokerPipe::connectToServer(freshName(), GetCurrentProcessId(), process.get(), WAIT, stop.get_token());
+    ASSERT_FALSE(client.has_value());
+    EXPECT_EQ(client.error(), "cancelled");
+    EXPECT_EQ(handlesHeld(), before);
+}
+
+TEST(BrokerPipeTest, AReadOnAHandleThatIsNoPipeFailsAndLeavesNothingOpen)
+{
+    const UniqueHandle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    ASSERT_TRUE(event);
+    const DWORD before = handlesHeld();
+    for (int attempt = 0; attempt < 20; ++attempt)
+    {
+        const auto received = BrokerPipe::receiveFrame(event.get(), WAIT, {});
+        ASSERT_FALSE(received.has_value());
+        EXPECT_EQ(received.error(), BrokerPipe::ReceiveEnd::Failed) << "a read error, not a close";
+        std::string error;
+        EXPECT_FALSE(BrokerPipe::sendFrame(event.get(), Broker::encodeRequest(1, Broker::Hello{}), WAIT, {}, error));
+        EXPECT_FALSE(error.empty());
+    }
+    EXPECT_EQ(handlesHeld(), before) << "each call's event is closed";
+    EXPECT_FALSE(BrokerPipe::bytesWaiting(event.get()).has_value());
+}
+
 // --- The helper's serve loop -------------------------------------------------------------------------
 
 /// Answers every action with success, and counts what reached it.
@@ -1821,6 +1949,230 @@ TEST(PipeBrokerTest, ACallWhoseReplyIsCutOffByTheHelperExitingEndsTheSession)
     EXPECT_FALSE(broker.connected());
 }
 
+// --- A helper that fails the session, or the handshake, in each way (#5193) --------------------------------
+
+/// A helper that answers the Hello, and, when @p readNext, reads the next request too, then does @p then
+/// with the pipe and that request's id (0 without one). The pipe closes when @p then returns.
+[[nodiscard]] InProcessHelper::Body answersHelloThen(std::function<void(HANDLE pipe, std::uint32_t requestId)> then, bool readNext = true)
+{
+    // NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape) - the lambda owns its copy of @p then; nothing refers to the parameter
+    return [then = std::move(then), readNext](HANDLE pipe, const std::stop_token& stopToken)
+    {
+        const auto hello = BrokerPipe::receiveFrame(pipe, WAIT, stopToken);
+        const auto decodedHello = hello.has_value() ? Broker::decodeRequest(*hello) : std::unexpected(std::string("none"));
+        if (!decodedHello.has_value() || !send(pipe, Broker::encodeResponse(decodedHello->requestId, Broker::HelloReply{.accepted = true})))
+        {
+            return;
+        }
+        if (!readNext)
+        {
+            then(pipe, 0);
+            return;
+        }
+        const auto request = BrokerPipe::receiveFrame(pipe, WAIT, stopToken);
+        const auto decoded = request.has_value() ? Broker::decodeRequest(*request) : std::unexpected(std::string("none"));
+        if (decoded.has_value())
+        {
+            then(pipe, decoded->requestId);
+        }
+    };
+}
+
+/// A frame that declares one byte and carries it: whole, so it is read, but no response.
+[[nodiscard]] std::vector<std::uint8_t> frameThatIsNoResponse()
+{
+    std::vector<std::uint8_t> frame = lengthPrefix(1);
+    frame.push_back(0xFF);
+    return frame;
+}
+
+[[nodiscard]] std::vector<std::uint8_t> actionResultFor(std::uint32_t requestId)
+{
+    return Broker::encodeResponse(requestId, Broker::ActionResult{.success = true, .errorMessage = {}, .successNote = {}});
+}
+
+TEST(PipeBrokerTest, ALauncherThatReturnsNoProcessIsRefused)
+{
+    PipeBroker broker([](const std::wstring&, const std::stop_token&) -> std::expected<UniqueHandle, std::string>
+                      { return UniqueHandle{}; });
+    const auto connected = broker.connectWithin({}, WAIT);
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error(), "the helper started without a process to check");
+    EXPECT_FALSE(broker.connected());
+    EXPECT_EQ(broker.sessionsStarted(), 0U);
+}
+
+TEST(PipeBrokerTest, AHelperHandleThatIsNoProcessHasNoProcessId)
+{
+    // An event is a handle, but no process: GetProcessId() has nothing to say, so no pipe is opened for it.
+    PipeBroker broker([](const std::wstring&, const std::stop_token&) -> std::expected<UniqueHandle, std::string>
+                      { return UniqueHandle(CreateEventW(nullptr, TRUE, FALSE, nullptr)); });
+    const auto start = std::chrono::steady_clock::now();
+    const auto connected = broker.connectWithin({}, WAIT);
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error(), "couldn't tell the helper's process ID");
+    EXPECT_LT(since(start), WAIT) << "refused at once, not after waiting for a pipe";
+    EXPECT_FALSE(broker.connected());
+    EXPECT_EQ(broker.sessionsStarted(), 0U);
+}
+
+TEST(PipeBrokerTest, AHelperThatClosesWithoutAnsweringTheHelloIsRefused)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    InProcessHelper helper(
+        [](HANDLE pipe, const std::stop_token& stopToken)
+        {
+            [[maybe_unused]] const auto hello = BrokerPipe::receiveFrame(pipe, WAIT, stopToken); // the Hello, never answered
+        });
+    PipeBroker broker(helper.launcher());
+    const auto connected = broker.connectWithin({}, WAIT);
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error(), "the helper exited");
+    EXPECT_FALSE(broker.lastSeenConnected());
+    EXPECT_EQ(broker.sessionsStarted(), 0U) << "no session without its handshake";
+    EXPECT_TRUE(helper.ended());
+}
+
+TEST(PipeBrokerTest, ACallToAHelperThatHasGoneSaysSoAndEndsTheSession)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    InProcessHelper helper(answersHelloThen([](HANDLE, std::uint32_t) {}, false));
+    PipeBroker broker(helper.launcher());
+    ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
+    ASSERT_TRUE(helper.ended()) << "its pipe is closed";
+    EXPECT_TRUE(broker.lastSeenConnected()) << "not looked at yet";
+    const auto response = broker.call(killRequest(), {});
+    ASSERT_FALSE(response.has_value());
+    EXPECT_TRUE(response.error().starts_with("the helper's pipe failed: ")) << response.error();
+    EXPECT_FALSE(broker.lastSeenConnected()) << "a channel that failed isn't trusted again";
+    EXPECT_EQ(broker.call(killRequest(), {}).error_or(""), "not connected");
+}
+
+TEST(PipeBrokerTest, ACallThatTheHelperClosesInsteadOfAnsweringSaysItExited)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    InProcessHelper helper(answersHelloThen([](HANDLE, std::uint32_t) {}));
+    PipeBroker broker(helper.launcher());
+    ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
+    const auto response = broker.call(killRequest(), {});
+    ASSERT_FALSE(response.has_value());
+    EXPECT_EQ(response.error(), "the helper exited");
+    EXPECT_FALSE(broker.lastSeenConnected());
+    EXPECT_TRUE(helper.ended());
+}
+
+TEST(PipeBrokerTest, AReplyThatIsNoResponseEndsTheSession)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    InProcessHelper helper(answersHelloThen([](HANDLE pipe, std::uint32_t) { static_cast<void>(send(pipe, frameThatIsNoResponse())); }));
+    PipeBroker broker(helper.launcher());
+    ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
+    const auto response = broker.call(killRequest(), {});
+    ASSERT_FALSE(response.has_value());
+    EXPECT_TRUE(response.error().starts_with("the helper's answer didn't decode: ")) << response.error();
+    EXPECT_FALSE(broker.lastSeenConnected());
+    EXPECT_TRUE(helper.ended());
+}
+
+TEST(PipeBrokerTest, AReplyToAnotherRequestEndsTheSession)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    InProcessHelper helper(
+        answersHelloThen([](HANDLE pipe, std::uint32_t id) { static_cast<void>(send(pipe, actionResultFor(id + 1000))); }));
+    PipeBroker broker(helper.launcher());
+    ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
+    const auto response = broker.call(killRequest(), {});
+    ASSERT_FALSE(response.has_value());
+    EXPECT_EQ(response.error(), "the helper answered another request");
+    EXPECT_FALSE(broker.lastSeenConnected());
+    EXPECT_TRUE(helper.ended());
+}
+
+/// A read that times out leaves its reply unanswered; the helper then does @p after instead of answering (@p release
+/// lets it). The next callIfIdle() settles the unanswered read first: it must say @p expected and end the session.
+void expectUnansweredReadEnds(const std::function<void(HANDLE, std::uint32_t)>& after, std::string_view expected)
+{
+    auto const release = std::make_shared<std::promise<void>>();
+    InProcessHelper helper(answersHelloThen(
+        [after, released = release->get_future().share()](HANDLE pipe, std::uint32_t id)
+        {
+            static_cast<void>(released.wait_for(WAIT));
+            after(pipe, id);
+        }));
+    PipeBroker broker(helper.launcher());
+    ASSERT_TRUE(broker.connectWithin({}, WAIT).has_value());
+    const auto slow = broker.callIfIdle(Broker::ModulesRequest{.target = TARGET}, 100ms);
+    ASSERT_FALSE(slow.has_value());
+    ASSERT_EQ(slow.error(), "the helper didn't answer in time");
+    ASSERT_TRUE(broker.connected()) << "a slow read is skipped, not the session (#2406)";
+
+    release->set_value();
+    ASSERT_TRUE(helper.ended()) << "whatever it sent is in the pipe, and its end is closed";
+    const auto settled = broker.callIfIdle(Broker::ModulesRequest{.target = TARGET}, WAIT);
+    ASSERT_FALSE(settled.has_value());
+    EXPECT_TRUE(settled.error().starts_with(expected)) << settled.error();
+    EXPECT_FALSE(broker.lastSeenConnected()) << "an unanswered read that can't be settled ends the session";
+}
+
+TEST(PipeBrokerTest, AnUnansweredReadWhoseHelperHasGoneEndsTheSession)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    expectUnansweredReadEnds([](HANDLE, std::uint32_t) {}, "the helper exited");
+}
+
+TEST(PipeBrokerTest, AnUnansweredReadWhoseLateReplyIsCutOffEndsTheSession)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    expectUnansweredReadEnds(
+        [](HANDLE pipe, std::uint32_t id)
+        {
+            const std::vector<std::uint8_t> reply = actionResultFor(id);
+            static_cast<void>(send(pipe, std::span(reply).first(reply.size() / 2)));
+        },
+        "the helper's pipe failed");
+}
+
+TEST(PipeBrokerTest, AnUnansweredReadWhoseLateReplyIsNoResponseEndsTheSession)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    expectUnansweredReadEnds([](HANDLE pipe, std::uint32_t) { static_cast<void>(send(pipe, frameThatIsNoResponse())); },
+                             "the helper's answer didn't decode: ");
+}
+
+TEST(PipeBrokerTest, AnUnansweredReadWhoseHelperAnswersAnotherRequestEndsTheSession)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    expectUnansweredReadEnds([](HANDLE pipe, std::uint32_t id) { static_cast<void>(send(pipe, actionResultFor(id + 1000))); },
+                             "the helper answered another request");
+}
+
 // --- A UAC prompt left up (#2549; finding 3 of #2520's review) -------------------------------------------
 
 /// A launcher whose first run blocks, as ShellExecuteExW("runas") does while its UAC prompt is up, until
@@ -2092,6 +2444,43 @@ TEST(PipeBrokerTest, AHelperApprovedAfterItsConnectTimedOutIsDismissedAtOnce)
     }
     EXPECT_EQ(again.error_or(""), "asked again");
     EXPECT_EQ(prompt.runs(), 2) << "a second prompt, not the dismissed helper";
+    EXPECT_FALSE(broker.connected());
+}
+
+// #2768: a helper started for a launch that was given up on is dismissed by connecting to its pipe. One whose handle
+// is no process (an event here) has no PID to check the pipe's server against, so the launch thread lets it go
+// without ever opening the pipe: nothing may open a pipe of that name for it.
+TEST(PipeBrokerTest, AHelperApprovedTooLateWhoseHandleIsNoProcessIsLetGoWithoutOpeningItsPipe)
+{
+    if (const auto why = TestSupport::brokerRefusesThisUser())
+    {
+        GTEST_SKIP() << "the broker doesn't serve this user: " << *why;
+    }
+    auto const named = std::make_shared<std::promise<std::wstring>>();
+    PromptUp prompt(
+        [named](const std::wstring& pipeName, const std::stop_token&) -> std::expected<UniqueHandle, std::string>
+        {
+            named->set_value(pipeName);
+            return UniqueHandle(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        });
+    PipeBroker broker(prompt.launcher());
+    const auto connected = broker.connectWithin({}, 200ms);
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error(), std::string(PipeBroker::PROMPT_TIMED_OUT));
+    ASSERT_TRUE(prompt.shown());
+
+    prompt.answer(); // approved, too late
+    ASSERT_TRUE(prompt.returned());
+    auto pipeNamed = named->get_future();
+    ASSERT_EQ(pipeNamed.wait_for(WAIT), std::future_status::ready);
+    const std::wstring pipeName = pipeNamed.get();
+
+    // The pipe the helper would have made. A launch thread that tried to dismiss the "helper" would find it and open it.
+    const auto server = BrokerPipe::createServerPipe(pipeName, mySid());
+    ASSERT_TRUE(server.has_value()) << server.error();
+    const auto accepted = BrokerPipe::acceptClient(server->get(), self(), 1s, {});
+    ASSERT_FALSE(accepted.has_value()) << "something opened the pipe";
+    EXPECT_EQ(accepted.error(), "TaskSmack didn't open the pipe in time");
     EXPECT_FALSE(broker.connected());
 }
 
