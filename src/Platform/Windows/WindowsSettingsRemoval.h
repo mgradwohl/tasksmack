@@ -8,6 +8,7 @@
 
 #ifdef _WIN32
 
+#include "Platform/SessionAccount.h"
 #include "Platform/Windows/ElevatedRestart.h"
 
 #include <expected>
@@ -47,8 +48,18 @@ removeSettings(const Folders& folders,
 /// opened, leaves everything: a mark that stays does no harm.
 void removeUninstallMark(HKEY root, std::wstring_view keyPath);
 
+/// Whether this process runs as another account than the session's signed-in user: readSessionAccount() (#3671), or a
+/// test's fake.
+using SessionAccountFn = SessionAccount (*)();
+
+/// The real one: readSessionAccount() with its real calls.
+[[nodiscard]] SessionAccount readThisSessionAccount();
+
 /// removeSettings() for the account this process runs as, then its uninstall mark: there is nothing left to forget.
-[[nodiscard]] std::expected<void, std::string> removeThisAccountsSettings();
+/// Refused, before anything is read or deleted, when that account isn't the session's signed-in user (#5221): a user
+/// who elevates the uninstaller with an administrator's password runs it as that administrator, whose settings the
+/// user never asked to remove, and whose profile isn't where the user's settings are.
+[[nodiscard]] std::expected<void, std::string> removeThisAccountsSettings(SessionAccountFn sessionAccount = &readThisSessionAccount);
 
 /// Whether the command line @p arguments, the program's path first, is REMOVE_SETTINGS_ARGUMENT and nothing else.
 [[nodiscard]] bool isRequested(std::span<const std::string> arguments) noexcept;

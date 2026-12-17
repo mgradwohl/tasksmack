@@ -2,11 +2,13 @@
 
 #ifdef _WIN32
 
+#include "Platform/SessionAccount.h"
 #include "Platform/Windows/ElevatedRestart.h"
 #include "Platform/Windows/HandleRelativeFile.h"
 #include "Platform/Windows/OrdinalCase.h"
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
+#include "Platform/Windows/WindowsSessionAccount.h"
 #include "Platform/Windows/WindowsStartAtLogin.h"
 
 #include <array>
@@ -359,8 +361,20 @@ std::expected<void, std::string> removeSettings(const Folders& folders, Elevated
     return removed;
 }
 
-std::expected<void, std::string> removeThisAccountsSettings()
+SessionAccount readThisSessionAccount()
 {
+    return readSessionAccount();
+}
+
+std::expected<void, std::string> removeThisAccountsSettings(SessionAccountFn sessionAccount)
+{
+    if (const SessionAccount account = sessionAccount(); account.otherAccount)
+    {
+        return std::unexpected(std::format("the uninstaller runs as {}, not as the signed-in user, so it would remove {}'s settings "
+                                           "instead of yours. Nothing was removed",
+                                           account.account,
+                                           account.account));
+    }
     const auto roaming = ElevatedRestart::knownFolder(FOLDERID_RoamingAppData);
     auto profile = ElevatedRestart::currentUserProfileDirectory();
     if (!roaming.has_value() || !profile.has_value())

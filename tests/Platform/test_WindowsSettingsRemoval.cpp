@@ -2,6 +2,7 @@
 // that stands for a profile: what goes, what is the user's and stays, and what refuses before anything is deleted.
 // No real settings folder is touched.
 
+#include "Platform/SessionAccount.h"
 #include "Platform/Windows/HandleRelativeFile.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsSettingsRemoval.h"
@@ -355,6 +356,17 @@ TEST_F(WindowsUninstallMarkRemovalTest, ARegistryLinkIsNeverFollowed)
 
     EXPECT_TRUE(hasValue(victim, MARK));
     EXPECT_TRUE(hasValue(victim + L"\\TaskSmack", MARK));
+}
+
+// #5221: elevated over the shoulder, the uninstaller runs as the administrator who typed the password. Their settings
+// aren't the ones the user asked to remove, so it refuses before anything is read or deleted, and says whose they are.
+TEST(WindowsSettingsRemovalAccountTest, AnotherAccountThanTheSignedInUserIsRefusedNamingIt)
+{
+    const auto removed = removeThisAccountsSettings([] { return SessionAccount{.otherAccount = true, .account = "admin"}; });
+
+    ASSERT_FALSE(removed.has_value());
+    EXPECT_NE(removed.error().find("runs as admin"), std::string::npos) << removed.error();
+    EXPECT_NE(removed.error().find("Nothing was removed"), std::string::npos) << removed.error();
 }
 
 TEST(WindowsSettingsRemovalArgumentTest, OnlyTheOneArgumentAsksForIt)

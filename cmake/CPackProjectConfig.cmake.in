@@ -407,7 +407,8 @@ endif()
 # that too: a delete by path from here could be turned on another key by a registry link), and no uninstall mark is
 # written below: there is nothing for a later install to turn back on. If they can't be removed (TaskSmack's answer, in
 # the log, says why) the uninstall goes on and the mark is written. Never on an upgrade or a move. The account is the one
-# the uninstaller runs as. CPack's template has no hook for the confirm page, so the macro that
+# the uninstaller runs as, and only when that is the session's signed-in user: elevated with another administrator's
+# password, TaskSmack refuses and says so, since those settings aren't the ones the user asked to remove (#5221). CPack's template has no hook for the confirm page, so the macro that
 # writes the page's functions is replaced by the same one calling the box's two; the box is a plain Windows button made with System::Call, under the page's folder.
 # Checked by tests/tools/test_nsis_remove_settings.py.
 if(CPACK_GENERATOR STREQUAL "NSIS")
