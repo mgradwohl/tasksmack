@@ -57,7 +57,9 @@
                 "CMAKE_C_COMPILER": "$env{LLVM_ROOT}/bin/clang.exe",
                 "CMAKE_LINKER_TYPE": "LLD",
                 "CMAKE_EXE_LINKER_FLAGS": "",
-                "CMAKE_SHARED_LINKER_FLAGS": ""
+                "CMAKE_SHARED_LINKER_FLAGS": "",
+                "CMAKE_EXE_LINKER_FLAGS_RELEASE": "",
+                "CMAKE_SHARED_LINKER_FLAGS_RELEASE": ""
             },
             "vendor": {
                 "microsoft.com/VisualStudioSettings/CMake/1.0": {
