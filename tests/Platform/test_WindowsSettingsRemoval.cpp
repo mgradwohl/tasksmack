@@ -357,6 +357,17 @@ TEST_F(WindowsUninstallMarkRemovalTest, ARegistryLinkIsNeverFollowed)
     EXPECT_TRUE(hasValue(victim + L"\\TaskSmack", MARK));
 }
 
+// #5221: elevated over the shoulder, the uninstaller runs as the administrator who typed the password. Their settings
+// aren't the ones the user asked to remove, so it refuses before anything is read or deleted, and says whose they are.
+TEST(WindowsSettingsRemovalAccountTest, AnotherAccountThanTheSignedInUserIsRefusedNamingIt)
+{
+    const auto removed = removeThisAccountsSettings([] { return SessionAccount{.otherAccount = true, .account = "admin"}; });
+
+    ASSERT_FALSE(removed.has_value());
+    EXPECT_NE(removed.error().find("runs as admin"), std::string::npos) << removed.error();
+    EXPECT_NE(removed.error().find("Nothing was removed"), std::string::npos) << removed.error();
+}
+
 TEST(WindowsSettingsRemovalArgumentTest, OnlyTheOneArgumentAsksForIt)
 {
     EXPECT_TRUE(isRequested(std::array<std::string, 2>{"TaskSmack.exe", "--remove-settings"}));
