@@ -211,6 +211,35 @@ TEST(SensorHomesTest, AmdCpuAndGpuChips)
     EXPECT_FALSE(homes.placed.contains(Domain::sensorKey(info.devices[2], info.devices[2].readings[0])));
 }
 
+// #5230: a Threadripper 1950X's Tctl reads 27 C above the die. The kernel then exports Tdie too, and the Overview
+// (and the CPU temperature alert) take it; Tctl stays listed on the CPU tab.
+TEST(SensorHomesTest, AnAmdTdieIsTakenOverItsOffsetTctl)
+{
+    Platform::SensorsInfo info;
+    info.devices.push_back(device("k10temp",
+                                  "hwmon1",
+                                  {reading("Tctl", "temp1", 90.0), reading("Tdie", "temp2", 63.0), reading("Tccd1", "temp3", 60.0)},
+                                  driver("k10temp")));
+    const Domain::SensorHomes homes = Domain::placeSensors(info, {}, {});
+    ASSERT_EQ(homes.cpu.size(), 3U);
+    ASSERT_NE(Domain::cpuTemperature(homes), nullptr);
+    EXPECT_EQ(Domain::cpuTemperature(homes)->reading.label, "Tdie");
+    EXPECT_DOUBLE_EQ(Domain::cpuTemperature(homes)->reading.value, 63.0);
+}
+
+// Another chip's Tdie doesn't stand in for the first chip's Tctl.
+TEST(SensorHomesTest, ATdieOnAnotherChipIsNotTaken)
+{
+    Platform::SensorsInfo info;
+    info.devices.push_back(device("k10temp", "hwmon1", {reading("Tctl", "temp1", 65.0)}, driver("k10temp")));
+    info.devices.push_back(
+        device("k10temp #2", "hwmon2", {reading("Tctl", "temp1", 90.0), reading("Tdie", "temp2", 63.0)}, driver("k10temp")));
+    const Domain::SensorHomes homes = Domain::placeSensors(info, {}, {});
+    ASSERT_NE(Domain::cpuTemperature(homes), nullptr);
+    EXPECT_EQ(Domain::cpuTemperature(homes)->reading.label, "Tctl");
+    EXPECT_DOUBLE_EQ(Domain::cpuTemperature(homes)->reading.value, 65.0);
+}
+
 TEST(SensorHomesTest, OnlyALabelThatNamesTheCpuPlacesABoardReading)
 {
     Platform::SensorsInfo info;

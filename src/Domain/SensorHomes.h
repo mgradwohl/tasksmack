@@ -65,6 +65,7 @@ struct SensorHomes
 
 /// The CPU temperature the Overview charts (#4876): the first package temperature in @p homes.cpu, in the order
 /// placeSensors() keeps them (the CPU's own driver first, then the kernel's CPU thermal zones); nullptr without one.
+/// When that is k10temp's Tctl and the same chip has a Tdie, it's Tdie: Tctl carries an offset there (#5230).
 [[nodiscard]] const HomedSensor* cpuTemperature(const SensorHomes& homes) noexcept;
 
 /// The first temperature in @p sensors (a disk's "Composite"), or nullptr.
