@@ -262,7 +262,20 @@ std::string sensorDiskName(std::string_view storageName)
 
 const HomedSensor* cpuTemperature(const SensorHomes& homes) noexcept
 {
-    return firstTemperature(homes.cpu);
+    const HomedSensor* const first = firstTemperature(homes.cpu);
+    if (first == nullptr || first->reading.label != "Tctl")
+    {
+        return first;
+    }
+    // k10temp's Tctl carries an offset on some AMD CPUs (+20 C on a Ryzen 1800X, +27 C on a Threadripper 1950X),
+    // and the kernel then exports the real die temperature as Tdie on the same chip (#5230).
+    const auto tdie = std::ranges::find_if(homes.cpu,
+                                           [first](const HomedSensor& sensor)
+                                           {
+                                               return sensor.reading.kind == Platform::SensorKind::Temperature &&
+                                                      sensor.deviceName == first->deviceName && sensor.reading.label == "Tdie";
+                                           });
+    return tdie == homes.cpu.end() ? first : &*tdie;
 }
 
 std::optional<Platform::PciLocation> parsePciAddress(std::string_view pciAddress)
