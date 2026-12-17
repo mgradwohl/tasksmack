@@ -40,6 +40,16 @@ if "/zip" in path:
         sys.exit("HTTP 410: artifact expired")
     sys.stdout.buffer.write(open(os.environ["FAKE_ZIP"], "rb").read())
     sys.exit(0)
+if path.endswith("/git/ref/heads/main"):
+    if os.environ.get("FAKE_FAIL") == "ref":
+        sys.exit("HTTP 404: Not Found")
+    print(os.environ["FAKE_MAIN_SHA"])
+    sys.exit(0)
+if "/compare/" in path:
+    base, head = path.split("/compare/", 1)[1].split("...")
+    assert head == os.environ["FAKE_MAIN_SHA"], head
+    print("ahead" if base in os.environ["FAKE_ON_MAIN"].split() else "diverged")
+    sys.exit(0)
 jq = args[args.index("--jq") + 1]
 out = subprocess.run([os.environ["JQ"], "-r", jq], input=os.environ["FAKE_ARTIFACTS"], capture_output=True, text=True)
 sys.stdout.write(out.stdout)
@@ -48,15 +58,20 @@ sys.exit(out.returncode)
 
 
 REPO_ID = 1111
+MAIN_SHA = "a" * 40  # main's head
+ON_MAIN = "b" * 40  # an older commit on main's history
+OFF_MAIN = "c" * 40  # a commit main doesn't have: a tag named main, say (#5216)
 
 
-def artifact(artifact_id, created, branch="main", expired=False, head_repo=REPO_ID, name=f"llvm-debs-backup-{KEY}"):
+def artifact(artifact_id, created, branch="main", expired=False, head_repo=REPO_ID, name=f"llvm-debs-backup-{KEY}",
+             sha=ON_MAIN):
     return {
         "id": artifact_id,
         "name": name,
         "created_at": created,
         "expired": expired,
-        "workflow_run": {"head_branch": branch, "repository_id": REPO_ID, "head_repository_id": head_repo},
+        "workflow_run": {"head_branch": branch, "repository_id": REPO_ID, "head_repository_id": head_repo,
+                         "head_sha": sha},
     }
 
 
@@ -97,6 +112,8 @@ class BackupTests(unittest.TestCase):
             "FAKE_ZIP": str(self.zip),
             "FAKE_LOG": str(log),
             "FAKE_FAIL": fail,
+            "FAKE_MAIN_SHA": MAIN_SHA,
+            "FAKE_ON_MAIN": ON_MAIN,
         }
         result = subprocess.run([BASH, str(SCRIPT)], env=env, capture_output=True, text=True)
         outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -146,6 +163,42 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(out, {"restored": "true", "backup-age-days": "10"})
         self.assertIn("actions/artifacts/12/zip", log)
+
+    def test_a_newer_backup_from_a_tag_named_main_is_passed_over(self):
+        # #5216: a run of a tag named main reports head_branch main too; its commit isn't on main's history.
+        result, out, log = self.run_script([
+            artifact(12, "2025-12-01T08:00:00Z"),
+            artifact(16, "2025-12-10T09:00:00Z", sha=OFF_MAIN),
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out, {"restored": "true", "backup-age-days": "10"})
+        self.assertIn("actions/artifacts/12/zip", log)
+        self.assertNotIn("actions/artifacts/16/zip", log)
+        self.assertIn("isn't on main's history", result.stdout)
+
+    def test_only_a_backup_off_mains_history_is_none(self):
+        result, out, log = self.run_script([artifact(16, "2025-12-10T09:00:00Z", sha=OFF_MAIN)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out, {"restored": "false", "backup-age-days": "none"})
+        self.assertNotIn("/zip", log)
+        self.assertEqual(self.debs(), [])
+
+    def test_a_backup_of_mains_head_is_trusted_without_a_compare(self):
+        result, out, log = self.run_script([artifact(12, "2025-12-01T08:00:00Z", sha=MAIN_SHA)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out, {"restored": "true", "backup-age-days": "10"})
+        self.assertNotIn("/compare/", log)
+
+    def test_a_backup_with_no_commit_is_passed_over(self):
+        result, out, _ = self.run_script([artifact(12, "2025-12-01T08:00:00Z", sha=None)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out, {"restored": "false", "backup-age-days": "none"})
+
+    def test_a_failed_main_lookup_is_unknown(self):
+        result, out, log = self.run_script([artifact(12, "2025-12-01T08:00:00Z")], fail="ref")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out, {"restored": "false", "backup-age-days": "unknown"})
+        self.assertNotIn("/zip", log)
 
     def test_only_a_fork_backup_is_none(self):
         result, out, _ = self.run_script([artifact(15, "2025-12-10T09:00:00Z", head_repo=2222)])
