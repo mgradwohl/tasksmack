@@ -1639,6 +1639,17 @@ bool Window::isMinimized() const noexcept
     return (SDL_GetWindowFlags(m_Handle) & SDL_WINDOW_MINIMIZED) != 0;
 }
 
+bool Window::hasInputFocus() const noexcept
+{
+    // LCOV_EXCL_START - m_Handle is never null: the constructor throws without it, only the destructor clears it (#3221)
+    if (m_Handle == nullptr)
+    {
+        return false;
+    }
+    // LCOV_EXCL_STOP
+    return (SDL_GetWindowFlags(m_Handle) & SDL_WINDOW_INPUT_FOCUS) != 0;
+}
+
 bool Window::isOccluded() const noexcept
 {
     // LCOV_EXCL_START - m_Handle is never null: the constructor throws without it, only the destructor clears it (#3221)

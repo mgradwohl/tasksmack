@@ -29,6 +29,11 @@ class IDesktopNotifier
     /// Shows @p notification, or says why it couldn't. Waits on the desktop's notification service, so only a worker
     /// calls it, never the UI thread or a sampler.
     [[nodiscard]] virtual std::expected<void, std::string> notify(const DesktopNotification& notification) = 0;
+
+    /// The user has seen TaskSmack, so a notification kept for them can go (#5240): Windows keeps an alert in the
+    /// notification center only while its icon is there. Never blocks, so the UI thread calls it.
+    virtual void seen() noexcept
+    {}
 };
 
 } // namespace Platform

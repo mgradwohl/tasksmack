@@ -4,14 +4,17 @@
 // NIF_INFO), which Windows 10 and 11 show as a banner. Unlike a WinRT toast it needs no AppUserModelID, so no Start
 // menu shortcut or registry key, and the zip copy has it as the installed one does.
 //
-// The icon is there only while the notification is: it goes when that is dismissed, times out or is clicked, after
-// ICON_LIFETIME at the latest, and with the notifier. A click brings TaskSmack's window to the front. One notification at a
-// time: the next waits until the one on screen has gone.
+// Windows keeps the notification in its notification center only while the icon is there (#5240), so the icon stays
+// until the user has seen it: until they click the notification or the icon, which brings TaskSmack's window to the
+// front, until TaskSmack's window gets the input focus (seen()), or until the notifier goes. A banner that times out or
+// is dismissed leaves it. One notification on screen at a time: the next waits until the one on screen has gone, or for
+// ICON_LIFETIME when Windows never says so.
 
 #ifdef _WIN32
 
 #include "Platform/IDesktopNotifier.h"
 
+#include <atomic>
 #include <chrono>
 #include <expected>
 #include <mutex>
@@ -35,7 +38,8 @@
 namespace Platform::Windows
 {
 
-/// How long the icon stays when Windows never says the notification has gone (it isn't shown at all in Do not disturb).
+/// How long a notification counts as on screen when Windows never says it has gone (it isn't shown at all in Do not
+/// disturb): then the next one waiting is shown. It doesn't take the icon away (#5240).
 inline constexpr std::chrono::milliseconds ICON_LIFETIME{60'000};
 
 /// @p text cut to fit @p capacity UTF-16 units with the terminating NUL, "..." at the end of a cut one, and never in the middle of a
@@ -63,6 +67,10 @@ class WindowsDesktopNotifier final : public IDesktopNotifier
     /// Waits for the taskbar's answer, so never from the UI thread or a sampler. The first call starts the icon's thread.
     [[nodiscard]] std::expected<void, std::string> notify(const DesktopNotification& notification) override;
 
+    /// Takes the icon away, and with it the notification center's entry, and forgets the ones waiting (#5240). Posts to
+    /// the icon's thread and doesn't wait, so the UI thread calls it; nothing happens before the first notification.
+    void seen() noexcept override;
+
   private:
     [[nodiscard]] std::expected<void, std::string> startLocked();
     /// The icon's window is still there, on m_Thread: not closed from outside, and its thread still runs (#5140).
@@ -71,9 +79,11 @@ class WindowsDesktopNotifier final : public IDesktopNotifier
     void forgetWindowLocked() noexcept;
 
     Calls m_Calls;
-    std::mutex m_Mutex;      ///< One notify() at a time
-    HWND m_Window = nullptr; ///< The icon's, on m_Thread
-    std::jthread m_Thread;   ///< Runs m_Window's messages; joined by the destructor, which closes the window first
+    std::mutex m_Mutex; ///< One notify() at a time
+    /// The icon's, on m_Thread. Changed only under m_Mutex; atomic so that seen() reads it without m_Mutex, which notify()
+    /// holds while it waits on the icon's thread.
+    std::atomic<HWND> m_Window = nullptr;
+    std::jthread m_Thread; ///< Runs m_Window's messages; joined by the destructor, which closes the window first
 };
 
 } // namespace Platform::Windows

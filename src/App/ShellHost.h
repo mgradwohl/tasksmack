@@ -48,6 +48,8 @@ class IShellHost
     [[nodiscard]] virtual std::optional<std::pair<int, int>> usableDisplaySize() const = 0;
     /// Whether there is a window to set a minimum size on.
     [[nodiscard]] virtual bool hasWindow() const = 0;
+    /// Core::Window::hasInputFocus(): the user is in TaskSmack, so the alerts' notifications have been seen (#5240).
+    [[nodiscard]] virtual bool windowHasInputFocus() const = 0;
     /// Core::Window::setMinimumSize(): @p change says whether a smaller window grows to it (#1945). A
     /// refusal is logged, and the next scale or display change tries again.
     virtual void setMinimumWindowSize(int width, int height, Core::WindowGeometry::MinimumSizeChange change) = 0;

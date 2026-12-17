@@ -115,6 +115,8 @@ class ShellPanels
 
     /// This session's alerts (#3078): AlertMonitor's published list, never null.
     [[nodiscard]] std::shared_ptr<const Domain::AlertPublication> alerts() const noexcept;
+    /// AlertNotifications::seen(): the user has come to TaskSmack's window, so its alerts' notifications are seen (#5240).
+    void alertNotificationsSeen() noexcept;
 
     /// Test seams (#3078): what notifications are sent with from now on, and the monitor they are read from.
     void setDesktopNotifierForTesting(std::shared_ptr<Platform::IDesktopNotifier> notifier);

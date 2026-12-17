@@ -14,6 +14,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -51,10 +52,19 @@ class FakeNotifier final : public Platform::IDesktopNotifier
         return m_Failure.has_value() ? std::expected<void, std::string>(std::unexpected(*m_Failure)) : std::expected<void, std::string>{};
     }
 
+    void seen() noexcept override
+    {
+        ++m_Seen;
+    }
+
     [[nodiscard]] std::vector<DesktopNotification> sent() const
     {
         const std::scoped_lock lock(m_Mutex);
         return m_Sent;
+    }
+    [[nodiscard]] int seenCount() const noexcept
+    {
+        return m_Seen;
     }
 
     /// Before the first send: each waits until @p release is ready.
@@ -72,6 +82,7 @@ class FakeNotifier final : public Platform::IDesktopNotifier
     std::vector<DesktopNotification> m_Sent;
     std::shared_future<void> m_Release;
     std::optional<std::string> m_Failure;
+    std::atomic<int> m_Seen = 0;
 };
 
 class AlertNotificationsTest : public ::testing::Test
@@ -138,6 +149,21 @@ TEST_F(AlertNotificationsTest, EachAlertIsToldOfOnceAsItStarts)
     const std::vector<DesktopNotification> sent = updateUntilSent(2);
     ASSERT_EQ(sent.size(), 2U);
     EXPECT_EQ(sent[1].title, "make (42): CPU at or over 90% for 1m");
+}
+
+// #5240: the user coming to TaskSmack reaches the notifier, which takes away what it kept for them; with no notifier
+// (a synthetic run) it does nothing.
+TEST_F(AlertNotificationsTest, SeenReachesTheNotifier)
+{
+    m_Notifications.seen();
+    EXPECT_EQ(m_Notifier->seenCount(), 1);
+    start(AlertKind::Cpu);
+    ASSERT_EQ(updateUntilSent(1).size(), 1U);
+    m_Notifications.seen();
+    EXPECT_EQ(m_Notifier->seenCount(), 2);
+
+    AlertNotifications none(nullptr);
+    none.seen();
 }
 
 TEST_F(AlertNotificationsTest, OnesThatStartWhileOffAreNeverToldOf)

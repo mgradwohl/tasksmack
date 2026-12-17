@@ -31,6 +31,15 @@ constexpr std::size_t MAX_NAMED = 3;
 AlertNotifications::AlertNotifications(std::shared_ptr<Platform::IDesktopNotifier> notifier) noexcept : m_Notifier(std::move(notifier))
 {}
 
+void AlertNotifications::seen() noexcept
+{
+    // The notifier takes it while the worker may be sending through it: seen() doesn't wait on that (IDesktopNotifier).
+    if (m_Notifier != nullptr)
+    {
+        m_Notifier->seen();
+    }
+}
+
 void AlertNotifications::update(const Domain::AlertPublication& alerts, bool enabled)
 {
     if (const std::optional<Outcome> sent = m_Sending.poll(); sent.has_value() && !sent->has_value())

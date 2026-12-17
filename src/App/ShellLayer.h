@@ -8,6 +8,7 @@
 #include "MainTabBarView.h"
 #include "MainTabId.h"
 #include "PanelTabs.h"
+#include "Platform/IDesktopNotifier.h"
 #include "Platform/IHttpsClient.h"
 #include "Platform/ProcessTypes.h"
 #include "SelectOverride.h"
@@ -128,6 +129,12 @@ class ShellLayer : public Core::Layer
         return m_Updates;
     }
 
+    /// ShellPanels::setDesktopNotifierForTesting(): what the alerts' notifications go through, and are seen on (#5240).
+    void setDesktopNotifierForTesting(std::shared_ptr<Platform::IDesktopNotifier> notifier)
+    {
+        m_Panels.setDesktopNotifierForTesting(std::move(notifier));
+    }
+
     /// How often the update notice has been decided (#4382): when its persisted fields change, not every frame.
     [[nodiscard]] std::size_t updateNoticeBuildsForTesting() const noexcept
     {
@@ -229,6 +236,9 @@ class ShellLayer : public Core::Layer
     // dispatched in the first onUpdate() after the process probe's first generation (which says whether
     // privileges are reduced, #2731), with all layers stacked.
     bool m_PendingPrivilegeNotice = false;
+    /// Whether the window had the input focus at the last update: its gaining it says the alerts' notifications are
+    /// seen (#5240).
+    bool m_HadInputFocus = false;
     /// The window title last set (#2728): whether it says "(Administrator)", nullopt before the first.
     std::optional<bool> m_TitleSaysAdministrator;
     /// Whether the title and the access chip say Administrator (#2728): nothing is limited on a real machine, as when

@@ -620,6 +620,17 @@ void ShellLayer::onUpdate(float deltaTime)
         }
     }
 
+    // The user coming to TaskSmack's window has seen its alerts, so a notification Windows keeps for them can go (#5240).
+    // Only on the change: it posts to the notifier's thread, which needn't hear it every frame.
+    if (const bool focused = m_Host->windowHasInputFocus(); focused != m_HadInputFocus)
+    {
+        m_HadInputFocus = focused;
+        if (focused)
+        {
+            m_Panels.alertNotificationsSeen();
+        }
+    }
+
     // The frame's real duration, not deltaTime: deltaTime is capped at 0.1 s for animation, which made a
     // 6.7 FPS stall read "10.0 FPS (100.00 ms)" (#1152).
     m_FpsCounter.update(UI::Format::toFloatNarrow(m_Host->lastFrameIntervalSeconds()));

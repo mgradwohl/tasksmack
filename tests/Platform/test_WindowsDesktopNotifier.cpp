@@ -1,7 +1,8 @@
 /// @file test_WindowsDesktopNotifier.cpp
 /// @brief An alert's notification on Windows (#5109): WindowsDesktopNotifier against a fake Shell_NotifyIconW, so nothing
 /// shows on this machine's taskbar. The icon is added once, given its text, and taken away when the notification is
-/// clicked, dismissed or times out and with the notifier; the texts are cut to what Windows takes.
+/// clicked, when TaskSmack is seen and with the notifier, but not when it is dismissed or times out (#5240); the texts
+/// are cut to what Windows takes.
 /// Plus a CiRealSystem test that shows two on the runner's own taskbar.
 
 #include "Platform/Windows/WindowsDesktopNotifier.h"
@@ -10,9 +11,11 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 // NOLINTBEGIN(misc-include-cleaner) - Win32 types and constants come from windows.h sub-headers
@@ -94,6 +97,13 @@ class WindowsDesktopNotifierTest : public ::testing::Test
         SendMessageW(added.hWnd, added.uCallbackMessage, 0, MAKELPARAM(event, added.uID));
     }
 
+    /// The icon's window, as the first NIM_ADD named it.
+    static HWND iconWindow()
+    {
+        const std::scoped_lock lock(fake().mutex);
+        return fake().calls.empty() ? nullptr : fake().calls.front().data.hWnd;
+    }
+
     static constexpr WindowsDesktopNotifier::Calls FAKES{.notifyIcon = &fakeNotifyIcon, .showApp = &fakeShowApp};
 };
 
@@ -124,7 +134,65 @@ TEST_F(WindowsDesktopNotifierTest, ASecondNotificationWaitsForTheFirstToGo)
     EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY})) << "the same icon";
     EXPECT_STREQ(lastData().szInfo, L"2");
     sendIconEvent(NIN_BALLOONTIMEOUT);
-    EXPECT_EQ(messages().back(), NIM_DELETE);
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY})) << "the icon stays (#5240)";
+}
+
+// #5240: in Do not disturb Windows shows nothing and never answers, so ICON_LIFETIME moves the waiting ones along, and
+// still leaves the icon.
+TEST_F(WindowsDesktopNotifierTest, TheLifetimeShowsTheNextAndKeepsTheIcon)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    ASSERT_TRUE(notifier.notify({.title = "One", .text = "1"}).has_value());
+    ASSERT_TRUE(notifier.notify({.title = "Two", .text = "2"}).has_value());
+    SendMessageW(iconWindow(), WM_TIMER, 1, 0);
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY}));
+    EXPECT_STREQ(lastData().szInfo, L"2");
+    SendMessageW(iconWindow(), WM_TIMER, 1, 0);
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY}));
+}
+
+// #5240: a timed-out notification's icon stays for the notification center; the next notification shows on it at once,
+// rather than waiting for a banner that has already gone.
+TEST_F(WindowsDesktopNotifierTest, OneAfterATimeoutShowsAtOnce)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    ASSERT_TRUE(notifier.notify({.title = "One", .text = "1"}).has_value());
+    sendIconEvent(NIN_BALLOONTIMEOUT);
+    ASSERT_TRUE(notifier.notify({.title = "Two", .text = "2"}).has_value());
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY}));
+    EXPECT_STREQ(lastData().szInfo, L"2");
+    // And that one is on screen: a third waits for it.
+    ASSERT_TRUE(notifier.notify({.title = "Three", .text = "3"}).has_value());
+    EXPECT_EQ(messages().size(), 4U);
+    sendIconEvent(NIN_BALLOONHIDE);
+    EXPECT_STREQ(lastData().szInfo, L"3");
+}
+
+// #5240: TaskSmack's window gaining the focus takes the kept icon away, and the ones waiting with it.
+TEST_F(WindowsDesktopNotifierTest, SeenTakesTheIconAway)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    notifier.seen(); // before the first notification: nothing to take away
+    ASSERT_TRUE(notifier.notify({.title = "One", .text = "1"}).has_value());
+    ASSERT_TRUE(notifier.notify({.title = "Two", .text = "2"}).has_value());
+    sendIconEvent(NIN_BALLOONTIMEOUT);
+    sendIconEvent(NIN_BALLOONTIMEOUT);
+    ASSERT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY}));
+    ASSERT_TRUE(notifier.notify({.title = "Three", .text = "3"}).has_value());
+    ASSERT_TRUE(notifier.notify({.title = "Four", .text = "4"}).has_value()); // waits behind Three
+    notifier.seen(); // posted: it comes back before the icon's thread has handled it
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (messages().back() != static_cast<DWORD>(NIM_DELETE) && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY, NIM_MODIFY, NIM_DELETE}));
+    EXPECT_EQ(fake().shown, 0) << "seen() doesn't bring the window up";
+    sendIconEvent(NIN_BALLOONHIDE);
+    EXPECT_EQ(messages().back(), NIM_DELETE) << "Four was forgotten with the icon";
+    ASSERT_TRUE(notifier.notify({.title = "Five", .text = "5"}).has_value());
+    EXPECT_EQ(messages(),
+              (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY, NIM_MODIFY, NIM_DELETE, NIM_ADD, NIM_SETVERSION, NIM_MODIFY}));
 }
 
 TEST_F(WindowsDesktopNotifierTest, OnlySoManyWaitAndAClickForgetsThem)
@@ -151,7 +219,9 @@ TEST_F(WindowsDesktopNotifierTest, AClickBringsTaskSmackUpAndTakesTheIconAway)
     EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_DELETE, NIM_ADD, NIM_SETVERSION, NIM_MODIFY}));
 }
 
-TEST_F(WindowsDesktopNotifierTest, TheIconGoesWhenTheNotificationDoes)
+// #5240: Windows keeps the notification in its notification center only while the icon is there, so a banner that
+// times out or is dismissed leaves the icon for the user to come back to.
+TEST_F(WindowsDesktopNotifierTest, TheIconStaysWhenTheBannerGoes)
 {
     for (const UINT event : {static_cast<UINT>(NIN_BALLOONTIMEOUT), static_cast<UINT>(NIN_BALLOONHIDE)})
     {
@@ -161,8 +231,11 @@ TEST_F(WindowsDesktopNotifierTest, TheIconGoesWhenTheNotificationDoes)
         sendIconEvent(WM_MOUSEMOVE);
         EXPECT_EQ(messages().back(), NIM_MODIFY) << "moving over the icon changes nothing";
         sendIconEvent(event);
-        EXPECT_EQ(messages().back(), NIM_DELETE);
+        EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY})) << "no NIM_DELETE";
         EXPECT_EQ(fake().shown, 0);
+        sendIconEvent(NIN_SELECT); // a click on the icon still takes it away
+        EXPECT_EQ(messages().back(), NIM_DELETE);
+        EXPECT_EQ(fake().shown, 1);
     }
 }
 

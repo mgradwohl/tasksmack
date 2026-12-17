@@ -170,6 +170,8 @@ class Window
 
     [[nodiscard]] bool isMaximized() const;
     [[nodiscard]] bool isMinimized() const noexcept;
+    /// Whether the window has the keyboard focus (SDL_WINDOW_INPUT_FOCUS): the user is in TaskSmack (#5240).
+    [[nodiscard]] bool hasInputFocus() const noexcept;
     /// Whether the window is fully covered or otherwise not visible (SDL_WINDOW_OCCLUDED): set when
     /// SDL reports SDL_EVENT_WINDOW_OCCLUDED, cleared on the next SDL_EVENT_WINDOW_EXPOSED. The frame
     /// loop treats it like minimized (#1125). Only Wayland reports an ordinarily covered window: the
