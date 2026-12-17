@@ -2,6 +2,7 @@
 // that stands for a profile: what goes, what is the user's and stays, and what refuses before anything is deleted.
 // No real settings folder is touched.
 
+#include "Platform/SessionAccount.h"
 #include "Platform/Windows/HandleRelativeFile.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsSettingsRemoval.h"

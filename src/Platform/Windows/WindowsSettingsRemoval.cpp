@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 
+#include "Platform/SessionAccount.h"
 #include "Platform/Windows/ElevatedRestart.h"
 #include "Platform/Windows/HandleRelativeFile.h"
 #include "Platform/Windows/OrdinalCase.h"
