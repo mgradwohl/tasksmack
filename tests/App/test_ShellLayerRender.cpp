@@ -960,5 +960,22 @@ TEST_F(ShellLayerDetachTest, TheWindowGainingTheFocusSaysTheAlertsAreSeen)
     EXPECT_EQ(notifier->seenCount(), 2);
 }
 
+// Minimized while focused, the loop goes to onHiddenUpdate() before onUpdate() sees the focus go: restoring the window
+// to the front still counts as gaining it.
+TEST_F(ShellLayerDetachTest, RestoringAWindowMinimizedWhileFocusedSaysTheAlertsAreSeen)
+{
+    const auto notifier = std::make_shared<CountingNotifier>();
+    makeShell(false);
+    m_Shell->setDesktopNotifierForTesting(notifier);
+    m_Log.inputFocus = true;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    ASSERT_EQ(notifier->seenCount(), 1);
+    m_Log.inputFocus = false; // minimized: the next pass is a hidden one
+    m_Shell->onHiddenUpdate();
+    m_Log.inputFocus = true; // restored to the front
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_EQ(notifier->seenCount(), 2);
+}
+
 } // namespace
 } // namespace App

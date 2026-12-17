@@ -582,6 +582,12 @@ void ShellLayer::onHiddenUpdate()
     // wait for the first frame, which the loop always draws; the panels adopt the newest publication
     // when they next draw; and the rest follows input, which a hidden window doesn't get.
     m_Panels.updateWhileHidden();
+    // A window minimized while it had the focus can come here before onUpdate() sees the focus go: restoring it to the
+    // front must still count as gaining it, so an alert that came while it was hidden is seen then (#5240).
+    if (!m_Host->windowHasInputFocus())
+    {
+        m_HadInputFocus = false;
+    }
 }
 
 void ShellLayer::onUpdate(float deltaTime)
