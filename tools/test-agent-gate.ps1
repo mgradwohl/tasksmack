@@ -304,6 +304,24 @@ try {
         Assert-Contains $r.Err 'HTTP 502'
         Assert-True (-not (Test-Called 'pr merge')) 'merged'
     }
+    Invoke-Test 'a gh without pr checks --json stops at once and says so' {
+        # #5248: an old gh has no pr checks --json; asking again can't help, and the usage text it prints ends in a
+        # blank line, which left the old message empty.
+        $answer = New-Answer -Err "unknown flag: --json`n`nUsage:  gh pr checks [<number>] [flags]`n`n" -Code 1
+        $rules = @(@{ match = @('--version'); answers = @(New-Answer -Out "gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)`n") }) + (Get-GateRules @($answer))
+        $r = Invoke-Gate $rules '4900'
+        Assert-Code $r 2
+        Assert-Contains $r.Err 'gh version 2.46.0'
+        Assert-Contains $r.Err "pr checks --json"
+        Assert-Contains $r.Err 'winget upgrade GitHub.cli'
+        Assert-True (@(Get-Calls | Where-Object { $_.Contains('pr checks') }).Count -eq 1) 'asked for the checks more than once'
+        Assert-True (-not (Test-Called 'pr merge')) 'merged'
+    }
+    Invoke-Test 'an unanswered checks read keeps the first line that says something' {
+        $r = Invoke-Gate (Get-GateRules @((New-Answer -Err "`nHTTP 502: Bad Gateway`nsome detail`n`n" -Code 1))) '4900'
+        Assert-Code $r 7
+        Assert-Contains $r.Err '-- HTTP 502: Bad Gateway'
+    }
     Invoke-Test 'one failed checks read among answers is retried' {
         $answers = @((New-Answer -Err 'HTTP 502: Bad Gateway' -Code 1), (Get-Checks @(, @('pass', 'build'))))
         $r = Invoke-Gate (Get-GateRules $answers) '4900'

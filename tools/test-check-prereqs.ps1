@@ -170,6 +170,27 @@ $printed = (@(Write-MemoryPerCoreStatus -MemoryBytes (32GB) -Cores 16 6>&1) | Fo
 Assert-True ($printed -match '^✓ RAM per core\s+2\.0 GB/core' -and -not $printed.Contains('CMAKE_BUILD_PARALLEL_LEVEL')) "32 GB over 16 cores must pass: [$printed]"
 Assert-True ($checkerText.Contains('Write-MemoryPerCoreStatus -MemoryBytes') -and $checkerText.Contains('Win32_ComputerSystem')) 'check-prereqs.ps1 must print the RAM-per-core row'
 
+# The gh row (#5248): fine with pr checks --json, a warning with the hint without it, optional when missing.
+$ghFunction = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Write-GhStatus'
+    }, $true)
+Assert-True ($null -ne $ghFunction) 'Write-GhStatus not found in check-prereqs.ps1'
+. ([scriptblock]::Create($ghFunction.Extent.Text))
+function Get-PrintedGhRow {
+    param([hashtable]$Arguments)
+    (@(Write-GhStatus @Arguments 6>&1) | ForEach-Object { "$_" }) -join ''
+}
+$printed = Get-PrintedGhRow @{ Version = '2.108.0'; Path = 'C:\gh\gh.exe'; HasChecksJson = $true }
+Assert-True ($printed -eq 'gh: 2.108.0 (C:\gh\gh.exe)') "a gh with pr checks --json is fine: [$printed]"
+$printed = Get-PrintedGhRow @{ Version = ''; Path = 'C:\gh\gh.exe'; HasChecksJson = $false }
+Assert-True ($printed -like "gh: unrecognized version (C:\gh\gh.exe) - has no 'pr checks --json'*") "a gh whose --version fails still gets its row: [$printed]"
+$printed = Get-PrintedGhRow @{ Version = '2.46.0'; Path = 'C:\gh\gh.exe'; HasChecksJson = $false }
+Assert-True ($printed.Contains("2.46.0 (C:\gh\gh.exe) - has no 'pr checks --json', which tools/agent/pr-gate.ps1 needs")) "a gh without it warns: [$printed]"
+Assert-True ($printed.Contains('Hint: winget upgrade GitHub.cli')) "the warning carries the hint: [$printed]"
+$printed = Get-PrintedGhRow @{}
+Assert-True ($printed -like 'gh: not found (optional*') "no gh is optional: [$printed]"
+
 # The checker itself, with a stub ccache.cmd ahead of any real ccache: its row shows the version.
 $root = Join-Path ([IO.Path]::GetTempPath()) "tasksmack-check-prereqs-tests-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $root | Out-Null

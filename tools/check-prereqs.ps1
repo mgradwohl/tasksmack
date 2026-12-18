@@ -110,6 +110,29 @@ function Write-MemoryPerCoreStatus {
     return $perCore
 }
 
+# The gh row (#5248): optional, the GitHub CLI the agent tools in tools/agent run. The gate reads checks with
+# `gh pr checks --json`, which an old gh lacks. Pass no -Path for a gh that isn't installed.
+function Write-GhStatus {
+    param([string]$Version, [string]$Path, [bool]$HasChecksJson)
+    # A broken gh whose --version fails still gets its row, as check-prereqs.sh's does (#5259 review).
+    if (-not $Version) { $Version = 'unrecognized version' }
+    if (-not $Path) {
+        Write-Host "gh" -ForegroundColor Yellow -NoNewline
+        Write-Host ": not found (optional; the GitHub CLI the agent tools in tools/agent run)"
+    }
+    elseif ($HasChecksJson) {
+        Write-Host "gh" -ForegroundColor Green -NoNewline
+        Write-Host ": $Version ($Path)"
+    }
+    else {
+        Write-Host "gh" -ForegroundColor Yellow -NoNewline
+        Write-Host ": $Version ($Path) - has no 'pr checks --json', which tools/agent/pr-gate.ps1 needs"
+        Write-Host "  " -NoNewline
+        Write-Host "Hint" -ForegroundColor Cyan -NoNewline
+        Write-Host ": winget upgrade GitHub.cli"
+    }
+}
+
 # Get tool path
 function Get-ToolPath {
     param([string]$Command)
@@ -535,6 +558,17 @@ if ($wpaExporterPath) {
 }
 else {
     Write-Status -Name "wpaexporter" -Status "warn" -Version $null -Path "(optional: Windows Performance Toolkit, for ETW profiling)" -Required ""
+}
+
+# gh (optional)
+$ghPath = Get-ToolPath "gh"
+if ($ghPath) {
+    $ghVersion = Get-ToolVersion -Path $ghPath -Pattern 'gh version (\S+)'
+    $ghChecksHelp = try { (& $ghPath pr checks --help 2>&1) | Out-String } catch { '' }
+    Write-GhStatus -Version $ghVersion -Path $ghPath -HasChecksJson ($ghChecksHelp -match '--json')
+}
+else {
+    Write-GhStatus
 }
 
 # Check Python 3 (required for GLAD OpenGL loader generation) -- the interpreter CMake will use
