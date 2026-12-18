@@ -6,6 +6,7 @@
 
 #include "App/NewFileOwner.h"
 #include "Platform/IHandedOverFolder.h"
+#include "Platform/Linux/PosixGuards.h"
 
 #include <spdlog/spdlog.h>
 
@@ -38,15 +39,6 @@ namespace App
 
 namespace
 {
-
-/// closedir() for a std::unique_ptr<DIR> (#4808).
-struct DirCloser
-{
-    void operator()(DIR* dir) const noexcept
-    {
-        ::closedir(dir);
-    }
-};
 
 [[nodiscard]] std::string errnoText(int error)
 {
@@ -292,8 +284,9 @@ std::expected<std::vector<std::filesystem::path>, std::string> LinuxHeldFolder::
         return std::unexpected((name.empty() ? m_Path.string() : name.string()) + " can't be listed: " + errnoText(errno));
     }
     // fdopendir() owns the descriptor once it succeeds; closedir() closes both (#4808: owned across the throwing calls).
-    const std::unique_ptr<DIR, DirCloser> dir(::fdopendir(listed.get()));
-    if (dir == nullptr)
+    // Platform::Posix::DirGuard, the one shared owner of a DIR* (#1183, #5233).
+    const Platform::Posix::DirGuard dir(::fdopendir(listed.get()));
+    if (dir.get() == nullptr)
     {
         return std::unexpected(name.string() + " can't be listed: " + errnoText(errno));
     }
