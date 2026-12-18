@@ -289,9 +289,11 @@ ToolRun runCancellable(const LinuxProcessSyscalls& syscalls, const std::vector<s
         run.spawnError = std::error_code(spawned, std::generic_category());
         return run;
     }
-    // From here every way out, an exception included (the stderr kept below grows), kills its whole group and reaps it
-    // unless it was reaped below: gdb may be attached to the target, which would stay stopped (#2148, #4402).
-    Posix::ChildGuard child(spawnedChild, Posix::ChildGuard::Kill::Group, syscalls.waitPid);
+    // From here every way out, an exception included (the stderr kept below grows), ends its whole group and reaps it
+    // unless it was reaped below: gdb may be attached to the target, which would stay stopped (#2148, #4402). SIGTERM
+    // first, so gdb detaches itself, and SIGKILL only for a group still running after the grace (#5201).
+    Posix::ChildGuard child(
+        spawnedChild, Posix::ChildGuard::Kill::Group, syscalls.waitPid, std::chrono::milliseconds(LinuxCoreDump::GCORE_TERM_GRACE_MS));
 
     for (;;)
     {

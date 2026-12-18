@@ -18,6 +18,7 @@
 #include "Platform/Linux/LinuxProcessActionsDetail.h"
 #include "Platform/Linux/LinuxProcessControl.h"
 #include "Platform/Linux/PosixGuards.h"
+#include "Platform/Linux/PosixSpawn.h"
 #include "Platform/Linux/ProcParsing.h"
 #include "Platform/Linux/ProcPrivileges.h"
 #include "Platform/Linux/SyscallTrace.h"
@@ -1737,6 +1738,111 @@ TEST(LinuxProcessActionsDumpTest, ACancelledDumpWakesATargetItLeftStopped)
     ASSERT_FALSE(dump.has_value());
     EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
     EXPECT_FALSE(LinuxCoreDump::isStoppedState(stateOf())) << "state " << stateOf();
+}
+
+/// A thread that requests @p stop once @p mark exists (or after ten seconds), and records when in @p cancelledAt: for a
+/// fake gcore that writes the mark only once it is ready to be cancelled (#5273 review: the partial file is made before
+/// gcore starts, so it shows too soon for a test of how gcore's group is ended).
+[[nodiscard]] std::jthread
+cancelOnceMarkShows(std::stop_source& stop, const std::filesystem::path& mark, std::chrono::steady_clock::time_point& cancelledAt)
+{
+    return std::jthread(
+        [&stop, mark, &cancelledAt]
+        {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            std::error_code ec;
+            while (!std::filesystem::exists(mark, ec) && std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            cancelledAt = std::chrono::steady_clock::now();
+            stop.request_stop();
+        });
+}
+
+/// Whether process @p pid is stopped, from its /proc/<pid>/stat.
+[[nodiscard]] bool processStopped(std::int32_t pid)
+{
+    std::ifstream stat(std::format("/proc/{}/stat", pid));
+    const std::string line((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
+    return LinuxCoreDump::isStoppedState(LinuxCoreDump::stateFromStat(line).value_or('?'));
+}
+
+// #5201: a cancel asks gcore's group to end first, so gdb can detach and put the target back itself, instead of being
+// killed while attached. This fake does what gdb's SIGTERM handler does: wakes the target and exits.
+TEST(LinuxProcessActionsDumpTest, ACancelledDumpLetsGcoreEndOnSigtermFirst)
+{
+    const SleepingChild child;
+    ASSERT_TRUE(child.started());
+    const TestSupport::ScopedTempDir work("tasksmack_dump_term_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_term_out");
+    const std::filesystem::path ready = work.path / "gcore-ready";
+    const std::filesystem::path termed = work.path / "gcore-termed";
+    // The trap first, then the stop, then the mark: cancelled only once all three are in place. The sleep runs in the
+    // background so the trap runs at once, not after it.
+    LinuxProcessActions actions(
+        fakeDumpTools(work.path,
+                      std::format("trap 'kill -CONT \"$3\"; : > \"{}\"; exit 1' TERM\n{}printf 'PART' > \"$2.$3\"\n: > \"{}\"\nsleep 30 "
+                                  "&\nwait $!\n",
+                                  termed.string(),
+                                  STOP_TARGET_AS_GDB_DOES,
+                                  ready.string())),
+        syscallsWithPtrace(&ptraceAllowed));
+    std::stop_source stop;
+    std::chrono::steady_clock::time_point cancelledAt{};
+    std::jthread canceller = cancelOnceMarkShows(stop, ready, cancelledAt);
+    const ProcessDumpResult dump = actions.createDump(child.target(), dumps.path, stop.get_token());
+    const auto ended = std::chrono::steady_clock::now();
+    canceller.join();
+    ASSERT_TRUE(std::filesystem::exists(ready)) << "the fake gcore never got ready";
+    ASSERT_FALSE(dump.has_value());
+    EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
+    EXPECT_TRUE(std::filesystem::exists(termed)) << "gcore was killed without being asked to end";
+    EXPECT_LT(ended - cancelledAt, std::chrono::milliseconds(LinuxCoreDump::GCORE_TERM_GRACE_MS))
+        << "the group ended on SIGTERM, so the grace isn't waited out";
+    EXPECT_FALSE(processStopped(child.target().pid));
+    EXPECT_TRUE(filesIn(dumps.path).empty());
+}
+
+// #5201: a gcore (or gdb) that doesn't end on SIGTERM is killed once the grace is over, not before and not much after,
+// and the wake still puts the target back.
+TEST(LinuxProcessActionsDumpTest, AGcoreThatIgnoresSigtermIsKilledAfterTheGraceAndTheTargetWoken)
+{
+    const SleepingChild child;
+    ASSERT_TRUE(child.started());
+    const TestSupport::ScopedTempDir work("tasksmack_dump_noterm_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_noterm_out");
+    const std::filesystem::path ready = work.path / "gcore-ready";
+    // Ignored, and so ignored by the sleep it runs too: the whole group outlives SIGTERM. Ready once the target has
+    // taken the stop.
+    LinuxProcessActions actions(
+        fakeDumpTools(
+            work.path,
+            std::format("trap '' TERM\n{}printf 'PART' > \"$2.$3\"\n: > \"{}\"\nsleep 30\n", STOP_TARGET_AS_GDB_DOES, ready.string())),
+        syscallsWithPtrace(&ptraceAllowed));
+    std::stop_source stop;
+    std::chrono::steady_clock::time_point cancelledAt{};
+    std::jthread canceller = cancelOnceMarkShows(stop, ready, cancelledAt);
+    const ProcessDumpResult dump = actions.createDump(child.target(), dumps.path, stop.get_token());
+    const auto ended = std::chrono::steady_clock::now();
+    canceller.join();
+    ASSERT_TRUE(std::filesystem::exists(ready)) << "the fake gcore never got ready";
+    ASSERT_FALSE(dump.has_value());
+    EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
+    // Not killed at once (the grace is waited out), and not left to the fake's 30 s sleep either (SIGKILL came). A grace
+    // too short to measure would let an immediate SIGKILL pass.
+    static_assert(LinuxCoreDump::GCORE_TERM_GRACE_MS >= 500);
+    EXPECT_GE(ended - cancelledAt, std::chrono::milliseconds(LinuxCoreDump::GCORE_TERM_GRACE_MS));
+    EXPECT_LT(ended - cancelledAt, std::chrono::seconds(15));
+    EXPECT_FALSE(processStopped(child.target().pid));
+    EXPECT_TRUE(filesIn(dumps.path).empty());
+}
+
+// #5201: the group scan the grace waits on sees this test's own group, and no members in a group that doesn't exist.
+TEST(PosixChildGuardTest, GroupHasRunningMemberSeesARunningGroupAndNotAMissingOne)
+{
+    EXPECT_TRUE(Platform::Posix::groupHasRunningMember(::getpgrp()));
+    EXPECT_FALSE(Platform::Posix::groupHasRunningMember(0x3FFFFFF0));
 }
 
 /// The tool path the last ptrace check was asked about, by ptraceAllowedRecordingTool.

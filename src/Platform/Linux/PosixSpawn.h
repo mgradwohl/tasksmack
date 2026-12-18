@@ -5,6 +5,7 @@
 
 #if defined(__linux__) && __has_include(<spawn.h>)
 
+#include <chrono>
 #include <cstdint>
 
 #include <spawn.h>
@@ -76,7 +77,8 @@ void addCloseEverythingAboveStderr(posix_spawn_file_actions_t* actions);
 void useListedClosesForTesting(bool on) noexcept;
 
 /// Owns a spawned child until it is reaped: on any early exit, an exception included, kills it (SIGKILL) and reaps
-/// it, so no process is left running unwatched and no zombie stays behind.
+/// it, so no process is left running unwatched and no zombie stays behind. A group guard given a grace period asks the
+/// group to end first (#5201): see killAndReap().
 class [[nodiscard]] ChildGuard
 {
   public:
@@ -90,8 +92,12 @@ class [[nodiscard]] ChildGuard
     /// waitpid(2), or a test's stand-in for it.
     using WaitFunction = pid_t (*)(pid_t pid, int* status, int options);
 
-    explicit ChildGuard(pid_t child, Kill kill = Kill::Child, WaitFunction wait = &::waitpid) noexcept
-        : m_Child(child), m_Kill(kill), m_Wait(wait)
+    /// @p grace: for Kill::Group, how long the group has to end after SIGTERM before SIGKILL; zero sends SIGKILL at once.
+    explicit ChildGuard(pid_t child,
+                        Kill kill = Kill::Child,
+                        WaitFunction wait = &::waitpid,
+                        std::chrono::milliseconds grace = std::chrono::milliseconds::zero()) noexcept
+        : m_Child(child), m_Kill(kill), m_Wait(wait), m_Grace(grace)
     {}
     ~ChildGuard()
     {
@@ -111,14 +117,22 @@ class [[nodiscard]] ChildGuard
     {
         m_Child = -1;
     }
-    /// Kills it (its whole group, for Kill::Group) and reaps it now, if it is still owned; then owns nothing.
+    /// Kills it (its whole group, for Kill::Group) and reaps it now, if it is still owned; then owns nothing. A group
+    /// with a grace period gets SIGTERM first, and SIGKILL only if a member is still running when the grace ends: a
+    /// tracer such as gdb detaches from its target on SIGTERM, where SIGKILL can leave the target stopped (#5201).
     void killAndReap() noexcept;
 
   private:
     pid_t m_Child;
     Kill m_Kill;
     WaitFunction m_Wait;
+    std::chrono::milliseconds m_Grace;
 };
+
+/// Whether a process in group @p group is still running: any but a zombie, which has already let go of everything it
+/// held (#5201). Read from /proc with fixed buffers, so it can't throw or allocate. True when it can't tell: /proc
+/// can't be listed, or a process's stat can't be read for any reason but its being gone.
+[[nodiscard]] bool groupHasRunningMember(pid_t group) noexcept;
 
 } // namespace Platform::Posix
 
