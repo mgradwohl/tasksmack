@@ -965,18 +965,24 @@ TEST_F(WindowsImageBindingTest, AnAdministratorsFolderOnTheWayKeepsEveryOtherRef
 // A folder the user can't open at all (C:\Program Files\WindowsApps refuses even FILE_READ_ATTRIBUTES): its owner and
 // permissions can't be read, so it passes only under a checked folder (not the root, where anyone may add one) and only
 // when each change (FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, DELETE) is refused
-// when tried on its own; below it, names are opened whole.
+// when tried on its own; below it, names are opened whole. Its owner is never read, so an administrator could have made
+// it: it binds, but not confirmed, even with every other folder and the file Windows' own (#5239 review).
 TEST_F(WindowsImageBindingTest, AFolderTheUserCantOpenPassesOnlyWhenEveryChangeIsRefused)
 {
     const std::vector<std::wstring> names = namesIn(FakeProcess::creationName);
     ASSERT_GE(names.size(), 5U);
     FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
     FakeProcess::packaged = true;
+    const auto open = bind(false);
+    ASSERT_TRUE(open.has_value()) << open.error();
+    EXPECT_TRUE(open->locationConfirmed) << "every folder opened and every owner on the way Windows'";
+
     FakeProcess::denyFolders = {names[names.size() - 2]}; // the file's own folder
     const auto kept = bind(false);
     ASSERT_TRUE(kept.has_value()) << kept.error();
     EXPECT_EQ(kept->notCompared, std::string(NOTE) + std::string(PACKAGED));
     EXPECT_EQ(FakeProcess::placementChecks.back(), Windows::PlacedObject::File);
+    EXPECT_FALSE(kept->locationConfirmed) << "the unopenable folder's owner is unknown";
 
     for (const ACCESS_MASK change : std::array<ACCESS_MASK, 5>{FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, WRITE_DAC, DELETE})
     {

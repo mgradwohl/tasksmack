@@ -86,7 +86,8 @@ enum class PlacedBy : std::uint8_t
     Windows,
     /// An administrator: owned by BUILTIN\Administrators (a vendor's folder an elevated installer made under Program
     /// Files), and TaskSmack's account may change nothing of it. Not confirmed: an elevated process of TaskSmack's own
-    /// user makes what Administrators own too.
+    /// user makes what Administrators own too. placement() also answers it for a folder TaskSmack can't open
+    /// (WindowsApps) that refuses every change: its owner is unknown, so it isn't confirmed either.
     Administrators,
     /// TaskSmack's account could have: any other owner (the user's own, another account's), a change right granted, or
     /// a descriptor that can't be read.

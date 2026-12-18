@@ -46,7 +46,8 @@
 // decides whether the location is confirmed, not whether the image binds (#5239): with every owner TrustedInstaller or
 // LocalSystem it is; with Administrators anywhere (a vendor's folder an elevated installer made, C:\Program Files\NVIDIA
 // Corporation) it isn't, since an elevated process of TaskSmack's own user makes what Administrators own too, and the
-// signature and publisher are read and shown as "location not confirmed" (HeldImageFile::locationConfirmed). Any other
+// signature and publisher are read and shown as "location not confirmed" (HeldImageFile::locationConfirmed). A folder
+// the user may not open (WindowsApps, where packaged apps live) isn't confirmed either: its owner can't be read. Any other
 // owner, the user's own included, refuses the image. The process's own DACL refuses the image. Without the calls to ask
 // at all, every image is refused.
 //
@@ -232,7 +233,8 @@ struct HeldImageFile
     /// and identity, and is used as before.
     std::string notCompared;
     /// False when the binding was kept without Windows' answer and an administrator, not Windows, owns the file or a
-    /// folder on the way to the name the process was started from (PlacedBy::Administrators, #5239): TaskSmack's
+    /// folder on the way to the name the process was started from, or a folder there TaskSmack can't open has an owner
+    /// it couldn't read (WindowsApps) (PlacedBy::Administrators, #5239): TaskSmack's
     /// account couldn't change any of it, but an elevated process of its user could have put the file there. The
     /// signature and publisher are still read, and the file hashed, but shown as "location not confirmed".
     bool locationConfirmed = true;

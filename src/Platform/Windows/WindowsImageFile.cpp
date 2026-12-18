@@ -857,14 +857,16 @@ constexpr std::string_view COULD_HAVE_PLACED = "TaskSmack's account could have p
 
 /// Who could have put the file at @p started (the NT name the process was created from), when it is the file @p held
 /// and one TaskSmack's user couldn't have put there (#4075): PlacedBy::Windows when Windows placed everything on the
-/// way, PlacedBy::Administrators when an administrator owns any of it (#5239, not confirmed). Else why not. The name
+/// way, PlacedBy::Administrators when an administrator owns any of it or a folder's owner can't be read (#5239, not
+/// confirmed). Else why not. The name
 /// proves only which file is there now: a process can rename its own exe away and put another file there. So every
 /// folder from the volume's root down is opened by a handle relative to the one above it (no link followed, so a folder
 /// swapped at its name since isn't read), and must be owned by TrustedInstaller, LocalSystem or Administrators and not
 /// let the user add, remove or rename what is in it (whoCouldHavePlaced()); then the file, opened relative to its
 /// folder, must be the held one and pass the same owner rule and not be the user's to change. A folder the user may not
 /// open at all (C:\Program Files\WindowsApps) passes only under a checked folder and when each change, tried on its
-/// own, is refused; below it names are opened whole, through folders the user can't change. Anything else that can't
+/// own, is refused, and then as not confirmed, since its owner is unknown; below it names are opened whole, through
+/// folders the user can't change. Anything else that can't
 /// be opened or read refuses it.
 [[nodiscard]] std::expected<PlacedBy, std::string>
 placement(const ImageFileFunctions& fns, std::wstring_view started, const FileIdentity& held)
@@ -948,6 +950,8 @@ placement(const ImageFileFunctions& fns, std::wstring_view started, const FileId
                     return std::unexpected(std::string(COULD_HAVE_PLACED));
                 }
             }
+            // Its owner was never read, so an administrator could have made it: bound, but not confirmed (#5239 review).
+            placedBy = PlacedBy::Administrators;
             folder = UniqueHandle(nullptr);
             parentChecked = false; // its own permissions weren't read: an unopenable folder under it is refused
         }

@@ -36,9 +36,11 @@ struct SignatureCheck
     ImageSignature signature = ImageSignature::NotChecked;
     std::string note;   ///< Untrusted or Unknown: the failing result's text; otherwise what wasn't done beside it (#4022)
     std::string signer; ///< Embedded or Catalog: the signing certificate's name ("Microsoft Windows")
-    /// False when the file checked was bound to the process at a name an administrator, not Windows, owns a folder of
-    /// (#5239): TaskSmack's account couldn't change it, but an elevated process of its user could have put the file
-    /// there. Shown as "location not confirmed" (SIGNATURE_LOCATION_SUFFIX). True on Linux, which never fills a check.
+    /// False when the file checked was bound to the process at a name whose file or a folder isn't known to be
+    /// Windows' own (#5239): an administrator owns it, or a folder TaskSmack can't open (WindowsApps) has an owner it
+    /// couldn't read. TaskSmack's account couldn't change it, but an elevated process of its user could have put the
+    /// file there. Shown as "location not confirmed" (SIGNATURE_LOCATION_SUFFIX). True on Linux, which never fills a
+    /// check.
     bool locationConfirmed = true;
 
     friend bool operator==(const SignatureCheck&, const SignatureCheck&) = default;
@@ -93,8 +95,8 @@ inline constexpr std::string_view SIGNATURE_LOCATION_SUFFIX = " (location not co
 
 /// The tooltip's line for a check whose location isn't confirmed (#5239), after the check's own text.
 inline constexpr std::string_view SIGNATURE_LOCATION_NOTE =
-    "Location not confirmed: an administrator, not Windows, owns its file or a folder above it, so an elevated program "
-    "could have put this file where the process was started from.";
+    "Location not confirmed: its file or a folder above it isn't known to be Windows' own, so an administrator's "
+    "program could have put this file where the process was started from.";
 
 /// SIGNATURE_LOCATION_SUFFIX when @p check's location isn't confirmed, else nothing. A view of a constant: allocates
 /// nothing.

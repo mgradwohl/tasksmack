@@ -770,15 +770,26 @@ void signatureCell(const Domain::ProcessSnapshot& proc, const RowFormatCache& fm
         ImGui::PopStyleColor();
         ImGui::SameLine(0.0F, ImGui::GetStyle().ItemInnerSpacing.x);
     }
+    // Bound at a name not known to be Windows' own (#5239): said after the signer, muted. The signer keeps room for it,
+    // so a long signer is cut short before it rather than pushing it past the cell's edge; when even the suffix doesn't
+    // fit, the signer gets nothing and the suffix itself is cut short (the tooltip has the whole text).
+    const std::string_view suffix = Platform::signatureLocationSuffix(check);
+    const float suffixWidth = suffix.empty() ? 0.0F : ImGui::CalcTextSize(suffix.data(), suffix.data() + suffix.size()).x;
     ImGui::PushStyleColor(ImGuiCol_Text, ProcessSignatureText::textColor(check.signature, scheme));
-    renderCellText(label, cachedTextWidth(label, fmt.signatureWidth), /*rightAligned=*/false, /*clippedTooltip=*/false);
+    static_cast<void>(UI::Widgets::cellText(label,
+                                            cachedTextWidth(label, fmt.signatureWidth),
+                                            {
+                                                .rightAligned = false,
+                                                .clippedTooltip = false, // the cell's own tooltip, below
+                                                .layoutFullText = false,
+                                                .trailingReservePx = suffixWidth,
+                                            }));
     ImGui::PopStyleColor();
-    if (const std::string_view suffix = Platform::signatureLocationSuffix(check); !suffix.empty())
+    if (!suffix.empty())
     {
-        // Bound at a name an administrator, not Windows, owns a folder of (#5239): said after the signer, muted.
         ImGui::SameLine(0.0F, 0.0F);
         ImGui::PushStyleColor(ImGuiCol_Text, scheme.textMuted);
-        ImGui::TextUnformatted(suffix.data(), suffix.data() + suffix.size());
+        renderCellText(suffix, suffixWidth, /*rightAligned=*/false, /*clippedTooltip=*/false);
         ImGui::PopStyleColor();
     }
     ImGui::EndGroup();

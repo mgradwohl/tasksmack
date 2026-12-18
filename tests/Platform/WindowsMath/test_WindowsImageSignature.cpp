@@ -100,7 +100,8 @@ TEST(ImageSignatureTest, ALocationNotConfirmedIsSaidAfterTheTextAndInTheTooltip)
     const std::string tooltip = signatureTooltip(check);
     EXPECT_TRUE(tooltip.starts_with("Verified: the file carries an Authenticode signature by NVIDIA Corporation.")) << tooltip;
     EXPECT_TRUE(tooltip.ends_with("\n" + std::string(SIGNATURE_LOCATION_NOTE))) << tooltip;
-    EXPECT_TRUE(std::string_view(SIGNATURE_LOCATION_NOTE).starts_with("Location not confirmed: an administrator"));
+    EXPECT_TRUE(std::string_view(SIGNATURE_LOCATION_NOTE)
+                    .starts_with("Location not confirmed: its file or a folder above it isn't known to be Windows' own"));
 
     check.note = "Its file wasn't confirmed by Windows as the one it started from: x";
     EXPECT_TRUE(signatureTooltip(check).ends_with(".\n" + std::string(SIGNATURE_LOCATION_NOTE))) << "after the note's line";
