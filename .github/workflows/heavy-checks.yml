@@ -194,8 +194,9 @@ jobs:
         with:
           mode: restore
 
+      # gdb too (#5275): the root pass cancels a real gcore dump, and a skip there fails the suite.
       - name: Install xvfb and Mesa GL for a headless display
-        run: sudo timeout --kill-after=10s 300s apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0
+        run: sudo timeout --kill-after=10s 300s apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 gdb
 
       - name: Generate coverage report
         env:

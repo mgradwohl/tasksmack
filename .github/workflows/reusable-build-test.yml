@@ -295,11 +295,12 @@ jobs:
         # coverage job already runs the suite under (#1132). The Mesa packages are listed
         # explicitly rather than relied on as transitive runner-image dependencies.
         # Retried (#4496): archive.ubuntu.com drops connections now and then, and apt then exits 100 and fails the job.
+        # gdb too (#5275): its gcore is what Dump runs, and the root tests cancel a real dump.
         if: runner.os == 'Linux' && inputs.build
         run: |
           for attempt in 1 2 3; do
             if sudo timeout --kill-after=10s 300s apt-get install -y -o Acquire::Retries=3 --no-install-recommends \
-              xvfb xauth libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0; then
+              xvfb xauth libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 gdb; then
               break
             fi
             [[ "$attempt" -lt 3 ]] || exit 1
