@@ -25,6 +25,16 @@ template<typename Key, typename Value, typename Hash = std::hash<Key>> class Lru
         m_Index.reserve(m_Capacity);
     }
 
+    ~LruMap() = default;
+
+    // The index holds iterators into this map's own list: a copy's would still point into the original's
+    // (#5245), so it can't be copied. A move takes the list's nodes, so the moved index stays valid; its noexcept
+    // is the standard library's (the MSVC STL's list move allocates a sentinel).
+    LruMap(const LruMap&) = delete;
+    LruMap& operator=(const LruMap&) = delete;
+    LruMap(LruMap&&) = default;
+    LruMap& operator=(LruMap&&) = default;
+
     /// The value for @p key, made the most recently used; nullptr when absent.
     [[nodiscard]] Value* find(const Key& key)
     {

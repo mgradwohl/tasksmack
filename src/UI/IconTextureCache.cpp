@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -83,7 +84,21 @@ std::uint32_t IconTextureCache::texture(std::uint64_t iconId, int width, int hei
     }
     const std::uint32_t made = m_Backend.create ? m_Backend.create(width, height, rgba) : 0U;
     // A failure is remembered as 0, so it is not retried every frame.
-    if (auto dropped = m_Textures.put(iconId, made); dropped.has_value() && dropped->second != 0U && m_Backend.destroy)
+    std::optional<std::pair<std::uint64_t, std::uint32_t>> dropped;
+    try
+    {
+        dropped = m_Textures.put(iconId, made);
+    }
+    catch (...)
+    {
+        // The cache never took the new texture (#5247): nothing else will delete it.
+        if (made != 0U && m_Backend.destroy)
+        {
+            m_Backend.destroy(made);
+        }
+        throw;
+    }
+    if (dropped.has_value() && dropped->second != 0U && m_Backend.destroy)
     {
         m_Backend.destroy(dropped->second);
     }
