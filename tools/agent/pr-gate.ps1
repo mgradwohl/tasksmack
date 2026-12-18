@@ -75,6 +75,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $script:LockMinutes = 10
+# How long one holder of the merging lock is waited for; tests shorten it (TASKSMACK_GATE_LOCK_SECONDS).
+$script:LockWaitSeconds = $(if ($env:TASKSMACK_GATE_LOCK_SECONDS -match '^\d+$') { [int]$env:TASKSMACK_GATE_LOCK_SECONDS } else { $script:LockMinutes * 60 })
+$script:HeavyDispatches = 3 # Heavy Checks runs the gate dispatches on one head that may finish without benchmarking (#5237)
 $script:HeldLabel = 'held by gate'
 
 # What stops the gate, with the exit code to give. Thrown so the cleanup in the caller's finally always runs.
@@ -214,7 +217,7 @@ function Get-HeavyChecks {
     # Heavy Checks runs on the branch, newest first.
     $runs = @(@(ConvertFrom-GhJson (Invoke-GhRetry @('run', 'list', '--repo', $Repo, '--workflow', $HEAVY_WORKFLOW, '--branch', $HeadRef,
                     '--limit', '50', '--json', 'databaseId,headSha,status,createdAt,url'))) |
-            Where-Object { $_ } | Sort-Object -Property { [string]$_.createdAt } -Descending)
+            Where-Object { $_ } | Sort-Object -Property { [datetimeoffset]::Parse([string]$_.createdAt, [cultureinfo]::InvariantCulture) } -Descending)
 
     # A finished run is judged by its benchmark jobs, not its conclusion: a run whose scope skipped them (coverage,
     # windows-asan) says nothing, and a coverage failure says nothing about speed (#4964 review).
@@ -255,14 +258,39 @@ function Get-HeavyChecks {
         }
     }
 
-    # Nothing to go on: dispatch one, once per head, and wait for it.
-    if ((Test-Path -LiteralPath $Record) -and (@(Get-Content -LiteralPath $Record) -contains $HeadSha)) {
+    # Nothing to go on: dispatch one and wait for it. Every run on this head has finished without benchmarking (one
+    # still going returned above), so the record keeps how many there were at each dispatch: "sha count" per line.
+    # More finished since the last dispatch means that run ended without a verdict (push-scope failed, or
+    # concurrency cancelled it), and it's dispatched again, up to HeavyDispatches times, rather than waited for
+    # until the timeout (#5237). The same file format as pr-gate.sh's.
+    $finished = @($runs | Where-Object { [string]$_.headSha -eq $HeadSha }).Count
+    $dispatched = 0
+    $lastCount = 0
+    if (Test-Path -LiteralPath $Record) {
+        foreach ($line in @(Get-Content -LiteralPath $Record)) {
+            $fields = @(([string]$line).Trim() -split '\s+')
+            if ($fields[0] -cne $HeadSha) { continue }
+            $dispatched++
+            # A line from before #5237 has no count: it's read as 0.
+            $parsedCount = 0
+            $lastCount = if ($fields.Count -gt 1 -and [int]::TryParse($fields[1], [ref]$parsedCount)) { $parsedCount } else { 0 }
+        }
+    }
+    if ($dispatched -gt 0 -and $finished -le $lastCount) {
         Write-GateLog 'waiting for the Heavy Checks run dispatched on this head to start'
         return 'wait'
     }
+    if ($dispatched -ge $script:HeavyDispatches) {
+        Stop-Gate 1 "Heavy Checks ran $dispatched time(s) on head $(Get-ShortSha $HeadSha) and never benchmarked it; look at its runs (scope benchmark) on $HeadRef"
+    }
     [void](Invoke-GhRetry @('workflow', 'run', $HEAVY_WORKFLOW, '--repo', $Repo, '--ref', $HeadRef, '-f', 'scope=benchmark'))
-    Add-Content -LiteralPath $Record -Value $HeadSha
-    Write-GateLog "performance: no Heavy Checks benchmarks on this head; dispatched a run (scope benchmark) on $HeadRef, waiting"
+    Add-Content -LiteralPath $Record -Value "$HeadSha $finished"
+    if ($dispatched -gt 0) {
+        Write-GateLog "performance: the Heavy Checks run dispatched on this head finished without benchmarking; dispatched another ($HeadRef), waiting"
+    }
+    else {
+        Write-GateLog "performance: no Heavy Checks benchmarks on this head; dispatched a run (scope benchmark) on $HeadRef, waiting"
+    }
     return 'wait'
 }
 
@@ -307,8 +335,12 @@ function Get-JobId { param([string]$Url) if ($Url -match '/job/(\d+)') { $Matche
 # isn't held, so the next gate simply takes it. No PID is trusted and no command line is read (#4954 review).
 function Lock-PidFile {
     param([string]$PidFile)
+    # Exclusive on every platform (#5237). Windows: sharing read still refuses a second writer and lets the loser read
+    # the PID. Linux and macOS: .NET maps the share mode to flock, and FileShare.Read there is a shared lock that two
+    # gates both get, so it must be None; flock is advisory, so the loser can still read the file.
+    $share = if ($IsWindows) { [System.IO.FileShare]::Read } else { [System.IO.FileShare]::None }
     try {
-        $stream = [System.IO.File]::Open($PidFile, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::Read)
+        $stream = [System.IO.File]::Open($PidFile, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, $share)
     }
     catch [System.IO.IOException] {
         $other = ''
@@ -441,6 +473,7 @@ function Invoke-PrGate {
         $heavyRecord = Join-Path $state "heavy-$key"
         $greenPolls = 0
         $lockSince = $null
+        $lockHolders = ''
         $checkFailures = 0
         while ($true) {
             $now = ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'view', $pr, '--repo', $repo, '--json', 'headRefOid,state'))
@@ -628,9 +661,14 @@ function Invoke-PrGate {
                         $holders = @(@(ConvertFrom-GhJson (Invoke-GhRetry @('pr', 'list', '--repo', $repo, '--state', 'open', '--label', 'merging', '--json', 'number'))) |
                                 Where-Object { $_ } | ForEach-Object { [string]$_.number } | Where-Object { $_ -ne $pr })
                         if ($holders.Count -eq 0) { break }
-                        if ($null -eq $lockSince) { $lockSince = $clock.Elapsed.TotalSeconds }
-                        if ($clock.Elapsed.TotalSeconds - $lockSince -ge $script:LockMinutes * 60) {
-                            Write-GateLog "#$($holders -join ' #') has held the merging lock for $script:LockMinutes min; going ahead"
+                        # The wait is per holder (#5237): a new one gets the whole wait, not what's left of the last's.
+                        $holderKey = ($holders -join ' ')
+                        if ($holderKey -cne $lockHolders) {
+                            $lockHolders = $holderKey
+                            $lockSince = $clock.Elapsed.TotalSeconds
+                        }
+                        if ($clock.Elapsed.TotalSeconds - $lockSince -ge $script:LockWaitSeconds) {
+                            Write-GateLog "#$($holders -join ' #') has held the merging lock for $([int][Math]::Floor($script:LockWaitSeconds / 60)) min; going ahead"
                             break
                         }
                         Write-GateLog "waiting for #$($holders -join ' #') to finish merging (the merging lock)"
