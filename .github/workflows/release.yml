@@ -1075,11 +1075,10 @@ jobs:
       found: ${{ steps.fetch.outputs.found }}
       tag: ${{ steps.fetch.outputs.tag }}
     steps:
-      - name: Check out the version and the fetch script
+      - name: Check out the fetch script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
-            CMakeLists.txt
             tools/fetch-previous-windows-release.ps1
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -1092,9 +1091,10 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          # validate's version, as fetch-previous-linux-release takes it (#5227): both platforms get one baseline.
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          $version = (Select-String -LiteralPath CMakeLists.txt -Pattern '^project\(TaskSmack VERSION (\S+)').Matches[0].Groups[1].Value
-          & tools/fetch-previous-windows-release.ps1 -Version $version -OutDir previous
+          & tools/fetch-previous-windows-release.ps1 -Version $env:VERSION -OutDir previous
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload the previous release's Windows installers
