@@ -141,6 +141,38 @@ engineClassShares(std::span<const Platform::GPUEngineClientCounters> current, st
     return busiestClassPercent(engineClassShares(current, previous));
 }
 
+/// Whether a client whose counters restart on a device reset (restartsOnReset, an NPU) restarted between @p previous
+/// and @p current: one of its busy counters went backwards. engineClassShares() skips that counter, so the sample would
+/// read as a measured 0% (#5231): the caller marks it unread instead, a gap until the next sample.
+[[nodiscard]] bool aClientRestarted(std::span<const Platform::GPUEngineClientCounters> current,
+                                    std::span<const Platform::GPUEngineClientCounters> previous)
+{
+    return std::ranges::any_of(current,
+                               [previous](const Platform::GPUEngineClientCounters& client)
+                               {
+                                   if (!client.restartsOnReset)
+                                   {
+                                       return false;
+                                   }
+                                   const auto before =
+                                       std::ranges::find(previous, client.clientId, &Platform::GPUEngineClientCounters::clientId);
+                                   if (before == previous.end())
+                                   {
+                                       return false;
+                                   }
+                                   for (std::size_t engineClass = 0; engineClass < Platform::GPU_ENGINE_CLASS_COUNT; ++engineClass)
+                                   {
+                                       const auto& now = client.engines.at(engineClass);
+                                       const auto& then = before->engines.at(engineClass);
+                                       if (now.available && then.available && now.busy < then.busy)
+                                       {
+                                           return true;
+                                       }
+                                   }
+                                   return false;
+                               });
+}
+
 /// Keeps each DRM client's engine busy counter at its high-water mark in the counters stored as the
 /// next sample's baseline. The DRM usage-stats contract lets drm-engine-* / drm-cycles-* go briefly
 /// backwards and asks userspace to keep the previous, larger value until the counter catches up; a
@@ -963,10 +995,12 @@ GPUSnapshot GPUModel::computeSnapshot(const Platform::GPUCounters& current,
     }
 
     // Utilization from the DRM clients' engine busyness (#1267): their change since the previous
-    // sample. Without a previous reading (the first sample, or after a suspend or a failed read), unread.
+    // sample. Without a previous reading (the first sample, or after a suspend or a failed read), unread; so is the
+    // sample an NPU reset its counters in (#5231), which would otherwise read as a measured 0%.
     if (current.engineBusyAvailable)
     {
-        const bool haveDelta = previous != nullptr && previous->engineBusyAvailable;
+        const bool haveDelta =
+            previous != nullptr && previous->engineBusyAvailable && !aClientRestarted(current.engineClients, previous->engineClients);
         snapshot.utilizationAvailable = haveDelta;
         snapshot.utilizationPercent = haveDelta ? engineUtilizationPercent(current.engineClients, previous->engineClients) : 0.0;
     }

@@ -986,10 +986,13 @@ TEST(GPUModelTest, AnNpuCounterThatRestartsIsANewBaseline)
 
     rawProbe->withGPUCounters("GPU0", npu(1'000'000, 11'000'000'000)); // reset: the counter starts over
     model.refreshAt(start + std::chrono::seconds(1));
-    EXPECT_DOUBLE_EQ(model.snapshots()[0].utilizationPercent, 0.0) << "the reset sample counts nothing";
+    // #5231: the reset sample is a gap, not a measured 0%.
+    EXPECT_FALSE(model.snapshots()[0].utilizationAvailable) << "the reset sample is unread, not a measured 0%";
+    EXPECT_TRUE(std::isnan(publishedHistory(model, "GPU0").utilization.back())) << "and the chart shows a gap";
 
     rawProbe->withGPUCounters("GPU0", npu(501'000'000, 12'000'000'000));
     model.refreshAt(start + std::chrono::seconds(2));
+    EXPECT_TRUE(model.snapshots()[0].utilizationAvailable);
     EXPECT_DOUBLE_EQ(model.snapshots()[0].utilizationPercent, 50.0) << "not held at 0 until it passes 9 s";
 }
 

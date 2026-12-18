@@ -530,13 +530,13 @@ std::string DRMGPUProbe::findEnergyPath(const std::string& hwmonPath)
     return "";
 }
 
-std::string DRMGPUProbe::findPowerPath(const std::string& hwmonPath)
+std::optional<std::string> DRMGPUProbe::findPowerPath(const std::string& hwmonPath)
 {
     // amdgpu_pm.c exposes power1_average on most cards, and only power1_input (the current socket
     // power) on some newer ones; an APU may have neither, only power1_label (#2464, #4886).
     if (hwmonPath.empty())
     {
-        return "";
+        return std::nullopt;
     }
     for (const char* name : {"/power1_average", "/power1_input"})
     {
@@ -545,7 +545,7 @@ std::string DRMGPUProbe::findPowerPath(const std::string& hwmonPath)
             return hwmonPath + name;
         }
     }
-    return "";
+    return std::nullopt;
 }
 
 std::string DRMGPUProbe::findTemperaturePath(const std::string& hwmonPath)
@@ -1399,8 +1399,8 @@ GPUInfo DRMGPUProbe::cardToGPUInfo(const DRMCard& card) const
     std::error_code fsErr;
     sensors.hasTemperature = !card.temperaturePath.empty(); // #1314
     sensors.hasClockSpeeds = Fs::exists(clockPath(card), fsErr);
-    sensors.hasPowerMetrics = !card.energyPath.empty() || !card.powerPath.empty();
-    sensors.hasFanSpeed = !card.fanPath.empty();
+    sensors.hasPowerMetrics = !card.energyPath.empty() || card.powerPath.has_value();
+    sensors.hasFanSpeed = card.fanPath.has_value();
     info.sensorCapabilities = sensors;
 
     return info;
@@ -1610,8 +1610,8 @@ void DRMGPUProbe::readAmdgpuSensors(DRMCard& card, GPUCounters& counter)
     // Power in microwatts (power1_average, else power1_input) and its cap (power1_cap), as ROCm SMI reads
     // them (#2464). A card with neither (most APUs) has no power; a failed read is unread this sample.
     constexpr double MICROWATTS_PER_WATT = 1'000'000.0;
-    std::optional<uint64_t> powerMicroW = card.powerPath.empty() ? std::nullopt : readSysfsOptionalUint64(card.powerPath);
-    if (!powerMicroW.has_value() && !card.powerPath.empty() && card.powerPath.ends_with("/power1_average"))
+    std::optional<uint64_t> powerMicroW = card.powerPath.has_value() ? readSysfsOptionalUint64(*card.powerPath) : std::nullopt;
+    if (!powerMicroW.has_value() && card.powerPath.has_value() && card.powerPath->ends_with("/power1_average"))
     {
         // As ROCm SMI does (#2464): a power1_average that fails to read falls back to power1_input.
         powerMicroW = readSysfsOptionalUint64(card.hwmonPath + "/power1_input");
@@ -1625,10 +1625,10 @@ void DRMGPUProbe::readAmdgpuSensors(DRMCard& card, GPUCounters& counter)
     }
 
     // The fan's PWM duty against its maximum, the raw pair ROCm SMI reports and Domain makes a percent of (#734).
-    if (!card.fanPath.empty())
+    if (card.fanPath.has_value())
     {
-        const std::optional<uint64_t> raw = readSysfsOptionalUint64(card.fanPath);
-        const std::optional<uint64_t> maxRaw = readSysfsOptionalUint64(card.fanPath + "_max");
+        const std::optional<uint64_t> raw = readSysfsOptionalUint64(*card.fanPath);
+        const std::optional<uint64_t> maxRaw = readSysfsOptionalUint64(*card.fanPath + "_max");
         constexpr uint64_t UINT32_LIMIT = std::numeric_limits<uint32_t>::max();
         if (raw.has_value() && maxRaw.has_value() && *maxRaw > 0 && *raw <= UINT32_LIMIT && *maxRaw <= UINT32_LIMIT)
         {
@@ -1716,8 +1716,8 @@ GPUCapabilities DRMGPUProbe::capabilities() const
     // Limited capabilities compared to NVML/ROCm
     // Power from the hwmon energy counter (Intel, #1269) or power reading (amdgpu, #4886), where a card has one
     caps.hasPowerMetrics =
-        std::ranges::any_of(m_Cards, [](const DRMCard& card) { return !card.energyPath.empty() || !card.powerPath.empty(); });
-    caps.hasFanSpeed = std::ranges::any_of(m_Cards, [](const DRMCard& card) { return !card.fanPath.empty(); });
+        std::ranges::any_of(m_Cards, [](const DRMCard& card) { return !card.energyPath.empty() || card.powerPath.has_value(); });
+    caps.hasFanSpeed = std::ranges::any_of(m_Cards, [](const DRMCard& card) { return card.fanPath.has_value(); });
     caps.hasEngineUtilization = false;
     // Per process (#2589): each DRM client's memory and engine busyness, attributed to its process.
     caps.hasPerProcessMetrics = true;

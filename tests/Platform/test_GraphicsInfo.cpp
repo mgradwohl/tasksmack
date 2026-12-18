@@ -277,6 +277,20 @@ TEST_F(DrmFixture, IdsFilesFallBackInOrderAndReadEachFileOnce)
     EXPECT_EQ(ids.name(0x1002, 0x15D8, 0xC2), "AMD Radeon Vega 8 Graphics") << "the files were read once and kept";
 }
 
+// #5231: pci.ids is parsed once for a vendor, not once per card: a second card of that vendor is named from the first
+// parse, and one of another vendor reads its own.
+TEST_F(DrmFixture, IdsFilesParsePciIdsOncePerVendor)
+{
+    write("usr/share/hwdata/pci.ids",
+          "8086  Intel Corporation\n\t46a6  Alder Lake-P GT2 [Iris Xe Graphics]\n\t56a0  DG2 [Arc A770]\n"
+          "10de  NVIDIA Corporation\n\t2786  AD104 [GeForce RTX 4070]\n");
+    GpuNames::IdsFiles ids(root());
+    EXPECT_EQ(ids.name(0x8086, 0x46A6, 0x0C), "Intel Iris Xe Graphics");
+    std::filesystem::remove_all(root() / "usr");
+    EXPECT_EQ(ids.name(0x8086, 0x56A0, 0x08), "Intel Arc A770") << "the second Intel card, from the first parse";
+    EXPECT_EQ(ids.name(0x10DE, 0x2786, 0xA1), "NVIDIA GeForce RTX 4070") << "NVIDIA's, from the text kept";
+}
+
 TEST_F(DrmFixture, MissingDrmIsUnread)
 {
     GraphicsInfo info;
