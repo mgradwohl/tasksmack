@@ -22,6 +22,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -199,6 +200,47 @@ class PrGateTests(FakeGhCase):
         self.assertIn("waiting for #4901", result.stdout)
         self.assertEqual(sum("pr list" in " ".join(call) for call in self.calls()), 3)
 
+    def test_a_new_holder_of_the_merging_lock_gets_the_whole_wait(self):
+        # #5237: the wait was timed from the first holder, so a second one that took the lock later got only what
+        # was left of it. Each poll is a second apart and the wait is 4: #4901 holds it for about 2, then #4902.
+        rules = self.rules([checks(("pass", "build"))])
+        holders = [js([{"number": 4901}])] * 3 + [js([{"number": 4902}]), js([])]
+        self.set_rule(rules, ["pr list", "merging"], holders)
+        with mock.patch.dict(os.environ, {"TASKSMACK_GATE_LOCK_SECONDS": "4"}):
+            result = self.run_tool(GATE, rules, "--repo", "o/r", "--interval", "1", "--timeout", "1", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("waiting for #4902", result.stdout)
+        self.assertNotIn("going ahead", result.stdout)
+        self.assertEqual(sum("pr list" in " ".join(call) for call in self.calls()), 5)
+
+    def test_a_holder_that_keeps_the_merging_lock_is_gone_ahead_of(self):
+        rules = self.rules([checks(("pass", "build"))])
+        self.set_rule(rules, ["pr list", "merging"], [js([{"number": 4901}])])
+        with mock.patch.dict(os.environ, {"TASKSMACK_GATE_LOCK_SECONDS": "0"}):
+            result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("#4901 has held the merging lock", result.stdout)
+        self.assertTrue(self.called("pr merge"))
+
+    def test_a_script_rewritten_while_the_gate_runs_is_not_read_again(self):
+        # #5262: bash reads a script as it goes. The gate's body is one function, but after main returned bash read
+        # the next line from the old offset, so a gate whose script was edited in place under it (a branch switch,
+        # an edit) printed "unexpected EOF" after merging. Exit is on main's line now.
+        copy = self.dir / "pr-gate.sh"
+        data = GATE.read_bytes()
+        copy.write_bytes(data)
+        rules = self.rules([checks(("pending", "build")), checks(("pass", "build"))])
+        proc = subprocess.Popen([BASH, str(copy), "--repo", "o/r", "--interval", "1", "--timeout", "1", "4900"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.tool_env(rules))
+        time.sleep(0.5)  # it's waiting out the pending check now
+        with open(copy, "r+b") as f:  # in place, same inode, as an editor or a checkout over it may do
+            f.write(b"#" * (len(data) - 200) + b"\n" + b'echo "unterminated\n' * 40)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertNotIn("unexpected EOF", err)
+        self.assertNotIn("syntax error", err)
+        self.assertTrue(self.called("pr merge"))
+
     def test_no_merge_only_reports(self):
         result = self.gate(self.rules([checks(("pass", "build"))]), "--no-merge", "4900")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -314,6 +356,18 @@ class PrGateTests(FakeGhCase):
         result = self.gate(rules, "4900")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.called("run rerun", "100", "--failed"))
+
+    def test_a_big_failed_log_is_read_in_linear_time(self):
+        # #5237: ${log//[[:space:]]/} is quadratic in a UTF-8 locale: a 128 KB log took 43 s, 256 KB over 3 min.
+        big = "build\tTest\tline ok \u00e9\n" * (256 * 1024 // 24) + "build\tTest\t##[error]a real failure\n"
+        rules = self.rules([checks(("fail", "build"))])
+        rules[0:0] = [{"match": ["run view", "--log-failed"], "answers": [ok(big)]}]
+        started = time.monotonic()
+        with mock.patch.dict(os.environ, {"LC_ALL": "C.UTF-8"}):
+            result = self.gate(rules, "4900")
+        self.assertLess(time.monotonic() - started, 15, "the empty-log test went quadratic again")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(any("--log" in call for call in self.calls()), "a log with text in it was read as empty")
 
     def test_the_aggregate_job_follows_the_flake_in_its_run(self):
         flake = check("fail", "build", 0, run=100)
@@ -686,6 +740,51 @@ class PrGateTests(FakeGhCase):
         self.assertEqual(self.dispatches(), 0)
         self.assertTrue(self.called("pr merge"))
 
+    def test_a_dispatched_run_that_finished_without_benchmarks_is_dispatched_again(self):
+        # #5237: the record latched, so a dispatched run that ended without a verdict (push-scope failed, or
+        # concurrency cancelled it) left every gate on the head waiting for one that would never start.
+        skipped = {"benchmark-regression": "skipped"}
+        runs = [[], [self.heavy(HEAD, 501)], [self.heavy(HEAD, 502, when="2026-12-08T11:00:00Z"), self.heavy(HEAD, 501)]]
+        result = self.gate(self.perf_rules(runs, jobs={501: skipped}), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.dispatches(), 2)
+        self.assertIn("finished without benchmarking; dispatched another", result.stdout)
+        self.assertEqual((self.state / "heavy-o_r-4900").read_text(encoding="utf-8"), f"{HEAD} 0\n{HEAD} 501\n")
+        self.assertTrue(self.called("pr merge"))
+
+    def test_a_run_that_finished_after_a_full_listing_still_counts(self):
+        # #5262 review: the listing is capped, so once it's full a newly finished run pushes an old one off and a
+        # count stays the same. The newest id still grows.
+        self.state.mkdir(parents=True)
+        (self.state / "heavy-o_r-4900").write_text(f"{HEAD} 501\n", encoding="utf-8")
+        skipped = {"benchmark-regression": "skipped"}
+        runs = [[self.heavy(HEAD, 502)], [self.heavy(HEAD, 503, when="2026-12-08T11:00:00Z"), self.heavy(HEAD, 502)]]
+        result = self.gate(self.perf_rules(runs, jobs={502: skipped}), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.dispatches(), 1)
+        self.assertTrue(self.called("pr merge"))
+
+    def test_a_crlf_record_is_read_as_its_id(self):
+        # agent:Windows on #5264: an older pr-gate.ps1 wrote the record with CRLF line ends.
+        self.state.mkdir(parents=True)
+        (self.state / "heavy-o_r-4900").write_bytes(f"{HEAD} 502\r\n".encode())
+        result = self.gate(self.perf_rules([[self.heavy(HEAD, 502)], [self.heavy(HEAD, 503, when="2026-12-08T11:00:00Z")]],
+                                           jobs={502: {"benchmark-regression": "skipped"}}), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("waiting for the Heavy Checks run dispatched on this head", result.stdout)
+        self.assertEqual(self.dispatches(), 0)
+
+    def test_a_head_heavy_checks_never_benchmarks_stops_after_three_dispatches(self):
+        self.state.mkdir(parents=True)
+        (self.state / "heavy-o_r-4900").write_text(f"{HEAD} 0\n{HEAD} 501\n{HEAD} 502\n", encoding="utf-8")
+        skipped = {"benchmark-regression": "skipped"}
+        runs = [[self.heavy(HEAD, 503), self.heavy(HEAD, 502), self.heavy(HEAD, 501)]]
+        result = self.gate(self.perf_rules(runs, jobs={i: skipped for i in (501, 502, 503)}), "4900")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("never benchmarked it", result.stderr)
+        self.assertEqual(self.dispatches(), 0)
+        self.assertFalse(self.called("pr merge"))
+
     def test_a_pass_on_an_earlier_head_carries_over_when_the_pull_requests_changes_are_the_same(self):
         result = self.gate(self.perf_rules([[self.heavy(OTHER, 501)]]), "4900")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -748,9 +847,12 @@ class PrGateTests(FakeGhCase):
         self.assertFalse(self.called("pr merge"))
 
     def test_the_whole_script_is_read_before_it_runs(self):
-        # Editing a running gate must not change what it does: the body is one function, called on the last lines.
-        lines = [line for line in GATE.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(lines[-2:], ['main "$@"', "exit"])
+        # Editing a running gate must not change what it does: the body is one function, called on the last line
+        # with the exit on that line too, so nothing is read after main returns (#5262).
+        for tool in (GATE, CANCEL):
+            with self.subTest(tool=tool.name):
+                lines = [line for line in tool.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(lines[-1], 'main "$@"; exit')
 
 
 class ClassifyFailureTests(FakeGhCase):
@@ -823,15 +925,19 @@ class ClassifyFailureTests(FakeGhCase):
 class CancelSupersededTests(FakeGhCase):
     def rules(self, view: dict | None = None) -> list[dict]:
         old = "b" * 40
+        def run(i, sha, status, name, repo="o/r"):
+            return {"id": i, "head_sha": sha, "status": status, "name": name, "head_repository": {"full_name": repo}}
         runs = [
-            {"databaseId": 11, "headSha": HEAD, "status": "in_progress", "workflowName": "CI"},
-            {"databaseId": 12, "headSha": old, "status": "queued", "workflowName": "CI"},
-            {"databaseId": 13, "headSha": old, "status": "in_progress", "workflowName": ""},
-            {"databaseId": 14, "headSha": old, "status": "completed", "workflowName": "CI"},
+            run(11, HEAD, "in_progress", "CI"),
+            run(12, old, "queued", "CI"),
+            run(13, old, "in_progress", ""),
+            run(14, old, "completed", "CI"),
+            # A fork's pull request on a branch of the same name (#5237): not this pull request's CI.
+            run(15, old, "in_progress", "CI", repo="someone/r"),
         ]
         return [
             {"match": ["pr view"], "answers": [view or pr()]},
-            {"match": ["run list", "--branch fix/thing"], "answers": [js(runs)]},
+            {"match": ["api", "repos/o/r/actions/runs", "branch=fix/thing"], "answers": [js({"workflow_runs": runs})]},
             {"match": ["run cancel"], "answers": [ok()]},
             {"match": ["run view"], "answers": [ok("in_progress\n")]},
         ]
@@ -843,6 +949,7 @@ class CancelSupersededTests(FakeGhCase):
         self.assertTrue(self.called("run cancel", "13"))
         self.assertFalse(self.called("run cancel", "11"))
         self.assertFalse(self.called("run cancel", "14"))
+        self.assertFalse(self.called("run cancel", "15"), "a fork's run on a same-named branch was cancelled")
         self.assertIn("2 superseded run(s)", result.stdout)
 
     def test_dry_run_cancels_nothing(self):
@@ -879,7 +986,22 @@ class CancelSupersededTests(FakeGhCase):
                 result = self.run_tool(CANCEL, self.rules(view), "--repo", "o/r", "4900")
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(message, result.stderr)
-                self.assertFalse(self.called("run list"))
+                self.assertFalse(self.called("actions/runs"))
+
+    def test_the_repository_name_matches_whatever_its_case(self):
+        # #5262 review: GitHub names ignore case; --repo O/R must still find o/r's runs.
+        rules = self.rules()
+        rules[1]["match"] = ["api", "repos/O/R/actions/runs", "branch=fix/thing"]
+        result = self.run_tool(CANCEL, rules, "--repo", "O/R", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("run cancel", "12"))
+        self.assertFalse(self.called("run cancel", "15"))
+
+    def test_it_refuses_a_repository_name_it_cant_put_in_a_filter(self):
+        result = self.run_tool(CANCEL, self.rules(), "--repo", 'o/r") | halt_error', "4900")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not a repository name", result.stderr)
+        self.assertFalse(self.called("actions/runs"))
 
 
 if __name__ == "__main__":
