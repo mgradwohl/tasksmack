@@ -234,20 +234,27 @@ template<typename Value> class KeyedLookup
         {
             m_Options.beginDrain();
         }
+        // The catch block only keeps the exception: on Windows a handler runs on top of the frames of the exception
+        // still in flight, which are released only when it exits. Under ASan those filled the Worker's whole 1 MB
+        // stack, and the work done inside the handler (the end hook, failing every key) overflowed it (#5160).
+        std::exception_ptr failure;
         try
         {
             drainQueue(stop);
         }
         catch (...)
         {
-            endDrain();
+            failure = std::current_exception();
+        }
+        endDrain();
+        if (failure)
+        {
             {
                 const std::scoped_lock lock(m_Mutex);
                 failAllLocked();
             }
-            throw; // The Worker records it and ends Failed
+            std::rethrow_exception(failure); // The Worker records it and ends Failed
         }
-        endDrain();
     }
 
     void endDrain() const
