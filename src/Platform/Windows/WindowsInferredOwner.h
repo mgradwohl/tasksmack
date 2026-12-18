@@ -79,9 +79,10 @@ sessionAccountSid(std::wstring_view imagePath, std::wstring_view parentImagePath
 /// The accounts of the processes that host services. Not thread-safe: WindowsProcessProbe's enumerate() owns it.
 ///
 /// The running services' list and each service's account are kept between samples (#5228), since each is a call to the
-/// Service Control Manager. The list is read again, at most once a sample and only when accountOf() needs it:
-/// - when it is Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS old, or was never read whole; the accounts are then
-///   read again too;
+/// Service Control Manager. The list is read again, at most once a sample and only when accountOf() needs it, and each
+/// time it is, the accounts are read anew too, as a service whose account changed may have restarted since:
+/// - when it is Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS old, or was never read whole, or the system clock has
+///   been moved back since it was read;
 /// - when the process asked about started after the list was read, so may be a service started since, or another
 ///   process with a number the list gave a service that has stopped. Once read again, the list is newer than that
 ///   process, so one that hosts no service causes one list, not one each time it is asked about.
@@ -100,6 +101,15 @@ class ServiceHostAccounts
     {
         m_Now = now;
         m_ListedThisSample = false;
+        // The system clock was moved back since the list was read: a process started since may have a creation time
+        // before the list's, so wouldn't have it read again, and could be given the account of a stopped service whose
+        // number it got. The list is stale then, so the next accountOf() reads it, and the accounts, anew.
+        FILETIME systemNow{};
+        m_SystemTime(&systemNow);
+        if (fileTimeTicks(systemNow) < m_ListedAtTicks)
+        {
+            m_RefreshedAt.reset();
+        }
     }
 
     /// The account the services in @p pid run as; nullopt when it hosts none, or none whose account can be read.
@@ -108,6 +118,11 @@ class ServiceHostAccounts
     accountOf(std::uint32_t pid, std::int64_t createTime, const NameOfSid& nameOf, const SidOfName& sidOf);
 
   private:
+    /// A FILETIME as one count of 100 ns ticks.
+    [[nodiscard]] static std::int64_t fileTimeTicks(const FILETIME& time) noexcept
+    {
+        return static_cast<std::int64_t>((static_cast<std::uint64_t>(time.dwHighDateTime) << 32U) | time.dwLowDateTime);
+    }
     /// Reads the list; false if it couldn't be read whole.
     [[nodiscard]] bool list();
     /// Its lpServiceStartName, from the cache or read; empty when it can't be read.
@@ -120,7 +135,8 @@ class ServiceHostAccounts
     std::wstring m_Computer; ///< This computer's name, read with the first list
     std::chrono::steady_clock::time_point m_Now;
     bool m_ListedThisSample = false;
-    /// When the list and the accounts were last read anew; nullopt until one is read whole, and after one that wasn't.
+    /// When the list and the accounts were last read anew; nullopt until one is read whole, after one that wasn't, and
+    /// after the system clock was moved back.
     std::optional<std::chrono::steady_clock::time_point> m_RefreshedAt;
     std::int64_t m_ListedAtTicks = 0; ///< The system time the list was last read from, as FILETIME's ticks
     std::unordered_map<std::uint32_t, std::vector<std::wstring>> m_ServicesByPid;

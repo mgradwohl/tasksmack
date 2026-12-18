@@ -353,17 +353,19 @@ TEST_F(ServiceHostAccountsTest, AHostRunsAsItsServicesAccountAndTheListIsReadOnl
         EXPECT_EQ(accounts.accountOf(30, OLD_PROCESS, nameOf, sidOf), std::nullopt);
         EXPECT_EQ(fake().lists, 1);
 
-        // Dnscache restarted, in a new process 30; process 10 is gone.
+        // Dnscache's account was changed and it restarted, in a new process 30, well within the refresh; process 10 is
+        // gone. The list read for the new process reads the account anew too.
         fake().services[0].pid = 30;
+        fake().services[0].account = L"CORP\\backup";
         fake().systemTime = 4'000;
         accounts.startSample(START + std::chrono::seconds{1});
-        EXPECT_EQ(accounts.accountOf(30, 3'000, nameOf, sidOf), systemAccount());
+        EXPECT_EQ(accounts.accountOf(30, 3'000, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
         EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), std::nullopt);
         EXPECT_EQ(fake().lists, 2);
         EXPECT_EQ(fake().managerOpens, 1);
-        EXPECT_EQ(fake().queries, 2) << "Dnscache's account kept";
+        EXPECT_EQ(fake().queries, 3) << "Dnscache's account read again with the list";
     }
-    EXPECT_EQ(fake().closes, 3) << "the two services, once each, and the manager";
+    EXPECT_EQ(fake().closes, 4) << "Dnscache twice, Backup once, and the manager";
 }
 
 TEST_F(ServiceHostAccountsTest, SamplesWithinTheRefreshReadTheListAndEachAccountOnce)
@@ -416,7 +418,7 @@ TEST_F(ServiceHostAccountsTest, AProcessStartedAfterTheListHasItReadAgainOnceASa
         EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
     }
     EXPECT_EQ(fake().lists, 2);
-    EXPECT_EQ(fake().queries, 2);
+    EXPECT_EQ(fake().queries, 3) << "Dnscache's account read again after the second list, Backup's once";
 
     // Dnscache stopped and another process got its number: that one isn't given
     // its account.
@@ -425,6 +427,36 @@ TEST_F(ServiceHostAccountsTest, AProcessStartedAfterTheListHasItReadAgainOnceASa
     accounts.startSample(START + std::chrono::seconds{10});
     EXPECT_EQ(accounts.accountOf(10, 4'000, nameOf, sidOf), std::nullopt);
     EXPECT_EQ(fake().lists, 3);
+}
+
+TEST_F(ServiceHostAccountsTest, AClockMovedBackMakesTheListStale)
+{
+    constexpr auto HOUR = std::int64_t{36'000'000'000}; // in FILETIME's 100 ns ticks
+    constexpr std::int64_t LISTED = 100 * HOUR;
+    fake().services = {
+        {.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"},
+        {.name = L"Backup", .pid = 20, .account = L"CORP\\backup"},
+    };
+    fake().systemTime = LISTED;
+    ServiceHostAccounts accounts = fakeAccounts();
+    accounts.startSample(START);
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(fake().lists, 1);
+
+    // The clock is moved back an hour, Dnscache stops, and another process gets its number, with a creation time
+    // before the list's: the list is read again all the same, and it isn't given Dnscache's account.
+    fake().services.erase(fake().services.begin());
+    fake().systemTime = LISTED - HOUR;
+    accounts.startSample(START + std::chrono::seconds{1});
+    EXPECT_EQ(accounts.accountOf(10, LISTED - (HOUR / 2), nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().lists, 2);
+    EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+
+    // Read at the clock's new time, the list is kept as before.
+    fake().systemTime = LISTED - HOUR + 1;
+    accounts.startSample(START + std::chrono::seconds{2});
+    EXPECT_EQ(accounts.accountOf(30, OLD_PROCESS, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().lists, 2);
 }
 
 TEST_F(ServiceHostAccountsTest, TheListAndAccountsAreReadAgainAfterTheRefresh)

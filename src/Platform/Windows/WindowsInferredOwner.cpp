@@ -188,20 +188,19 @@ ServiceHostAccounts::accountOf(std::uint32_t pid, std::int64_t createTime, const
 {
     const bool stale =
         !m_RefreshedAt.has_value() || m_Now - *m_RefreshedAt >= std::chrono::seconds{Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS};
+    // A process created after the time the clock now reads (it was moved back since) needs no check of its own: once
+    // startSample() sees the clock behind the list, the list is stale and read again, so m_ListedAtTicks is never after
+    // the clock's reading when this compares, and such a process is newer than the list.
     const bool newerThanList = createTime >= m_ListedAtTicks;
     if (!m_ListedThisSample && (stale || newerThanList))
     {
         m_ListedThisSample = true; // once a sample at most, whether or not it can be read
-        if (stale)
-        {
-            m_StartNames.clear(); // read anew with the list, so a changed account shows
-        }
+        // Every list reads the accounts anew, not only a stale one: a service whose account changed may have restarted
+        // in the process this list was read for, and an inferred owner is kept for the process's life.
+        m_StartNames.clear();
         if (list())
         {
-            if (stale)
-            {
-                m_RefreshedAt = m_Now;
-            }
+            m_RefreshedAt = m_Now;
         }
         else
         {
@@ -239,7 +238,7 @@ bool ServiceHostAccounts::list()
     // Taken before the list is read: a process started before this is in it, if it hosts a service.
     FILETIME listedAt{};
     m_SystemTime(&listedAt);
-    m_ListedAtTicks = static_cast<std::int64_t>((static_cast<std::uint64_t>(listedAt.dwHighDateTime) << 32U) | listedAt.dwLowDateTime);
+    m_ListedAtTicks = fileTimeTicks(listedAt);
     if (m_Computer.empty())
     {
         std::array<wchar_t, MAX_COMPUTERNAME_LENGTH + 1> name{};
