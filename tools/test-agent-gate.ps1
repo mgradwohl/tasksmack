@@ -743,20 +743,59 @@ Start-Sleep -Seconds 60
         Assert-Contains $r.Out 'finished without benchmarking; dispatched another'
         $raw = [IO.File]::ReadAllText((Join-Path $statePath 'heavy-o_r-4900'))
         Assert-True (-not $raw.Contains("`r")) 'the record has a carriage return, which the .sh reader keeps'
-        Assert-True ($raw -ceq "$HEAD 0`n$HEAD 1`n") "record: [$raw]"
+        Assert-True ($raw -ceq "$HEAD 0`n$HEAD 501`n") "record: [$raw]"
         Assert-True (Test-Called 'pr merge') 'no merge'
     }
     Invoke-Test 'performance: a record with CRLF line endings is read' {
         New-Item -ItemType Directory -Path $statePath -Force | Out-Null
-        [IO.File]::WriteAllText((Join-Path $statePath 'heavy-o_r-4900'), "$HEAD 0`r`n")
+        [IO.File]::WriteAllText((Join-Path $statePath 'heavy-o_r-4900'), "$HEAD 501`r`n")
         $r = Invoke-Gate (Get-PerfRules -Runs @(@(), @(Get-HeavyRun $HEAD 501))) '4900'
         Assert-Code $r 0
         Assert-Contains $r.Out 'waiting for the Heavy Checks run dispatched on this head'
         Assert-True ((Get-CallCount 'workflow run') -eq 0) 'dispatched again'
     }
+    # A listing of 50 runs, ids 512..561 oldest first: the 50-run cap drops the oldest as a newer one finishes, so the
+    # count stays 50 and only the newest id moves (#5262 review).
+    function Get-FullHeavyListing {
+        $skipped = @{}
+        $runs = @(for ($id = 561; $id -ge 512; $id--) {
+                $skipped[$id] = @{ 'benchmark-regression' = 'skipped' }
+                Get-HeavyRun $HEAD $id -When ('2026-12-08T10:{0:00}:00Z' -f ($id - 512))
+            })
+        # The second answer: a run that benchmarked and passed, so the gate's loop ends.
+        @{ Runs = @($runs, @(Get-HeavyRun $HEAD 562)); Jobs = $skipped }
+    }
+    Invoke-Test 'performance: with the 50-run listing full, a newer finished run is progress' {
+        New-Item -ItemType Directory -Path $statePath -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $statePath 'heavy-o_r-4900'), "$HEAD 560`n")
+        $full = Get-FullHeavyListing
+        $r = Invoke-Gate (Get-PerfRules -Runs $full.Runs -Jobs $full.Jobs) '4900'
+        Assert-Code $r 0
+        Assert-True ((Get-CallCount 'workflow run') -eq 1) "dispatched $(Get-CallCount 'workflow run') times"
+        $raw = [IO.File]::ReadAllText((Join-Path $statePath 'heavy-o_r-4900'))
+        Assert-True ($raw -ceq "$HEAD 560`n$HEAD 561`n") "record: [$raw]"
+    }
+    Invoke-Test 'performance: with the 50-run listing full and no newer run, the gate waits' {
+        New-Item -ItemType Directory -Path $statePath -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $statePath 'heavy-o_r-4900'), "$HEAD 561`n")
+        $full = Get-FullHeavyListing
+        $r = Invoke-Gate (Get-PerfRules -Runs $full.Runs -Jobs $full.Jobs) '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'waiting for the Heavy Checks run dispatched on this head'
+        Assert-True ((Get-CallCount 'workflow run') -eq 0) 'dispatched again'
+    }
+    Invoke-Test 'performance: a record with a non-numeric id reads as 0, so a finished run is newer' {
+        New-Item -ItemType Directory -Path $statePath -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $statePath 'heavy-o_r-4900'), "$HEAD abc`n")
+        $r = Invoke-Gate (Get-PerfRules -Runs @(@(Get-HeavyRun $HEAD 501), @(Get-HeavyRun $HEAD 502)) -Jobs @{ 501 = @{ 'benchmark-regression' = 'skipped' } }) '4900'
+        Assert-Code $r 0
+        Assert-True ((Get-CallCount 'workflow run') -eq 1) "dispatched $(Get-CallCount 'workflow run') times"
+        $raw = [IO.File]::ReadAllText((Join-Path $statePath 'heavy-o_r-4900'))
+        Assert-True ($raw -ceq "$HEAD abc`n$HEAD 501`n") "record: [$raw]"
+    }
     Invoke-Test "performance: a head Heavy Checks never benchmarks stops after three dispatches" {
         New-Item -ItemType Directory -Path $statePath -Force | Out-Null
-        Set-Content -LiteralPath (Join-Path $statePath 'heavy-o_r-4900') -Value @("$HEAD 0", "$HEAD 1", "$HEAD 2")
+        Set-Content -LiteralPath (Join-Path $statePath 'heavy-o_r-4900') -Value @("$HEAD 500", "$HEAD 501", "$HEAD 502")
         $skipped = @{ 'benchmark-regression' = 'skipped' }
         $runs = @(, @((Get-HeavyRun $HEAD 503 -When '2026-12-08T12:00:00Z'), (Get-HeavyRun $HEAD 502 -When '2026-12-08T11:00:00Z'), (Get-HeavyRun $HEAD 501)))
         $r = Invoke-Gate (Get-PerfRules -Runs $runs -Jobs @{ 501 = $skipped; 502 = $skipped; 503 = $skipped }) '4900'
