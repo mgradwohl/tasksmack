@@ -208,6 +208,58 @@ TEST(ProcessActionHelpersTest, APartlySuspendedProcessCanBeSuspendedOrResumed)
     EXPECT_STREQ(stateRefusal(ProcessAction::Stop, actionStateCode(process)), "Already suspended");
 }
 
+// #5232: after a row Suspend, the sample the menu has may be from before it: Resume stays on until OLD_STATE_SAMPLES newer
+// samples are taken in, then the state they show turns it off again.
+TEST(ProcessActionHelpersTest, TheRowMenuWaitsForNewerSamplesAfterASuspendOrResume)
+{
+    const Platform::ProcessTarget suspended{.pid = 4242, .startTimeTicks = 1000};
+    FreshStateWait wait;
+    EXPECT_EQ(wait.stateCodeFor(suspended, 'S'), 'S') << "nothing done yet: the state as sampled";
+    wait.start(suspended);
+    for (int sample = 0; sample < OLD_STATE_SAMPLES; ++sample)
+    {
+        ASSERT_TRUE(wait.waitsFor(suspended)) << sample;
+        EXPECT_EQ(stateRefusal(ProcessAction::Resume, wait.stateCodeFor(suspended, 'S')), nullptr) << sample;
+        wait.onSample();
+    }
+    EXPECT_FALSE(wait.waitsFor(suspended));
+    EXPECT_STREQ(stateRefusal(ProcessAction::Resume, wait.stateCodeFor(suspended, 'S')), "Not suspended")
+        << "two newer samples that still show it running: it isn't suspended";
+    EXPECT_EQ(wait.stateCodeFor(suspended, 'T'), 'T');
+}
+
+// #5232: the wait is for the process acted on, by PID and start time: another one with its PID reused isn't covered.
+TEST(ProcessActionHelpersTest, TheRowMenuWaitIsForTheProcessActedOnOnly)
+{
+    const Platform::ProcessTarget suspended{.pid = 4242, .startTimeTicks = 1000};
+    const Platform::ProcessTarget reused{.pid = 4242, .startTimeTicks = 2000};
+    const Platform::ProcessTarget other{.pid = 99, .startTimeTicks = 1000};
+    FreshStateWait wait;
+    wait.start(suspended);
+    EXPECT_TRUE(wait.waitsFor(suspended));
+    EXPECT_FALSE(wait.waitsFor(reused));
+    EXPECT_FALSE(wait.waitsFor(other));
+    EXPECT_STREQ(stateRefusal(ProcessAction::Resume, wait.stateCodeFor(reused, 'S')), "Not suspended");
+    EXPECT_STREQ(stateRefusal(ProcessAction::Stop, wait.stateCodeFor(other, 'T')), "Already suspended");
+
+    // A second process acted on waits on its own count; the first one's goes on.
+    wait.onSample();
+    wait.start(other);
+    wait.onSample();
+    EXPECT_FALSE(wait.waitsFor(suspended));
+    EXPECT_TRUE(wait.waitsFor(other));
+    // Acting on it again waits from the start again.
+    wait.start(other);
+    wait.onSample();
+    EXPECT_TRUE(wait.waitsFor(other));
+    wait.onSample();
+    EXPECT_FALSE(wait.waitsFor(other));
+
+    wait.start(suspended);
+    wait.clear();
+    EXPECT_FALSE(wait.waitsFor(suspended));
+}
+
 // #4757: a row's menu keeps the copy it opened on, but the state it goes by is the newest sample's of that process.
 TEST(ProcessActionHelpersTest, AnOpenMenuGoesByTheNewestSamplesState)
 {

@@ -388,14 +388,10 @@ void ProcessActionsView::renderResultFeedback()
         return;
     }
 
-    if (m_LastResult.failed())
+    if (m_LastResult.failed() && ResultLine::drawDismissFirst())
     {
-        if (ResultLine::drawDismiss())
-        {
-            dismissResult();
-            return;
-        }
-        ImGui::SameLine();
+        dismissResult();
+        return;
     }
     // The colour comes from the result's flag, not from searching its text for "Error" (#1203).
     const ImVec4 color = m_LastResult.ok ? theme.scheme().textSuccess : theme.scheme().textError;

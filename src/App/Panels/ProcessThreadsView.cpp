@@ -238,14 +238,10 @@ void ProcessThreadsView::renderActionResult()
     {
         return;
     }
-    if (result.failed())
+    if (result.failed() && ResultLine::drawDismissFirst())
     {
-        if (ResultLine::drawDismiss())
-        {
-            m_ActionControl.dismissResult();
-            return;
-        }
-        ImGui::SameLine();
+        m_ActionControl.dismissResult();
+        return;
     }
     // The colour comes from the result's flag, not its text (#1203).
     ImGui::PushStyleColor(ImGuiCol_Text, result.ok ? scheme.textSuccess : scheme.textError);

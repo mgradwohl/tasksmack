@@ -447,6 +447,12 @@ class ProcessesPanel : public Panel
         m_RowActionRun.update(/*wait=*/true);
     }
 
+    /// Whether the row menu still waits for a newer state of @p target after a row Suspend or Resume (#5232), for tests.
+    [[nodiscard]] bool rowStateWaitsForTesting(const Platform::ProcessTarget& target) const noexcept
+    {
+        return m_RowStateWait.waitsFor(target);
+    }
+
     /// The row menu's batch I/O priority dialog (#3551), for tests: open after Set I/O priority for N processes...
     [[nodiscard]] const ProcessBatchIoPriorityDialog& batchIoPriorityDialogForTesting() const noexcept
     {
@@ -709,14 +715,20 @@ class ProcessesPanel : public Panel
     /// A priority change (@p retry a SetPriority, or @p setsPriorityOf for an authorized retry, which has no
     /// @p retry of its own) is refused while Process Details has one running for the process (#3467), and
     /// is published for it while it runs.
+    /// A Suspend or Resume that works (@p retry a Stop or Resume, or @p changesStateOf for an authorized retry) has the
+    /// row menu wait for newer samples of the process before judging its state again (m_RowStateWait, #5232).
     template<typename Work>
     void runRowAction(std::string pending,
                       Work work,
                       RowResultFormat format,
                       std::optional<Platform::AuthorizedAction> retry,
-                      std::optional<Platform::ProcessTarget> setsPriorityOf = std::nullopt);
+                      std::optional<Platform::ProcessTarget> setsPriorityOf = std::nullopt,
+                      std::optional<Platform::ProcessTarget> changesStateOf = std::nullopt);
     // The process the running single-process action sets the priority of (#3467); none for any other.
     std::optional<Platform::ProcessTarget> m_RowRunPriorityTarget;
+    // The processes a row Suspend or Resume just worked on (#5232): the newest generation adopted may have been sampled
+    // before the action, so the row menu turns neither off for them until two newer ones are adopted.
+    Detail::FreshStateWait m_RowStateWait;
     // The processes the running batch sets the priority of (#3467); empty for any other batch.
     std::vector<Platform::ProcessTarget> m_BatchPriorityTargets;
     // How many of the selection the running batch priority change left out, for a change running for

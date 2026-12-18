@@ -503,14 +503,10 @@ void ServiceActionsView::renderResultLine()
     }
     else if (!m_Result.text.empty())
     {
-        if (!m_Result.ok)
+        if (!m_Result.ok && ResultLine::drawDismissFirst())
         {
-            if (ResultLine::drawDismiss())
-            {
-                dismissResult();
-                return;
-            }
-            ImGui::SameLine();
+            dismissResult();
+            return;
         }
         // The colour comes from the result's flag, never from its text.
         ImGui::TextColored(m_Result.ok ? scheme.textSuccess : scheme.textError, "%s", m_Result.text.c_str());

@@ -412,5 +412,38 @@ TEST_F(RefusalOfferDrawTest, SameLineFollowsTheLastItem)
     EXPECT_GT(buttonY, textY) << "under the line";
 }
 
+// #5232: the one Dismiss every view's failure line starts with: the button, then the message beside it on its row, the
+// gap ImGui's item spacing; pressed, it says so and leaves the row to the caller, which draws nothing more.
+TEST_F(RefusalOfferDrawTest, DismissFirstDrawsTheButtonThenTheMessageBesideIt)
+{
+    bool pressed = true;
+    float buttonY = 0.0F;
+    float buttonRight = 0.0F;
+    float textY = 0.0F;
+    float textLeft = 0.0F;
+    const auto draw = [&]
+    {
+        pressed = ResultLine::drawDismissFirst();
+        buttonY = ImGui::GetItemRectMin().y;
+        buttonRight = ImGui::GetItemRectMax().x;
+        if (!pressed)
+        {
+            ImGui::TextUnformatted("Couldn't do it: access denied");
+            textY = ImGui::GetItemRectMin().y;
+            textLeft = ImGui::GetItemRectMin().x;
+        }
+    };
+    const std::string text = frame(draw);
+    EXPECT_FALSE(pressed);
+    EXPECT_TRUE(text.contains(ResultLine::DISMISS_ICON)) << text;
+    EXPECT_TRUE(text.contains("Couldn't do it")) << text;
+    EXPECT_FLOAT_EQ(textY, buttonY) << "on the button's row";
+    EXPECT_FLOAT_EQ(textLeft, buttonRight + ImGui::GetStyle().ItemSpacing.x) << "the same gap as SameLine()'s";
+
+    press(ResultLine::DISMISS_LABEL);
+    static_cast<void>(frame(draw));
+    EXPECT_TRUE(pressed);
+}
+
 } // namespace
 } // namespace App

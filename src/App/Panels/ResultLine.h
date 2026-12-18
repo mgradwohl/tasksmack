@@ -35,4 +35,17 @@ inline constexpr float STAYS = std::numeric_limits<float>::infinity();
     return pressed;
 }
 
+/// Draws a failure's Dismiss button first on its line, then the gap before the message beside it (#5232): what every
+/// view's failure line starts with. True when it was pressed this frame, with no gap drawn: the line is going, so the
+/// caller draws nothing more of it.
+[[nodiscard]] inline bool drawDismissFirst()
+{
+    if (drawDismiss())
+    {
+        return true;
+    }
+    ImGui::SameLine();
+    return false;
+}
+
 } // namespace App::ResultLine

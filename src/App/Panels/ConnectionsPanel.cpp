@@ -210,14 +210,10 @@ void ConnectionsPanel::renderCloseResultLine()
     {
         return;
     }
-    if (result.failed())
+    if (result.failed() && ResultLine::drawDismissFirst())
     {
-        if (ResultLine::drawDismiss())
-        {
-            m_CloseControl.dismissResult();
-            return;
-        }
-        ImGui::SameLine();
+        m_CloseControl.dismissResult();
+        return;
     }
     // The colour comes from the result's flag, not its text (#1203).
     ImGui::TextColored(result.ok ? scheme.textSuccess : scheme.textError, "%s", result.text.c_str());

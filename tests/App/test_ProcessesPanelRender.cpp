@@ -383,8 +383,9 @@ TEST_F(ProcessesPanelRenderTest, CopyNameAndCopyCommandLinePutThemOnTheClipboard
     panel->onDetach();
 }
 
-// #1891: Suspend from the row menu is confirmed, then sent for the process the menu was for. Resume is off while
-// the process runs (#4757).
+// #1891: Suspend from the row menu is confirmed, then sent for the process the menu was for. Right after it worked, the
+// state the table has may be from before it, so Resume stays on (#5232); once two newer generations still show the
+// process running, Resume is off again (#4757).
 TEST_F(ProcessesPanelRenderTest, SuspendFromTheRowMenuIsConfirmedThenSent)
 {
     TestMocks::MockProcessActions* actions = nullptr;
@@ -404,15 +405,72 @@ TEST_F(ProcessesPanelRenderTest, SuspendFromTheRowMenuIsConfirmedThenSent)
     EXPECT_EQ(actions->stopCount(), 1);
     EXPECT_EQ(actions->lastStopPid(), menuPid.value_or(-1));
 
+    // The wait is for this process, by PID and start time (the fixture's: init 100, server 1000, worker 1100).
+    const auto startOf = [](std::int32_t pid) -> std::uint64_t
+    {
+        if (pid == 1)
+        {
+            return 100;
+        }
+        return pid == 100 ? 1000 : 1100;
+    };
+    const Platform::ProcessTarget suspended{.pid = menuPid.value_or(-1), .startTimeTicks = startOf(menuPid.value_or(-1))};
+    EXPECT_TRUE(panel->rowStateWaitsForTesting(suspended));
+    EXPECT_FALSE(panel->rowStateWaitsForTesting({.pid = suspended.pid, .startTimeTicks = suspended.startTimeTicks + 1}))
+        << "a reused PID is another process";
+
     if (topPopup() != nullptr) // The item closed the menu, or a dialog it opened is still closing
     {
         closePopups(*panel);
     }
+    // Two newer generations, which still show every process running (the mock's states never change).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (panel->rowStateWaitsForTesting(suspended) && std::chrono::steady_clock::now() < deadline)
+    {
+        panel->requestRefresh(); // a new snapshot, rather than waiting a refresh interval for each
+        panel->onUpdate(1.0F / 60.0F);
+        static_cast<void>(renderAndCapture(*panel));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_FALSE(panel->rowStateWaitsForTesting(suspended));
     menuPid = openARowMenu(*panel);
     ASSERT_TRUE(menuPid.has_value());
     pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
     panel->waitForRowActionForTesting();
     EXPECT_EQ(actions->resumeCount(), 0);
+    panel->onDetach();
+}
+
+// #5232: right after a row Suspend worked, the newest generation the table has may have been sampled before it, so the
+// row menu doesn't turn Resume off from it: Resume undoes the Suspend at once.
+TEST_F(ProcessesPanelRenderTest, ResumeFromTheRowMenuStaysOnRightAfterASuspend)
+{
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions);
+    ASSERT_NE(actions, nullptr);
+    renderUntilLoaded(*panel);
+
+    std::optional<std::int32_t> menuPid = openARowMenu(*panel);
+    ASSERT_TRUE(menuPid.has_value());
+    const std::int32_t suspendedPid = menuPid.value_or(-1);
+    pressPopupItem(*panel, std::format("{} Suspend...###Suspend", ICON_FA_PAUSE));
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    ASSERT_NE(ImGui::GetTopMostPopupModal(), nullptr);
+    pressModalButton(*panel, "Suspend");
+    panel->waitForRowActionForTesting();
+    ASSERT_EQ(actions->stopCount(), 1);
+
+    if (topPopup() != nullptr)
+    {
+        closePopups(*panel);
+    }
+    menuPid = openARowMenu(*panel);
+    ASSERT_EQ(menuPid, suspendedPid) << "the same row's menu";
+    pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
+    panel->waitForRowActionForTesting();
+    EXPECT_EQ(actions->resumeCount(), 1);
+    EXPECT_EQ(actions->lastResumePid(), suspendedPid);
     panel->onDetach();
 }
 

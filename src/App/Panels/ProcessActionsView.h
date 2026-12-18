@@ -894,7 +894,7 @@ class ProcessActionsView
                 showResult(format(result));
                 if (m_RunChangesState && result.success)
                 {
-                    m_OldStateSamples = OLD_STATE_SAMPLES;
+                    m_OldStateSamples = Detail::OLD_STATE_SAMPLES;
                 }
                 // Authenticate and retry through the helper, or with none, Restart as administrator... (#3658).
                 std::optional<Retry> redo;
@@ -1045,9 +1045,7 @@ class ProcessActionsView
     // The process the running action sets the priority of: Set Realtime priority (#3429, #3467). None for any other.
     std::optional<Platform::ProcessTarget> m_RunPriorityTarget;
     bool m_RunChangesState = false; // the running action is a Suspend or Resume (#4757)
-    // Samples still to come before the state can be trusted after a Suspend or Resume that worked: until then, both stay
-    // on (#4757). Two, since the first to arrive may have been read before the action.
-    static constexpr int OLD_STATE_SAMPLES = 2;
+    // Samples still to come before the state can be trusted after a Suspend or Resume that worked (Detail::OLD_STATE_SAMPLES)
     int m_OldStateSamples = 0;
     const char* m_PriorityHoldReason = nullptr;           // Another priority change runs: this view's wait, saying why (#3429, #3467)
     ProcessAffinityDialog m_AffinityDialog;               // Set affinity... (#1887)
