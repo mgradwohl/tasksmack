@@ -931,7 +931,8 @@ WindowsSignature::SignatureFunctions signatureFunctionsWithPublisher()
     WindowsSignature::SignatureFunctions functions = Windows::systemSignatureFunctions();
     functions.readPublisher = &readHeldImagePublisher;
     functions.openProcessImage = &Windows::openProcessImageForCheck;
-    functions.processExited = &Windows::processExitedForCheck; // an exited process is dropped unchecked (#4059)
+    functions.processExited = &Windows::processExitedForCheck;         // an exited process is dropped unchecked (#4059)
+    functions.releaseImageReads = &Windows::releaseImageReadsForCheck; // the worker's kept image bytes, when it idles (#5241)
     return functions;
 }
 
@@ -2219,21 +2220,21 @@ static_assert(TCP_STATE_ESTABLISHED == static_cast<std::uint32_t>(MIB_TCP_STATE_
 
 /// Copies one family's TCP table into @p buffer and hands each ESTABLISHED row to @p onRow: only those are actively
 /// transferring data; LISTEN, TIME_WAIT, CLOSE_WAIT, etc. have no meaningful byte counters, so they need no EStats calls.
-/// @p total counts every row. False when the table can't be read. A family this machine doesn't run
+/// The number of rows, every state's, or nullopt when the table can't be read. A family this machine doesn't run
 /// (ERROR_NOT_SUPPORTED: IPv6 removed) has no rows, as the Connections tab reads it (#4266).
 template<typename RowT, typename OnRow>
-[[nodiscard]] bool forEachEstablishedRow(const WindowsProcessProbeFunctions::Network& fns,
-                                         Windows::SocketTable table,
-                                         std::vector<std::byte>& buffer,
-                                         std::size_t& total,
-                                         const OnRow& onRow)
+[[nodiscard]] std::optional<std::size_t> forEachEstablishedRow(const WindowsProcessProbeFunctions::Network& fns,
+                                                               Windows::SocketTable table,
+                                                               std::vector<std::byte>& buffer,
+                                                               const OnRow& onRow)
 {
     const Windows::SocketTableFunctions tables{.getExtendedTcpTable = fns.getExtendedTcpTable};
     const Windows::SocketTableCopy copy = Windows::copySocketTable(tables, table, buffer);
     if (!copy.ok)
     {
-        return copy.error == ERROR_NOT_SUPPORTED;
+        return copy.error == ERROR_NOT_SUPPORTED ? std::optional<std::size_t>(0) : std::nullopt;
     }
+    std::size_t total = 0;
     const auto countRow = [&total, &onRow](const RowT& row)
     {
         ++total;
@@ -2244,7 +2245,7 @@ template<typename RowT, typename OnRow>
     };
     using TableT = std::conditional_t<std::is_same_v<RowT, MIB_TCP6ROW_OWNER_PID>, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID>;
     Windows::forEachSocketRow<TableT, RowT>(copy.bytes, countRow);
-    return true;
+    return total;
 }
 
 // The pure EStats tallies (WindowsProcessProbeMath.h) spell these out to stay <windows.h>-free.
@@ -2394,23 +2395,25 @@ bool WindowsProcessProbe::collectTcp4Reads(EStatsEnableTracker& enabled,
         return true;
     }
 
-    return forEachEstablishedRow<MIB_TCPROW_OWNER_PID>(m_Fns.network,
-                                                       Windows::SocketTable::Tcp4,
-                                                       table,
-                                                       counts.total,
-                                                       [&](const MIB_TCPROW_OWNER_PID& ownerRow)
-                                                       {
-                                                           MIB_TCPROW row = toTcpRow(ownerRow);
-                                                           readEStatsRow(row,
-                                                                         estatsConnectionKey(toConnectionEndpoints(ownerRow)),
-                                                                         ownerRow.dwOwningPid,
-                                                                         ownerRow.dwState,
-                                                                         m_EStats.setPerTcpConnectionEStats,
-                                                                         m_EStats.getPerTcpConnectionEStats,
-                                                                         enabled,
-                                                                         reads,
-                                                                         counts);
-                                                       });
+    const std::optional<std::size_t> rows =
+        forEachEstablishedRow<MIB_TCPROW_OWNER_PID>(m_Fns.network,
+                                                    Windows::SocketTable::Tcp4,
+                                                    table,
+                                                    [&](const MIB_TCPROW_OWNER_PID& ownerRow)
+                                                    {
+                                                        MIB_TCPROW row = toTcpRow(ownerRow);
+                                                        readEStatsRow(row,
+                                                                      estatsConnectionKey(toConnectionEndpoints(ownerRow)),
+                                                                      ownerRow.dwOwningPid,
+                                                                      ownerRow.dwState,
+                                                                      m_EStats.setPerTcpConnectionEStats,
+                                                                      m_EStats.getPerTcpConnectionEStats,
+                                                                      enabled,
+                                                                      reads,
+                                                                      counts);
+                                                    });
+    counts.total += rows.value_or(0);
+    return rows.has_value();
 }
 
 bool WindowsProcessProbe::collectTcp6Reads(EStatsEnableTracker& enabled,
@@ -2423,23 +2426,25 @@ bool WindowsProcessProbe::collectTcp6Reads(EStatsEnableTracker& enabled,
         return true;
     }
 
-    return forEachEstablishedRow<MIB_TCP6ROW_OWNER_PID>(m_Fns.network,
-                                                        Windows::SocketTable::Tcp6,
-                                                        table,
-                                                        counts.total,
-                                                        [&](const MIB_TCP6ROW_OWNER_PID& ownerRow)
-                                                        {
-                                                            MIB_TCP6ROW row = toTcp6Row(ownerRow);
-                                                            readEStatsRow(row,
-                                                                          estatsConnectionKey(toConnectionEndpoints(ownerRow)),
-                                                                          ownerRow.dwOwningPid,
-                                                                          ownerRow.dwState,
-                                                                          m_EStats.setPerTcp6ConnectionEStats,
-                                                                          m_EStats.getPerTcp6ConnectionEStats,
-                                                                          enabled,
-                                                                          reads,
-                                                                          counts);
-                                                        });
+    const std::optional<std::size_t> rows =
+        forEachEstablishedRow<MIB_TCP6ROW_OWNER_PID>(m_Fns.network,
+                                                     Windows::SocketTable::Tcp6,
+                                                     table,
+                                                     [&](const MIB_TCP6ROW_OWNER_PID& ownerRow)
+                                                     {
+                                                         MIB_TCP6ROW row = toTcp6Row(ownerRow);
+                                                         readEStatsRow(row,
+                                                                       estatsConnectionKey(toConnectionEndpoints(ownerRow)),
+                                                                       ownerRow.dwOwningPid,
+                                                                       ownerRow.dwState,
+                                                                       m_EStats.setPerTcp6ConnectionEStats,
+                                                                       m_EStats.getPerTcp6ConnectionEStats,
+                                                                       enabled,
+                                                                       reads,
+                                                                       counts);
+                                                     });
+    counts.total += rows.value_or(0);
+    return rows.has_value();
 }
 
 // NOLINTEND(misc-include-cleaner)

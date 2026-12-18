@@ -364,8 +364,9 @@ struct ObjectSecurity
     return ObjectSecurity{.descriptor = HeldDescriptor(descriptor, &LocalFree), .owner = owner};
 }
 
-/// TaskSmack's own token, duplicated at identification level for AccessCheck, or a null handle.
-[[nodiscard]] UniqueHandle identificationToken()
+} // namespace
+
+UniqueHandle identificationToken()
 {
     HANDLE processToken = nullptr;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &processToken) == 0)
@@ -380,6 +381,9 @@ struct ObjectSecurity
     }
     return UniqueHandle(impersonation);
 }
+
+namespace
+{
 
 /// Whether @p token is granted any one of @p rights by @p security; a check that fails answers true.
 [[nodiscard]] bool grantsAny(const ObjectSecurity& security, HANDLE token, std::span<const DWORD> rights)
@@ -459,11 +463,11 @@ bool ownerIsAdministrators(PSID owner) noexcept
     return owner != nullptr && IsValidSid(owner) != 0 && IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0;
 }
 
-PlacedBy whoCouldHavePlaced(HANDLE object, PlacedObject kind)
+PlacedBy whoCouldHavePlaced(HANDLE object, PlacedObject kind, PlacementToken& token)
 {
+    // The descriptor and the owner first: either can refuse the object before a token is needed (#5241).
     const std::optional<ObjectSecurity> security = objectSecurity(object);
-    const UniqueHandle token = identificationToken();
-    if (!security.has_value() || !token)
+    if (!security.has_value())
     {
         return PlacedBy::User;
     }
@@ -474,7 +478,8 @@ PlacedBy whoCouldHavePlaced(HANDLE object, PlacedObject kind)
     {
         return PlacedBy::User;
     }
-    if (grantsAny(*security, token.get(), changeRights(kind)))
+    HANDLE checker = token.get();
+    if (checker == nullptr || grantsAny(*security, checker, changeRights(kind)))
     {
         return PlacedBy::User;
     }
@@ -519,6 +524,9 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .reOpenFile = &ReOpenFile,
         .whoCouldHavePlaced = &whoCouldHavePlaced,
         .getPackageFullName = &GetPackageFullName,
+        .refusalEvidence = nullptr,
+        .identificationToken = &identificationToken,
+        .readFile = &ReadFile,
     };
 }
 
@@ -557,6 +565,125 @@ std::optional<FileIdentity> fileIdentity(HANDLE file)
     const ULONGLONG index = (static_cast<ULONGLONG>(basic.nFileIndexHigh) << 32U) | basic.nFileIndexLow;
     std::memcpy(identity.id.Identifier, &index, sizeof(index));
     return identity;
+}
+
+PeImage::ReadAt ImageFileCache::reader(HANDLE file, std::uint64_t fileSize, PeImage::ReadAt direct)
+{
+    const std::optional<WindowsSignature::FileStamp> stamp = m_Stamp != nullptr ? m_Stamp(file) : std::nullopt;
+    if (!stamp.has_value() || !stamp->fileId.has_value() || stamp->size != fileSize)
+    {
+        return direct; // nothing would say it's the same file next time
+    }
+    // The same file at another stamp has been changed (or its ID reused): what was kept of it is dropped.
+    auto at = m_Files.end();
+    for (auto it = m_Files.begin(); it != m_Files.end();)
+    {
+        if (it->stamp == *stamp)
+        {
+            at = it++;
+        }
+        else if (it->stamp.fileId == stamp->fileId)
+        {
+            m_Bytes -= it->bytes;
+            it = m_Files.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    if (at == m_Files.end())
+    {
+        if (m_Files.size() >= MAX_FILES)
+        {
+            m_Bytes -= m_Files.back().bytes;
+            m_Files.pop_back();
+        }
+        m_Files.emplace_front().stamp = *stamp;
+        at = m_Files.begin();
+    }
+    else
+    {
+        m_Files.splice(m_Files.begin(), m_Files, at); // the most recently used; the iterator stays valid
+    }
+    return [this, at, fileSize, direct = std::move(direct)](std::uint64_t offset, std::span<std::byte> out)
+    {
+        return read(at, fileSize, direct, offset, out);
+    };
+}
+
+bool ImageFileCache::read(
+    const Files::iterator& at, std::uint64_t fileSize, const PeImage::ReadAt& direct, std::uint64_t offset, std::span<std::byte> out)
+{
+    // Nothing, or anything past the end: as the file itself answers it.
+    if (out.empty() || offset > fileSize || out.size() > fileSize - offset)
+    {
+        return direct(offset, out);
+    }
+    std::vector<std::byte> unkept; // a block there was no room to keep
+    while (!out.empty())
+    {
+        const std::uint64_t index = offset / BLOCK_BYTES;
+        const std::uint64_t start = index * BLOCK_BYTES;
+        std::span<const std::byte> block;
+        if (const auto found = at->blocks.find(index); found != at->blocks.end())
+        {
+            block = found->second;
+        }
+        else
+        {
+            std::vector<std::byte> read(static_cast<std::size_t>(std::min<std::uint64_t>(BLOCK_BYTES, fileSize - start)));
+            if (!direct(start, read))
+            {
+                // The block couldn't be read whole: the rest of what was asked for is read as asked, with its own answer.
+                return direct(offset, out);
+            }
+            if (makeRoom(at, read.size()))
+            {
+                const std::size_t size = read.size();
+                block = at->blocks.emplace(index, std::move(read)).first->second;
+                at->bytes += size;
+                m_Bytes += size;
+            }
+            else
+            {
+                unkept = std::move(read);
+                block = unkept;
+            }
+        }
+        const auto from = static_cast<std::size_t>(offset - start);
+        const std::size_t count = std::min(out.size(), block.size() - from);
+        std::copy_n(block.subspan(from).begin(), count, out.begin());
+        offset += count;
+        out = out.subspan(count);
+    }
+    return true;
+}
+
+bool ImageFileCache::makeRoom(const Files::const_iterator& keep, std::size_t wanted)
+{
+    if (wanted > m_MaxBytes)
+    {
+        return false;
+    }
+    // From the least recently used, the file being read kept.
+    auto it = m_Files.cend();
+    while (m_Bytes + wanted > m_MaxBytes && it != m_Files.cbegin())
+    {
+        --it;
+        if (it != keep)
+        {
+            m_Bytes -= it->bytes;
+            it = m_Files.erase(it);
+        }
+    }
+    return m_Bytes + wanted <= m_MaxBytes;
+}
+
+void ImageFileCache::clear() noexcept
+{
+    m_Files.clear();
+    m_Bytes = 0;
 }
 
 namespace
@@ -627,7 +754,8 @@ namespace
 /// Platform/PeImageMatch.h): an empty string when they match, why not when the comparison wasn't allowed
 /// (HeldImageFile::notCompared), or the refusal when they differ or can't be compared. @p atEntryPoint false: the image
 /// was found by the PEB's hint (#4075), and a difference refuses it as unconfirmed, not as changed. Leaves @p file read
-/// from its start again, as the hash and the signature check read it.
+/// from its start again, as the hash and the signature check read it. The file's side through @p cache (nullable) when
+/// it has the file at its stamp (#5241); the memory's always from the process.
 [[nodiscard]] std::expected<std::string, std::string> compareWithImage(const ImageFileFunctions& fns,
                                                                        HANDLE process,
                                                                        std::int32_t pid,
@@ -635,7 +763,8 @@ namespace
                                                                        bool atEntryPoint,
                                                                        HANDLE file,
                                                                        LONGLONG fileSize,
-                                                                       std::string_view notDone)
+                                                                       std::string_view notDone,
+                                                                       ImageFileCache* cache)
 {
     if (fns.virtualQueryEx == nullptr || fns.readProcessMemory == nullptr)
     {
@@ -677,7 +806,8 @@ namespace
         return std::unexpected(unconfirmed(std::format("its image's base can't be found: {}", describe(GetLastError())), notDone));
     }
     const auto base = reinterpret_cast<std::uintptr_t>(region.AllocationBase);
-    const PeImage::ReadAt fromFile = [file](std::uint64_t offset, std::span<std::byte> out)
+    const auto readFile = fns.readFile != nullptr ? fns.readFile : &ReadFile;
+    PeImage::ReadAt fromFile = [file, readFile](std::uint64_t offset, std::span<std::byte> out)
     {
         while (!out.empty())
         {
@@ -688,7 +818,7 @@ namespace
             // NOLINTEND(cppcoreguidelines-pro-type-union-access)
             const auto want = static_cast<DWORD>(std::min<std::size_t>(out.size(), 1U << 30U));
             DWORD got = 0;
-            if (ReadFile(file, out.data(), want, &got, &at) == 0 || got == 0)
+            if (readFile(file, out.data(), want, &got, &at) == 0 || got == 0)
             {
                 return false;
             }
@@ -697,6 +827,10 @@ namespace
         }
         return true;
     };
+    if (cache != nullptr)
+    {
+        fromFile = cache->reader(file, static_cast<std::uint64_t>(fileSize), std::move(fromFile));
+    }
     const PeImage::ReadAt fromMemory = [&fns, process, base](std::uint64_t rva, std::span<std::byte> out)
     {
         SIZE_T got = 0;
@@ -893,9 +1027,11 @@ placement(const ImageFileFunctions& fns, std::wstring_view started, const FileId
     };
     // Windows until an administrator's object is met on the way; the user's refuses the image at once.
     PlacedBy placedBy = PlacedBy::Windows;
-    const auto couldChange = [&fns, &placedBy](HANDLE object, PlacedObject kind)
+    // One token for the whole walk (#5241), made at its first AccessCheck.
+    PlacementToken token(fns.identificationToken != nullptr ? fns.identificationToken : &identificationToken);
+    const auto couldChange = [&fns, &placedBy, &token](HANDLE object, PlacedObject kind)
     {
-        const PlacedBy by = fns.whoCouldHavePlaced == nullptr ? PlacedBy::User : fns.whoCouldHavePlaced(object, kind);
+        const PlacedBy by = fns.whoCouldHavePlaced == nullptr ? PlacedBy::User : fns.whoCouldHavePlaced(object, kind, token);
         if (by == PlacedBy::Administrators)
         {
             placedBy = PlacedBy::Administrators;
@@ -1096,7 +1232,7 @@ KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE proc
 }
 
 std::expected<HeldImageFile, std::string>
-openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone)
+openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone, ImageFileCache* cache)
 {
     if (fns.ntQueryInformationProcess == nullptr || fns.getMappedFileName == nullptr)
     {
@@ -1216,7 +1352,7 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     }
     }
     std::expected<std::string, std::string> compared =
-        compareWithImage(fns, process, pid, image->address, image->atEntryPoint, file.get(), size.QuadPart, notDone);
+        compareWithImage(fns, process, pid, image->address, image->atEntryPoint, file.get(), size.QuadPart, notDone, cache);
     if (!compared.has_value())
     {
         return std::unexpected(std::move(compared.error()));

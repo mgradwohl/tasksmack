@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <expected>
 #include <format>
 #include <map>
 #include <optional>
@@ -108,8 +109,31 @@ std::optional<double> batteryCelsius(ULONG tenthsOfKelvin) noexcept
 void DeviceSensorReader::read(SensorsInfo& info, std::chrono::steady_clock::time_point now)
 {
     rescan(now);
-    std::erase_if(m_Disks, [&](const Disk& disk) { return !readDisk(disk, info); });
-    std::erase_if(m_Batteries, [&](const Battery& battery) { return !readBattery(battery, info); });
+    std::erase_if(m_Disks,
+                  [&](const Disk& disk)
+                  {
+                      std::expected<std::optional<SensorDevice>, Unanswered> device = readDisk(disk);
+                      if (!device.has_value())
+                      {
+                          return true;
+                      }
+                      if (device->has_value())
+                      {
+                          info.devices.push_back(std::move(**device));
+                      }
+                      return false;
+                  });
+    std::erase_if(m_Batteries,
+                  [&](const Battery& battery)
+                  {
+                      std::optional<SensorDevice> device = readBattery(battery);
+                      if (!device.has_value())
+                      {
+                          return true;
+                      }
+                      info.devices.push_back(std::move(*device));
+                      return false;
+                  });
 }
 
 void DeviceSensorReader::rescan(std::chrono::steady_clock::time_point now)
@@ -138,31 +162,30 @@ void DeviceSensorReader::rescan(std::chrono::steady_clock::time_point now)
     }
 }
 
-bool DeviceSensorReader::readDisk(const Disk& disk, SensorsInfo& info) const
+std::expected<std::optional<SensorDevice>, DeviceSensorReader::Unanswered> DeviceSensorReader::readDisk(const Disk& disk) const
 {
     BOOL on = FALSE;
     if (m_Fns.getDevicePowerState(disk.handle.get(), &on) == FALSE || on == FALSE)
     {
-        return true; // asleep, or not known to be awake: no reading, and nothing that could wake it
+        return std::nullopt; // asleep, or not known to be awake: no reading, and nothing that could wake it
     }
     constexpr std::size_t BYTES = INFO_OFFSET + (MAX_TEMPERATURES * sizeof(STORAGE_TEMPERATURE_INFO));
     const auto answer = WindowsStorage::queryProperty(m_Fns.storage, disk.handle.get(), StorageDeviceTemperatureProperty, BYTES);
     std::vector<SensorReading> readings = answer.has_value() ? parseDiskTemperatures(*answer) : std::vector<SensorReading>{};
     if (readings.empty())
     {
-        return false;
+        return std::unexpected(Unanswered{});
     }
     const std::string name = std::format("Disk {}", disk.index);
-    info.devices.push_back({
+    return SensorDevice{
         .name = name,
         .id = std::format("disk{}", disk.index),
         .readings = std::move(readings),
         .links = {.driver = "disk", .pciAddress = {}, .pciClass = 0, .disks = {name}, .battery = false},
-    });
-    return true;
+    };
 }
 
-bool DeviceSensorReader::readBattery(const Battery& battery, SensorsInfo& info)
+std::optional<SensorDevice> DeviceSensorReader::readBattery(const Battery& battery)
 {
     BATTERY_QUERY_INFORMATION query{};
     query.BatteryTag = battery.device.tag;
@@ -183,12 +206,12 @@ bool DeviceSensorReader::readBattery(const Battery& battery, SensorsInfo& info)
         {
             m_BatteriesFoundAt.reset();
         }
-        return false;
+        return std::nullopt;
     }
     const std::optional<double> celsius = bytes == sizeof(tenthsOfKelvin) ? batteryCelsius(tenthsOfKelvin) : std::nullopt;
     if (!celsius.has_value())
     {
-        return false;
+        return std::nullopt;
     }
     SensorDevice device{
         .name = battery.number == 1 ? std::string("Battery") : std::format("Battery {}", battery.number),
@@ -199,8 +222,7 @@ bool DeviceSensorReader::readBattery(const Battery& battery, SensorsInfo& info)
     };
     device.readings.push_back(
         {.kind = SensorKind::Temperature, .label = "Temperature", .id = "temperature", .value = *celsius, .high = {}, .critical = {}});
-    info.devices.push_back(std::move(device));
-    return true;
+    return device;
 }
 
 } // namespace Platform::WindowsDeviceSensors

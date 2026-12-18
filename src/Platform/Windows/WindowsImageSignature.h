@@ -208,6 +208,10 @@ struct SignatureFunctions
     /// signature worker asks before each process's turn and drops one that has, with no binding or check. False
     /// when that can't be told (access denied, say): the check then runs. Nullable: no process is dropped this way.
     bool (*processExited)(const ImageProcess& process) = nullptr;
+    /// Drops what openProcessImage keeps on the calling thread so the next process of the same file reads only its
+    /// memory (#5241, Windows::ImageFileCache): the signature worker calls it each time its queue empties, and
+    /// readImagePublisher() after its one binding. Nullable: nothing is kept.
+    void (*releaseImageReads)() noexcept = nullptr;
 };
 
 /// WinVerifyTrust results (HRESULTs) that the check tells apart.
@@ -559,6 +563,10 @@ readImagePublisher(const SignatureFunctions& fns, const std::string& path, const
     if (process.has_value() && fns.openProcessImage != nullptr)
     {
         std::expected<BoundImage, BindFailure> bound = fns.openProcessImage(*process);
+        if (fns.releaseImageReads != nullptr)
+        {
+            fns.releaseImageReads(); // one binding, on the probe's thread: nothing to keep for the next
+        }
         if (bound.has_value())
         {
             return readHeldPublisher(fns, bound->path, bound->image.file.get());

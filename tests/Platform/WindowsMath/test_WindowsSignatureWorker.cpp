@@ -326,6 +326,34 @@ TEST_F(SignatureWorkerTest, ThePublisherIsReadWithTheCheckOnTheWorkersThread)
     EXPECT_NE(publisherThread, std::thread::id{});
 }
 
+// #5241: what the bindings keep to read one file once for all its processes is released on the worker's thread when its
+// queue empties, so it is held only while there is work.
+TEST_F(SignatureWorkerTest, TheKeptImageReadsAreReleasedOnTheWorkersThreadWhenTheQueueEmpties)
+{
+    static std::atomic<int> releases{0};
+    static std::atomic<std::thread::id> releaseThread{};
+    releases = 0;
+    releaseThread = std::thread::id{};
+    setStamp("C:\\app.exe", 1);
+    SignatureFunctions functions = workerFakeFunctions();
+    functions.releaseImageReads = [] noexcept
+    {
+        releaseThread = std::this_thread::get_id();
+        ++releases;
+    };
+    SignatureWorker worker(functions, WorkerOptions{});
+    EXPECT_FALSE(worker.find("C:\\app.exe").has_value());
+    ASSERT_TRUE(worker.waitUntilIdle(WAIT));
+    // The drain releases them as it returns, just after it says the queue is empty.
+    const auto deadline = std::chrono::steady_clock::now() + WAIT;
+    while (releases.load() == 0 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(releases.load(), 1);
+    EXPECT_NE(releaseThread.load(), std::this_thread::get_id());
+}
+
 TEST_F(SignatureWorkerTest, AnUnreadablePublisherIsNoneAndTheCheckStillAnswers)
 {
     setStamp("C:\\app.exe", 1);

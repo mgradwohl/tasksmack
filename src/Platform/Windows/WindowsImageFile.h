@@ -83,16 +83,22 @@
 // clang-format on
 
 #include "Platform/ImageReadRefusal.h"
+#include "Platform/PeImageMatch.h"
 #include "WindowsHandles.h"
+#include "WindowsImageSignature.h"
 #include "WindowsLocalNtFile.h"
 #include "WindowsNtQuery.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <list>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 namespace Platform::Windows
 {
@@ -134,16 +140,24 @@ struct ImageFileFunctions
     HANDLE(WINAPI* reOpenFile)(HANDLE file, DWORD access, DWORD share, DWORD flags) = nullptr;
     /// Who could have changed a file or folder on the way to the name a process was started from, so put another file
     /// there (#4075, whoCouldHavePlaced()): an image whose binding is kept without Windows' answer must be at a name
-    /// TaskSmack's account couldn't have, and is confirmed only where Windows placed everything (#5239). Null: taken
-    /// as one TaskSmack's account could have (PlacedBy::User).
-    PlacedBy (*whoCouldHavePlaced)(HANDLE object, PlacedObject kind) = nullptr;
+    /// TaskSmack's account couldn't have, and is confirmed only where Windows placed everything (#5239). Given the
+    /// walk's one token (#5241). Null: taken as one TaskSmack's account could have (PlacedBy::User).
+    PlacedBy (*whoCouldHavePlaced)(HANDLE object, PlacedObject kind, PlacementToken& token) = nullptr;
     /// GetPackageFullName(): whether the process is a packaged app (#4075), which only words why Windows couldn't be
     /// asked. Null: taken as not packaged.
     LONG(WINAPI* getPackageFullName)(HANDLE process, UINT32* length, PWSTR name) = nullptr;
     /// What TaskSmack can learn about a process that refused it access (Platform/ImageReadRefusal.h): its token and
     /// session against TaskSmack's. Null: read from the process (tests' fakes replace it).
     ReadRefusalEvidence (*refusalEvidence)(HANDLE process, std::int32_t pid) = nullptr;
+    /// What makes the token a walk down the name a process was started from checks each step's rights with (#5241,
+    /// PlacementToken), at most once a walk. Null: identificationToken().
+    PlacementToken::Make identificationToken = nullptr;
+    /// ReadFile(), for the held file's side of the comparison with the image in memory (#4022). Null: kernel32's.
+    BOOL(WINAPI* readFile)(HANDLE file, LPVOID buffer, DWORD size, LPDWORD read, LPOVERLAPPED overlapped) = nullptr;
 };
+
+/// TaskSmack's own token, duplicated at identification level for AccessCheck, or a null handle when it can't be.
+[[nodiscard]] UniqueHandle identificationToken();
 
 /// Whether @p owner (a file's or folder's) is one TaskSmack's user can't have set or be: LocalSystem or NT SERVICE\
 /// TrustedInstaller, which own what Windows and its installers put in System32, Program Files and WindowsApps (#4075).
@@ -163,8 +177,9 @@ struct ImageFileFunctions
 /// FILE_DELETE_CHILD, WRITE_DAC or WRITE_OWNER (FILE_ADD_SUBDIRECTORY there is every user's on a system drive, and adds
 /// a name without replacing one); when its owner is neither one ownerKeepsBinding() accepts nor Administrators; or when
 /// anything can't be read. Otherwise PlacedBy::Windows for an owner ownerKeepsBinding() accepts, and
-/// PlacedBy::Administrators for Administrators. ImageFileFunctions' whoCouldHavePlaced for the system's calls.
-[[nodiscard]] PlacedBy whoCouldHavePlaced(HANDLE object, PlacedObject kind);
+/// PlacedBy::Administrators for Administrators. ImageFileFunctions' whoCouldHavePlaced for the system's calls. The
+/// descriptor and its owner are read first: @p token is made only for an AccessCheck (#5241).
+[[nodiscard]] PlacedBy whoCouldHavePlaced(HANDLE object, PlacedObject kind, PlacementToken& token);
 
 /// The rights whoCouldHavePlaced() answers PlacedBy::User for @p kind for, any one of them granted to TaskSmack's token.
 [[nodiscard]] std::span<const DWORD> changeRights(PlacedObject kind) noexcept;
@@ -222,6 +237,72 @@ struct FileIdentity
 /// @p file's identity, or nullopt when neither call answers.
 [[nodiscard]] std::optional<FileIdentity> fileIdentity(HANDLE file);
 
+/// The bytes the comparison with the image in memory read from image files (#5241), so N processes of one file (a
+/// dozen svchost.exe, an Electron app's fifteen) read the file's side once and only their memory each time. Kept per
+/// file by its whole stamp (WindowsSignature::FileStamp: file ID, ChangeTime, size and change-journal USN, read through
+/// the held handle, as the signature cache keys its answers): a file changed in any way since, or another file in its
+/// place, is read again, and its old bytes are dropped. A file whose stamp can't be read, or that has no file ID, isn't
+/// kept. The bytes are the file's own, in BLOCK_BYTES blocks, served to the comparison exactly as reading the file
+/// would have, so every answer it gives, a refusal or a match, is the one it gave reading the file.
+///
+/// Bounded by maxBytes in all, least recently used file dropped first; a file larger than that alone keeps what fits
+/// and reads the rest from the file each time. At most MAX_FILES files. Unsynchronized: the signature worker keeps one
+/// on its thread and empties it when its queue does (WindowsSignatureCheck.cpp), so its memory is held only while it
+/// works through a batch.
+class ImageFileCache
+{
+  public:
+    using Stamp = std::optional<WindowsSignature::FileStamp> (*)(HANDLE file);
+
+    static constexpr std::size_t BLOCK_BYTES = std::size_t{1024} * 1024U;
+    static constexpr std::size_t DEFAULT_MAX_BYTES = std::size_t{64} * 1024U * 1024U;
+    static constexpr std::size_t MAX_FILES = 16;
+
+    /// @p stamp reads a held file's stamp (readFileStamp() for the system's); null keeps nothing.
+    explicit ImageFileCache(Stamp stamp, std::size_t maxBytes = DEFAULT_MAX_BYTES) : m_Stamp(stamp), m_MaxBytes(maxBytes)
+    {}
+
+    /// The reader the comparison reads @p file (held, so nothing writes it meanwhile; @p fileSize bytes) through:
+    /// from the blocks kept for its stamp, else through @p direct, and what it reads is kept. Just @p direct when the
+    /// file's stamp can't be read or names no file ID. Valid until the next reader() or clear().
+    [[nodiscard]] PeImage::ReadAt reader(HANDLE file, std::uint64_t fileSize, PeImage::ReadAt direct);
+
+    /// Drops every file's bytes.
+    void clear() noexcept;
+
+    /// The bytes kept, of every file.
+    [[nodiscard]] std::size_t bytes() const noexcept
+    {
+        return m_Bytes;
+    }
+    /// The files kept.
+    [[nodiscard]] std::size_t files() const noexcept
+    {
+        return m_Files.size();
+    }
+
+  private:
+    struct File
+    {
+        WindowsSignature::FileStamp stamp;
+        std::unordered_map<std::uint64_t, std::vector<std::byte>> blocks; ///< By block index (offset / BLOCK_BYTES)
+        std::size_t bytes = 0;
+    };
+    using Files = std::list<File>; ///< Most recently used first
+
+    /// Reads @p out at @p offset of the file @p at holds (@p fileSize bytes), from its blocks or through @p direct.
+    [[nodiscard]] bool
+    read(const Files::iterator& at, std::uint64_t fileSize, const PeImage::ReadAt& direct, std::uint64_t offset, std::span<std::byte> out);
+    /// Makes room for @p wanted more bytes by dropping the least recently used files but @p keep: false when there
+    /// still isn't room.
+    [[nodiscard]] bool makeRoom(const Files::const_iterator& keep, std::size_t wanted);
+
+    Stamp m_Stamp;
+    std::size_t m_MaxBytes;
+    Files m_Files;
+    std::size_t m_Bytes = 0;
+};
+
 /// The file a process's image was mapped from, held (openProcessImageFile()).
 struct HeldImageFile
 {
@@ -245,9 +326,10 @@ struct HeldImageFile
 /// process meant (Windows::openProcessVerified()); @p pid names it in the messages. An image that isn't at its entry
 /// point is bound only when Windows confirms its file (see the top of this file), and a protected process's is
 /// refused, saying so. @p notDone (may be empty) ends a refusal that says what wasn't done with the file ("it wasn't
-/// hashed").
-[[nodiscard]] std::expected<HeldImageFile, std::string>
-openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone);
+/// hashed"). @p cache (nullable) serves the file's side of the comparison with the image in memory when it has read
+/// the same file at the same stamp before (#5241); the image's memory is read every time.
+[[nodiscard]] std::expected<HeldImageFile, std::string> openProcessImageFile(
+    const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, std::string_view notDone, ImageFileCache* cache = nullptr);
 
 /// The name @p file has now (GetFinalPathNameByHandleW): a drive-letter path where its volume has one, else its NT
 /// name under \\?\GLOBALROOT. Empty when it can't be read. While the file is held without FILE_SHARE_DELETE (as

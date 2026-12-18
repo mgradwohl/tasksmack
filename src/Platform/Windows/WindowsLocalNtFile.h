@@ -43,6 +43,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -93,6 +94,34 @@ enum class PlacedBy : std::uint8_t
     /// a descriptor that can't be read.
     User,
 };
+
+/// TaskSmack's own token at identification level, for the AccessChecks of one walk down an image's name
+/// (Windows::whoCouldHavePlaced(), #5241): made by the first get(), and kept for the rest of the walk, so a walk past
+/// ten folders opens and duplicates the token once, and one that stops before any AccessCheck not at all.
+class PlacementToken
+{
+  public:
+    using Make = UniqueHandle (*)();
+
+    /// @p make makes the token (Windows::identificationToken() for the system's); null makes none.
+    explicit PlacementToken(Make make) noexcept : m_Make(make)
+    {}
+
+    /// The token, made on the first call; null when it can't be made, and then not tried again.
+    [[nodiscard]] HANDLE get()
+    {
+        if (!m_Token.has_value())
+        {
+            m_Token = m_Make != nullptr ? m_Make() : UniqueHandle(nullptr);
+        }
+        return *m_Token ? m_Token->get() : nullptr;
+    }
+
+  private:
+    Make m_Make;
+    std::optional<UniqueHandle> m_Token; ///< nullopt until the first get()
+};
+
 /// What openLocalNtFile() is asked to open the file for.
 struct LocalFileAccess
 {
