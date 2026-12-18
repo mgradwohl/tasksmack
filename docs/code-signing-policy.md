@@ -35,7 +35,8 @@ unsigned.
 Before anything else, a job like the signing job below signs and timestamps the plugin DLLs of the pinned NSIS
 release (its download checked against a pinned SHA-256; no NSIS code runs in that job), so every installer and
 uninstaller embeds signed copies. The release workflow builds and packages each Windows `.zip` on a GitHub-hosted runner, with a first build of
-the installer whose only use is its uninstaller. A separate job, which checks out no code and builds nothing,
+the installer whose only use is its uninstaller. A separate job, which builds nothing and checks out only the repository's own signing step (no source code and
+no third-party code),
 then takes both `.zip`s and both uninstallers, signs and timestamps `TaskSmack.exe` and `TaskSmackHelper.exe`
 from each `.zip`, and each `Uninstall.exe` itself, through Azure Artifact Signing, and writes the
 executables back into their `.zip`s, leaving everything else unchanged. It signs in to Azure with GitHub's OpenID Connect token for the
