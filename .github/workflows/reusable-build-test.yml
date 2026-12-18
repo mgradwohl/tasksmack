@@ -474,7 +474,9 @@ jobs:
           FUZZ_DEPS_DIR: ${{ runner.temp }}/fuzz-deps
         run: |
           set -o pipefail
-          bash .clusterfuzzlite/build.sh
+          # -eu as the script's own first line and ClusterFuzzLite give it: through plain bash, a failed fetch or a target
+          # that doesn't compile went on to the count below, as "built 30 of 32" (#5297).
+          bash -eu .clusterfuzzlite/build.sh
           built=0
           for fuzzer in "$OUT"/fuzz_*; do
             [[ -x "$fuzzer" && ! -d "$fuzzer" ]] || continue
