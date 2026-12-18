@@ -5019,6 +5019,129 @@ TEST(LinuxProcessActionsRootTest, AsRootSetSchedPolicySetsRoundRobin)
     expectRoundRobinOnEveryThread(true);
 }
 
+// #5275 (#5201): a dump cancelled while the real gdb that gcore runs is attached and copying the target's memory ends
+// on SIGTERM, within the grace, with gdb's own detach: the target is left running and untraced, and no file stays.
+// Only as root (gdb may then attach to any process); CI installs gdb for this suite's root passes, so a skip there
+// (gdb missing) fails the step.
+TEST(LinuxProcessActionsRootTest, AsRootACancelledRealGcoreEndsOnSigtermAndLeavesTheTargetRunning)
+{
+    if (::geteuid() != 0)
+    {
+        GTEST_SKIP() << "needs root: CI runs this suite under sudo";
+    }
+    const SyscallTrace::Tools tools = LinuxProcessActions::discoverSyscallTraceTools();
+    if (tools.coreDumperPath.empty())
+    {
+        GTEST_SKIP() << "gcore isn't installed (gdb): CI installs it for this suite";
+    }
+    // A target big enough that gdb is still copying it when the cancel comes: 512 MiB, every page touched.
+    std::array<int, 2> ready{-1, -1};
+    ASSERT_EQ(::pipe(ready.data()), 0);
+    const pid_t target = ::fork();
+    ASSERT_GE(target, 0);
+    if (target == 0)
+    {
+        ::close(ready[0]);
+        constexpr std::size_t SIZE = std::size_t{512} * 1024 * 1024;
+        auto* memory = static_cast<char*>(std::malloc(SIZE)); // NOLINT(cppcoreguidelines-no-malloc) - a forked child's
+        for (std::size_t offset = 0; memory != nullptr && offset < SIZE; offset += 4096)
+        {
+            memory[offset] = 1; // every page
+        }
+        const char done = 1;
+        [[maybe_unused]] const auto written = ::write(ready[1], &done, 1);
+        for (;;)
+        {
+            ::pause();
+        }
+    }
+    ::close(ready[1]);
+    char done = 0;
+    const bool started = ::read(ready[0], &done, 1) == 1;
+    ::close(ready[0]);
+    const auto reap = [target]
+    {
+        ::kill(target, SIGKILL);
+        int status = 0;
+        ::waitpid(target, &status, 0);
+    };
+    if (!started)
+    {
+        reap();
+        FAIL() << "the target didn't start";
+    }
+    const auto field = [target](std::string_view key) -> std::string
+    {
+        std::ifstream status(std::format("/proc/{}/status", target));
+        for (std::string line; std::getline(status, line);)
+        {
+            if (line.starts_with(key))
+            {
+                const std::size_t value = line.find_first_not_of(" \t", key.size());
+                return value == std::string::npos ? std::string{} : line.substr(value);
+            }
+        }
+        return {};
+    };
+    const auto traced = [&field]
+    {
+        return field("TracerPid:") != "0";
+    };
+    const auto stopped = [&field]
+    {
+        const std::string state = field("State:");
+        return !state.empty() && (state.front() == 't' || state.front() == 'T');
+    };
+
+    const std::filesystem::path dumps = std::filesystem::path("/root") / std::format("tasksmack-5275-{}", ::getpid());
+    std::error_code ec;
+    std::filesystem::create_directories(dumps, ec);
+    std::filesystem::permissions(dumps, std::filesystem::perms::owner_all, ec);
+
+    LinuxProcessActions actions(tools);
+    const ProcessTarget processTarget = [target]
+    {
+        std::ifstream stat(std::format("/proc/{}/stat", target));
+        const std::string line((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
+        return ProcessTarget{.pid = static_cast<std::int32_t>(target), .startTimeTicks = ProcParsing::parseStatStartTime(line).value_or(0)};
+    }();
+    std::stop_source stop;
+    std::chrono::steady_clock::time_point cancelledAt{};
+    bool sawGdbAttached = false;
+    // Cancels once gdb has attached and the target has taken its stop (or after 30 s, which fails the test below).
+    std::jthread canceller(
+        [&]
+        {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (!(traced() && stopped()) && std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            sawGdbAttached = traced() && stopped();
+            cancelledAt = std::chrono::steady_clock::now();
+            stop.request_stop();
+        });
+    const ProcessDumpResult dump = actions.createDump(processTarget, dumps, stop.get_token());
+    const auto ended = std::chrono::steady_clock::now();
+    canceller.join();
+
+    EXPECT_TRUE(sawGdbAttached) << "gdb never attached to the target";
+    ASSERT_FALSE(dump.has_value()) << "the dump finished before the cancel";
+    EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
+    EXPECT_LT(ended - cancelledAt, std::chrono::milliseconds(LinuxCoreDump::GCORE_TERM_GRACE_MS))
+        << "gdb didn't end on SIGTERM within the grace, so it was killed";
+    EXPECT_FALSE(traced()) << "gdb is still attached";
+    EXPECT_FALSE(stopped()) << "the target was left stopped";
+    std::size_t left = 0;
+    for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(dumps, ec))
+    {
+        ++left;
+    }
+    EXPECT_EQ(left, 0U) << "a dump file was left behind";
+    reap();
+    std::filesystem::remove_all(dumps, ec);
+}
+
 // #3620, #3374: as root, a tool TaskSmack runs as root comes only from the system's own directories. A fake strace,
 // gcore, pkexec and terminal first on PATH, and an absolute $TERMINAL, all in a temp directory, are each passed
 // over. Only as root: CI's PR root step and the coverage job's root pass run this suite.
