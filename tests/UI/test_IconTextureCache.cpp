@@ -4,6 +4,7 @@
 /// deleted by clear() and by the destructor. A fake backend counts the calls; no GL context.
 
 #include "Core/GraphicsReset.h"
+#include "Domain/AllocationFailureHook.h"
 #include "UI/IconTextureCache.h"
 
 #include <glad/gl.h>
@@ -12,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <span>
 #include <vector>
 
@@ -149,6 +151,42 @@ TEST(IconTextureCacheTest, TheOpenGLBackendMakesNothingWithoutGL)
     EXPECT_EQ(gl.create(4, 4, pixels()), 0U);
     EXPECT_EQ(gl.create(0, 4, pixels()), 0U);
     gl.destroy(1U); // No-op, no crash
+}
+
+TEST(IconTextureCacheTest, ATextureTheCacheCouldNotTakeIsDestroyed)
+{
+#ifdef TASKSMACK_NO_ALLOCATOR_HOOK
+    GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
+#else
+    // #5247: put() allocates a list node and then an index node; either can throw after the texture was made.
+    for (const std::int64_t failing : {0, 1})
+    {
+        SCOPED_TRACE(failing);
+        std::uint64_t created = 0;
+        std::vector<std::uint32_t> destroyed;
+        destroyed.reserve(4);
+        IconTextureBackend backend{
+            .create = [&created, failing](int /*width*/, int /*height*/, std::span<const std::uint8_t> /*rgba*/) -> std::uint32_t
+            {
+                ++created;
+                TestSupport::armAllocationFailure(failing); // The next allocations are the cache's own
+                return 7U;
+            },
+            .destroy = [&destroyed](std::uint32_t texture) { destroyed.push_back(texture); },
+        };
+        {
+            IconTextureCache cache(8, std::move(backend));
+            const std::vector<std::uint8_t> icon = pixels();
+            EXPECT_THROW((void) cache.texture(1, 4, 4, icon), std::bad_alloc);
+            TestSupport::armAllocationFailure(-1);
+            EXPECT_EQ(destroyed, (std::vector<std::uint32_t>{7U})) << "the texture the cache never took was leaked";
+            EXPECT_EQ(cache.size(), 0U);
+            cache.clear();
+        }
+        EXPECT_EQ(created, 1U);
+        EXPECT_EQ(destroyed.size(), 1U) << "destroyed once, not again by clear() or the destructor";
+    }
+#endif
 }
 
 } // namespace

@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace Domain
@@ -91,6 +92,13 @@ TEST(LruMapTest, AZeroCapacityHoldsOne)
     EXPECT_TRUE(map.put(2, 2).has_value());
     EXPECT_EQ(map.size(), 1U);
 }
+
+// The index holds iterators into the map's own list, so a copy's would point into the original's (#5245), and a move
+// that throws after taking the list's nodes would free them under the source's index.
+static_assert(!std::is_copy_constructible_v<LruMap<int, std::string>>);
+static_assert(!std::is_copy_assignable_v<LruMap<int, std::string>>);
+static_assert(!std::is_move_constructible_v<LruMap<int, std::string>>);
+static_assert(!std::is_move_assignable_v<LruMap<int, std::string>>);
 
 } // namespace
 } // namespace Domain
