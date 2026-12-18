@@ -369,90 +369,53 @@ std::vector<GPUInfo> DXGIGPUProbe::enumerateGPUs()
 
     // Enumerate all adapters, keeping each one's id and memory size for readGPUCounters() (#5178)
     std::vector<AdapterEntry> entries;
-    bool complete = true; // Every adapter walked and described, so the entries can be kept
-    UINT adapterIndex = 0;
-    ComPtr<IDXGIAdapter1> adapter;
-
-    while (m_Factory->EnumAdapters1(adapterIndex, adapter.releaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND)
-    {
-        if (!adapter)
+    const bool complete = walkAdapters(
+        [&](UINT adapterIndex, const DXGI_ADAPTER_DESC1& desc, ListedAdapter& listed)
         {
-            complete = false;
-            break;
-        }
+            GPUInfo info{};
 
-        DXGI_ADAPTER_DESC1 desc{};
-        const HRESULT hr = adapter->GetDesc1(&desc);
-        complete = complete && SUCCEEDED(hr);
+            // PCI identity, in NVML's pciDeviceId encoding, for matching to NVML (#1091)
+            info.pciDeviceId = (static_cast<std::uint32_t>(desc.DeviceId) << 16U) | (desc.VendorId & 0xFFFFU);
+            info.pciLocation = listed.pciLocation;
+            info.id = listed.id;
 
-        if (SUCCEEDED(hr))
-        {
-            // Skip software adapters (WARP, etc.) and indirect-display adapters (#1251)
-            if (isListedAdapter(
-                    desc.Flags, static_cast<std::int32_t>(desc.AdapterLuid.HighPart), static_cast<std::uint32_t>(desc.AdapterLuid.LowPart)))
-            {
-                GPUInfo info{};
+            // Generate LUID-based ID for PDH counter matching
+            // PDH GPU counters use LUID format: GPU_0x{HighPart}_0x{LowPart}
+            info.luidId =
+                luidToPdhFormat(static_cast<uint32_t>(desc.AdapterLuid.HighPart), static_cast<uint32_t>(desc.AdapterLuid.LowPart));
 
-                // PCI identity, in NVML's pciDeviceId encoding, for matching to NVML (#1091)
-                info.pciDeviceId = (static_cast<std::uint32_t>(desc.DeviceId) << 16U) | (desc.VendorId & 0xFFFFU);
-                info.pciLocation = adapterPciLocation(desc.AdapterLuid, *m_D3DKMT);
+            // Convert name from wide char
+            info.name = WinString::wideToUtf8(desc.Description);
 
-                // The adapter's own id -- its PCI location, or its LUID without one -- not its place
-                // in this list, which shifts when an adapter before it is removed (#1317)
-                info.id = adapterId(desc.VendorId,
-                                    desc.DeviceId,
-                                    static_cast<std::int32_t>(desc.AdapterLuid.HighPart),
-                                    static_cast<std::uint32_t>(desc.AdapterLuid.LowPart),
-                                    [&info] { return info.pciLocation; });
+            // Determine vendor
+            info.vendor = vendorIdToName(desc.VendorId);
 
-                // Generate LUID-based ID for PDH counter matching
-                // PDH GPU counters use LUID format: GPU_0x{HighPart}_0x{LowPart}
-                info.luidId =
-                    luidToPdhFormat(static_cast<uint32_t>(desc.AdapterLuid.HighPart), static_cast<uint32_t>(desc.AdapterLuid.LowPart));
+            // Driver version not available in DXGI_ADAPTER_DESC1
+            info.driverVersion = "Unknown";
 
-                // Convert name from wide char
-                info.name = WinString::wideToUtf8(desc.Description);
+            // Integrated or discrete: DXCore's answer where it has one (#1263)
+            info.isIntegrated = listed.integrated;
+            info.memoryIsShared = adapterMemoryIsShared(info.isIntegrated); // What its used figure counts (#1164)
 
-                // Determine vendor
-                info.vendor = vendorIdToName(desc.VendorId);
+            // Position in DXGI's list: display order only, never identity (#1317)
+            info.deviceIndex = adapterIndex;
 
-                // Driver version not available in DXGI_ADAPTER_DESC1
-                info.driverVersion = "Unknown";
+            spdlog::debug("DXGIGPUProbe: Enumerated GPU {} ({}): {} ({}) - LUID: {}, PCI: {}, Integrated: {}",
+                          adapterIndex,
+                          info.id,
+                          info.name,
+                          info.vendor,
+                          info.luidId,
+                          info.pciLocation ? std::format("{:02x}:{:02x}.{}",
+                                                         info.pciLocation->bus,
+                                                         info.pciLocation->device,
+                                                         info.pciLocation->function.value_or(0))
+                                           : std::string("unknown"),
+                          info.isIntegrated);
 
-                // Integrated or discrete: DXCore's answer where it has one (#1263)
-                info.isIntegrated = isIntegratedAdapter(desc.VendorId,
-                                                        desc.Flags,
-                                                        desc.DedicatedVideoMemory,
-                                                        static_cast<std::int32_t>(desc.AdapterLuid.HighPart),
-                                                        static_cast<std::uint32_t>(desc.AdapterLuid.LowPart));
-                info.memoryIsShared = adapterMemoryIsShared(info.isIntegrated); // What its used figure counts (#1164)
-
-                // Position in DXGI's list: display order only, never identity (#1317)
-                info.deviceIndex = adapterIndex;
-
-                spdlog::debug("DXGIGPUProbe: Enumerated GPU {} ({}): {} ({}) - LUID: {}, PCI: {}, Integrated: {}",
-                              adapterIndex,
-                              info.id,
-                              info.name,
-                              info.vendor,
-                              info.luidId,
-                              info.pciLocation ? std::format("{:02x}:{:02x}.{}",
-                                                             info.pciLocation->bus,
-                                                             info.pciLocation->device,
-                                                             info.pciLocation->function.value_or(0))
-                                               : std::string("unknown"),
-                              info.isIntegrated);
-
-                entries.push_back({
-                    .id = info.id,
-                    .memoryTotalBytes = adapterMemoryTotalBytes(info.isIntegrated, desc.DedicatedVideoMemory, desc.SharedSystemMemory),
-                });
-                gpus.push_back(std::move(info));
-            }
-        }
-
-        ++adapterIndex;
-    }
+            entries.push_back({.id = info.id, .memoryTotalBytes = listed.memoryTotalBytes});
+            gpus.push_back(std::move(info));
+        });
 
     // Only a complete walk is kept: one cut short by a transient failure would leave the missing
     // adapters' counters out until the factory changes, so the next sample walks again (#5178).
@@ -501,11 +464,9 @@ std::vector<GPUCounters> DXGIGPUProbe::readGPUCounters()
     return counters;
 }
 
-DXGIGPUProbe::AdapterListing DXGIGPUProbe::listAdapterEntries()
+bool DXGIGPUProbe::walkAdapters(const std::function<void(UINT, const DXGI_ADAPTER_DESC1&, ListedAdapter&)>& visit)
 {
-    AdapterListing listing;
-
-    // Enumerate adapters and read memory info
+    bool complete = true; // Every adapter walked and described
     UINT adapterIndex = 0;
     ComPtr<IDXGIAdapter1> adapter;
 
@@ -513,48 +474,48 @@ DXGIGPUProbe::AdapterListing DXGIGPUProbe::listAdapterEntries()
     {
         if (!adapter)
         {
-            listing.complete = false;
+            complete = false;
             break;
         }
 
         DXGI_ADAPTER_DESC1 desc{};
-        const HRESULT hrDesc = adapter->GetDesc1(&desc);
-        listing.complete = listing.complete && SUCCEEDED(hrDesc);
+        const HRESULT hr = adapter->GetDesc1(&desc);
+        complete = complete && SUCCEEDED(hr);
 
-        if (SUCCEEDED(hrDesc))
+        // Skip software adapters (WARP, etc.) and indirect-display adapters (#1251)
+        if (SUCCEEDED(hr) && isListedAdapter(desc.Flags,
+                                             static_cast<std::int32_t>(desc.AdapterLuid.HighPart),
+                                             static_cast<std::uint32_t>(desc.AdapterLuid.LowPart)))
         {
-            // Skip the same adapters enumerateGPUs() does (#1251)
-            if (isListedAdapter(
-                    desc.Flags, static_cast<std::int32_t>(desc.AdapterLuid.HighPart), static_cast<std::uint32_t>(desc.AdapterLuid.LowPart)))
-            {
-                // The adapter's own memory size. Usage is not read here: QueryVideoMemoryInfo
-                // reports the calling process's usage and budget, not the adapter's, so the GPU tab
-                // used to chart TaskSmack's own few MB as the GPU's memory (#1029). WindowsGPUProbe
-                // fills memoryUsedBytes from PDH's adapter-wide counters (or NVML); until then
-                // utilization and memory are unread, not a real 0 (#1245).
-                // The classification enumerateGPUs() reported, so the pool matches the label (#1263)
-                const bool integrated = isIntegratedAdapter(desc.VendorId,
-                                                            desc.Flags,
-                                                            desc.DedicatedVideoMemory,
-                                                            static_cast<std::int32_t>(desc.AdapterLuid.HighPart),
-                                                            static_cast<std::uint32_t>(desc.AdapterLuid.LowPart));
-                // The id enumerateGPUs() gave this adapter, so counters and history agree (#1317)
-                const LUID luid = desc.AdapterLuid;
-                std::string id = adapterId(desc.VendorId,
-                                           desc.DeviceId,
-                                           static_cast<std::int32_t>(luid.HighPart),
-                                           static_cast<std::uint32_t>(luid.LowPart),
-                                           [this, &luid] { return adapterPciLocation(luid, *m_D3DKMT); });
-                listing.entries.push_back({
-                    .id = std::move(id),
-                    .memoryTotalBytes = adapterMemoryTotalBytes(integrated, desc.DedicatedVideoMemory, desc.SharedSystemMemory),
-                });
-            }
+            const auto luidHigh = static_cast<std::int32_t>(desc.AdapterLuid.HighPart);
+            const auto luidLow = static_cast<std::uint32_t>(desc.AdapterLuid.LowPart);
+            ListedAdapter listed;
+            // Read the same way for both lists (#5229): the PCI location of this adapter's LUID.
+            listed.pciLocation = adapterPciLocation(desc.AdapterLuid, *m_D3DKMT);
+            // The adapter's own id -- its PCI location, or its LUID without one -- not its place
+            // in this list, which shifts when an adapter before it is removed (#1317)
+            listed.id = adapterId(desc.VendorId, desc.DeviceId, luidHigh, luidLow, [&listed] { return listed.pciLocation; });
+            listed.integrated = isIntegratedAdapter(desc.VendorId, desc.Flags, desc.DedicatedVideoMemory, luidHigh, luidLow);
+            // The adapter's own memory size. Usage is not read here: QueryVideoMemoryInfo reports the
+            // calling process's usage and budget, not the adapter's, so the GPU tab used to chart
+            // TaskSmack's own few MB as the GPU's memory (#1029). WindowsGPUProbe fills memoryUsedBytes
+            // from PDH's adapter-wide counters (or NVML); until then utilization and memory are unread,
+            // not a real 0 (#1245).
+            listed.memoryTotalBytes = adapterMemoryTotalBytes(listed.integrated, desc.DedicatedVideoMemory, desc.SharedSystemMemory);
+            visit(adapterIndex, desc, listed);
         }
 
         ++adapterIndex;
     }
+    return complete;
+}
 
+DXGIGPUProbe::AdapterListing DXGIGPUProbe::listAdapterEntries()
+{
+    AdapterListing listing;
+    listing.complete =
+        walkAdapters([&listing](UINT /*index*/, const DXGI_ADAPTER_DESC1& /*desc*/, ListedAdapter& listed)
+                     { listing.entries.push_back({.id = std::move(listed.id), .memoryTotalBytes = listed.memoryTotalBytes}); });
     return listing;
 }
 

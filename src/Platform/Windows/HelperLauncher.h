@@ -52,11 +52,9 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
-#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -112,8 +110,9 @@ launch(const std::wstring& pipeName, const std::stop_token& stopToken, const Fun
 [[nodiscard]] std::expected<void, std::string>
 availability(bool elevated, const std::wstring& ownImage, BrokerHelper::Self::InstallCheck installCheck);
 
-/// availability() for this process, as the factory asks it.
-[[nodiscard]] std::expected<void, std::string> availability();
+/// availability() for this process, as the factory asks it. Its refusal when TaskSmack's own path can't be read
+/// carries the Win32 error, as launch()'s does (#5229). @p getModuleFileName is a test's stand-in for the real call.
+[[nodiscard]] std::expected<void, std::string> availability(BrokerHelper::GetModuleFileNameFn getModuleFileName = &::GetModuleFileNameW);
 
 /// availability(), worked out once, on a worker (#4185): it opens TaskSmack's and the helper's files and every folder
 /// above them and checks each one's security, which a slow disk, a network share or an antivirus draws out. The

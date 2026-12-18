@@ -17,6 +17,7 @@
 // Forward declare DXGI interfaces to avoid including d3d headers in header
 // NOLINTBEGIN(cppcoreguidelines-virtual-class-destructor) - COM interface forward decls
 struct IDXGIFactory1;
+struct DXGI_ADAPTER_DESC1; // NOLINT(readability-identifier-naming) - the SDK's name
 struct IDXCoreAdapterFactory;
 // NOLINTEND(cppcoreguidelines-virtual-class-destructor)
 
@@ -141,7 +142,20 @@ class DXGIGPUProbe : public IGPUProbe
         std::vector<AdapterEntry> entries;
         bool complete = true;
     };
-    /// Walk the factory's adapters for their AdapterEntry, skipping those enumerateGPUs() skips.
+    /// What the one adapter walk works out for each listed adapter, so enumerateGPUs() and
+    /// listAdapterEntries() give the same adapter the same answers (#5229).
+    struct ListedAdapter
+    {
+        std::optional<PciLocation> pciLocation;
+        std::string id;
+        bool integrated = false;
+        std::uint64_t memoryTotalBytes = 0;
+    };
+    /// Walk the factory's adapters, skipping those isListedAdapter() skips, and call @p visit for
+    /// each listed one with its description, its index in DXGI's list and what was worked out for it.
+    /// Returns false when EnumAdapters1 or GetDesc1 failed part-way (the walk was incomplete).
+    [[nodiscard]] bool walkAdapters(const std::function<void(unsigned int, const DXGI_ADAPTER_DESC1&, ListedAdapter&)>& visit);
+    /// The AdapterEntry of each listed adapter, from one walk.
     [[nodiscard]] AdapterListing listAdapterEntries();
 
     FactoryCreator m_CreateFactory;
