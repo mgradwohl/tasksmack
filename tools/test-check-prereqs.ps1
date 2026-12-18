@@ -183,6 +183,8 @@ function Get-PrintedGhRow {
 }
 $printed = Get-PrintedGhRow @{ Version = '2.108.0'; Path = 'C:\gh\gh.exe'; HasChecksJson = $true }
 Assert-True ($printed -eq 'gh: 2.108.0 (C:\gh\gh.exe)') "a gh with pr checks --json is fine: [$printed]"
+$printed = Get-PrintedGhRow @{ Version = ''; Path = 'C:\gh\gh.exe'; HasChecksJson = $false }
+Assert-True ($printed -like "gh: unrecognized version (C:\gh\gh.exe) - has no 'pr checks --json'*") "a gh whose --version fails still gets its row: [$printed]"
 $printed = Get-PrintedGhRow @{ Version = '2.46.0'; Path = 'C:\gh\gh.exe'; HasChecksJson = $false }
 Assert-True ($printed.Contains("2.46.0 (C:\gh\gh.exe) - has no 'pr checks --json', which tools/agent/pr-gate.ps1 needs")) "a gh without it warns: [$printed]"
 Assert-True ($printed.Contains('Hint: winget upgrade GitHub.cli')) "the warning carries the hint: [$printed]"

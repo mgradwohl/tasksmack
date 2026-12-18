@@ -114,6 +114,8 @@ function Write-MemoryPerCoreStatus {
 # `gh pr checks --json`, which an old gh lacks. Pass no -Path for a gh that isn't installed.
 function Write-GhStatus {
     param([string]$Version, [string]$Path, [bool]$HasChecksJson)
+    # A broken gh whose --version fails still gets its row, as check-prereqs.sh's does (#5259 review).
+    if (-not $Version) { $Version = 'unrecognized version' }
     if (-not $Path) {
         Write-Host "gh" -ForegroundColor Yellow -NoNewline
         Write-Host ": not found (optional; the GitHub CLI the agent tools in tools/agent run)"
