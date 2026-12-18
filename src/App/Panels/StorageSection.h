@@ -61,17 +61,6 @@ struct RenderContext
     std::uint64_t sensorDataGeneration = 0;
 };
 
-/// @p disk's temperature from @p homes ("nvme0n1" or "0 C:": its drive's "Composite" or "Temperature"), or nullptr without one.
-[[nodiscard]] inline const Domain::HomedSensor* diskTemperature(const Domain::SensorHomes* homes, std::string_view disk)
-{
-    if (homes == nullptr)
-    {
-        return nullptr;
-    }
-    const auto it = homes->disks.find(Domain::sensorDiskName(disk));
-    return it == homes->disks.end() ? nullptr : Domain::firstTemperature(it->second);
-}
-
 /// Every sensor of @p disk's drive from @p homes (an NVMe drive's "Composite", "Sensor 1", "Sensor 2"), or none.
 [[nodiscard]] inline std::span<const Domain::HomedSensor> diskSensors(const Domain::SensorHomes* homes, std::string_view disk)
 {
@@ -83,6 +72,39 @@ struct RenderContext
     return it == homes->disks.end() ? std::span<const Domain::HomedSensor>{} : std::span<const Domain::HomedSensor>(it->second);
 }
 
+/// @p disk's temperature from @p homes ("nvme0n1" or "0 C:": its drive's "Composite" or "Temperature"), or nullptr without one.
+[[nodiscard]] inline const Domain::HomedSensor* diskTemperature(const Domain::SensorHomes* homes, std::string_view disk)
+{
+    return Domain::firstTemperature(diskSensors(homes, disk));
+}
+
+/// The one disk's sensors (#4876): those of its drive, or with no per-disk history yet the one disk any sensor
+/// names; none otherwise.
+[[nodiscard]] inline std::span<const Domain::HomedSensor> singleDiskSensors(const Domain::SensorHomes* homes,
+                                                                            const Domain::StoragePublication* publication)
+{
+    if (homes == nullptr)
+    {
+        return {};
+    }
+    if (publication != nullptr && publication->perDiskHistory.size() == 1)
+    {
+        return diskSensors(homes, publication->perDiskHistory.front().deviceName);
+    }
+    if (homes->disks.size() == 1)
+    {
+        return homes->disks.begin()->second;
+    }
+    return {};
+}
+
+/// The temperature the one-disk chart draws (#4876): the first of singleDiskSensors()'s, so one place picks the disk
+/// (#5234); nullptr without one.
+[[nodiscard]] inline const Domain::HomedSensor* singleDiskTemperature(const Domain::SensorHomes* homes,
+                                                                      const Domain::StoragePublication* publication)
+{
+    return Domain::firstTemperature(singleDiskSensors(homes, publication));
+}
 /// Whether the section shows one chart per disk in a grid that fills the remaining height, rather
 /// than a single aggregate chart.
 [[nodiscard]] inline bool usesDiskGrid(const Domain::StoragePublication* publication) noexcept

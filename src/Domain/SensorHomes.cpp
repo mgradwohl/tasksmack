@@ -246,7 +246,7 @@ SensorHomes placeSensors(const Platform::SensorsInfo& sensors,
     return std::move(placer.m_Homes);
 }
 
-const HomedSensor* firstTemperature(const std::vector<HomedSensor>& sensors) noexcept
+const HomedSensor* firstTemperature(std::span<const HomedSensor> sensors) noexcept
 {
     const auto it =
         std::ranges::find(sensors, Platform::SensorKind::Temperature, [](const HomedSensor& sensor) { return sensor.reading.kind; });
