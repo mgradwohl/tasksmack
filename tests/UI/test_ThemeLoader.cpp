@@ -1871,7 +1871,28 @@ TEST_F(ThemeLoaderDiscoveryTest, LoadTheme_AccentsInArrayColorFormat)
     EXPECT_NEAR(theme->accents[1].w, 0.8F, 0.02F);
 }
 
-// ========== loadThemeFromString (the string seam the theme fuzz target drives) ==========
+// ========== loadThemeFromString (a thin wrapper over parseTheme(), which the theme fuzz target drives, #5223) ==========
+
+// #5223: one TOML parse. Text that doesn't parse is one Unparsable problem naming its line through parseTheme(), and is
+// refused the same way by the info-only read and by loadThemeFromString().
+TEST_F(ThemeLoaderDiscoveryTest, EveryStringReadRefusesTextThatDoesntParseThroughTheOneParser)
+{
+    const std::string broken = "[meta]\nname = \"Broken\"\n[accents\n";
+    const auto parsed = ThemeLoader::parseTheme(broken, "broken.toml");
+    ASSERT_FALSE(parsed.has_value());
+    EXPECT_EQ(parsed.error().kind, ThemeLoadProblem::Kind::Unparsable);
+    EXPECT_TRUE(parsed.error().reason.starts_with("line 3: ")) << parsed.error().reason;
+    EXPECT_FALSE(ThemeLoader::loadThemeInfoFromString(broken, "broken.toml").has_value());
+    EXPECT_FALSE(ThemeLoader::loadThemeFromString(broken, "broken.toml").has_value());
+
+    const std::string fine = "[meta]\nname = \"Fine\"\n";
+    const auto info = ThemeLoader::loadThemeInfoFromString(fine, "fine.toml");
+    ASSERT_TRUE(info.has_value());
+    EXPECT_EQ(info->id, "fine");
+    EXPECT_EQ(info->name, "Fine");
+    ASSERT_TRUE(ThemeLoader::parseTheme(fine, "fine.toml").has_value());
+    EXPECT_EQ(ThemeLoader::parseTheme(fine, "fine.toml")->info.name, info->name) << "the same metadata either way";
+}
 
 TEST_F(ThemeLoaderDiscoveryTest, LoadThemeFromString_MatchesLoadThemeOnTheSameText)
 {

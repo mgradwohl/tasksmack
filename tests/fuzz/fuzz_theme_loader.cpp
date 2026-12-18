@@ -1,5 +1,6 @@
 // Fuzzes theme file parsing: toml++ ingestion plus every colour lookup and conversion the theme
-// loader performs, through ThemeLoader::loadThemeFromString -- the code loadTheme() runs on a file.
+// loader performs, through ThemeLoader::parseTheme() -- the one parser loadTheme(), the folder loads
+// and a handed-over folder's themes all run (#5223), with its metadata and problem reporting.
 
 #include "UI/Theme.h"
 #include "UI/ThemeLoader.h"
@@ -11,7 +12,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <optional>
 #include <string_view>
 
 extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** /*argv*/) // NOLINT(readability-identifier-naming)
@@ -26,11 +26,22 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     // Any object representation may be inspected through char pointers.
     const std::string_view text(reinterpret_cast<const char*>(data), size);
 
-    const std::optional<UI::ColorScheme> scheme = UI::ThemeLoader::loadThemeFromString(text, "fuzz-input.toml");
-    if (!scheme.has_value())
+    const auto theme = UI::ThemeLoader::parseTheme(text, "fuzz-input.toml");
+    if (!theme.has_value())
     {
+        // A problem always says why, and both of its texts can be made (#5124).
+        if (theme.error().reason.empty() || UI::ThemeLoader::problemText(theme.error()).empty() ||
+            UI::ThemeLoader::problemLogText(theme.error()).empty())
+        {
+            std::abort();
+        }
         return 0;
     }
+    if (theme->info.id != "fuzz-input")
+    {
+        std::abort(); // the id is the file's stem, whatever the text says
+    }
+    const UI::ColorScheme* const scheme = &theme->scheme;
 
     // Invariant (#2318): every colour the loader returns is finite and in [0, 1], so ImGui's
     // float-to-byte conversion is defined for it. The accents and semantic colours read straight

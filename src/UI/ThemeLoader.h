@@ -109,10 +109,10 @@ class ThemeLoader
     /**
      * @brief Load a theme from TOML text, exactly as loadTheme() reads a file but with no file I/O
      * @param tomlText Contents of a theme file
-     * @param sourceName Name used in log messages and parse errors (e.g. the file it came from)
-     * @return ColorScheme if the text is valid TOML, nullopt on error
+     * @param sourceName Name used in log messages and parse errors (e.g. the file it came from), as UTF-8
+     * @return ColorScheme if the text is a valid theme, nullopt on error (logged, as loadTheme() logs it)
      *
-     * The seam the theme fuzz target drives (tests/fuzz/fuzz_theme_loader.cpp).
+     * A thin wrapper over parseTheme(), the one parser (#5223), for the built-in fallback and tests.
      */
     static auto loadThemeFromString(std::string_view tomlText, std::string_view sourceName = "<string>") -> std::optional<ColorScheme>;
 
