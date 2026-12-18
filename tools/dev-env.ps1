@@ -5,8 +5,11 @@
     A Visual Studio update that removes an MSVC toolset (14.51 to 14.52, say) leaves the INCLUDE and LIB of
     already-open shells pointing at folders that are gone, and every build then fails. This script loads the
     current environment instead of adding to the stale one: it builds the environment in a child process that
-    starts without INCLUDE, LIB, LIBPATH, the VS variables and the old toolset's PATH entries, then copies the
-    result over this session's, so a stale value is replaced, never appended to.
+    starts without INCLUDE, LIB, LIBPATH, the VS variables and every PATH entry Visual Studio adds (its own
+    folders, the Windows Kits and SDK tool folders, the .NET Framework folders), then copies the result over
+    this session's, so a stale value is replaced, never appended to. PATH is also de-duplicated, so entering
+    again and again leaves it the same length (it would otherwise reach cmd's 8191-character limit, where
+    VsDevCmd fails).
 
     The Visual Studio is the newest one vswhere finds with the C++ tools (Build Tools included). The environment
     comes from Enter-VsDevShell (Microsoft.VisualStudio.DevShell.dll) when the installation has it, and from
@@ -97,10 +100,32 @@ param(
         return $null
     }
 
-    # Start a process with the stale Visual Studio variables and toolset PATH entries removed from its environment,
-    # and return its standard output (the process's exit code is checked).
+    # Returns a PATH string without empty or repeated entries (case-insensitive, a trailing backslash ignored, the
+    # first one kept). With -Install, before entering, also without the entries Visual Studio's environment adds
+    # (everything under the installation being entered, the Windows Kits bin and Microsoft SDKs\Windows folders, the
+    # .NET Framework folders and the MSVC toolset folders). Everything else keeps its order, so entering twice gives
+    # the same PATH.
+    function Get-CleanPath {
+        param([string]$Path, [string]$Install)
+        $root = if ($Install) { $Install.TrimEnd('\', '/') + '\' } else { $null }
+        $vsPathPattern = '\\VC\\Tools\\MSVC\\|\\Windows Kits\\\d+\\bin\\|\\Microsoft SDKs\\Windows\\|\\Microsoft\.NET\\Framework(64)?(\\|$)'
+        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $kept = [System.Collections.Generic.List[string]]::new()
+        foreach ($entry in ($Path -split ';')) {
+            if (-not $entry.Trim()) { continue }
+            $normalized = $entry.Trim().TrimEnd('\', '/')
+            # Only before entering (with -Install): the PATH copied back holds the entries Visual Studio just added.
+            if ($root -and ($normalized + '\').StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($root -and ($normalized + '\') -match $vsPathPattern) { continue }
+            if ($seen.Add($normalized)) { $kept.Add($entry) }
+        }
+        return $kept -join ';'
+    }
+
+    # Start a process with the stale Visual Studio variables and every PATH entry Visual Studio adds removed from
+    # its environment, and return its standard output (the process's exit code is checked).
     function Invoke-CleanChild {
-        param([string]$FileName, [string[]]$ArgumentList, [string]$RawArguments)
+        param([string]$FileName, [string[]]$ArgumentList, [string]$RawArguments, [string]$Install)
         $psi = [System.Diagnostics.ProcessStartInfo]::new($FileName)
         if ($RawArguments) { $psi.Arguments = $RawArguments } else { foreach ($a in $ArgumentList) { $psi.ArgumentList.Add($a) } }
         $psi.UseShellExecute = $false
@@ -111,10 +136,7 @@ param(
             if ($name -match $vsVarPattern) { $null = $psi.Environment.Remove($name) }
         }
         $path = $psi.Environment['PATH']
-        if ($path) {
-            $kept = $path -split ';' | Where-Object { $_ -and $_ -notmatch '\\VC\\Tools\\MSVC\\' }
-            $psi.Environment['PATH'] = $kept -join ';'
-        }
+        if ($path) { $psi.Environment['PATH'] = Get-CleanPath -Path $path -Install $Install }
         $process = [System.Diagnostics.Process]::Start($psi)
         $stderr = $process.StandardError.ReadToEndAsync()
         $stdout = $process.StandardOutput.ReadToEnd()
@@ -132,7 +154,7 @@ param(
         $script = "Import-Module -Name '$($dll.Replace("'", "''"))'; " +
         "Enter-VsDevShell -VsInstallPath '$($Install.Replace("'", "''"))' -SkipAutomaticLocation -DevCmdArguments '-arch=$ArchName -host_arch=$hostArch' | Out-Null; " +
         '[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariables() | ConvertTo-Json -Compress'
-        return Invoke-CleanChild -FileName $pwsh -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', $script)
+        return Invoke-CleanChild -FileName $pwsh -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', $script) -Install $Install
     }
 
     function Get-VcVarsEnvironment {
@@ -152,7 +174,7 @@ param(
         # cmd /s strips the outer quotes. After vcvars, a PowerShell prints the environment as JSON: cmd's own `set`
         # would print a multi-line value as several lines, and lose it.
         $raw = '/d /s /c "call ' + $call + ' >nul && "' + $pwsh + '" -NoProfile -NonInteractive -EncodedCommand ' + $dumpEnv + '"'
-        return Invoke-CleanChild -FileName $comSpec -RawArguments $raw
+        return Invoke-CleanChild -FileName $comSpec -RawArguments $raw -Install $Install
     }
 
     $install = Find-VsInstall
@@ -187,8 +209,9 @@ param(
     foreach ($name in $newEnv.Keys) {
         $current = [Environment]::GetEnvironmentVariable($name, 'Process')
         $owned = $name -match $vsVarPattern -or $name -eq 'PATH' -or $null -eq $current
-        if ($owned -and $current -cne $newEnv[$name]) {
-            [Environment]::SetEnvironmentVariable($name, $newEnv[$name], 'Process')
+        $value = if ($name -eq 'PATH') { Get-CleanPath -Path $newEnv[$name] } else { $newEnv[$name] }
+        if ($owned -and $current -cne $value) {
+            [Environment]::SetEnvironmentVariable($name, $value, 'Process')
         }
     }
 
