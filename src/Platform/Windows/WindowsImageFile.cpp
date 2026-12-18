@@ -620,7 +620,6 @@ bool ImageFileCache::read(
     {
         return direct(offset, out);
     }
-    std::vector<std::byte> unkept; // a block there was no room to keep
     while (!out.empty())
     {
         const std::uint64_t index = offset / BLOCK_BYTES;
@@ -632,24 +631,22 @@ bool ImageFileCache::read(
         }
         else
         {
-            std::vector<std::byte> read(static_cast<std::size_t>(std::min<std::uint64_t>(BLOCK_BYTES, fileSize - start)));
+            const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(BLOCK_BYTES, fileSize - start));
+            if (!makeRoom(at, size))
+            {
+                // No room to keep it (this file holds the whole budget): the rest is read as asked, never more than
+                // the uncached read would, rather than a whole block for each unaligned request.
+                return direct(offset, out);
+            }
+            std::vector<std::byte> read(size);
             if (!direct(start, read))
             {
                 // The block couldn't be read whole: the rest of what was asked for is read as asked, with its own answer.
                 return direct(offset, out);
             }
-            if (makeRoom(at, read.size()))
-            {
-                const std::size_t size = read.size();
-                block = at->blocks.emplace(index, std::move(read)).first->second;
-                at->bytes += size;
-                m_Bytes += size;
-            }
-            else
-            {
-                unkept = std::move(read);
-                block = unkept;
-            }
+            block = at->blocks.emplace(index, std::move(read)).first->second;
+            at->bytes += size;
+            m_Bytes += size;
         }
         const auto from = static_cast<std::size_t>(offset - start);
         const std::size_t count = std::min(out.size(), block.size() - from);

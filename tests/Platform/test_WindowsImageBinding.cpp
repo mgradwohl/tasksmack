@@ -2066,6 +2066,7 @@ struct FakeFileBytes
 {
     std::vector<std::byte> bytes;
     int reads = 0;
+    std::uint64_t bytesRead = 0; // every byte asked of the file
 
     FakeFileBytes(std::size_t size, std::uint8_t seed) : bytes(size)
     {
@@ -2080,6 +2081,7 @@ struct FakeFileBytes
         return [this](std::uint64_t offset, std::span<std::byte> out)
         {
             ++reads;
+            bytesRead += out.size();
             if (offset > bytes.size() || out.size() > bytes.size() - offset)
             {
                 return false;
@@ -2170,6 +2172,22 @@ TEST(WindowsImageFileCacheTest, ItKeepsAtMostItsBytesAndNothingOfAFileItCantKnow
     large.reads = 0;
     readAll(large, 4);
     EXPECT_EQ(large.reads, 1) << "the block that didn't fit, read again";
+    // Small unaligned reads where nothing more fits each read only what they ask, never a whole block they can't keep.
+    large.bytesRead = 0;
+    {
+        Counted::cacheStamp = stampFor(4, large.bytes.size());
+        const PeImage::ReadAt read = cache.reader(nullptr, large.bytes.size(), large.reader());
+        std::uint64_t asked = 0;
+        for (std::size_t offset = (2 * BLOCK) + 3; offset + 100 <= large.bytes.size(); offset += 4093)
+        {
+            std::vector<std::byte> out(100);
+            ASSERT_TRUE(read(offset, out));
+            EXPECT_TRUE(std::ranges::equal(out, std::span(large.bytes).subspan(offset, out.size()))) << offset;
+            asked += out.size();
+        }
+        EXPECT_EQ(large.bytesRead, asked) << "no more than an uncached read";
+    }
+    EXPECT_EQ(cache.bytes(), 2 * BLOCK);
 
     cache.clear();
     FakeFileBytes unknown(BLOCK, 6);

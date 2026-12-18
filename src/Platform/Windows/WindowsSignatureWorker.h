@@ -609,24 +609,7 @@ template<typename Faults = NoSignatureWorkerFaults> class BasicSignatureWorker
         }
         // What the bindings kept to read a file once for all its processes (#5241) lasts the drain: held while the
         // queue has work, dropped when it empties, the worker stops, or a check throws past this.
-        struct ReleaseImageReads
-        {
-            void (*release)() noexcept;
-            explicit ReleaseImageReads(void (*releaseFn)() noexcept) noexcept : release(releaseFn)
-            {}
-            ReleaseImageReads(const ReleaseImageReads&) = delete;
-            ReleaseImageReads& operator=(const ReleaseImageReads&) = delete;
-            ReleaseImageReads(ReleaseImageReads&&) = delete;
-            ReleaseImageReads& operator=(ReleaseImageReads&&) = delete;
-            ~ReleaseImageReads()
-            {
-                if (release != nullptr)
-                {
-                    release();
-                }
-            }
-        };
-        const ReleaseImageReads releaseImageReads{m_Fns.releaseImageReads};
+        const ImageReadsRelease releaseImageReads{m_Fns.releaseImageReads};
         while (!stop.stop_requested())
         {
             QueuedPath queued;

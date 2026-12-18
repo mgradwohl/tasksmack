@@ -214,6 +214,29 @@ struct SignatureFunctions
     void (*releaseImageReads)() noexcept = nullptr;
 };
 
+/// Calls SignatureFunctions::releaseImageReads, if set, when it goes out of scope (#5241), so what the bindings kept is
+/// dropped even when a binding or a check throws past it.
+class ImageReadsRelease
+{
+  public:
+    explicit ImageReadsRelease(void (*release)() noexcept) noexcept : m_Release(release)
+    {}
+    ImageReadsRelease(const ImageReadsRelease&) = delete;
+    ImageReadsRelease& operator=(const ImageReadsRelease&) = delete;
+    ImageReadsRelease(ImageReadsRelease&&) = delete;
+    ImageReadsRelease& operator=(ImageReadsRelease&&) = delete;
+    ~ImageReadsRelease()
+    {
+        if (m_Release != nullptr)
+        {
+            m_Release();
+        }
+    }
+
+  private:
+    void (*m_Release)() noexcept;
+};
+
 /// WinVerifyTrust results (HRESULTs) that the check tells apart.
 namespace TrustResult
 {
@@ -562,11 +585,13 @@ readImagePublisher(const SignatureFunctions& fns, const std::string& path, const
     }
     if (process.has_value() && fns.openProcessImage != nullptr)
     {
-        std::expected<BoundImage, BindFailure> bound = fns.openProcessImage(*process);
-        if (fns.releaseImageReads != nullptr)
+        std::expected<BoundImage, BindFailure> bound = [&fns, &process]
         {
-            fns.releaseImageReads(); // one binding, on the probe's thread: nothing to keep for the next
-        }
+            // One binding, on the probe's thread: nothing to keep for the next, even if the binding throws (the probe
+            // catches that and goes on sampling, so nothing else would release it).
+            const ImageReadsRelease release{fns.releaseImageReads};
+            return fns.openProcessImage(*process);
+        }();
         if (bound.has_value())
         {
             return readHeldPublisher(fns, bound->path, bound->image.file.get());
