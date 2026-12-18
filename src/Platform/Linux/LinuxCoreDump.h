@@ -18,6 +18,7 @@
 #include <system_error>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
@@ -73,6 +74,11 @@ inline constexpr int DETACH_WAIT_MS = 2000;
 /// detaches from the process on SIGTERM and puts it back as it was, where SIGKILL can leave it stopped. The wait and
 /// wake above stay the fallback for a gdb that doesn't end in time.
 inline constexpr int GCORE_TERM_GRACE_MS = 1000;
+
+/// How the finished dump's working file is reopened to check it and make it private. O_NOFOLLOW refuses a link, and
+/// O_NONBLOCK a FIFO swapped in at that name (#5295): opened read-only without it, a FIFO with no writer blocks open() for
+/// good, where the stop token can't reach, and the S_ISREG check that refuses it comes after. A regular file is unaffected.
+inline constexpr int FINISHED_DUMP_OPEN_FLAGS = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
 
 /// The state letter of a process from its /proc/<pid>/stat: the field after comm's closing parenthesis
 /// (comm may hold ')' itself, so the last one counts). Nullopt when there is none.

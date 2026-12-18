@@ -1036,7 +1036,7 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
     // one in), and made owner-only through that descriptor before it's published (#4175, the second #4177 review).
     {
         // POSIX open() is variadic
-        const int finished = ::open(written.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        const int finished = ::open(written.c_str(), LinuxCoreDump::FINISHED_DUMP_OPEN_FLAGS);
         const int openError = errno;
         struct stat current = {};
         const bool opened = finished >= 0 && ::fstat(finished, &current) == 0;
@@ -1051,6 +1051,8 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
         // And owner-only as the filesystem now says (#4648): one that ignores the fchmod (cifs without unix extensions)
         // returns 0 and leaves the file readable by everyone, with the process's memory in it.
         const bool same = opened && ours && ::fchmod(finished, S_IRUSR | S_IWUSR) == 0;
+        // Why one of ours couldn't be made private: the reopen's error, or fchmod's, which ran because it's ours. Not used
+        // for a file that isn't ours, where fchmod never ran and errno is whatever came before (#5295).
         const int error = opened ? errno : openError;
         struct stat made = {};
         const bool ownerOnly = same && ::fstat(finished, &made) == 0 && (made.st_mode & static_cast<mode_t>(S_IRWXG | S_IRWXO)) == 0;
@@ -1087,9 +1089,8 @@ LinuxProcessActions::createDump(const ProcessTarget& target, const std::filesyst
             // Whatever is at that name now isn't the file made above (a shared folder's member could have swapped one
             // in): the guard leaves it alone and gives back only the reserved name
             const std::filesystem::path taken = std::exchange(reserved.written, {});
-            return std::unexpected(std::format("Couldn't make the dump file {} private: it isn't the file TaskSmack made for it ({})",
-                                               taken.string(),
-                                               std::system_category().message(error)));
+            return std::unexpected(
+                std::format("Couldn't make the dump file {} private: it isn't the file TaskSmack made for it", taken.string()));
         }
     }
     // The result is built before the rename, so nothing after it can throw (#4931): a dump on disk is always one the
