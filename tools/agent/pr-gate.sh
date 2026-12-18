@@ -351,11 +351,17 @@ main() {
         checks="$("${GH}" pr checks "${PR}" --repo "${repo}" --json name,workflow,bucket,startedAt,link \
             --jq 'group_by(.workflow + "/" + .name) | map(max_by(.startedAt)) | .[] | [.bucket, .workflow, .name, .link] | map(tostring) | join("\u001f")' \
             2>"${checks_err}")" || checks_status=$?
+        # A gh without pr checks --json (Ubuntu's 2.46 package) won't answer however often it's asked (#5248).
+        if [[ "${checks_status}" -ne 0 ]] && grep -q 'unknown flag: --json' "${checks_err}" 2>/dev/null; then
+            rm -f "${checks_err}"
+            die 2 "this gh ($("${GH}" --version 2>/dev/null | head -n1)) has no 'pr checks --json', which the gate reads checks with: install a current gh (GitHub's own apt repository; Ubuntu's package lags)"
+        fi
         if [[ "${checks_status}" -ne 0 && -z "${checks}" ]] && ! grep -qi 'no checks reported' "${checks_err}" 2>/dev/null; then
             check_failures=$((check_failures + 1))
             if ((check_failures >= CHECKS_TRIES)); then
                 local said
-                said="$(tail -n1 "${checks_err}" 2>/dev/null || true)"
+                # The first line that says something: gh's usage text after an error ends in a blank line (#5248).
+                said="$(grep -m1 -v '^[[:space:]]*$' "${checks_err}" 2>/dev/null || true)"
                 rm -f "${checks_err}"
                 die 7 "GitHub didn't answer: gh pr checks ${PR} -- ${said:-no message}"
             fi

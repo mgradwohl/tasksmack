@@ -433,6 +433,21 @@ main() {
         echo -e "  ${CYAN}Hint${NC}: sudo apt install xvfb (tools/setup-dev.sh installs it)"
     fi
 
+    # gh (optional): the GitHub CLI the agent tools (tools/agent/pr-gate.sh, cancel-superseded.sh) run. The gate reads
+    # checks with `gh pr checks --json`, which Ubuntu's own package (2.46) doesn't have (#5248).
+    if command -v gh >/dev/null 2>&1; then
+        local gh_ver
+        gh_ver="$(gh --version 2>/dev/null | head -n1 | awk '{print $3}')"
+        if gh pr checks --help 2>/dev/null | grep -q -- '--json'; then
+            echo -e "${GREEN}gh${NC}: ${gh_ver} ($(command -v gh))"
+        else
+            echo -e "${YELLOW}gh${NC}: ${gh_ver} ($(command -v gh)) - has no 'pr checks --json', which tools/agent/pr-gate.sh needs"
+            echo -e "  ${CYAN}Hint${NC}: install gh from GitHub's own apt repository: https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+        fi
+    else
+        echo -e "${YELLOW}gh${NC}: not found (optional; the GitHub CLI the agent tools in tools/agent run)"
+    fi
+
     # iwyu (optional): its own version shown, judged by the Clang it was built against, which must be CI's (tools/iwyu.sh
     # asserts with another major); the hint says how to get one (#4708).
     local iwyu_ver iwyu_clang
