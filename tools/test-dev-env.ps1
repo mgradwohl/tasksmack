@@ -27,7 +27,7 @@ try {
         'set "LIB=%~dp0fakelib;%LIB%"',
         'set "VCToolsVersion=14.99.12345"',
         'set "VSINSTALLDIR=%~dp0"',
-        'set "PATH=%~dp0fakebin;%PATH%"'
+        'set "PATH=%~dp0fakebin;%~dp0..\..\..\Common7\IDE;%~dp0..\..\..\MSBuild\Current\Bin;C:\Fake Kits\Windows Kits\10\bin\10.0.99999.0\x64;C:\Fake Kits\Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools;C:\Fake Win\Microsoft.NET\Framework64\v4.0.30319;C:\Fake Win\Microsoft.NET\Framework\v4.0.30319;%PATH%"'
     ) -join "`r`n"
     [IO.File]::WriteAllText((Join-Path $build 'vcvars64.bat'), "$bat`r`n")
     $fakeVswhere = Join-Path $root 'vswhere.cmd'
@@ -61,6 +61,41 @@ try {
         Assert-True ($output -match '(?m)^DIR=\[\]\s*$') "[$label] the stale VCToolsInstallDir survived:`n$output"
         Assert-True ($output -match '(?m)^PATH=.*fakebin') "[$label] the new PATH entry is missing:`n$output"
     }
+
+    # Entering again and again leaves PATH the same: what Visual Studio adds (its own folders, Windows Kits, SDKs,
+    # .NET Framework) is dropped before each entry, a user's entries before and after survive in order, and a
+    # repeated entry appears once.
+    $script = "`$env:PATH = 'C:\UserBefore;C:\Program Files\LLVM\bin;C:\UserBefore\;' + `$env:PATH + ';C:\UserAfter'; " +
+    "`$lengths = foreach (`$i in 1..4) { . '$devEnv' -InstallPath '$install' -Method VcVars 6>`$null; `$env:PATH }; " +
+    "foreach (`$p in `$lengths) { 'P=' + `$p }"
+    $output = & $pwsh -NoProfile -Command $script 2>&1 | Out-String
+    Assert-True ($LASTEXITCODE -eq 0) "Repeated dot-sourcing failed:`n$output"
+    $paths = @($output -split "`r?`n" | Where-Object { $_ -like 'P=*' } | ForEach-Object { $_.Substring(2) })
+    Assert-True ($paths.Count -eq 4) "Expected four PATHs:`n$output"
+    Assert-True ($paths[1] -ceq $paths[2] -and $paths[2] -ceq $paths[3]) "PATH changed between entries 2, 3 and 4:`n$($paths -join "`n")"
+    $entries = $paths[3] -split ';'
+    foreach ($needle in @('Windows Kits', 'Microsoft SDKs', 'Microsoft.NET', 'Common7\IDE', 'MSBuild')) {
+        Assert-True (@($entries | Where-Object { $_ -like "*$needle*" }).Count -le 1) "PATH has $needle more than once:`n$($paths[3])"
+    }
+    Assert-True (@($entries | Where-Object { $_ -like '*fakebin' }).Count -eq 1) "fakebin is not in PATH exactly once:`n$($paths[3])"
+    $before = [array]::IndexOf($entries, 'C:\UserBefore')
+    $llvm = [array]::IndexOf($entries, 'C:\Program Files\LLVM\bin')
+    $after = [array]::IndexOf($entries, 'C:\UserAfter')
+    Assert-True ($before -ge 0 -and $llvm -gt $before -and $after -gt $llvm) "The user's PATH entries did not survive in order:`n$($paths[3])"
+    Assert-True (@($entries | Where-Object { $_ -like 'C:\UserBefore*' }).Count -eq 1) "The repeated user entry was not de-duplicated:`n$($paths[3])"
+
+    # Get-CleanPath on its own (taken from the script's text, as it lives inside the script's scope).
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($devEnv, [ref]$null, [ref]$null)
+    $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-CleanPath' }, $true)
+    Assert-True ($null -ne $fn) 'Get-CleanPath not found in dev-env.ps1'
+    . ([scriptblock]::Create($fn.Extent.Text))
+    $vs = 'C:\Program Files\Microsoft Visual Studio\2022\Community'
+    $in = @('C:\a', "$vs\Common7\IDE\", "$vs\VC\Tools\MSVC\14.4\bin", 'c:\A\', '', "${vs}X\bin", 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.1\x64',
+        'C:\Program Files (x86)\Microsoft SDKs\Windows\v10.0A\bin', 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319', 'C:\Windows\Microsoft.NET\Framework', 'C:\Program Files\LLVM\bin', 'C:\b') -join ';'
+    $got = Get-CleanPath -Path $in -Install $vs
+    Assert-True ($got -ceq "C:\a;${vs}X\bin;C:\Program Files\LLVM\bin;C:\b") "Get-CleanPath with an install gave: $got"
+    $got = Get-CleanPath -Path "C:\a;$vs\x;c:\A\;;C:\b" -Install ''
+    Assert-True ($got -ceq "C:\a;$vs\x;C:\b") "Get-CleanPath without an install gave: $got"
 
     # Dot-sourced, it changes the caller's environment and nothing else: the caller's own variables (even ones named
     # like its parameters), functions and error preference survive, and none of the script's are left behind,
