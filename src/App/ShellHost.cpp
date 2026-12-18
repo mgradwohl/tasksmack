@@ -69,6 +69,11 @@ class ApplicationShellHost final : public IShellHost
         return Core::Application::get().getWindow().getHandle() != nullptr;
     }
 
+    [[nodiscard]] bool windowHasInputFocus() const override
+    {
+        return Core::Application::get().getWindow().hasInputFocus();
+    }
+
     void setMinimumWindowSize(int width, int height, Core::WindowGeometry::MinimumSizeChange change) override
     {
         // Logs its own failure; keeps the current size on a tiled Wayland window (#1777).

@@ -32,9 +32,10 @@ namespace
 constexpr const wchar_t* WINDOW_CLASS = L"TaskSmackNotification";
 constexpr UINT ICON_ID = 1;
 constexpr UINT_PTR LIFETIME_TIMER = 1;
-constexpr UINT WM_SHOW_NOTIFICATION = WM_APP + 1; ///< From notify(): the LPARAM is its IconText
-constexpr UINT WM_ICON_EVENT = WM_APP + 2;        ///< From the taskbar: the LPARAM's low word is the event
-constexpr WORD APP_ICON_RESOURCE = 1;             ///< assets/tasksmack.rc.in
+constexpr UINT WM_SHOW_NOTIFICATION = WM_APP + 1;  ///< From notify(): the LPARAM is its IconText
+constexpr UINT WM_ICON_EVENT = WM_APP + 2;         ///< From the taskbar: the LPARAM's low word is the event
+constexpr UINT WM_NOTIFICATIONS_SEEN = WM_APP + 3; ///< From seen(): the user has seen TaskSmack (#5240)
+constexpr WORD APP_ICON_RESOURCE = 1;              ///< assets/tasksmack.rc.in
 
 /// What became of a notification: iconWindowProc()'s answer to WM_SHOW_NOTIFICATION.
 enum class Outcome : std::uint8_t
@@ -106,13 +107,17 @@ class NotificationIcon
         : m_Window(window), m_Calls(calls), m_Small(loadAppIcon(SM_CXSMICON, SM_CYSMICON)), m_Large(loadAppIcon(SM_CXICON, SM_CYICON))
     {}
 
-    /// Shows @p text, or keeps it until the one on screen has gone: that one's end takes the icon away, and would take a newer
-    /// notification with it.
+    /// Shows @p text at once when none is on screen, on the icon kept for an earlier one if it is there; or keeps it until
+    /// the one on screen has gone, so that one's banner isn't cut short.
     [[nodiscard]] Outcome show(IconText& text) noexcept
     {
         if (!m_Shown)
         {
             return add(text);
+        }
+        if (!m_OnScreen)
+        {
+            return replace(text);
         }
         if (m_WaitingCount == MAX_WAITING)
         {
@@ -122,26 +127,31 @@ class NotificationIcon
         return Outcome::Shown;
     }
 
-    /// The notification on screen has gone: the next one, or no icon.
+    /// The notification on screen has gone, or ICON_LIFETIME has passed: the next one waiting. With none, the icon stays,
+    /// and so the notification center's entry, until the user has seen it (#5240).
     void next() noexcept
     {
+        m_OnScreen = false;
+        KillTimer(m_Window, LIFETIME_TIMER);
         while (m_WaitingCount > 0)
         {
             const IconText text = std::move(m_Waiting.front());
             std::ranges::move(m_Waiting.begin() + 1, m_Waiting.end(), m_Waiting.begin());
             --m_WaitingCount;
-            if (change(text))
-            {
-                return;
-            }
-            remove(); // the taskbar forgets the icon when Explorer restarts: add it again
-            if (add(text) == Outcome::Shown)
+            if (replace(text) == Outcome::Shown)
             {
                 return;
             }
         }
+    }
+
+    /// The user has seen TaskSmack (or clicked): the icon goes, and the ones waiting with it, since TaskSmack lists them all.
+    void seen() noexcept
+    {
+        m_WaitingCount = 0;
         remove();
     }
+
     void remove() noexcept
     {
         if (m_Shown)
@@ -150,6 +160,7 @@ class NotificationIcon
             static_cast<void>(m_Calls.notifyIcon(NIM_DELETE, &data));
             KillTimer(m_Window, LIFETIME_TIMER);
             m_Shown = false;
+            m_OnScreen = false;
         }
     }
 
@@ -161,8 +172,7 @@ class NotificationIcon
         case NIN_SELECT: // the icon itself
         case NIN_KEYSELECT:
             m_Calls.showApp();
-            m_WaitingCount = 0; // TaskSmack lists them all
-            remove();
+            seen();
             break;
         case NIN_BALLOONTIMEOUT: // timed out, or dismissed
         case NIN_BALLOONHIDE:
@@ -202,6 +212,17 @@ class NotificationIcon
         return Outcome::Shown;
     }
 
+    /// Shows @p text on the icon there, or on a new one when the taskbar has forgotten it (Explorer restarted).
+    [[nodiscard]] Outcome replace(const IconText& text) noexcept
+    {
+        if (change(text))
+        {
+            return Outcome::Shown;
+        }
+        remove();
+        return add(text);
+    }
+
     [[nodiscard]] NOTIFYICONDATAW base() const noexcept
     {
         NOTIFYICONDATAW data{};
@@ -224,6 +245,7 @@ class NotificationIcon
             return false;
         }
         SetTimer(m_Window, LIFETIME_TIMER, static_cast<UINT>(ICON_LIFETIME.count()), nullptr);
+        m_OnScreen = true;
         return true;
     }
 
@@ -233,7 +255,8 @@ class NotificationIcon
     UniqueIcon m_Large;
     std::array<IconText, MAX_WAITING> m_Waiting; ///< Oldest first; no allocation, so the window procedure can't throw
     std::size_t m_WaitingCount = 0;
-    bool m_Shown = false;
+    bool m_Shown = false;    ///< The icon is there: with a notification on screen, or kept for the notification center
+    bool m_OnScreen = false; ///< A notification is on screen, or Windows hasn't said it has gone, for ICON_LIFETIME at most
 };
 
 LRESULT CALLBACK iconWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) noexcept
@@ -250,6 +273,9 @@ LRESULT CALLBACK iconWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
             return 0;
         case WM_TIMER:
             icon->next();
+            return 0;
+        case WM_NOTIFICATIONS_SEEN:
+            icon->seen();
             return 0;
         case WM_CLOSE:
             icon->remove();
@@ -357,9 +383,22 @@ WindowsDesktopNotifier::WindowsDesktopNotifier(const Calls& calls) : m_Calls(cal
 
 WindowsDesktopNotifier::~WindowsDesktopNotifier()
 {
-    if (m_Window != nullptr)
+    if (HWND window = m_Window.load(); window != nullptr)
     {
-        PostMessageW(m_Window, WM_CLOSE, 0, 0); // takes the icon away and ends the thread, which m_Thread then joins
+        PostMessageW(window, WM_CLOSE, 0, 0); // takes the icon away and ends the thread, which m_Thread then joins
+    }
+}
+
+void WindowsDesktopNotifier::seen() noexcept
+{
+    // Not under m_Mutex: notify() holds it while the icon's thread answers. A window closed from outside keeps its
+    // handle here until the next notify(), and Windows can give that handle to another window by then, so the message
+    // goes only to one of TaskSmack's own windows; any but the icon's ignores it.
+    HWND window = m_Window.load();
+    DWORD pid = 0;
+    if (window != nullptr && GetWindowThreadProcessId(window, &pid) != 0 && pid == GetCurrentProcessId())
+    {
+        PostMessageW(window, WM_NOTIFICATIONS_SEEN, 0, 0);
     }
 }
 
@@ -389,12 +428,14 @@ bool WindowsDesktopNotifier::windowAliveLocked() noexcept
     // A handle value can be reused once its window is gone, so the window must still be the icon thread's, and that
     // thread must still run.
     HANDLE thread = m_Thread.native_handle();
-    return m_Window != nullptr && WaitForSingleObject(thread, 0) == WAIT_TIMEOUT && IsWindow(m_Window) != FALSE &&
-           GetWindowThreadProcessId(m_Window, nullptr) == GetThreadId(thread);
+    HWND window = m_Window.load();
+    return window != nullptr && WaitForSingleObject(thread, 0) == WAIT_TIMEOUT && IsWindow(window) != FALSE &&
+           GetWindowThreadProcessId(window, nullptr) == GetThreadId(thread);
 }
 
 void WindowsDesktopNotifier::forgetWindowLocked() noexcept
 {
+    m_Window = nullptr; // first, so seen() posts to it no more
     // A window closed from outside posted its thread's quit message, so the thread ends and the join comes back.
     if (m_Thread.joinable())
     {
@@ -402,18 +443,17 @@ void WindowsDesktopNotifier::forgetWindowLocked() noexcept
         PostThreadMessageW(GetThreadId(m_Thread.native_handle()), WM_QUIT, 0, 0);
         m_Thread.join();
     }
-    m_Window = nullptr;
 }
 
 std::expected<void, std::string> WindowsDesktopNotifier::notify(const DesktopNotification& notification)
 {
     const std::scoped_lock lock(m_Mutex);
-    if (m_Window != nullptr && !windowAliveLocked())
+    if (m_Window.load() != nullptr && !windowAliveLocked())
     {
         spdlog::warn("Notifications: the notification's window was closed from outside; starting it again");
         forgetWindowLocked();
     }
-    if (m_Window == nullptr)
+    if (m_Window.load() == nullptr)
     {
         if (auto started = startLocked(); !started.has_value())
         {
@@ -438,7 +478,7 @@ std::expected<void, std::string> WindowsDesktopNotifier::notify(const DesktopNot
         .title = titleOnly ? std::wstring{} : notificationText(notification.title, TITLE_SIZE),
         .text = notificationText(body, std::extent_v<decltype(NOTIFYICONDATAW::szInfo)>),
     };
-    const auto outcome = static_cast<Outcome>(SendMessageW(m_Window, WM_SHOW_NOTIFICATION, 0, reinterpret_cast<LPARAM>(&text)));
+    const auto outcome = static_cast<Outcome>(SendMessageW(m_Window.load(), WM_SHOW_NOTIFICATION, 0, reinterpret_cast<LPARAM>(&text)));
     if (outcome != Outcome::Shown)
     {
         return std::unexpected(refusalText(outcome));

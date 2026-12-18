@@ -582,6 +582,12 @@ void ShellLayer::onHiddenUpdate()
     // wait for the first frame, which the loop always draws; the panels adopt the newest publication
     // when they next draw; and the rest follows input, which a hidden window doesn't get.
     m_Panels.updateWhileHidden();
+    // A window minimized while it had the focus can come here before onUpdate() sees the focus go: restoring it to the
+    // front must still count as gaining it, so an alert that came while it was hidden is seen then (#5240).
+    if (!m_Host->windowHasInputFocus())
+    {
+        m_HadInputFocus = false;
+    }
 }
 
 void ShellLayer::onUpdate(float deltaTime)
@@ -617,6 +623,17 @@ void ShellLayer::onUpdate(float deltaTime)
         {
             Core::OpenElevationNoticeEvent evt(capabilities.missingPrivileges);
             m_Host->raiseEvent(evt);
+        }
+    }
+
+    // The user coming to TaskSmack's window has seen its alerts, so a notification Windows keeps for them can go (#5240).
+    // Only on the change: it posts to the notifier's thread, which needn't hear it every frame.
+    if (const bool focused = m_Host->windowHasInputFocus(); focused != m_HadInputFocus)
+    {
+        m_HadInputFocus = focused;
+        if (focused)
+        {
+            m_Panels.alertNotificationsSeen();
         }
     }
 

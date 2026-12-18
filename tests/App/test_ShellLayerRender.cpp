@@ -74,6 +74,7 @@ struct HostLog
     WindowOverride::CapturedWindow window;               // what captureWindow() reports
     std::vector<std::string> windowCalls;                ///< "capture" and "hide", in the order onDetach() made them (#4590)
     std::optional<Core::UpdateButtonState> updateButton; ///< The title bar's button, as the last UpdateCheckStatusEvent carried it
+    bool inputFocus = false;                             ///< What windowHasInputFocus() says (#5240)
 };
 
 class FakeShellHost final : public IShellHost
@@ -121,6 +122,10 @@ class FakeShellHost final : public IShellHost
     [[nodiscard]] bool hasWindow() const override
     {
         return true;
+    }
+    [[nodiscard]] bool windowHasInputFocus() const override
+    {
+        return m_Log.inputFocus;
     }
     void setMinimumWindowSize(int width, int height, Core::WindowGeometry::MinimumSizeChange change) override
     {
@@ -895,13 +900,22 @@ class CountingNotifier final : public Platform::IDesktopNotifier
         ++m_Shown;
         return {};
     }
+    void seen() noexcept override
+    {
+        ++m_Seen;
+    }
     [[nodiscard]] int shown() const noexcept
     {
         return m_Shown;
     }
+    [[nodiscard]] int seenCount() const noexcept
+    {
+        return m_Seen;
+    }
 
   private:
     std::atomic<int> m_Shown = 0;
+    std::atomic<int> m_Seen = 0;
 };
 
 // Review of #3078: a minimized window draws no frames, so only updateWhileHidden() runs, and that is when a
@@ -923,6 +937,44 @@ TEST_F(ShellLayerDetachTest, AnAlertThatStartsWhileTheWindowIsHiddenIsToldOf)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     EXPECT_EQ(notifier->shown(), 1);
+}
+
+// #5240: Windows keeps an alert's notification until the user has seen TaskSmack. The window gaining the input focus is
+// that, once each time: not every focused frame, and not while it is elsewhere.
+TEST_F(ShellLayerDetachTest, TheWindowGainingTheFocusSaysTheAlertsAreSeen)
+{
+    const auto notifier = std::make_shared<CountingNotifier>();
+    makeShell(false);
+    m_Shell->setDesktopNotifierForTesting(notifier);
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_EQ(notifier->seenCount(), 0) << "not focused";
+    m_Log.inputFocus = true;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_EQ(notifier->seenCount(), 1);
+    m_Log.inputFocus = false;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_EQ(notifier->seenCount(), 1);
+    m_Log.inputFocus = true;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_EQ(notifier->seenCount(), 2);
+}
+
+// Minimized while focused, the loop goes to onHiddenUpdate() before onUpdate() sees the focus go: restoring the window
+// to the front still counts as gaining it.
+TEST_F(ShellLayerDetachTest, RestoringAWindowMinimizedWhileFocusedSaysTheAlertsAreSeen)
+{
+    const auto notifier = std::make_shared<CountingNotifier>();
+    makeShell(false);
+    m_Shell->setDesktopNotifierForTesting(notifier);
+    m_Log.inputFocus = true;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    ASSERT_EQ(notifier->seenCount(), 1);
+    m_Log.inputFocus = false; // minimized: the next pass is a hidden one
+    m_Shell->onHiddenUpdate();
+    m_Log.inputFocus = true; // restored to the front
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_EQ(notifier->seenCount(), 2);
 }
 
 } // namespace

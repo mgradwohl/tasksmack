@@ -30,6 +30,9 @@ class AlertNotifications
     /// that start while @p enabled is false, or while the last notification is still being sent and end before it is, are not.
     void update(const Domain::AlertPublication& alerts, bool enabled);
 
+    /// The user has seen TaskSmack: the notifier can take away what it kept for them (#5240). Never blocks.
+    void seen() noexcept;
+
     /// What one notification says of @p started (one or more): the alert itself, or "3 alerts started" and the first few,
     /// so that a busy moment shows one notification and not one each.
     [[nodiscard]] static Platform::DesktopNotification textFor(std::span<const Domain::AlertRecord> started);
