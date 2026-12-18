@@ -221,4 +221,71 @@ Assert-True ($script:reruns.Count -eq 1) 'path A, version absent, no open PR: on
 Assert-True (($script:reruns[0] -join ' ') -eq 'run rerun 99 --repo mgradwohl/tasksmack --job 555') "rerun arguments: $($script:reruns[0] -join ' ')"
 Assert-True ($output -match 'Result: success' -and $output -match 'Needs-CLA: sign the CLA as tasksmack-boop') "re-run output: $output"
 
+# Invoke-WingetStep takes the re-run rule from Get-WingetDecision (#5236): a CanRerun of $false stops it before any run
+# lookup, even for a state the old hand-copied rule would have let through.
+$realDecision = ${function:Get-WingetDecision}
+$script:decisionCalls = 0
+function Get-WingetDecision { param([string]$Value, $State) $script:decisionCalls++; return [pscustomobject]@{ Path = 'A'; CanRerun = $false; VersionPrs = @(); FirstSubmissions = @() } }
+$script:fake = New-FakeState $true -All @($first); $script:reruns = @()
+$output = Invoke-WingetStep -Value '0.11.1' -Rerun 6>&1 | Out-String
+Assert-True ($script:decisionCalls -ge 1 -and $script:reruns.Count -eq 0) 'CanRerun = $false from the decision stops the re-run'
+Assert-True ($output -match 'Not re-running') "the refusal says so: $output"
+Set-Item -Path function:Get-WingetDecision -Value $realDecision
+
+# The Bump step (#5236): which pull requests stop it, and reusing a pushed bump branch. git and gh are mocked.
+$script:bumpPrs = @()
+$script:remoteHeads = @()
+$script:remoteCmake = ''
+$script:gitCalls = @()
+$script:ghCreates = @()
+function Invoke-GhJson { param([string[]]$Arguments) return $script:bumpPrs }
+function Find-ReleaseTracker { param([string]$Value) return 4851 }
+function Invoke-Git {
+    param([string[]]$Arguments, [string]$WorkDir = $RepoRoot)
+    $script:gitCalls += , $Arguments
+    switch ($Arguments[0]) {
+        'fetch' { return @() }
+        'ls-remote' { return $script:remoteHeads }
+        'show' { return $script:remoteCmake -split "`n" }
+        'worktree' { throw 'SENTINEL: reached worktree add' }
+        default { throw "unexpected git $($Arguments -join ' ')" }
+    }
+}
+function Invoke-Gh {
+    param([string[]]$Arguments)
+    if ($Arguments[0] -eq 'pr' -and $Arguments[1] -eq 'create') { $script:ghCreates += , $Arguments; return @('https://example.test/pull/1') }
+    throw "unexpected gh $($Arguments -join ' ')"
+}
+function New-BumpPr { param([string]$State, [int]$Number = 7) return [pscustomobject]@{ number = $Number; state = $State; url = "https://example.test/pull/$Number" } }
+function Invoke-Bump {
+    $script:gitCalls = @(); $script:ghCreates = @()
+    $result = [pscustomobject]@{ Output = ''; Error = $null }
+    try { $result.Output = Invoke-BumpStep -Value '0.11.1' -TrackerNumber 4851 6>&1 | Out-String } catch { $result.Error = $_.Exception.Message }
+    return $result
+}
+$script:bumpPrs = @(New-BumpPr 'OPEN')
+$r = Invoke-Bump
+Assert-True ($null -eq $r.Error -and $r.Output -match 'Already open: #7' -and $script:ghCreates.Count -eq 0) "an open bump PR stops the step: $($r.Output) $($r.Error)"
+$script:bumpPrs = @(New-BumpPr 'CLOSED' 6), (New-BumpPr 'MERGED' 5)
+$r = Invoke-Bump
+Assert-True ($null -eq $r.Error -and $r.Output -match 'Already done: #5 \(MERGED\)' -and $script:ghCreates.Count -eq 0) "a merged bump PR is reported as done: $($r.Output) $($r.Error)"
+$script:bumpPrs = @(New-BumpPr 'CLOSED' 6)
+$script:remoteHeads = @()
+$r = Invoke-Bump
+Assert-True ($r.Error -match 'SENTINEL' -and $r.Output -notmatch 'Already') "a closed unmerged PR does not stop the step: $($r.Output) $($r.Error)"
+
+# A pushed branch that holds the bump is reused: straight to gh pr create, no worktree, no push.
+$script:remoteHeads = @('abc123 refs/heads/chore/version-0.11.1')
+$script:remoteCmake = "cmake_minimum_required(VERSION 3.28)`nproject(TaskSmack VERSION 0.11.1 LANGUAGES C CXX)"
+$r = Invoke-Bump
+Assert-True ($null -eq $r.Error -and $script:ghCreates.Count -eq 1) "a pushed bump branch gets its PR: $($r.Output) $($r.Error)"
+$create = $script:ghCreates[0] -join ' '
+Assert-True ($create -match '--head chore/version-0\.11\.1' -and $create -match '--base release/0\.11' -and $create -match '--milestone v0\.11\.1') "pr create arguments: $create"
+Assert-True (@($script:gitCalls | Where-Object { $_[0] -in 'push', 'worktree', 'commit' }).Count -eq 0) 'reusing the branch does not build or push one'
+# A remote branch without the bump stops with a message and touches nothing.
+$script:remoteCmake = 'project(TaskSmack VERSION 0.11.0 LANGUAGES C CXX)'
+$r = Invoke-Bump
+Assert-True ($r.Error -match 'does not hold the bump' -and $r.Error -match 'never force-pushes' -and $script:ghCreates.Count -eq 0) "a stale remote bump branch is refused: $($r.Error)"
+Assert-True (@($script:gitCalls | Where-Object { $_[0] -in 'push', 'worktree', 'branch' }).Count -eq 0) 'a stale remote branch is not pushed over or deleted'
+
 Write-Host 'release tests passed'

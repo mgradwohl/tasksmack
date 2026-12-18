@@ -335,7 +335,13 @@ try {
         & gh release download "v$Version" --repo $Repo --pattern SHA256SUMS --dir $release --clobber
         if ($LASTEXITCODE -ne 0) { throw "gh release download v$Version failed." }
         $date = (& gh release view "v$Version" --repo $Repo --json publishedAt --jq '.publishedAt[:10]')
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($date)) { throw "gh release view v$Version failed (exit $LASTEXITCODE); no release date for the manifests." }
+        # winget-manifest.ps1 refuses an existing manifest folder. Remove only the one this script made for this version
+        # under -WorkDir, so a re-run after a packaging/winget change builds fresh manifests instead of testing old ones.
+        $oldManifests = Join-Path $release "winget\manifests\t\TaskSmack\TaskSmack\$Version"
+        if (Test-Path -LiteralPath $oldManifests) { Remove-Item -LiteralPath $oldManifests -Recurse -Force }
         & (Join-Path $PSScriptRoot 'winget-manifest.ps1') -Version $Version -ReleaseDir $release -ReleaseDate $date
+        if ($LASTEXITCODE -ne 0) { throw "winget-manifest.ps1 failed (exit $LASTEXITCODE); not testing stale manifests in $release." }
         $manifest = Join-Path $release "winget\manifests\t\TaskSmack\TaskSmack\$Version"
         Push-Location $WorkDir
         # -WarningAction Continue: without it, SandboxTest.ps1 asks "Continue with this operation?" about a mapped

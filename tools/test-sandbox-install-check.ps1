@@ -165,4 +165,12 @@ finally {
     Remove-Item -LiteralPath $fixtures -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# The WinGet branch runs inside the script's top level, which can't be mocked, so check its source (#5236): the date
+# lookup and the manifest build are each followed by an exit-code check that throws, and a re-run clears this
+# version's old manifest folder first.
+$source = Get-Content -LiteralPath $script -Raw
+Assert-True ($source -match 'gh release view[^\n]*\n\s*if \(\$LASTEXITCODE -ne 0[^\n]*throw') 'gh release view is followed by an exit-code check that throws'
+Assert-True ($source -match 'winget-manifest\.ps1\x27\)[^\n]*\n\s*if \(\$LASTEXITCODE -ne 0[^\n]*throw') 'winget-manifest.ps1 is followed by an exit-code check that throws'
+Assert-True ($source -match 'Remove-Item -LiteralPath \$oldManifests') 'a re-run clears the version''s old manifest folder'
+
 Write-Host 'sandbox-install-check tests passed'
