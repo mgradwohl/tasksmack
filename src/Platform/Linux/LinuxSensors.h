@@ -283,7 +283,8 @@ readScaled(const std::filesystem::path& dir, const InputFamily& family, unsigned
     std::uint32_t value = 0;
     const char* const first = text.c_str() + start;
     const char* const last = text.c_str() + text.size();
-    if (first == last || std::from_chars(first, last, value, 16).ptr != last)
+    // The error code too: an overflowing class ("0x100000000") is consumed whole but leaves value at 0 (#5269 review).
+    if (const auto [ptr, ec] = std::from_chars(first, last, value, 16); first == last || ec != std::errc{} || ptr != last)
     {
         return std::nullopt;
     }
@@ -406,12 +407,14 @@ using HwmonChipDirs = std::vector<std::pair<unsigned, std::filesystem::path>>;
     return chipDirs;
 }
 
-/// The link facts under @p root (#4876).
-[[nodiscard]] inline SensorLinkFacts readSensorLinkFacts(const std::filesystem::path& root)
+/// The link facts under @p root (#4876) for the chips in @p chipDirs: the list the caller already has, so a sample that
+/// reads the links again lists /sys/class/hwmon once, not twice (#5224).
+[[nodiscard]] inline SensorLinkFacts readSensorLinkFacts(const std::filesystem::path& root,
+                                                         std::span<const std::pair<unsigned, std::filesystem::path>> chipDirs)
 {
     SensorLinkFacts links;
     links.hwmonDisks = diskHwmons(root);
-    for (const auto& [index, dir] : hwmonChipDirs(root).value_or(HwmonChipDirs{}))
+    for (const auto& [index, dir] : chipDirs)
     {
         std::optional<std::string> device = hwmonDeviceTarget(dir);
         std::optional<std::string> address = device.has_value() ? hwmonPciAddress(*device) : std::nullopt;
@@ -426,6 +429,20 @@ using HwmonChipDirs = std::vector<std::pair<unsigned, std::filesystem::path>>;
     }
     links.cpus = readCpuLocations(root);
     return links;
+}
+
+/// The chips in @p chipDirs (hwmonChipDirs()), none when it couldn't be listed, as a span: read without copying them.
+[[nodiscard]] inline std::span<const std::pair<unsigned, std::filesystem::path>>
+chipSpan(const std::optional<HwmonChipDirs>& chipDirs) noexcept
+{
+    return chipDirs.has_value() ? std::span<const std::pair<unsigned, std::filesystem::path>>(*chipDirs)
+                                : std::span<const std::pair<unsigned, std::filesystem::path>>{};
+}
+
+/// The link facts under @p root, listing the chips itself: for a one-off read.
+[[nodiscard]] inline SensorLinkFacts readSensorLinkFacts(const std::filesystem::path& root)
+{
+    return readSensorLinkFacts(root, chipSpan(hwmonChipDirs(root)));
 }
 
 /// Whether @p links knows every hwmon chip in @p chipDirs: a chip added since they were read (a drive or GPU
@@ -453,9 +470,7 @@ inline void readSensorFacts(const std::filesystem::path& root,
     info.available = true;
     info.listed = chipList.has_value();
     // Listed first and sorted by hwmon index, so devices of the same name are numbered in a stable order.
-    const std::span<const std::pair<unsigned, std::filesystem::path>> chipDirs =
-        chipList.has_value() ? std::span<const std::pair<unsigned, std::filesystem::path>>(*chipList)
-                             : std::span<const std::pair<unsigned, std::filesystem::path>>{};
+    const std::span<const std::pair<unsigned, std::filesystem::path>> chipDirs = chipSpan(chipList);
 
     std::set<std::string> hwmonNames;
     std::map<std::string, unsigned> seen;

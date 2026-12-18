@@ -1275,6 +1275,11 @@ TEST(LinuxSensorsTest, ReadSensorFactsReadsTheChipListItIsGiven)
     ASSERT_EQ(info.devices.size(), 1U) << "only the chips in the list given, not a fresh listing";
     EXPECT_EQ(info.devices[0].id, "hwmon2");
 
+    // The links read from the same list: a chip added after it isn't in them either (#5269 review).
+    const LinuxSensors::SensorLinkFacts fromList = LinuxSensors::readSensorLinkFacts(root.path(), LinuxSensors::chipSpan(chips));
+    EXPECT_EQ(fromList.hwmonPci.size(), 1U);
+    EXPECT_TRUE(fromList.hwmonPci.contains("hwmon2"));
+
     SensorsInfo unlisted;
     LinuxSensors::readSensorFacts(root.path(), unlisted, links, std::nullopt);
     EXPECT_FALSE(unlisted.listed);
@@ -1294,6 +1299,8 @@ TEST(LinuxSensorsTest, HwmonLinkHelpersReturnNoneRatherThanASentinel)
     EXPECT_EQ(LinuxSensors::hwmonPciClass(root.path() / "sys/class/hwmon/hwmon1"), std::optional<std::uint32_t>{0U});
     root.write("sys/class/hwmon/hwmon1/device/class", "junk\n");
     EXPECT_EQ(LinuxSensors::hwmonPciClass(root.path() / "sys/class/hwmon/hwmon1"), std::nullopt);
+    root.write("sys/class/hwmon/hwmon1/device/class", "0x100000000\n");
+    EXPECT_EQ(LinuxSensors::hwmonPciClass(root.path() / "sys/class/hwmon/hwmon1"), std::nullopt) << "too big for a class";
 
     EXPECT_EQ(LinuxSensors::hwmonPciAddress("../../../0000:03:00.0"), std::optional<std::string>{"0000:03:00.0"});
     EXPECT_EQ(LinuxSensors::hwmonPciAddress("../../nvme0"), std::nullopt) << "not a PCI function";

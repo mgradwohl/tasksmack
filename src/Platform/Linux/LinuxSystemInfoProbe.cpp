@@ -238,9 +238,9 @@ SensorsInfo LinuxSystemInfoProbe::readSensors()
     const std::optional<LinuxSensors::HwmonChipDirs> chipDirs = LinuxSensors::hwmonChipDirs(m_Root);
     if (!m_SensorLinks.has_value() ||
         now - m_SensorLinksReadAt >= std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS) ||
-        !LinuxSensors::linksCover(*m_SensorLinks, chipDirs.value_or(LinuxSensors::HwmonChipDirs{})))
+        !LinuxSensors::linksCover(*m_SensorLinks, LinuxSensors::chipSpan(chipDirs)))
     {
-        m_SensorLinks = LinuxSensors::readSensorLinkFacts(m_Root);
+        m_SensorLinks = LinuxSensors::readSensorLinkFacts(m_Root, LinuxSensors::chipSpan(chipDirs));
         m_SensorLinksReadAt = now;
     }
     LinuxSensors::readSensorFacts(m_Root, info, *m_SensorLinks, chipDirs);
