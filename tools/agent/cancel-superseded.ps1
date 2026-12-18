@@ -6,8 +6,9 @@
 #   pwsh tools/agent/cancel-superseded.ps1 [-DryRun] [-Repo OWNER/NAME] <PR number>
 #
 # Only runs on the pull request's own branch whose commit isn't its current head are cancelled; the head's runs,
-# and every other branch's, are left alone. Runs are found by branch name, so it refuses a pull request from a fork
-# (its branch name can match one here, a fork's `main` most often) and one whose head is `main` or `release/*`.
+# and every other branch's, are left alone. Runs are found by branch name and kept only when their head is in this
+# repository, so a fork's same-named branch is never touched (#5237). It refuses a pull request from a fork and one
+# whose head is `main` or `release/*`.
 # -DryRun prints what it would cancel. $env:GH overrides the gh executable.
 # Exits 0 when done (or nothing needed cancelling), 2 on a usage error or a refused pull request, 7 when GitHub
 # couldn't be reached or a run that's still going couldn't be cancelled. The head is read again after the runs are
@@ -64,6 +65,9 @@ function Invoke-CancelSuperseded {
         if ($null -eq $text) { return 7 }
         $repo = ($text | ConvertFrom-Json).nameWithOwner
     }
+    # Before any gh call, so a bad name is a usage error: only characters a GitHub name can have, as the .sh's --jq
+    # filter needs.
+    if ($repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') { Stop-Tool 2 "cancel-superseded: not a repository name: $repo" }
 
     $text = Invoke-Gh @('pr', 'view', $pr, '--repo', $repo, '--json', 'headRefName,headRefOid,isCrossRepository')
     if ($null -eq $text) { return 7 }
@@ -78,11 +82,18 @@ function Invoke-CancelSuperseded {
         Stop-Tool 2 "cancel-superseded: #$pr's head is ${headRef}: never cancel that branch's runs"
     }
 
-    $text = Invoke-Gh @('run', 'list', '--repo', $repo, '--branch', $headRef, '--limit', '100', '--json', 'databaseId,headSha,status,workflowName')
+    # Only runs whose head is in this repository (#5237): a fork's pull request on a branch of the same name
+    # (patch-1) lists under that name too, and its CI isn't this pull request's to cancel. gh run list can't say
+    # which repository a run's head came from; the REST API's head_repository can.
+    $text = Invoke-Gh @('api', '--method', 'GET', "repos/$repo/actions/runs", '-f', "branch=$headRef", '-F', 'per_page=100')
     if ($null -eq $text) { return 7 }
     $running = 'queued', 'in_progress', 'waiting', 'pending', 'requested'
-    $listed = if ($text.Trim()) { @($text | ConvertFrom-Json) } else { @() }
-    $runs = @($listed | Where-Object { $_.status -in $running })
+    $parsed = if ($text.Trim()) { $text | ConvertFrom-Json } else { $null }
+    $listed = if ($parsed -and $parsed.PSObject.Properties['workflow_runs']) { @($parsed.workflow_runs | Where-Object { $_ }) } else { @() }
+    $runs = @($listed | Where-Object {
+            $_.status -in $running -and $_.PSObject.Properties['head_repository'] -and $_.head_repository -and
+            [string]$_.head_repository.full_name -ieq $repo
+        })
     # The head again, after the list: a push in between must not have its own new runs cancelled as old ones.
     $text = Invoke-Gh @('pr', 'view', $pr, '--repo', $repo, '--json', 'headRefOid')
     if ($null -eq $text) { return 7 }
@@ -92,9 +103,9 @@ function Invoke-CancelSuperseded {
     $count = 0
     $failed = 0
     foreach ($run in $runs) {
-        $id = [string]$run.databaseId
-        $sha = [string]$run.headSha
-        $workflow = [string]$run.workflowName
+        $id = [string]$run.id
+        $sha = [string]$run.head_sha
+        $workflow = [string]$run.name
         if (-not $id -or $sha -eq $headSha -or $sha -eq $nowHead) { continue }
         $count++
         $short = $sha.Substring(0, [Math]::Min(8, $sha.Length))
