@@ -1228,9 +1228,7 @@ TEST(LinuxSensorsTest, KeptLinksCoverOnlyTheChipsTheyWereReadWith)
     root.write("sys/block/nvme0n1/device/hwmon2/name", "nvme\n");
     const LinuxSensors::SensorLinkFacts links = LinuxSensors::readSensorLinkFacts(root.path());
 
-    bool listed = false;
-    EXPECT_TRUE(LinuxSensors::linksCover(links, LinuxSensors::hwmonChipDirs(root.path(), listed)));
-    EXPECT_TRUE(listed);
+    EXPECT_TRUE(LinuxSensors::linksCover(links, LinuxSensors::hwmonChipDirs(root.path()).value()));
     SensorsInfo info;
     LinuxSensors::readSensorFacts(root.path(), info, links);
     ASSERT_EQ(info.devices.size(), 1U);
@@ -1244,17 +1242,68 @@ TEST(LinuxSensorsTest, KeptLinksCoverOnlyTheChipsTheyWereReadWith)
     std::filesystem::create_directory_symlink(reused.path() / "sys/devices/nvme0", reused.path() / "sys/class/hwmon/hwmon2/device");
     reused.write("sys/devices/nvme0/class", "0x010802\n");
     const LinuxSensors::SensorLinkFacts before = LinuxSensors::readSensorLinkFacts(reused.path());
-    EXPECT_TRUE(LinuxSensors::linksCover(before, LinuxSensors::hwmonChipDirs(reused.path(), listed)));
+    EXPECT_TRUE(LinuxSensors::linksCover(before, LinuxSensors::hwmonChipDirs(reused.path()).value()));
     std::filesystem::remove(reused.path() / "sys/class/hwmon/hwmon2/device");
     reused.write("sys/devices/gpu0/class", "0x030000\n");
     std::filesystem::create_directory_symlink(reused.path() / "sys/devices/gpu0", reused.path() / "sys/class/hwmon/hwmon2/device");
-    EXPECT_FALSE(LinuxSensors::linksCover(before, LinuxSensors::hwmonChipDirs(reused.path(), listed)));
+    EXPECT_FALSE(LinuxSensors::linksCover(before, LinuxSensors::hwmonChipDirs(reused.path()).value()));
 #endif
 
     // A second drive plugged in: its chip isn't in the kept links, so the probe reads them again.
     root.write("sys/class/hwmon/hwmon7/name", "drivetemp\n");
     root.write("sys/class/hwmon/hwmon7/temp1_input", "35000\n");
-    EXPECT_FALSE(LinuxSensors::linksCover(links, LinuxSensors::hwmonChipDirs(root.path(), listed)));
+    EXPECT_FALSE(LinuxSensors::linksCover(links, LinuxSensors::hwmonChipDirs(root.path()).value()));
+}
+
+// #5224: the probe lists /sys/class/hwmon once a sample and hands that list to readSensorFacts(); without one (the
+// directory can't be listed) the sensors are unlisted.
+TEST(LinuxSensorsTest, ReadSensorFactsReadsTheChipListItIsGiven)
+{
+    const FixtureRoot root;
+    root.write("sys/class/hwmon/hwmon2/name", "nvme\n");
+    root.write("sys/class/hwmon/hwmon2/temp1_input", "41850\n");
+    const LinuxSensors::SensorLinkFacts links = LinuxSensors::readSensorLinkFacts(root.path());
+    const std::optional<LinuxSensors::HwmonChipDirs> chips = LinuxSensors::hwmonChipDirs(root.path());
+    ASSERT_TRUE(chips.has_value());
+    ASSERT_EQ(chips->size(), 1U);
+
+    root.write("sys/class/hwmon/hwmon5/name", "drivetemp\n"); // added after the list was taken
+    root.write("sys/class/hwmon/hwmon5/temp1_input", "35000\n");
+    SensorsInfo info;
+    LinuxSensors::readSensorFacts(root.path(), info, links, chips);
+    EXPECT_TRUE(info.listed);
+    ASSERT_EQ(info.devices.size(), 1U) << "only the chips in the list given, not a fresh listing";
+    EXPECT_EQ(info.devices[0].id, "hwmon2");
+
+    // The links read from the same list: a chip added after it isn't in them either (#5269 review).
+    const LinuxSensors::SensorLinkFacts fromList = LinuxSensors::readSensorLinkFacts(root.path(), LinuxSensors::chipSpan(chips));
+    EXPECT_EQ(fromList.hwmonPci.size(), 1U);
+    EXPECT_TRUE(fromList.hwmonPci.contains("hwmon2"));
+
+    SensorsInfo unlisted;
+    LinuxSensors::readSensorFacts(root.path(), unlisted, links, std::nullopt);
+    EXPECT_FALSE(unlisted.listed);
+    EXPECT_TRUE(unlisted.devices.empty());
+    EXPECT_FALSE(LinuxSensors::hwmonChipDirs(root.path() / "nothing").has_value());
+}
+
+// #5224: the hwmon link helpers say "none" with an empty optional, so a real PCI class of 0 (a pre-2.0
+// "unclassified" function) isn't taken for unread.
+TEST(LinuxSensorsTest, HwmonLinkHelpersReturnNoneRatherThanASentinel)
+{
+    const FixtureRoot root;
+    root.write("sys/class/hwmon/hwmon1/name", "x\n");
+    EXPECT_EQ(LinuxSensors::hwmonDeviceTarget(root.path() / "sys/class/hwmon/hwmon1"), std::nullopt) << "no device link";
+    EXPECT_EQ(LinuxSensors::hwmonPciClass(root.path() / "sys/class/hwmon/hwmon1"), std::nullopt) << "no class file";
+    root.write("sys/class/hwmon/hwmon1/device/class", "0x000000\n");
+    EXPECT_EQ(LinuxSensors::hwmonPciClass(root.path() / "sys/class/hwmon/hwmon1"), std::optional<std::uint32_t>{0U});
+    root.write("sys/class/hwmon/hwmon1/device/class", "junk\n");
+    EXPECT_EQ(LinuxSensors::hwmonPciClass(root.path() / "sys/class/hwmon/hwmon1"), std::nullopt);
+    root.write("sys/class/hwmon/hwmon1/device/class", "0x100000000\n");
+    EXPECT_EQ(LinuxSensors::hwmonPciClass(root.path() / "sys/class/hwmon/hwmon1"), std::nullopt) << "too big for a class";
+
+    EXPECT_EQ(LinuxSensors::hwmonPciAddress("../../../0000:03:00.0"), std::optional<std::string>{"0000:03:00.0"});
+    EXPECT_EQ(LinuxSensors::hwmonPciAddress("../../nvme0"), std::nullopt) << "not a PCI function";
 }
 
 TEST(LinuxSensorsTest, PciAddressShape)

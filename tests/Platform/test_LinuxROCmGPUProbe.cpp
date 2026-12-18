@@ -3,6 +3,7 @@
 #include "Platform/GPUTypes.h"
 #include "Platform/GpuMockLibraryTestUtils.h"
 #include "Platform/Linux/AmdApu.h"
+#include "Platform/Linux/PciRuntimePm.h"
 #include "Platform/Linux/ROCmGPUProbe.h"
 #include "Platform/Linux/ROCmGPUProbeMath.h"
 #include "Platform/ScopedTempDir.h"
@@ -538,6 +539,13 @@ TEST(ROCmGPUProbeMathTest, SysfsPciAddressUnpacksTheBdfId)
     EXPECT_EQ(ROCmGPUProbeMath::sysfsPciAddress(0x0300ULL), "0000:03:00.0");
     EXPECT_EQ(ROCmGPUProbeMath::sysfsPciAddress(9001ULL), "0000:23:05.1"); // 0x2329
     EXPECT_EQ(ROCmGPUProbeMath::sysfsPciAddress((1ULL << 32U) | 0xC100ULL), "0001:c1:00.0");
+    // #5224: one decoding: the sysfs name is pciLocation()'s, so the two can't name different devices.
+    for (const std::uint64_t bdf : {0x0300ULL, 9001ULL, (1ULL << 32U) | 0xC100ULL, (0xABCDULL << 32U) | 0xFFFFULL})
+    {
+        const PciLocation location = ROCmGPUProbeMath::pciLocation(bdf);
+        EXPECT_EQ(ROCmGPUProbeMath::sysfsPciAddress(bdf),
+                  PciRuntimePm::pciAddress(location.domain.value_or(0U), location.bus, location.device, location.function.value_or(0U)));
+    }
 }
 
 // The same id as GPUInfo::pciLocation, which ties a ROCm GPU to its amdgpu hwmon chip (#4876).
