@@ -255,6 +255,25 @@ class PrGateTests(FakeGhCase):
         self.assertIn("HTTP 502", result.stderr)
         self.assertFalse(self.called("pr merge"))
 
+    def test_a_gh_without_pr_checks_json_stops_at_once_and_says_so(self):
+        # #5248: Ubuntu's gh 2.46 has no pr checks --json; asking again can't help, and the usage text it prints
+        # ends in a blank line, which left the old message empty.
+        answer = {"out": "", "err": "unknown flag: --json\n\nUsage:  gh pr checks [<number>] [flags]\n\n", "code": 1}
+        rules = self.rules([answer])
+        rules.insert(0, {"match": ["--version"], "answers": [ok("gh version 2.46.0 (2025-12-13 Ubuntu 2.46.0-4)\n")]})
+        result = self.gate(rules, "4900")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("gh version 2.46.0", result.stderr)
+        self.assertIn("pr checks --json", result.stderr)
+        self.assertEqual(sum("pr checks" in " ".join(call) for call in self.calls()), 1)
+        self.assertFalse(self.called("pr merge"))
+
+    def test_an_unanswered_checks_read_keeps_the_first_line_that_says_something(self):
+        answer = {"out": "", "err": "\nHTTP 502: Bad Gateway\nsome detail\n\n", "code": 1}
+        result = self.gate(self.rules([answer]), "4900")
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertIn("-- HTTP 502: Bad Gateway", result.stderr)
+
     def test_one_failed_checks_read_is_retried(self):
         failed = {"out": "", "err": "HTTP 502: Bad Gateway\n", "code": 1}
         result = self.gate(self.rules([failed, checks(("pass", "build"))]), "4900")

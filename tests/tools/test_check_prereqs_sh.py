@@ -273,6 +273,50 @@ class CheckPrereqsLlvmRowTests(CheckerTestBase):
         path = self.stub("llvm-cov", "Ubuntu LLVM version 21.1.8")
         self.assertEqual(self.row(self.run_checker(), "llvm-cov"), f"llvm-cov: 21 ({path}) - minimum required 23")
 
+class CheckPrereqsGhTests(CheckerTestBase):
+    """gh's row (#5248): the merge gate reads checks with gh pr checks --json, which Ubuntu's gh 2.46 lacks."""
+
+    def stub_gh(self, version, checks_help):
+        stub = self.bin / "gh"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f'if [ "$1" = "--version" ]; then echo "gh version {version} (2025-12-13)"; exit 0; fi\n'
+            f'if [ "$1 $2 $3" = "pr checks --help" ]; then printf "%s\\n" "{checks_help}"; exit 0; fi\n'
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+    def gh_row(self, out):
+        rows = [line for line in out.splitlines() if line.startswith("gh: ")]
+        self.assertEqual(len(rows), 1, out)
+        return rows[0]
+
+    def test_a_gh_with_pr_checks_json_is_fine(self):
+        self.stub_gh("2.108.0", "--json fields   Output JSON with the specified fields")
+        row = self.gh_row(self.run_checker())
+        self.assertIn("2.108.0", row)
+        self.assertNotIn("pr-gate.sh needs", row)
+
+    def test_a_gh_without_pr_checks_json_warns_with_the_install_hint(self):
+        self.stub_gh("2.46.0", "--watch   Watch checks until they finish")
+        out = self.run_checker()
+        self.assertIn("has no 'pr checks --json'", self.gh_row(out))
+        self.assertIn("install_linux.md", out)
+
+    def test_a_broken_gh_only_warns_and_the_checker_goes_on(self):
+        # Copilot on #5259: a gh whose --version fails mustn't end the checker under set -euo pipefail.
+        stub = self.bin / "gh"
+        stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+        row = self.gh_row(self.run_checker())  # run_checker asserts the summary and the later checks ran
+        self.assertIn("unrecognized version", row)
+        self.assertIn("has no 'pr checks --json'", row)
+
+    def test_no_gh_is_optional(self):
+        self.assertIn("not found (optional", self.gh_row(self.run_checker()))
+
+
 
 if __name__ == "__main__":
     unittest.main()
