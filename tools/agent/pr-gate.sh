@@ -63,6 +63,9 @@ set -euo pipefail
 # empty field between two tabs would vanish and shift the rest.
 readonly SEP=$'\x1f'
 readonly LOCK_MINUTES=10
+# How long one holder of the merging lock is waited for; tests shorten it (TASKSMACK_GATE_LOCK_SECONDS).
+readonly LOCK_WAIT_SECONDS="${TASKSMACK_GATE_LOCK_SECONDS:-$((LOCK_MINUTES * 60))}"
+readonly HEAVY_DISPATCHES=3 # Heavy Checks runs the gate dispatches on one head that may finish without benchmarking (#5237)
 readonly CHECKS_TRIES=4 # polls in a row gh pr checks may fail to answer before the gate stops with exit 7
 readonly HEAVY_WORKFLOW="heavy-checks.yml"
 readonly HELD_LABEL="held by gate"
@@ -213,15 +216,38 @@ heavy_checks() {
         fi
     done <<<"${runs}"
 
-    # Nothing to go on: dispatch one, once per head, and wait for it.
+    # Nothing to go on: dispatch one and wait for it. Every run on this head has finished without benchmarking (one
+    # still going returned above), so the record keeps how many there were at each dispatch: "sha count" per line.
+    # More finished since the last dispatch means that run ended without a verdict (push-scope failed, or
+    # concurrency cancelled it), and it's dispatched again, up to HEAVY_DISPATCHES times, rather than waited for
+    # until the timeout (#5237).
     HEAVY="wait"
-    if grep -qxF -- "${HEAD_SHA}" "${HEAVY_RECORD}" 2>/dev/null; then
+    local finished=0 dispatched=0 last_count="" rec_sha rec_count
+    while IFS="${SEP}" read -r id sha status url; do
+        [[ "${sha}" != "${HEAD_SHA}" ]] || finished=$((finished + 1))
+    done <<<"${runs}"
+    if [[ -f "${HEAVY_RECORD}" ]]; then
+        # A line from before #5237 has no count: it's read as 0.
+        while read -r rec_sha rec_count; do
+            [[ "${rec_sha}" == "${HEAD_SHA}" ]] || continue
+            dispatched=$((dispatched + 1))
+            last_count="${rec_count:-0}"
+        done <"${HEAVY_RECORD}"
+    fi
+    if ((dispatched > 0)) && ((finished <= last_count)); then
         log "waiting for the Heavy Checks run dispatched on this head to start"
         return 0
     fi
+    if ((dispatched >= HEAVY_DISPATCHES)); then
+        die 1 "Heavy Checks ran ${dispatched} time(s) on head ${HEAD_SHA:0:8} and never benchmarked it; look at its runs (scope benchmark) on ${HEAD_REF}"
+    fi
     gh_retry workflow run "${HEAVY_WORKFLOW}" --repo "${REPO}" --ref "${HEAD_REF}" -f scope=benchmark >/dev/null
-    echo "${HEAD_SHA}" >>"${HEAVY_RECORD}"
-    log "performance: no Heavy Checks benchmarks on this head; dispatched a run (scope benchmark) on ${HEAD_REF}, waiting"
+    echo "${HEAD_SHA} ${finished}" >>"${HEAVY_RECORD}"
+    if ((dispatched > 0)); then
+        log "performance: the Heavy Checks run dispatched on this head finished without benchmarking; dispatched another (${HEAD_REF}), waiting"
+    else
+        log "performance: no Heavy Checks benchmarks on this head; dispatched a run (scope benchmark) on ${HEAD_REF}, waiting"
+    fi
 }
 
 # pass, fail or none for Heavy Checks run $1's benchmarks: its benchmark-regression job, and the second runner when
@@ -326,7 +352,7 @@ main() {
     HEAD_REF="${head_ref}"
     BASE="${base}"
     HEAVY_RECORD="${state}/heavy-${key}"
-    local reruns_file="${state}/reruns-${key}" green_polls=0 lock_since="" check_failures=0 checks_err="${state}/checks-err-${key}"
+    local reruns_file="${state}/reruns-${key}" green_polls=0 lock_since="" lock_holders="" check_failures=0 checks_err="${state}/checks-err-${key}"
     while true; do
         local now now_head now_state
         now="$(gh_retry pr view "${PR}" --repo "${repo}" --json headRefOid,state --jq '[.headRefOid, .state] | join("\u001f")')"
@@ -408,7 +434,7 @@ main() {
                     continue
                 fi
                 # A job cancelled at its timeout has no failed step's log: read the whole job's instead.
-                if [[ -z "${job_log//[[:space:]]/}" ]] &&
+                if [[ ! "${job_log}" =~ [^[:space:]] ]] &&
                     ! job_log="$(gh_try run view "${run_id}" --repo "${repo}" --job "${job_id}" --log)"; then
                     real+=("${label}: its log couldn't be read ($(grep -v '^[[:space:]]*$' "${ERRFILE}" | tail -n 1 || true)) (${url})")
                     continue
@@ -499,9 +525,13 @@ main() {
                         if [[ -z "${holders// /}" ]]; then
                             break
                         fi
-                        [[ -n "${lock_since}" ]] || lock_since="${SECONDS}"
-                        if ((SECONDS - lock_since >= LOCK_MINUTES * 60)); then
-                            log "#${holders% } has held the merging lock for ${LOCK_MINUTES} min; going ahead"
+                        # The wait is per holder (#5237): a new one gets the whole wait, not what's left of the last's.
+                        if [[ "${holders}" != "${lock_holders}" ]]; then
+                            lock_holders="${holders}"
+                            lock_since="${SECONDS}"
+                        fi
+                        if ((SECONDS - lock_since >= LOCK_WAIT_SECONDS)); then
+                            log "#${holders% } has held the merging lock for $((LOCK_WAIT_SECONDS / 60)) min; going ahead"
                             break
                         fi
                         log "waiting for #${holders% } to finish merging (the merging lock)"

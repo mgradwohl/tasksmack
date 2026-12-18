@@ -6,8 +6,9 @@
 #   tools/agent/cancel-superseded.sh [--dry-run] [--repo OWNER/NAME] <PR number>
 #
 # Only runs on the pull request's own branch whose commit isn't its current head are cancelled; the head's runs,
-# and every other branch's, are left alone. Runs are found by branch name, so it refuses a pull request from a fork
-# (its branch name can match one here, a fork's `main` most often) and one whose head is `main` or `release/*`.
+# and every other branch's, are left alone. Runs are found by branch name and kept only when their head is in this
+# repository, so a fork's same-named branch is never touched (#5237). It refuses a pull request from a fork and one
+# whose head is `main` or `release/*`.
 # --dry-run prints what it would cancel. GH overrides the gh executable.
 # Exits 0 when done (or nothing needed cancelling), 2 on a usage error or a refused pull request, 7 when GitHub
 # couldn't be reached or a run that's still going couldn't be cancelled. The head is read again after the runs are
@@ -49,9 +50,14 @@ main() {
         exit 2
     fi
 
+    # gh api's --jq takes no --arg, so the name goes into the filter: only characters a GitHub name can have.
+    [[ "${repo}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "cancel-superseded: not a repository name: ${repo}" >&2; exit 2; }
+    # Only runs whose head is in this repository (#5237): a fork's pull request on a branch of the same name
+    # (patch-1) lists under that name too, and its CI isn't this pull request's to cancel. gh run list can't say
+    # which repository a run's head came from; the REST API's head_repository can.
     local runs
-    runs="$("${gh}" run list --repo "${repo}" --branch "${head_ref}" --limit 100 --json databaseId,headSha,status,workflowName \
-        --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") | [.databaseId, .headSha, .workflowName] | map(tostring) | join("\u001f")')" || exit 7
+    runs="$("${gh}" api --method GET "repos/${repo}/actions/runs" -f branch="${head_ref}" -F per_page=100 \
+        --jq '.workflow_runs[] | select(.head_repository.full_name == "'"${repo}"'") | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") | [.id, .head_sha, .name] | map(tostring) | join("\u001f")')" || exit 7
     # The head again, after the list: a push in between must not have its own new runs cancelled as old ones.
     local now_head
     now_head="$("${gh}" pr view "${pr}" --repo "${repo}" --json headRefOid --jq .headRefOid)" || exit 7
