@@ -51,22 +51,24 @@ constexpr auto NT_SHARING_VIOLATION = static_cast<NTSTATUS>(0xC0000043L);
 }
 
 /// Folder @p name in the held @p parent, opened to be listed and, once empty, deleted, and held: no one else can rename
-/// or delete it meanwhile. A link is refused.
-[[nodiscard]] std::expected<UniqueHandle, std::string> holdFolder(HANDLE parent, std::wstring_view name, bool& missing)
+/// or delete it meanwhile. A link is refused. No value in the result means the folder isn't there.
+[[nodiscard]] std::expected<std::optional<UniqueHandle>, std::string> holdFolder(HANDLE parent, std::wstring_view name)
 {
     constexpr ACCESS_MASK ACCESS = DELETE | READ_CONTROL | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    missing = false;
     auto opened = openRelative(parent, name, {.access = ACCESS});
     if (!opened.has_value())
     {
-        missing = isNotFound(opened.error());
+        if (isNotFound(opened.error()))
+        {
+            return std::nullopt;
+        }
         return std::unexpected(std::format("{} can't be opened: {}", WinString::wideToUtf8(name), ntStatusText(opened.error())));
     }
     if (isPlainFolder(opened->handle.get()) != std::optional<bool>{true})
     {
         return std::unexpected(std::format("{} is a link, or no folder", WinString::wideToUtf8(name)));
     }
-    return std::move(opened->handle);
+    return std::optional<UniqueHandle>{std::move(opened->handle)};
 }
 
 /// The names of the files, not folders, in the held @p folder.
@@ -165,9 +167,9 @@ void removeElevatedLog(const Folders& folders)
     }
     const auto held = [](HANDLE parent, std::wstring_view name) -> std::optional<UniqueHandle>
     {
-        bool missing = false;
-        auto folder = holdFolder(parent, name, missing);
-        if (!folder.has_value() || ownerIsSystemOrAdministratorsOrTrustedInstaller(folder->get()) != std::optional<bool>{true})
+        auto folder = holdFolder(parent, name);
+        if (!folder.has_value() || !folder->has_value() ||
+            ownerIsSystemOrAdministratorsOrTrustedInstaller((*folder)->get()) != std::optional<bool>{true})
         {
             return std::nullopt;
         }
@@ -226,15 +228,15 @@ void removeElevatedLog(const Folders& folders)
         }
         return {};
     };
-    bool noThemes = false;
-    const auto themes = holdFolder(folder, THEMES_FOLDER, noThemes);
-    if (!themes.has_value() && !noThemes)
+    const auto themes = holdFolder(folder, THEMES_FOLDER);
+    if (!themes.has_value())
     {
         return std::unexpected(themes.error());
     }
-    if (themes.has_value())
+    const bool hasThemes = themes->has_value();
+    if (hasThemes)
     {
-        if (auto opened = open(themes->get(), [](std::wstring_view name) { return isNamed(name, L"", L".toml"); }); !opened.has_value())
+        if (auto opened = open((*themes)->get(), [](std::wstring_view name) { return isNamed(name, L"", L".toml"); }); !opened.has_value())
         {
             return opened;
         }
@@ -258,9 +260,9 @@ void removeElevatedLog(const Folders& folders)
     {
         return std::unexpected(std::string("Windows refused to delete some of the files; the others are gone"));
     }
-    if (themes.has_value())
+    if (hasThemes)
     {
-        static_cast<void>(deleteThroughHandle(themes->get())); // refused while it holds anything: the user's own
+        static_cast<void>(deleteThroughHandle((*themes)->get())); // refused while it holds anything: the user's own
     }
     if (lock.has_value())
     {
@@ -283,21 +285,25 @@ void removeElevatedLog(const Folders& folders)
     {
         return std::unexpected("the account's application data folder isn't a plain folder in its profile");
     }
-    bool missing = false;
-    const auto folder = holdFolder(roaming->get(), SETTINGS_FOLDER, missing);
-    if (!folder.has_value())
+    const auto heldFolder = holdFolder(roaming->get(), SETTINGS_FOLDER);
+    if (!heldFolder.has_value())
     {
-        return missing ? std::expected<void, std::string>{} : std::unexpected(folder.error());
+        return std::unexpected(heldFolder.error());
     }
-    if (ownerAcceptable(folder->get()) != std::optional<bool>{true})
+    if (!heldFolder->has_value())
+    {
+        return {}; // nothing to remove
+    }
+    const UniqueHandle& folder = **heldFolder;
+    if (ownerAcceptable(folder.get()) != std::optional<bool>{true})
     {
         return std::unexpected("another account owns the settings folder");
     }
-    if (auto emptied = emptySettingsFolder(folder->get()); !emptied.has_value())
+    if (auto emptied = emptySettingsFolder(folder.get()); !emptied.has_value())
     {
         return emptied;
     }
-    static_cast<void>(deleteThroughHandle(folder->get())); // refused while it holds anything: the user's own
+    static_cast<void>(deleteThroughHandle(folder.get())); // refused while it holds anything: the user's own
     return {};
 }
 
