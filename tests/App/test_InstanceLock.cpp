@@ -155,27 +155,42 @@ TEST_F(InstanceLockTest, AConstructorThatThrowsKeepsNoLock)
     // A name longer than the standard library's small-string buffer, so taking the name after the folder's lock is
     // taken allocates too: the throw that path reaches is the one that leaked the folder's lock.
     const auto path = m_Dir / "tasksmack-instance-lock-with-a-long-name.lock";
-    int throws = 0;
-    for (std::int64_t failing = 0; failing < 1000; ++failing)
+    const auto sweep = [&path](const InstanceLock::Testing& testing)
     {
-        SCOPED_TRACE(failing);
-        try
+        int throws = 0;
+        for (std::int64_t failing = 0; failing < 1000; ++failing)
         {
-            TestSupport::armAllocationFailure(failing);
-            const InstanceLock lock(path);
-            TestSupport::armAllocationFailure(-1);
-            EXPECT_EQ(lock.status(), InstanceLock::Status::Acquired) << lock.error();
-            break; // no allocation left to fail
+            SCOPED_TRACE(failing);
+            try
+            {
+                TestSupport::armAllocationFailure(failing);
+                const InstanceLock lock(path, testing);
+                TestSupport::armAllocationFailure(-1);
+                EXPECT_EQ(lock.status(), InstanceLock::Status::Acquired) << lock.error();
+                break; // no allocation left to fail
+            }
+            catch (const std::bad_alloc&)
+            {
+                TestSupport::armAllocationFailure(-1);
+                ++throws;
+                const InstanceLock next(path);
+                ASSERT_EQ(next.status(), InstanceLock::Status::Acquired) << "a lock taken before the throw was kept";
+            }
         }
-        catch (const std::bad_alloc&)
-        {
-            TestSupport::armAllocationFailure(-1);
-            ++throws;
-            const InstanceLock next(path);
-            ASSERT_EQ(next.status(), InstanceLock::Status::Acquired) << "a lock taken before the throw was kept";
-        }
+        EXPECT_GT(throws, 0);
+    };
+    {
+        SCOPED_TRACE("default options");
+        sweep({});
     }
-    EXPECT_GT(throws, 0);
+    // The #5270 review: run as root for a user whose file can't be handed over, the constructor also builds a warning
+    // after both locks are held, so a throw there must let the file's lock go too.
+    if (::geteuid() != 0)
+    {
+        SCOPED_TRACE("as root, the hand-over failing");
+        std::ofstream(path) << "";
+        sweep(InstanceLock::Testing{.effectiveUid = 0, .failChown = true});
+    }
 #endif
 }
 
