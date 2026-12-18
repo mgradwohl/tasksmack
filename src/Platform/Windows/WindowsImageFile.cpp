@@ -17,7 +17,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
-#include <aclapi.h>   // GetSecurityInfo (userCouldHaveChanged())
+#include <aclapi.h>   // GetSecurityInfo (whoCouldHavePlaced())
 #include <appmodel.h> // GetPackageFullName (isPackagedProcess())
 #include <psapi.h>    // GetMappedFileNameW (K32GetMappedFileNameW, in kernel32)
 #include <winternl.h> // PROCESS_BASIC_INFORMATION (the PEB's address, #4075)
@@ -454,15 +454,31 @@ bool ownerKeepsBinding(PSID owner) noexcept
     return owner != nullptr && IsValidSid(owner) != 0 && (IsWellKnownSid(owner, WinLocalSystemSid) != 0 || isTrustedInstaller(owner));
 }
 
-bool userCouldHaveChanged(HANDLE object, PlacedObject kind)
+bool ownerIsAdministrators(PSID owner) noexcept
+{
+    return owner != nullptr && IsValidSid(owner) != 0 && IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0;
+}
+
+PlacedBy whoCouldHavePlaced(HANDLE object, PlacedObject kind)
 {
     const std::optional<ObjectSecurity> security = objectSecurity(object);
     const UniqueHandle token = identificationToken();
-    if (!security.has_value() || !token || !ownerKeepsBinding(security->owner))
+    if (!security.has_value() || !token)
     {
-        return true;
+        return PlacedBy::User;
     }
-    return grantsAny(*security, token.get(), changeRights(kind));
+    // Any owner but these is the user's own or one it could be (#4075): the owner gets WRITE_DAC whatever the DACL
+    // says, unless OWNER RIGHTS takes it away, which a same-user process can set on a file of its own.
+    const bool windows = ownerKeepsBinding(security->owner);
+    if (!windows && !ownerIsAdministrators(security->owner))
+    {
+        return PlacedBy::User;
+    }
+    if (grantsAny(*security, token.get(), changeRights(kind)))
+    {
+        return PlacedBy::User;
+    }
+    return windows ? PlacedBy::Windows : PlacedBy::Administrators;
 }
 
 std::span<const DWORD> changeRights(PlacedObject kind) noexcept
@@ -501,7 +517,7 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .compareObjectHandles = compareObjectHandlesFunction(),
         .localFile = systemLocalFileFunctions(),
         .reOpenFile = &ReOpenFile,
-        .userCouldHaveChanged = &userCouldHaveChanged,
+        .whoCouldHavePlaced = &whoCouldHavePlaced,
         .getPackageFullName = &GetPackageFullName,
     };
 }
@@ -839,22 +855,24 @@ struct FsAttributeInformation
 /// The refusal for a file TaskSmack's user could have put where the process was started from.
 constexpr std::string_view COULD_HAVE_PLACED = "TaskSmack's account could have put the file at the name it was started from";
 
-/// Why the file at @p started (the NT name the process was created from) isn't the file @p held, or one TaskSmack's
-/// user couldn't have put there (#4075), or nullopt when it is both. The name proves only which file is there now: a
-/// process can rename its own exe away and put another file there. So every folder from the volume's root down is
-/// opened by a handle relative to the one above it (no link followed, so a folder swapped at its name since isn't
-/// read), and must be owned by TrustedInstaller or LocalSystem and not let the user add, remove or rename what is in it
-/// (userCouldHaveChanged()); then the file, opened relative to its folder, must be the held one and pass the same
-/// owner rule and not be the user's to change. A folder the user may not open at all (C:\Program Files\WindowsApps)
-/// passes only under a checked folder and when each change, tried on its own, is refused; below it names are opened
-/// whole, through folders the user can't change. Anything else that can't be opened or read refuses it.
-[[nodiscard]] std::optional<std::string>
-placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const FileIdentity& held)
+/// Who could have put the file at @p started (the NT name the process was created from), when it is the file @p held
+/// and one TaskSmack's user couldn't have put there (#4075): PlacedBy::Windows when Windows placed everything on the
+/// way, PlacedBy::Administrators when an administrator owns any of it (#5239, not confirmed). Else why not. The name
+/// proves only which file is there now: a process can rename its own exe away and put another file there. So every
+/// folder from the volume's root down is opened by a handle relative to the one above it (no link followed, so a folder
+/// swapped at its name since isn't read), and must be owned by TrustedInstaller, LocalSystem or Administrators and not
+/// let the user add, remove or rename what is in it (whoCouldHavePlaced()); then the file, opened relative to its
+/// folder, must be the held one and pass the same owner rule and not be the user's to change. A folder the user may not
+/// open at all (C:\Program Files\WindowsApps) passes only under a checked folder and when each change, tried on its
+/// own, is refused; below it names are opened whole, through folders the user can't change. Anything else that can't
+/// be opened or read refuses it.
+[[nodiscard]] std::expected<PlacedBy, std::string>
+placement(const ImageFileFunctions& fns, std::wstring_view started, const FileIdentity& held)
 {
     const std::optional<SplitNtName> split = splitNtName(started);
     if (!split.has_value())
     {
-        return std::string("the name it was started from can't be read");
+        return std::unexpected(std::string("the name it was started from can't be read"));
     }
     constexpr ULONG SHARE_ALL = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     constexpr LocalFileAccess FOLDER_ACCESS{
@@ -871,22 +889,29 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
         .directory = false,
         .probe = false,
     };
-    const auto couldChange = [&fns](HANDLE object, PlacedObject kind)
+    // Windows until an administrator's object is met on the way; the user's refuses the image at once.
+    PlacedBy placedBy = PlacedBy::Windows;
+    const auto couldChange = [&fns, &placedBy](HANDLE object, PlacedObject kind)
     {
-        return fns.userCouldHaveChanged == nullptr || fns.userCouldHaveChanged(object, kind);
+        const PlacedBy by = fns.whoCouldHavePlaced == nullptr ? PlacedBy::User : fns.whoCouldHavePlaced(object, kind);
+        if (by == PlacedBy::Administrators)
+        {
+            placedBy = PlacedBy::Administrators;
+        }
+        return by == PlacedBy::User;
     };
     std::expected<UniqueHandle, std::string> root = openNtName(fns, split->root, FOLDER_ACCESS);
     if (!root.has_value())
     {
-        return std::format("the folder it was started from can't be opened: {}", root.error());
+        return std::unexpected(std::format("the folder it was started from can't be opened: {}", root.error()));
     }
     if (!isFixedDiskWithPermissions(fns, root->get()))
     {
-        return std::string("its volume isn't a fixed disk that keeps file permissions");
+        return std::unexpected(std::string("its volume isn't a fixed disk that keeps file permissions"));
     }
     if (couldChange(root->get(), PlacedObject::VolumeRoot))
     {
-        return std::string(COULD_HAVE_PLACED);
+        return std::unexpected(std::string(COULD_HAVE_PLACED));
     }
     // The folder last opened, or none after one TaskSmack may not open at all (WindowsApps, which its user can't
     // open): below that, each is opened by its whole name, which only checked folders lead to.
@@ -911,7 +936,7 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
             // refusal of every one lets it pass.
             if (!denied || !parentChecked)
             {
-                return std::format("the folder it was started from can't be opened: {}", describeLocalFileError(error));
+                return std::unexpected(std::format("the folder it was started from can't be opened: {}", describeLocalFileError(error)));
             }
             for (const DWORD change : FOLDER_CHANGES)
             {
@@ -920,7 +945,7 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
                 if (tried.has_value() || tried.error().reason != LocalFileRefusal::OpenFailed ||
                     tried.error().status != STATUS_ACCESS_DENIED_VALUE)
                 {
-                    return std::string(COULD_HAVE_PLACED);
+                    return std::unexpected(std::string(COULD_HAVE_PLACED));
                 }
             }
             folder = UniqueHandle(nullptr);
@@ -930,7 +955,7 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
         {
             if (couldChange(next->get(), PlacedObject::Folder))
             {
-                return std::string(COULD_HAVE_PLACED);
+                return std::unexpected(std::string(COULD_HAVE_PLACED));
             }
             folder = std::move(*next);
             parentChecked = true;
@@ -941,23 +966,26 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
     const std::expected<UniqueHandle, LocalFileError> there = open(split->names.back(), FILE_ACCESS);
     if (!there.has_value())
     {
-        return std::format("the file at the name it was started from can't be opened: {}", describeLocalFileError(there.error()));
+        return std::unexpected(
+            std::format("the file at the name it was started from can't be opened: {}", describeLocalFileError(there.error())));
     }
     const std::optional<FileIdentity> identity = fileIdentity(there->get());
     if (!identity.has_value() || *identity != held)
     {
-        return std::string("the file at the name it was started from isn't this one");
+        return std::unexpected(std::string("the file at the name it was started from isn't this one"));
     }
     if (couldChange(there->get(), PlacedObject::File))
     {
-        return std::string(COULD_HAVE_PLACED);
+        return std::unexpected(std::string(COULD_HAVE_PLACED));
     }
-    return std::nullopt;
+    return placedBy;
 }
-/// Why the file at the name the kernel recorded for @p process when it created it (ProcessImageFileName, class 27: an
-/// NT name that a rename doesn't change, unlike QueryFullProcessImageNameW's) isn't the file @p held (#4075), or
-/// nullopt when it is. Opened as the held file was, by Windows::openLocalNtFile(): no link followed, no share opened.
-[[nodiscard]] std::optional<std::string> creationNameMismatch(const ImageFileFunctions& fns, HANDLE process, const FileIdentity& held)
+/// Who could have put the file at the name the kernel recorded for @p process when it created it (ProcessImageFileName,
+/// class 27: an NT name that a rename doesn't change, unlike QueryFullProcessImageNameW's), when it is the file @p held
+/// (#4075, placement()), or why it isn't. Opened as the held file was, by Windows::openLocalNtFile(): no link followed,
+/// no share opened.
+[[nodiscard]] std::expected<PlacedBy, std::string>
+creationPlacement(const ImageFileFunctions& fns, HANDLE process, const FileIdentity& held)
 {
     std::vector<std::byte> buffer(sizeof(UNICODE_STRING) + (IMAGE_NAME_CHARS * sizeof(wchar_t)));
     ULONG written = 0;
@@ -965,7 +993,7 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
         fns.ntQueryInformationProcess(process, PROCESS_IMAGE_FILE_NAME_CLASS, buffer.data(), static_cast<ULONG>(buffer.size()), &written) <
             0)
     {
-        return std::string("the name it was started from can't be read");
+        return std::unexpected(std::string("the name it was started from can't be read"));
     }
     UNICODE_STRING name{};
     std::memcpy(&name, buffer.data(), sizeof(name));
@@ -973,9 +1001,9 @@ placementRefusal(const ImageFileFunctions& fns, std::wstring_view started, const
     if (name.Buffer == nullptr || name.Length == 0 || first < buffer.data() + sizeof(name) ||
         first + name.Length > buffer.data() + buffer.size())
     {
-        return std::string("the name it was started from can't be read");
+        return std::unexpected(std::string("the name it was started from can't be read"));
     }
-    return placementRefusal(fns, std::wstring_view(name.Buffer, name.Length / sizeof(wchar_t)), held);
+    return placement(fns, std::wstring_view(name.Buffer, name.Length / sizeof(wchar_t)), held);
 }
 } // namespace
 KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, HANDLE file)
@@ -1153,6 +1181,7 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     // Before the comparison, which a decoy mapped where the image would be passes (#4075): Windows says whether the held
     // file is the one the process's image section was made from, which no mapping or name can change.
     std::string notAsked;
+    bool locationConfirmed = true;
     const KernelImageAnswer kernel = askWhetherImageFile(fns, process, pid, file.get());
     switch (kernel.answer)
     {
@@ -1161,6 +1190,7 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     case ImageFileAnswer::IsntItsImage:
         return std::unexpected(notItsImage(notDone));
     case ImageFileAnswer::NotAsked:
+    {
         // An image found only by the PEB's hint is bound by Windows' answer alone. One at its entry point keeps the
         // binding it had only when Windows, not the process or its user, kept the question from being asked, and the
         // held file is the one at the name the kernel recorded when it created the process (a packaged app's file
@@ -1169,12 +1199,17 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
         {
             return std::unexpected(unconfirmed(kernel.why, notDone));
         }
-        if (const std::optional<std::string> mismatch = creationNameMismatch(fns, process, *held); mismatch.has_value())
+        const std::expected<PlacedBy, std::string> placed = creationPlacement(fns, process, *held);
+        if (!placed.has_value())
         {
-            return std::unexpected(unconfirmed(std::format("{}, and {}", kernel.why, *mismatch), notDone));
+            return std::unexpected(unconfirmed(std::format("{}, and {}", kernel.why, placed.error()), notDone));
         }
+        // Bound either way (#5239), but confirmed only where Windows placed everything: an administrator's folder (a
+        // vendor's under Program Files) is one an elevated process of TaskSmack's user could have made.
+        locationConfirmed = *placed == PlacedBy::Windows;
         notAsked = std::format("its file wasn't confirmed by Windows as the one it started from: {}", kernel.why);
         break;
+    }
     }
     std::expected<std::string, std::string> compared =
         compareWithImage(fns, process, pid, image->address, image->atEntryPoint, file.get(), size.QuadPart, notDone);
@@ -1187,7 +1222,7 @@ openProcessImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t
     {
         note = note.empty() ? std::move(notAsked) : std::format("{}; {}", note, notAsked);
     }
-    return HeldImageFile{.file = std::move(file), .notCompared = std::move(note)};
+    return HeldImageFile{.file = std::move(file), .notCompared = std::move(note), .locationConfirmed = locationConfirmed};
 }
 
 std::wstring heldFileName(HANDLE file)

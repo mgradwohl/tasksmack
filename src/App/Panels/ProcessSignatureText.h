@@ -48,21 +48,23 @@ inline constexpr std::string_view PUBLISHER_TOOLTIP =
 }
 
 /// Process Details' value for the row: the check mark and the signer when verified, else the column's
-/// text; "Not checked yet" before the check is in.
+/// text; "Not checked yet" before the check is in. " (location not confirmed)" after it when the check's
+/// location isn't (#5239, Platform::signatureLocationSuffix()).
 [[nodiscard]] inline std::string detailsValue(const Platform::SignatureCheck& check, std::string_view label)
 {
     if (label.empty())
     {
         return "Not checked yet";
     }
+    std::string value;
     if (Platform::isVerifiedSignature(check.signature))
     {
-        std::string value(VERIFIED_MARK);
+        value = VERIFIED_MARK;
         value += ' ';
-        value += label;
-        return value;
     }
-    return std::string(label);
+    value += label;
+    value += Platform::signatureLocationSuffix(check);
+    return value;
 }
 
 } // namespace App::ProcessSignatureText

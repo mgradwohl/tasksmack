@@ -69,13 +69,28 @@ struct LocalFileFunctions
 /// always answers) and GetFileInformationByHandleEx.
 [[nodiscard]] LocalFileFunctions systemLocalFileFunctions() noexcept;
 
-/// Where a local file or folder is on the way to an image's name, as Windows::userCouldHaveChanged()
+/// Where a local file or folder is on the way to an image's name, as Windows::whoCouldHavePlaced()
 /// (WindowsImageFile.h) is asked about it (#4075): the file itself, a folder above it, or its volume's root.
 enum class PlacedObject : std::uint8_t
 {
     File,
     Folder,
     VolumeRoot,
+};
+
+/// Who could have put a local file or folder where it is on the way to an image's name (#4075, #5239), by its owner
+/// and what TaskSmack's token may do to it (Windows::whoCouldHavePlaced()).
+enum class PlacedBy : std::uint8_t
+{
+    /// Windows: owned by LocalSystem or TrustedInstaller, and TaskSmack's account may change nothing of it. Confirmed.
+    Windows,
+    /// An administrator: owned by BUILTIN\Administrators (a vendor's folder an elevated installer made under Program
+    /// Files), and TaskSmack's account may change nothing of it. Not confirmed: an elevated process of TaskSmack's own
+    /// user makes what Administrators own too.
+    Administrators,
+    /// TaskSmack's account could have: any other owner (the user's own, another account's), a change right granted, or
+    /// a descriptor that can't be read.
+    User,
 };
 /// What openLocalNtFile() is asked to open the file for.
 struct LocalFileAccess

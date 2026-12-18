@@ -448,6 +448,7 @@ openProcessImageForCheck(const WindowsSignature::ImageProcess& process)
         .image = {.file = heldFile(std::move(file->file)), .stamp = *stamp},
         .path = WinString::wideToUtf8(name),
         .notCompared = std::move(file->notCompared),
+        .locationConfirmed = file->locationConfirmed,
     };
 }
 

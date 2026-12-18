@@ -36,6 +36,10 @@ struct SignatureCheck
     ImageSignature signature = ImageSignature::NotChecked;
     std::string note;   ///< Untrusted or Unknown: the failing result's text; otherwise what wasn't done beside it (#4022)
     std::string signer; ///< Embedded or Catalog: the signing certificate's name ("Microsoft Windows")
+    /// False when the file checked was bound to the process at a name an administrator, not Windows, owns a folder of
+    /// (#5239): TaskSmack's account couldn't change it, but an elevated process of its user could have put the file
+    /// there. Shown as "location not confirmed" (SIGNATURE_LOCATION_SUFFIX). True on Linux, which never fills a check.
+    bool locationConfirmed = true;
 
     friend bool operator==(const SignatureCheck&, const SignatureCheck&) = default;
 };
@@ -83,6 +87,22 @@ inline constexpr const char* SIGNATURE_PATH_REFUSED_NOTE =
     "process, such as a service, is shown only to an administrator; a system process such as System or Registry "
     "has no executable file";
 
+/// What follows a check's text when its location isn't confirmed (SignatureCheck::locationConfirmed, #5239): the
+/// Signature cell's and Process Details' row's.
+inline constexpr std::string_view SIGNATURE_LOCATION_SUFFIX = " (location not confirmed)";
+
+/// The tooltip's line for a check whose location isn't confirmed (#5239), after the check's own text.
+inline constexpr std::string_view SIGNATURE_LOCATION_NOTE =
+    "Location not confirmed: an administrator, not Windows, owns its file or a folder above it, so an elevated program "
+    "could have put this file where the process was started from.";
+
+/// SIGNATURE_LOCATION_SUFFIX when @p check's location isn't confirmed, else nothing. A view of a constant: allocates
+/// nothing.
+[[nodiscard]] constexpr std::string_view signatureLocationSuffix(const SignatureCheck& check) noexcept
+{
+    return check.locationConfirmed ? std::string_view{} : SIGNATURE_LOCATION_SUFFIX;
+}
+
 /// Whether @p signature is a trusted one, embedded or through a catalog.
 [[nodiscard]] constexpr bool isVerifiedSignature(ImageSignature signature) noexcept
 {
@@ -121,9 +141,8 @@ inline constexpr const char* SIGNATURE_PATH_REFUSED_NOTE =
     return check.note.empty() ? std::string{} : std::format("\n{}.", check.note);
 }
 
-/// What hovering the Signature cell or Process Details' row says: how the image is signed and by whom, or
-/// why it isn't verified. Revocation isn't checked (the check never goes to the network), so it says so.
-[[nodiscard]] inline std::string signatureTooltip(const SignatureCheck& check)
+/// signatureTooltip() without the location's line.
+[[nodiscard]] inline std::string signatureVerdictTooltip(const SignatureCheck& check)
 {
     constexpr std::string_view OFFLINE = "Checked offline: certificate revocation isn't checked.";
     const std::string signer = check.signer.empty() ? std::string("an unnamed signer") : check.signer;
@@ -145,6 +164,20 @@ inline constexpr const char* SIGNATURE_PATH_REFUSED_NOTE =
         break;
     }
     return SIGNATURE_NOT_CHECKED_NOTE;
+}
+
+/// What hovering the Signature cell or Process Details' row says: how the image is signed and by whom, or
+/// why it isn't verified. Revocation isn't checked (the check never goes to the network), so it says so. A check
+/// whose location isn't confirmed (#5239) says so on a line of its own.
+[[nodiscard]] inline std::string signatureTooltip(const SignatureCheck& check)
+{
+    std::string tooltip = signatureVerdictTooltip(check);
+    if (!check.locationConfirmed && check.signature != ImageSignature::NotChecked)
+    {
+        tooltip += '\n';
+        tooltip += SIGNATURE_LOCATION_NOTE;
+    }
+    return tooltip;
 }
 
 /// The Signature column's order: verified images first, by signer (ASCII case ignored), then unsigned,

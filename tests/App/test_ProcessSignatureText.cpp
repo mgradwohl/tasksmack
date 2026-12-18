@@ -57,6 +57,28 @@ TEST(ProcessSignatureTextTest, TheRowMarksAVerifiedSignerAndSaysWhenNotCheckedYe
     EXPECT_EQ(App::ProcessSignatureText::detailsValue({}, ""), "Not checked yet");
 }
 
+// #5239: a check bound at a location an administrator, not Windows, owns says so after the row's text, verified or not.
+TEST(ProcessSignatureTextTest, TheRowSaysWhenTheLocationIsntConfirmed)
+{
+    const Platform::SignatureCheck verified{
+        .signature = ImageSignature::Embedded,
+        .note = {},
+        .signer = "NVIDIA Corporation",
+        .locationConfirmed = false,
+    };
+    EXPECT_EQ(App::ProcessSignatureText::detailsValue(verified, Platform::signatureLabel(verified)),
+              std::string(App::ProcessSignatureText::VERIFIED_MARK) + " NVIDIA Corporation (location not confirmed)");
+    const Platform::SignatureCheck unsignedFile{
+        .signature = ImageSignature::Unsigned,
+        .note = {},
+        .signer = {},
+        .locationConfirmed = false,
+    };
+    EXPECT_EQ(App::ProcessSignatureText::detailsValue(unsignedFile, Platform::signatureLabel(unsignedFile)),
+              "Unsigned (location not confirmed)");
+    EXPECT_EQ(App::ProcessSignatureText::detailsValue(unsignedFile, ""), "Not checked yet");
+}
+
 // #4755: Process Details' Publisher is what the file says of itself; its tooltip says so and points at the Signature.
 TEST(ProcessSignatureTextTest, ThePublisherTooltipSaysItIsUnverifiedAndPointsAtTheSignature)
 {

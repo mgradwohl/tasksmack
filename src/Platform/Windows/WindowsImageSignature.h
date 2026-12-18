@@ -150,6 +150,9 @@ struct BoundImage
     /// Why its image in memory wasn't compared with the file (#4022, Windows::HeldImageFile::notCompared); empty when
     /// it was. Added to the check's note, so the tooltip says the file was checked but not compared.
     std::string notCompared;
+    /// Windows::HeldImageFile::locationConfirmed (#5239): false when an administrator, not Windows, owns the file or a
+    /// folder on the way to it. Set on the check after the cache, which is the file's and not the binding's.
+    bool locationConfirmed = true;
 };
 
 /// Why a process's image couldn't be bound (#4021), and whether the process is protected, so it never can be.
@@ -497,6 +500,7 @@ struct ImageCheck
             {
                 held.check.note += held.check.note.empty() ? "I" + notCompared.substr(1) : "; " + notCompared;
             }
+            held.check.locationConfirmed = bound->locationConfirmed;
             return held;
         }
         if (!bound.error().protectedProcess)

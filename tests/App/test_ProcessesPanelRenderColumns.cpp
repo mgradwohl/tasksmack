@@ -224,11 +224,21 @@ TEST_F(ProcessesPanelRenderTest, TheSignatureColumnShowsTheVerifiedSignerOrWhyNo
                 TestMocks::makeProcessCounters(103, "locked", 'S', 30, 10, 1300, std::uint64_t{2} << 20U, 100);
             locked.signature =
                 Platform::SignatureCheck{.signature = Platform::ImageSignature::Unknown, .note = "Access is denied", .signer = {}};
+            // #5239: a service bound under an administrator's folder, its location not confirmed.
+            Platform::ProcessCounters vendor =
+                TestMocks::makeProcessCounters(105, "vendor", 'S', 30, 10, 1500, std::uint64_t{2} << 20U, 100);
+            vendor.signature = Platform::SignatureCheck{
+                .signature = Platform::ImageSignature::Embedded,
+                .note = {},
+                .signer = "Contoso Ltd",
+                .locationConfirmed = false,
+            };
             probe->withProcess(std::move(system))
                 .withProcess(std::move(homebrew))
                 .withProcess(std::move(tampered))
                 .withProcess(std::move(locked))
-                .withProcess(TestMocks::makeProcessCounters(104, "pending", 'S', 30, 10, 1400, std::uint64_t{2} << 20U, 100));
+                .withProcess(TestMocks::makeProcessCounters(104, "pending", 'S', 30, 10, 1400, std::uint64_t{2} << 20U, 100))
+                .withProcess(std::move(vendor));
             Platform::ProcessCapabilities caps = probe->capabilities();
             caps.hasSignature = true;
             probe->setCapabilities(caps);
@@ -251,6 +261,8 @@ TEST_F(ProcessesPanelRenderTest, TheSignatureColumnShowsTheVerifiedSignerOrWhyNo
     EXPECT_TRUE(text.contains("Invalid")) << text;
     EXPECT_TRUE(text.contains("Not checked")) << text;
     EXPECT_TRUE(text.contains(ProcessRowFormat::UNAVAILABLE_CELL_TEXT)) << "pending isn't checked yet:\n" << text;
+    EXPECT_TRUE(text.contains("Contoso Ltd")) << text;
+    EXPECT_TRUE(text.contains(Platform::SIGNATURE_LOCATION_SUFFIX)) << "the vendor's location isn't confirmed:\n" << text;
 
     // Hovering the column's cells shows each one's detail (the tooltip waits for the mouse to rest, so the
     // hover delays are zeroed and the column swept).

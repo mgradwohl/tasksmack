@@ -773,6 +773,14 @@ void signatureCell(const Domain::ProcessSnapshot& proc, const RowFormatCache& fm
     ImGui::PushStyleColor(ImGuiCol_Text, ProcessSignatureText::textColor(check.signature, scheme));
     renderCellText(label, cachedTextWidth(label, fmt.signatureWidth), /*rightAligned=*/false, /*clippedTooltip=*/false);
     ImGui::PopStyleColor();
+    if (const std::string_view suffix = Platform::signatureLocationSuffix(check); !suffix.empty())
+    {
+        // Bound at a name an administrator, not Windows, owns a folder of (#5239): said after the signer, muted.
+        ImGui::SameLine(0.0F, 0.0F);
+        ImGui::PushStyleColor(ImGuiCol_Text, scheme.textMuted);
+        ImGui::TextUnformatted(suffix.data(), suffix.data() + suffix.size());
+        ImGui::PopStyleColor();
+    }
     ImGui::EndGroup();
     if (ImGui::BeginItemTooltip())
     {
