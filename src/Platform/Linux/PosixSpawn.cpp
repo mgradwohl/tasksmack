@@ -134,16 +134,28 @@ bool groupHasRunningMember(pid_t group) noexcept
         std::ranges::copy(SUFFIX, out);
         // NOLINTNEXTLINE(misc-include-cleaner) - the open flags are from <fcntl.h>, which clang-tidy 23 doesn't map
         const FdGuard stat(::open(path.data(), O_RDONLY | O_CLOEXEC));
+        // Only a process gone since it was listed is skipped. Any other failure (out of descriptors, say) can't tell, so
+        // it counts as running: a scan that can't read must not cut the grace short (the #5273 review).
         if (!stat.valid())
         {
-            continue; // gone since it was listed
+            if (errno == ENOENT || errno == ESRCH)
+            {
+                continue;
+            }
+            running = true;
+            break;
         }
         std::array<char, 512> text{};
         // NOLINTNEXTLINE(misc-include-cleaner) - ssize_t is from <sys/types.h>
         const ssize_t got = ::read(stat.get(), text.data(), text.size() - 1);
-        if (got <= 0)
+        if (got == 0 || (got < 0 && errno == ESRCH))
         {
-            continue;
+            continue; // gone between the open and the read
+        }
+        if (got < 0)
+        {
+            running = true;
+            break;
         }
         // "pid (comm) S ppid pgrp ...": comm may hold ')' and spaces, so the fields start after the last ')'.
         const std::string_view line(text.data(), static_cast<std::size_t>(got));

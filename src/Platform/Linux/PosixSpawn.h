@@ -130,7 +130,8 @@ class [[nodiscard]] ChildGuard
 };
 
 /// Whether a process in group @p group is still running: any but a zombie, which has already let go of everything it
-/// held (#5201). Read from /proc with fixed buffers, so it can't throw or allocate; true if /proc can't be listed.
+/// held (#5201). Read from /proc with fixed buffers, so it can't throw or allocate. True when it can't tell: /proc
+/// can't be listed, or a process's stat can't be read for any reason but its being gone.
 [[nodiscard]] bool groupHasRunningMember(pid_t group) noexcept;
 
 } // namespace Platform::Posix
