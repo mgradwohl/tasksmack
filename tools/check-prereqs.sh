@@ -437,7 +437,9 @@ main() {
     # checks with `gh pr checks --json`, which Ubuntu's own package (2.46) doesn't have (#5248).
     if command -v gh >/dev/null 2>&1; then
         local gh_ver
-        gh_ver="$(gh --version 2>/dev/null | head -n1 | awk '{print $3}')"
+        # gh is optional: one whose --version fails (a broken install) mustn't end the checker under set -e.
+        gh_ver="$(gh --version 2>/dev/null | head -n1 | awk '{print $3}' || true)"
+        gh_ver="${gh_ver:-unrecognized version}"
         if gh pr checks --help 2>/dev/null | grep -q -- '--json'; then
             echo -e "${GREEN}gh${NC}: ${gh_ver} ($(command -v gh))"
         else

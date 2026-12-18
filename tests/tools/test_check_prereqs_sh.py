@@ -304,6 +304,15 @@ class CheckPrereqsGhTests(CheckerTestBase):
         self.assertIn("has no 'pr checks --json'", self.gh_row(out))
         self.assertIn("install_linux.md", out)
 
+    def test_a_broken_gh_only_warns_and_the_checker_goes_on(self):
+        # Copilot on #5259: a gh whose --version fails mustn't end the checker under set -euo pipefail.
+        stub = self.bin / "gh"
+        stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+        row = self.gh_row(self.run_checker())  # run_checker asserts the summary and the later checks ran
+        self.assertIn("unrecognized version", row)
+        self.assertIn("has no 'pr checks --json'", row)
+
     def test_no_gh_is_optional(self):
         self.assertIn("not found (optional", self.gh_row(self.run_checker()))
 
