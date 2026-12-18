@@ -372,6 +372,10 @@ struct BatchResult
     std::size_t attempted = 0;
     std::size_t succeeded = 0;
     std::vector<BatchFailure> firstFailures;
+    /// Every process the action worked on, by identity, in the order acted on: a batch Suspend or Resume has the row
+    /// menu wait for newer samples of each (#5232).
+    // NOLINTNEXTLINE(readability-redundant-member-init) - {} lets designated initializers omit it without a warning
+    std::vector<Platform::ProcessTarget> succeededTargets{};
 
     [[nodiscard]] std::size_t failed() const noexcept
     {
@@ -404,6 +408,7 @@ template<typename ActOnTarget>
         if (r.success)
         {
             ++result.succeeded;
+            result.succeededTargets.push_back(t.target);
         }
         else if (result.firstFailures.size() < RESULT_FAILURE_LIMIT)
         {

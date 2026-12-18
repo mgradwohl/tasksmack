@@ -15,6 +15,8 @@
 #include "App/Panels/ProcessPins.h"
 #include "App/Panels/ProcessRowFormat.h"
 #include "App/Panels/ProcessesPanel.h"
+#include "App/Panels/ProcessesPanelActions.h"
+#include "App/Panels/ResultLine.h"
 #include "App/Panels/StuckProcesses.h"
 #include "App/ProcessColumnConfig.h"
 #include "App/SelectOverride.h"
@@ -501,7 +503,8 @@ TEST_F(ProcessesPanelRenderTest, F6SortMenuPicksTheSortColumnAndPickingItAgainRe
 }
 
 // #3221: F7 on a process already at the highest priority, and F8 on one at the lowest, set nothing and
-// say so in the toolbar. Each process is at the end of both scales, nice and (Windows) class.
+// say so in the toolbar. Each process is at the end of both scales, nice and (Windows) class. A limit, not a failed
+// action (#5232): no Dismiss, and the line goes after ROW_ACTION_RESULT_SECONDS as a success's does.
 TEST_F(ProcessesPanelRenderTest, F7AndF8AtTheEndOfThePriorityRangeSayWhy)
 {
     for (const NiceStep::Direction direction : {NiceStep::Direction::Raise, NiceStep::Direction::Lower})
@@ -539,6 +542,11 @@ TEST_F(ProcessesPanelRenderTest, F7AndF8AtTheEndOfThePriorityRangeSayWhy)
         const std::string text = renderAndCapture(*panel);
         EXPECT_EQ(actions->setPriorityCount(), 0);
         EXPECT_TRUE(text.contains(raise ? "is already at the highest priority" : "is already at the lowest priority")) << text;
+        EXPECT_FALSE(text.contains(ResultLine::DISMISS_ICON)) << text;
+        panel->onUpdate(ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS - 1.0F);
+        EXPECT_TRUE(renderAndCapture(*panel).contains("is already at the")) << "still there before its time is up";
+        panel->onUpdate(2.0F);
+        EXPECT_FALSE(renderAndCapture(*panel).contains("is already at the")) << "it goes by itself";
         panel->onDetach();
     }
 }

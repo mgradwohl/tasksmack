@@ -50,7 +50,8 @@ void ProcessesPanel::runRowAction(std::string pending,
                                   Work work,
                                   RowResultFormat format,
                                   std::optional<Platform::AuthorizedAction> retry,
-                                  std::optional<Platform::ProcessTarget> setsPriorityOf)
+                                  std::optional<Platform::ProcessTarget> setsPriorityOf,
+                                  std::optional<Platform::ProcessTarget> changesStateOf)
 {
     if (!m_ProcessActions)
     {
@@ -75,14 +76,23 @@ void ProcessesPanel::runRowAction(std::string pending,
             false);
         return;
     }
+    // A Suspend or Resume, and its retries: once it works, the state the row menu has may be from before it (#5232).
+    if (!changesStateOf.has_value() && retry.has_value() && Detail::changesState(retry->kind))
+    {
+        changesStateOf = retry->target;
+    }
     m_RowRunPriorityTarget = setsPriorityOf;
     static_cast<void>(m_RowActionRun.start(
         std::move(pending),
         std::move(work),
         // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks) - the std::function moved into the finish is owned by it, not leaked
-        [this, format = std::move(format), retry = std::move(retry)](const Platform::ProcessActionResult& result)
+        [this, format = std::move(format), retry = std::move(retry), changesStateOf](const Platform::ProcessActionResult& result)
         {
             showRowActionResult(format(result), result.success);
+            if (result.success && changesStateOf.has_value())
+            {
+                m_RowStateWait.start(*changesStateOf);
+            }
             if (!result.withheldPath.empty())
             {
                 // Not shown, so no Explorer window runs elevated (#3669): Copy beside it, with time to use it.

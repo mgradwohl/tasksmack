@@ -68,12 +68,15 @@
 #include <array>
 #include <atomic>
 #include <cfloat>
+#include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <latch>
 #include <map>
 #include <memory>
@@ -85,6 +88,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -120,6 +124,76 @@ constexpr float PANEL_RENDER_DISPLAY_HEIGHT = 1200.0F;
     }
     return ignoreEvents();
 }
+
+/// Holds the Processes panel's sampler at the start of its next read (#5232): while held, the mock probe's enumerate()
+/// waits, so no newer generation is published and a test's frames can't age out what it checks. Shared by the probe,
+/// on the sampler thread, and the test. Released before the panel detaches, or its sampler would never stop.
+class SamplerGate
+{
+  public:
+    /// From now on, a read that starts waits until release().
+    void hold()
+    {
+        const std::scoped_lock lock(m_Mutex);
+        m_Held = true;
+    }
+
+    void release()
+    {
+        {
+            const std::scoped_lock lock(m_Mutex);
+            m_Held = false;
+        }
+        m_Wake.notify_all();
+    }
+
+    /// At the start of every read, on the sampler's thread: waits while held.
+    void passOrWait()
+    {
+        std::unique_lock lock(m_Mutex);
+        if (!m_Held)
+        {
+            return;
+        }
+        m_Waiting = true;
+        m_Wake.notify_all();
+        m_Wake.wait(lock, [this] { return !m_Held; });
+        m_Waiting = false;
+    }
+
+    /// Whether a read is waiting on the gate, waiting at most @p timeout for one to come.
+    [[nodiscard]] bool waitUntilWaiting(std::chrono::milliseconds timeout)
+    {
+        std::unique_lock lock(m_Mutex);
+        return m_Wake.wait_for(lock, timeout, [this] { return m_Waiting; });
+    }
+
+    /// Releases @p gate when it goes out of scope: declared after the panel, so a test that fails part way still lets
+    /// the sampler stop before the panel goes.
+    class ReleaseOnExit
+    {
+      public:
+        explicit ReleaseOnExit(SamplerGate& gate) : m_Gate(gate)
+        {}
+        ~ReleaseOnExit()
+        {
+            m_Gate.release();
+        }
+        ReleaseOnExit(const ReleaseOnExit&) = delete;
+        ReleaseOnExit& operator=(const ReleaseOnExit&) = delete;
+        ReleaseOnExit(ReleaseOnExit&&) = delete;
+        ReleaseOnExit& operator=(ReleaseOnExit&&) = delete;
+
+      private:
+        SamplerGate& m_Gate;
+    };
+
+  private:
+    std::mutex m_Mutex;
+    std::condition_variable m_Wake;
+    bool m_Held = false;
+    bool m_Waiting = false;
+};
 
 /// onAttach(), then the seed the sampler thread takes (#2731), adopted as the first frame after it
 /// would: the tests below read the rows, actions and capabilities as they stand after it.
@@ -183,17 +257,23 @@ class ProcessesPanelRenderTest : public ::testing::Test
     }
 
     /// As attachedPanel(), with mock actions that can do everything; @p actions is left pointing at them
-    /// (the panel owns them). onUpdate() is told no interaction redraw is on.
+    /// (the panel owns them). onUpdate() is told no interaction redraw is on. With @p gate, every read the sampler
+    /// makes passes it first (holdSampler()).
     [[nodiscard]] static std::unique_ptr<ProcessesPanel> attachedPanelWithActions(std::function<void(Core::Event&)> raiseEvent,
-                                                                                  TestMocks::MockProcessActions*& actions)
+                                                                                  TestMocks::MockProcessActions*& actions,
+                                                                                  const std::shared_ptr<SamplerGate>& gate = nullptr)
     {
         auto panel = std::make_unique<ProcessesPanel>(
-            [&actions]
+            [&actions, gate]
             {
                 auto probe = std::make_unique<TestMocks::MockProcessProbe>();
                 probe->withProcess(TestMocks::makeProcessCounters(1, "init", 'S', 10, 5, 100, std::uint64_t{1} << 20U, 0))
                     .withProcess(TestMocks::makeProcessCounters(100, "server", 'R', 200, 50, 1000, std::uint64_t{8} << 20U, 1))
                     .withProcess(TestMocks::makeProcessCounters(101, "worker", 'S', 30, 10, 1100, std::uint64_t{2} << 20U, 100));
+                if (gate != nullptr)
+                {
+                    probe->setBeforeEnumerate([gate] { gate->passOrWait(); });
+                }
                 auto mock = std::make_unique<TestMocks::MockProcessActions>();
                 mock->setCapabilities(
                     {.canTerminate = true, .canKill = true, .canStop = true, .canContinue = true, .canSetPriority = true});
@@ -408,6 +488,73 @@ class ProcessesPanelRenderTest : public ::testing::Test
             std::this_thread::yield(); // let the worker run; the next frame polls again
         }
         return false;
+    }
+
+    /// Holds @p panel's sampler (#5232): asks it for a read until one waits on @p gate, then adopts what it published
+    /// before. From then on, until @p gate is released, no newer generation comes. False when no read reached the gate
+    /// in time. Bounded by a deadline, as updateUntilBatchResult() is.
+    [[nodiscard]] static bool holdSampler(ProcessesPanel& panel, SamplerGate& gate)
+    {
+        gate.hold();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        bool waiting = false;
+        while (!waiting && std::chrono::steady_clock::now() < deadline)
+        {
+            panel.requestRefresh(); // a read now, rather than at the next refresh interval
+            panel.onUpdate(1.0F / 60.0F);
+            waiting = gate.waitUntilWaiting(std::chrono::milliseconds(10));
+        }
+        panel.onUpdate(1.0F / 60.0F); // the newest generation published before the read that waits
+        static_cast<void>(renderAndCapture(panel));
+        return waiting;
+    }
+
+    /// Draws frames, with onUpdate() and a refresh asked for before each, until the row menu no longer waits for a
+    /// newer state of any of @p targets (#5232): two newer generations have been adopted. False if it still does at
+    /// the deadline.
+    [[nodiscard]] static bool updateUntilRowStatesAreFresh(ProcessesPanel& panel, std::initializer_list<Platform::ProcessTarget> targets)
+    {
+        const auto waitsForAny = [&panel, targets]
+        {
+            return std::ranges::any_of(targets,
+                                       [&panel](const Platform::ProcessTarget& target) { return panel.rowStateWaitsForTesting(target); });
+        };
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (waitsForAny() && std::chrono::steady_clock::now() < deadline)
+        {
+            panel.requestRefresh(); // a new snapshot, rather than waiting a refresh interval for each
+            panel.onUpdate(1.0F / 60.0F);
+            static_cast<void>(renderAndCapture(panel));
+            std::this_thread::yield(); // let the sampler run; the next frame adopts what it published
+        }
+        return !waitsForAny();
+    }
+
+    /// Right-clicks the row at height @p y (as clickAt(), hovered a frame first); the PID the menu's header names, if a
+    /// row's menu opened.
+    [[nodiscard]] static std::optional<std::int32_t> openRowMenuAt(ProcessesPanel& panel, float y)
+    {
+        static const std::regex PID_IN_HEADER(R"(\(PID (\d+)\))");
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(40.0F, y);
+        static_cast<void>(renderAndCapture(panel));
+        static_cast<void>(renderAndCapture(panel));
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+        static_cast<void>(renderAndCapture(panel));
+        io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+        const std::string text = renderAndCapture(panel);
+        std::smatch match;
+        if (GImGui->OpenPopupStack.empty() || !std::regex_search(text, match, PID_IN_HEADER))
+        {
+            return std::nullopt;
+        }
+        const std::string digits = match[1].str();
+        std::int32_t pid = 0;
+        if (std::from_chars(digits.data(), digits.data() + digits.size(), pid).ec != std::errc{})
+        {
+            return std::nullopt;
+        }
+        return pid;
     }
 
     /// As renderUntilLoaded(), with onUpdate() before each frame as the app's loop runs it: it adopts the

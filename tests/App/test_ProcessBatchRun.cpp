@@ -127,9 +127,11 @@ std::vector<BatchTarget> numberedRunTargets(std::size_t count)
     for (std::size_t i = 0; i < count; ++i)
     {
         const auto pid = static_cast<std::int32_t>(100 + i);
-        targets.push_back({.target = {.pid = pid, .startTimeTicks = static_cast<std::uint64_t>(pid) * 10U},
-                           .name = std::format("proc{}", i),
-                           .priority = {}});
+        targets.push_back({
+            .target = {.pid = pid, .startTimeTicks = static_cast<std::uint64_t>(pid) * 10U},
+            .name = std::format("proc{}", i),
+            .priority = {},
+        });
     }
     return targets;
 }
@@ -166,7 +168,12 @@ TEST(ProcessBatchRunTest, AConfirmedBatchActionRunsOnTheWorkerWithTaskSmackItsel
     GatedProcessActions actions(false);
     BatchRun run;
     std::vector<BatchTarget> targets = numberedRunTargets(3);
-    targets.insert(targets.begin(), {.target = {.pid = RUN_OWN_PID, .startTimeTicks = 1}, .name = "tasksmack", .priority = {}});
+    targets.insert(targets.begin(),
+                   {
+                       .target = {.pid = RUN_OWN_PID, .startTimeTicks = 1},
+                       .name = "tasksmack",
+                       .priority = {},
+                   });
 
     EXPECT_FALSE(run.startAction(actions, ProcessAction::Kill, std::move(targets), RUN_OWN_PID).has_value());
     const std::optional<BatchRunOutcome> outcome = run.poll(true);
@@ -177,6 +184,62 @@ TEST(ProcessBatchRunTest, AConfirmedBatchActionRunsOnTheWorkerWithTaskSmackItsel
     EXPECT_EQ(got.message.text, "Kill sent to 4 processes");
     EXPECT_TRUE(got.anySucceeded);
     EXPECT_EQ(run.statusText(), "Kill: 4 of 4 processes...");
+}
+
+/// Mock actions whose Suspend, Resume and Kill fail for one PID and work for every other.
+class FailsOnePidActions : public TestMocks::MockProcessActions
+{
+  public:
+    explicit FailsOnePidActions(std::int32_t failingPid) : m_FailingPid(failingPid)
+    {}
+
+    [[nodiscard]] Platform::ProcessActionResult stop(const Platform::ProcessTarget& target) override
+    {
+        return resultFor(target);
+    }
+    [[nodiscard]] Platform::ProcessActionResult resume(const Platform::ProcessTarget& target) override
+    {
+        return resultFor(target);
+    }
+    [[nodiscard]] Platform::ProcessActionResult kill(const Platform::ProcessTarget& target) override
+    {
+        return resultFor(target);
+    }
+
+  private:
+    [[nodiscard]] Platform::ProcessActionResult resultFor(const Platform::ProcessTarget& target) const
+    {
+        return target.pid == m_FailingPid ? Platform::ProcessActionResult::error("Operation not permitted")
+                                          : Platform::ProcessActionResult::ok();
+    }
+
+    std::int32_t m_FailingPid;
+};
+
+// #5232: a batch Suspend or Resume's outcome carries the processes it worked on, by identity, and not those it failed
+// on, so the row menu waits for a newer state of each. Any other batch carries none.
+TEST(ProcessBatchRunTest, ABatchSuspendOrResumeCarriesTheProcessesItWorkedOn)
+{
+    const std::vector<Platform::ProcessTarget> worked{
+        {.pid = 100, .startTimeTicks = 1000},
+        {.pid = 102, .startTimeTicks = 1020},
+    };
+    for (const ProcessAction action : {ProcessAction::Stop, ProcessAction::Resume})
+    {
+        FailsOnePidActions actions(101);
+        BatchRun run;
+        EXPECT_FALSE(run.startAction(actions, action, numberedRunTargets(3), RUN_OWN_PID).has_value());
+        const BatchRunOutcome got = run.poll(true).value_or(BatchRunOutcome{});
+        EXPECT_TRUE(got.anySucceeded);
+        EXPECT_EQ(got.stateChangedOf, worked) << Detail::actionLabel(action);
+    }
+
+    FailsOnePidActions actions(101);
+    BatchRun run;
+    EXPECT_FALSE(run.startAction(actions, ProcessAction::Kill, numberedRunTargets(3), RUN_OWN_PID).has_value());
+    const BatchRunOutcome got = run.poll(true).value_or(BatchRunOutcome{});
+    EXPECT_TRUE(got.anySucceeded);
+    EXPECT_TRUE(got.stateChangedOf.empty()) << "a Kill leaves no state to wait for";
 }
 
 TEST(ProcessBatchRunTest, NoSecondBatchStartsWhileOneRuns)
@@ -246,7 +309,11 @@ TEST(ProcessBatchRunTest, RunBatchStopsBeforeItsNextTargetOnceAStopIsRequested)
     std::stop_source stop;
     std::atomic<std::size_t> done{0};
     std::vector<BatchTarget> targets = numberedRunTargets(4);
-    targets.push_back({.target = {.pid = RUN_OWN_PID, .startTimeTicks = 1}, .name = "tasksmack", .priority = {}});
+    targets.push_back({
+        .target = {.pid = RUN_OWN_PID, .startTimeTicks = 1},
+        .name = "tasksmack",
+        .priority = {},
+    });
     std::vector<std::int32_t> acted;
     const BatchResult result = runBatch(
         targets,

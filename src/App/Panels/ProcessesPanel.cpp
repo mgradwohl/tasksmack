@@ -1733,6 +1733,7 @@ void ProcessesPanel::adoptNewerSnapshots()
             lastSeenVersion, m_CachedRenderSnapshots, newVersion, &m_CachedCapabilities, &m_CachedGpuSupport, &m_CachedRowHistory))
     {
         m_CachedSnapshotVersion = newVersion;
+        m_RowStateWait.onSample(); // a state from before a row Suspend or Resume ages out (#5232)
         // Which processes exited since the generation before, kept as dimmed rows for a moment (#3060): only
         // when this one follows on from it. After the window was hidden or Ctrl held the display, those missing
         // exited during the gap, not just now, so they aren't all shown at once (#3284).
@@ -3744,6 +3745,7 @@ void ProcessesPanel::applyKeyboardInput(const std::vector<Domain::ProcessSnapsho
             }
             else
             {
+                // A limit, not a failed action (#5232): in the normal colour, and it goes by itself as a success does.
                 showBatchOutcome({
                     .message =
                         {
@@ -3751,6 +3753,7 @@ void ProcessesPanel::applyKeyboardInput(const std::vector<Domain::ProcessSnapsho
                             .text = std::format("{} is already at the {} priority",
                                                 proc.name,
                                                 *priorityStep == NiceStep::Direction::Raise ? "highest" : "lowest"),
+                            .neutral = true,
                         },
                     .anySucceeded = false,
                 });

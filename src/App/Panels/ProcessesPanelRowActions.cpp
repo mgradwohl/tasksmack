@@ -128,9 +128,12 @@ void ProcessesPanel::renderRowContextMenu(const Domain::ProcessSnapshot& proc)
     // "Kill..." for one process, "Kill 5 processes..." for a selection; the "###" part keeps the item's
     // ID the same whichever it says.
     // One process's state turns Suspend or Resume off where it would do nothing (#4757); a selection's may differ. A
-    // frozen table (#928) shows an old state, which an action taken since may have changed: nothing is off there.
-    const char stateCode =
-        m_DisplayFreeze.frozen() ? Domain::UNKNOWN_PROCESS_STATE.code : Detail::latestActionStateCode(proc, *m_CachedRenderSnapshots);
+    // frozen table (#928) shows an old state, which an action taken since may have changed: nothing is off there. Nor
+    // just after a row Suspend or Resume of this process worked, until newer samples show its state (#5232).
+    const char stateCode = m_DisplayFreeze.frozen()
+                             ? Domain::UNKNOWN_PROCESS_STATE.code
+                             : m_RowStateWait.stateCodeFor({.pid = proc.pid, .startTimeTicks = proc.startTimeTicks},
+                                                           Detail::latestActionStateCode(proc, *m_CachedRenderSnapshots));
     const auto actionItem = [batchCount, actionsIdle, stateCode](Detail::ProcessAction action, const char* icon, const char* shortcut)
     {
         const std::string label =
@@ -349,8 +352,9 @@ void ProcessesPanel::togglePin(const Domain::ProcessSnapshot& proc)
     const bool changed = m_Pins.contains(proc.name) ? m_Pins.unpin(proc.name) : m_Pins.pin(proc.name);
     if (!changed)
     {
-        showRowActionResult({.ok = false, .text = std::format("Can't pin more than {} processes", ProcessPins::MAX_PINS)}, false);
-        m_RowOffer.showLine(ProcessesPanelActions::ROW_ACTION_RESULT_SECONDS); // a limit, not a failed action: it goes by itself
+        // A limit, not a failed action (#4757, #5232): in the normal colour, and it goes by itself as a success does.
+        showRowActionResult({.ok = false, .text = std::format("Can't pin more than {} processes", ProcessPins::MAX_PINS), .neutral = true},
+                            false);
         return;
     }
     UserConfig::get().settings().pinnedProcesses = m_Pins.names(); // saved with the other settings
@@ -452,13 +456,16 @@ void ProcessesPanel::retryRowActionAuthorized()
     RowRetry retry = std::move(*taken);
     const std::optional<Platform::ProcessTarget> setsPriorityOf =
         Detail::changesPriority(retry.action.kind) ? std::optional<Platform::ProcessTarget>{retry.action.target} : std::nullopt;
+    const std::optional<Platform::ProcessTarget> changesStateOf =
+        Detail::changesState(retry.action.kind) ? std::optional<Platform::ProcessTarget>{retry.action.target} : std::nullopt;
     runRowAction(
         std::format("Waiting for authorization to act on PID {}...", retry.action.target.pid),
         [actions = m_ProcessActions.get(), action = retry.action](const std::stop_token& stopToken)
         { return actions->runAuthorized(action, stopToken); },
         std::move(retry.format),
         std::nullopt, // a refusal to the administrator isn't offered again
-        setsPriorityOf);
+        setsPriorityOf,
+        changesStateOf);
 }
 
 void ProcessesPanel::showRowActionResult(Detail::ActionResultMessage message, bool succeeded)
