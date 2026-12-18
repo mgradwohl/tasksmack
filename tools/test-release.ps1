@@ -336,6 +336,9 @@ function Invoke-VerifyCase {
     $script:log = [System.Collections.Generic.List[string]]::new()
     # Local to this call: the step's Write-Host lines are kept, so the failing rows can be read after its throw.
     function Write-Host { param([Parameter(ValueFromRemainingArguments)]$Text) $script:log.Add("$Text") }
+    # A cosign that accepts: the fixture's SHA256SUMS.bundle is fake, so a real cosign on the host would fail every
+    # case, and whether one is installed must not decide them. Get-Command finds this function too.
+    function cosign { $global:LASTEXITCODE = 0 }
     try { Invoke-VerifyStep -Value $Value | Out-Null } catch { $result.Error = $_.Exception.Message }
     $result.Output = $script:log -join "`n"
     $result.Attested = $script:attested
