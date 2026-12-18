@@ -156,6 +156,23 @@ runs:
         echo "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
         exit 0
 
+    # An exact hit whose tree couldn't be used (restored on no drive, or the copy failed) installed the
+    # MSI above, but the stage and save steps below run only after a miss, and a cache entry can't be
+    # replaced under its own key: every later job would restore the useless entry and still install
+    # the MSI, which only a warning shows (#5219). On main that fails the job, so the -v suffix gets
+    # bumped (both keys) and main saves a working entry; a pull request, which never saves the cache,
+    # keeps the warning and its fallback install.
+    - name: Fail on an unusable exact cache hit (main only)
+      if: >-
+        steps.llvm-cache.outputs.cache-hit == 'true' && steps.llvm-use.outputs.used != 'true' &&
+        github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      shell: pwsh
+      env:
+        LLVM_CACHE_KEY: ${{ steps.llvm-cache.outputs.cache-matched-key }}
+      run: |
+        Write-Host "::error title=Unusable LLVM cache entry::$env:LLVM_CACHE_KEY was an exact hit but its tree couldn't be used (see the warning above), and an entry can't be replaced under its own key. Bump the -v suffix of both keys in .github/actions/setup-windows-llvm/action.yml so main saves a working one (#5219)."
+        exit 1
+
     # Save on main only, after a miss (a new llvm-version, an evicted entry, or an older -v restored
     # through restore-keys). The staged copy is what the restore step above expects at
     # C:\llvm-cache\LLVM.
