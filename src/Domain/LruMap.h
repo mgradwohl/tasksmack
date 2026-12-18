@@ -27,13 +27,13 @@ template<typename Key, typename Value, typename Hash = std::hash<Key>> class Lru
 
     ~LruMap() = default;
 
-    // The index holds iterators into this map's own list: a copy's would still point into the original's
-    // (#5245), so it can't be copied. A move takes the list's nodes, so the moved index stays valid; its noexcept
-    // is the standard library's (the MSVC STL's list move allocates a sentinel).
+    // The index holds iterators into this map's own list: a copy's would still point into the original's (#5245), so
+    // it can't be copied. Nor moved: a move takes the list's nodes before it moves the index, and if that throws (the
+    // MSVC STL's hash-table move allocates), the nodes are freed under the source's index. No owner needs one.
     LruMap(const LruMap&) = delete;
     LruMap& operator=(const LruMap&) = delete;
-    LruMap(LruMap&&) = default;
-    LruMap& operator=(LruMap&&) = default;
+    LruMap(LruMap&&) = delete;
+    LruMap& operator=(LruMap&&) = delete;
 
     /// The value for @p key, made the most recently used; nullptr when absent.
     [[nodiscard]] Value* find(const Key& key)
