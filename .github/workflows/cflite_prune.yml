@@ -34,3 +34,6 @@ jobs:
           mode: prune
           sanitizer: address
           output-sarif: false
+          # The corpus repository, as cflite_batch.yml: the pruned corpus replaces the old one there (#5220).
+          storage-repo: ${{ secrets.CFLITE_STORAGE_TOKEN != '' && format('https://x-access-token:{0}@github.com/mgradwohl/tasksmack-fuzz-corpus.git', secrets.CFLITE_STORAGE_TOKEN) || '' }}
+          storage-repo-branch: main
