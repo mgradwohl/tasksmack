@@ -137,8 +137,10 @@ TEST(WindowsBootPerformanceLiveTest, NewestEventRendersAsXmlOrSaysWhyNot)
 
 TEST(WindowsThermalZonesLiveTest, ZonesAreNamedOrAbsentWithTheStatus)
 {
-    // The sequence the app runs (#5182): one held query, read twice. A machine with no thermal zones answers the same
-    // way both times (the second from the reader's cached no-zones answer); one with zones reads them again.
+    // The sequence the app runs (#5182): one held query, read twice. A machine whose counters say there are no thermal
+    // zones gives that answer both times (the second from the reader's cached no-zones answer); one with zones reads
+    // them again. A successful read that lists none isn't a no-zones answer: instances with no valid value yet are
+    // filtered out and read again next time (the fake-based tests cover that, and the zero-instance cache).
     WindowsThermalZones::ZoneReader reader(WindowsThermalZones::systemQueryFunctions());
     std::vector<std::uint32_t> statuses;
     std::vector<std::size_t> counts;
@@ -158,12 +160,7 @@ TEST(WindowsThermalZonesLiveTest, ZonesAreNamedOrAbsentWithTheStatus)
         statuses.push_back(status);
         counts.push_back(zones.size());
     }
-    if (counts[0] == 0 && statuses[0] == 0)
-    {
-        EXPECT_EQ(statuses[1], 0U) << "no zones twice";
-        EXPECT_EQ(counts[1], 0U);
-    }
-    else if (WindowsThermalZones::meansNoZones(statuses[0]))
+    if (WindowsThermalZones::meansNoZones(statuses[0]))
     {
         EXPECT_EQ(statuses[1], statuses[0]) << "the cached no-zones answer";
         EXPECT_EQ(counts[1], 0U);
