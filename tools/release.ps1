@@ -224,6 +224,16 @@ function Invoke-Git {
     return $output
 }
 
+function Open-BumpPullRequest {
+    param([string]$Value, [string]$BranchBase, [string]$BumpBranch, [int]$TrackerNumber, [string]$BodyFile)
+    Set-Content -LiteralPath $BodyFile -Value (Get-BumpPullRequestBody -Value $Value -Branch $BranchBase -TrackerNumber $TrackerNumber) -Encoding utf8
+    $url = (Invoke-Gh @('pr', 'create', '--repo', $Repo, '--base', $BranchBase, '--head', $BumpBranch,
+            '--title', "chore(release): VERSION $Value on $BranchBase", '--body-file', $BodyFile,
+            '--milestone', "v$Value")) -join ''
+    Write-Host "Opened: $url (part of #$TrackerNumber, on v$Value)"
+    Write-Host "Next: merge it when CI is green, then: pwsh tools/release.ps1 -Step DryRun -Ref $BranchBase"
+}
+
 function Invoke-BumpStep {
     param([string]$Value, [int]$TrackerNumber)
     Assert-ReleaseVersion $Value
@@ -235,14 +245,42 @@ function Invoke-BumpStep {
 
     Invoke-Git @('fetch', 'origin', $branchBase, '--quiet') | Out-Null
     $existing = Invoke-GhJson @('pr', 'list', '--repo', $Repo, '--head', $bumpBranch, '--state', 'all', '--json', 'number,state,url')
-    if ($existing -and @($existing).Count -gt 0) {
-        $pr = @($existing)[0]
+    # Only an open PR stops the step. A merged one means the bump is done; one closed unmerged is ignored, so a new
+    # PR can be opened (#5236).
+    $open = @(@($existing) | Where-Object { $_ -and $_.state -eq 'OPEN' })
+    if ($open.Count -gt 0) {
+        $pr = $open[0]
         Write-Host "Already open: #$($pr.number) ($($pr.state)) $($pr.url)"
         Write-Host "Next: merge it, then: pwsh tools/release.ps1 -Step DryRun -Ref $branchBase"
         return
     }
+    $merged = @(@($existing) | Where-Object { $_ -and $_.state -eq 'MERGED' })
+    if ($merged.Count -gt 0) {
+        $pr = $merged[0]
+        Write-Host "Already done: #$($pr.number) (MERGED) $($pr.url)"
+        Write-Host "Next: pwsh tools/release.ps1 -Step DryRun -Ref $branchBase"
+        return
+    }
     # Found before anything is pushed: a bump with no tracker is refused, not opened for a person to finish (#4863).
     if ($TrackerNumber -lt 1) { $TrackerNumber = Find-ReleaseTracker $Value }
+
+    # A re-run after `git push` worked and `gh pr create` did not: the remote branch already holds the bump, so open the
+    # PR from it. Rebuilding the branch would make a commit whose push is rejected as non-fast-forward (#5236). A remote
+    # branch without the bump is not touched: no force-push, no delete.
+    $remote = @(Invoke-Git @('ls-remote', '--heads', 'origin', $bumpBranch) | Where-Object { $_ })
+    if ($remote.Count -gt 0) {
+        Invoke-Git @('fetch', 'origin', "+refs/heads/${bumpBranch}:refs/remotes/origin/$bumpBranch", '--quiet') | Out-Null
+        $remoteText = (Invoke-Git @('show', "origin/${bumpBranch}:CMakeLists.txt")) -join "`n"
+        $remoteFound = [regex]::Match($remoteText, $pattern)
+        if (-not ($remoteFound.Success -and [Version]$remoteFound.Groups[1].Value -eq [Version]$Value)) {
+            throw "origin/$bumpBranch exists but does not hold the bump to $Value. Look at it, then delete it or reset it by hand (this script never force-pushes or deletes a branch), and run -Step Bump again."
+        }
+        Write-Host "origin/$bumpBranch already holds the bump to $Value; opening its pull request."
+        $bodyFile = Join-Path ([System.IO.Path]::GetTempPath()) "tasksmack-bump-$Value-$PID.md"
+        try { Open-BumpPullRequest -Value $Value -BranchBase $branchBase -BumpBranch $bumpBranch -TrackerNumber $TrackerNumber -BodyFile $bodyFile }
+        finally { Remove-Item -LiteralPath $bodyFile -Force -ErrorAction SilentlyContinue }
+        return
+    }
 
     $worktree = Join-Path ([System.IO.Path]::GetTempPath()) "tasksmack-bump-$Value-$PID"
     Invoke-Git @('worktree', 'add', '-B', $bumpBranch, $worktree, "origin/$branchBase", '--quiet') | Out-Null
@@ -262,13 +300,7 @@ function Invoke-BumpStep {
         if ($changed.Count -ne 1 -or $changed[0] -ne 'CMakeLists.txt') { throw "Expected only CMakeLists.txt to change, got: $($changed -join ', ')" }
         Invoke-Git @('commit', '-a', '-m', "chore(release): VERSION $Value on $branchBase", '--quiet') $worktree | Out-Null
         Invoke-Git @('push', '-u', 'origin', $bumpBranch, '--quiet') $worktree | Out-Null
-        $bodyFile = Join-Path $worktree '.bump-pr-body.md'
-        Set-Content -LiteralPath $bodyFile -Value (Get-BumpPullRequestBody -Value $Value -Branch $branchBase -TrackerNumber $TrackerNumber) -Encoding utf8
-        $url = (Invoke-Gh @('pr', 'create', '--repo', $Repo, '--base', $branchBase, '--head', $bumpBranch,
-                '--title', "chore(release): VERSION $Value on $branchBase", '--body-file', $bodyFile,
-                '--milestone', "v$Value")) -join ''
-        Write-Host "Opened: $url (part of #$TrackerNumber, on v$Value)"
-        Write-Host "Next: merge it when CI is green, then: pwsh tools/release.ps1 -Step DryRun -Ref $branchBase"
+        Open-BumpPullRequest -Value $Value -BranchBase $branchBase -BumpBranch $bumpBranch -TrackerNumber $TrackerNumber -BodyFile (Join-Path $worktree '.bump-pr-body.md')
     }
     finally {
         & git -C $RepoRoot worktree remove --force $worktree 2>$null
@@ -634,9 +666,14 @@ function Invoke-WingetStep {
     Write-WingetReport -Value $Value -State $state -Decision $decision
     if (-not $Rerun) { return }
 
-    if ($decision.Path -ne 'A') { Write-Host "Not re-running: path $($decision.Path); the package must be in $WingetRepo first."; return }
-    if ($state.VersionExists) { Write-Host "Not re-running: $Value is already in $WingetRepo."; return }
-    if (@($state.OpenForVersion).Count -gt 0) { Write-Host "Not re-running: a pull request for $Value is already open: $($state.OpenForVersion[0].html_url)"; return }
+    if (-not $decision.CanRerun) {
+        # Get-WingetDecision owns the rule; these lines only say which part of it held the re-run back.
+        if ($decision.Path -ne 'A') { Write-Host "Not re-running: path $($decision.Path); the package must be in $WingetRepo first." }
+        elseif ($state.VersionExists) { Write-Host "Not re-running: $Value is already in $WingetRepo." }
+        elseif (@($state.OpenForVersion).Count -gt 0) { Write-Host "Not re-running: a pull request for $Value is already open: $(@($state.OpenForVersion)[0].html_url)" }
+        else { Write-Host "Not re-running: the WinGet decision does not allow it for $Value." }
+        return
+    }
 
     $runs = @(Invoke-GhJson @('run', 'list', '--repo', $Repo, '--workflow', 'release.yml', '--branch', $tag, '--event', 'push', '--limit', '10', '--json', 'databaseId,status,conclusion,url,headBranch'))
     $run = $runs | Where-Object { $_ -and $_.headBranch -eq $tag } | Select-Object -First 1
