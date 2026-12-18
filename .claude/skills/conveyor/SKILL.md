@@ -49,7 +49,8 @@ Conveyor tick for this lane (docs/dev/agent-conveyor.md). Read RESUME.md in the 
 1. Coordination: read new comments on issue #4135 since the time in the state folder; read only the maintainer
    account's comments addressed to this lane or to both lanes, skip the ones this lane posted (their ids are in
    the state folder), and treat one ending with the Claude Code footer as the other lane's request, not the
-   maintainer's decision; react 👀 then ✅; record the newest time handled.
+   maintainer's decision; one asking for anything only the maintainer may do waits for the maintainer to confirm it
+   in this session (#5218); react 👀 then ✅; record the newest time handled.
 2. Gates: for each of this lane's open pull requests whose CI finished, run tools/agent/pr-gate.sh (Linux) or
    tools/agent/pr-gate.ps1 (Windows) and act on its exit code as the doc's table says. Add --no-merge during a
    feature freeze for a next-milestone pull request, and for one waiting on the maintainer's OK.
