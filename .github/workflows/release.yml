@@ -292,9 +292,10 @@ jobs:
     # folder `Unicode true` reads; all of them, so a plugin CPack's template starts using later is covered too)
     # before any makensis runs, and each job that runs makensis with signing on puts them in place first
     # (tools/use-signed-nsis-plugins.ps1). Skipped while signing is off: those jobs then embed the unsigned
-    # plugins, as before. sign-windows' rules apply: the same environment, sign-in and signing settings (keep
-    # them in step), no build, and no NSIS code runs here: setup-nsis only unpacks and hash-checks the zip
-    # (run-makensis: false), so the checkout is just that action.
+    # plugins, as before. sign-windows' rules apply: the same environment, no build, and the same signing
+    # action (sign-windows-files, which holds the sign-in and every signing setting), and no NSIS code runs
+    # here: setup-nsis only unpacks and hash-checks the zip (run-makensis: false), so the checkout is just
+    # that action and the signing action.
     if: needs.validate.outputs.signing == 'true'
     runs-on: windows-2025
     environment: release-signing
@@ -303,11 +304,12 @@ jobs:
       contents: read
       id-token: write  # GitHub OIDC for azure/login: no client secret exists
     steps:
-      - name: Check out the NSIS setup action
+      - name: Check out the NSIS setup and signing actions
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             .github/actions/setup-nsis
+            .github/actions/sign-windows-files
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -338,52 +340,18 @@ jobs:
           "NSIS_PLUGIN_FILES<<EOF`n$(($dlls | Sort-Object Name | ForEach-Object { Join-Path $out $_.Name }) -join "`n")`nEOF" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Sign in to Azure (OIDC)
-        # As sign-windows' sign-in (a tenant-level sign-in, #2302).
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - name: Sign with Azure Artifact Signing
+        # Signs in to Azure, registers PSGallery and signs: see .github/actions/sign-windows-files (#5227).
+        uses: ./.github/actions/sign-windows-files
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-
-      - name: Register the PowerShell Gallery if the runner has none
-        # As sign-windows' step of the same name (#3109): the signing action's Install-Module needs PSGallery.
-        shell: pwsh
-        run: |
-          if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
-            Register-PSRepository -Default
-            $null = Get-PSRepository -Name PSGallery -ErrorAction Stop
-            Write-Host 'PSGallery was not registered: registered the default repository.'
-          } else {
-            Write-Host 'PSGallery is already registered: nothing to do.'
-          }
-
-      - name: Sign with Azure Artifact Signing
-        # sign-windows' settings (see its comments): SHA-256 digests, an RFC 3161 SHA-256 timestamp, the
-        # azure/login session as the only credential, and no dependency cache.
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
           endpoint: ${{ env.ARTIFACT_SIGNING_ENDPOINT }}
           signing-account-name: ${{ env.ARTIFACT_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ env.ARTIFACT_SIGNING_PROFILE }}
           files: ${{ env.NSIS_PLUGIN_FILES }}
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
           description: TaskSmack Setup
-          description-url: https://github.com/mgradwohl/tasksmack
-          correlation-id: tasksmack-${{ github.run_id }}-${{ github.run_attempt }}-nsis-plugins
-          cache-dependencies: false
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
+          correlation-id-suffix: -nsis-plugins
 
       - name: Check the signatures and record them
         # Each plugin Valid, signed by WINDOWS_EXPECTED_SIGNER and timestamped, and its signed SHA-256 added
@@ -442,7 +410,8 @@ jobs:
     # Skipped while signing is off (SIGNING_ENABLED); validate-windows-package and create-release
     # accept that skip only then.
     if: needs.validate.outputs.signing == 'true'
-    # No checkout and no build: this job only takes build-windows' two unsigned .zips and uninstallers,
+    # No build, and the checkout is only the signing action (sign-windows-files): this job only takes
+    # build-windows' two unsigned .zips and uninstallers,
     # signs and timestamps TaskSmack.exe and TaskSmackHelper.exe inside each .zip and each uninstaller,
     # and uploads the .zips otherwise unchanged and the uninstallers, so the OIDC token that can sign never
     # shares a job with third-party build code (#2302's decision). makensis doesn't run here either:
@@ -464,6 +433,14 @@ jobs:
       # The NSIS uninstaller build-windows' first pass made, beside each .zip (#2302).
       UNINSTALLER: 'Uninstall.exe'
     steps:
+      - name: Check out the signing action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/actions/sign-windows-files
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Download the unsigned x64 .zip and uninstaller
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -511,40 +488,12 @@ jobs:
             }
           }
 
-      - name: Sign in to Azure (OIDC)
-        # A tenant-level sign-in: the app's only role is Artifact Signing Certificate Profile Signer on the
-        # signing account, which doesn't make the subscription visible to it, so a subscription sign-in
-        # fails with "No subscriptions found". Signing needs only the Code Signing data-plane token (#2302).
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - name: Sign with Azure Artifact Signing
+        # Signs in to Azure, registers PSGallery and signs: see .github/actions/sign-windows-files (#5227).
+        uses: ./.github/actions/sign-windows-files
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-
-      - name: Register the PowerShell Gallery if the runner has none
-        # The signing action installs its module with `Install-Module -Repository PSGallery`, which fails
-        # with "Unable to find repository 'PSGallery'" on the occasional runner whose PowerShell has no
-        # PSGallery registered (#3109). Register the default gallery only when it's missing, and say which
-        # case this runner was. No token is involved.
-        shell: pwsh
-        run: |
-          if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
-            Register-PSRepository -Default
-            $null = Get-PSRepository -Name PSGallery -ErrorAction Stop
-            Write-Host 'PSGallery was not registered: registered the default repository.'
-          } else {
-            Write-Host 'PSGallery is already registered: nothing to do.'
-          }
-
-      - name: Sign with Azure Artifact Signing
-        # SHA-256 file digests and an RFC 3161 SHA-256 timestamp from Microsoft's timestamp service:
-        # the certificates last about three days, so only the timestamp keeps a signature valid after
-        # its certificate expires. Every credential type but the Azure CLI's is excluded, so the action
-        # signs only as the azure/login session above (the action's OIDC documentation). The action's
-        # dependency cache is off: a cache entry any workflow on main could write would otherwise
-        # supply the signing tools, so the module comes from PSGallery on every run (#3109 kept it off).
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
           endpoint: ${{ env.ARTIFACT_SIGNING_ENDPOINT }}
           signing-account-name: ${{ env.ARTIFACT_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ env.ARTIFACT_SIGNING_PROFILE }}
@@ -555,23 +504,7 @@ jobs:
             ${{ github.workspace }}\to-sign\arm64\TaskSmack.exe
             ${{ github.workspace }}\to-sign\arm64\TaskSmackHelper.exe
             ${{ github.workspace }}\to-sign\arm64\Uninstall.exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
           description: TaskSmack
-          description-url: https://github.com/mgradwohl/tasksmack
-          correlation-id: tasksmack-${{ github.run_id }}-${{ github.run_attempt }}
-          cache-dependencies: false
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
 
       - name: Check the signatures
         # A quick look before repacking: each file Valid, signed by WINDOWS_EXPECTED_SIGNER and
@@ -814,8 +747,8 @@ jobs:
     name: Sign Windows Installers (Azure Artifact Signing)
     needs: [validate, build-windows-installer]
     # Skipped while signing is off, like sign-windows; validate-windows-package and create-release
-    # accept that skip only then. sign-windows' rules apply: no checkout, no build, the same environment,
-    # sign-in and signing settings (keep the two in step).
+    # accept that skip only then. sign-windows' rules apply: no build, and the checkout is only the signing
+    # action (sign-windows-files), which holds the sign-in and every signing setting for all three signing jobs.
     if: needs.validate.outputs.signing == 'true'
     runs-on: windows-2025
     environment: release-signing
@@ -825,6 +758,14 @@ jobs:
       actions: read  # Required to download build-windows-installer's artifacts from this run
       id-token: write  # GitHub OIDC for azure/login: no client secret exists
     steps:
+      - name: Check out the signing action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github/actions/sign-windows-files
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Download the unsigned x64 installer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -855,54 +796,20 @@ jobs:
             Write-Host "windows-unsigned-installer-$arch/$($files[0].Name) -> to-sign/$arch/installer.exe"
           }
 
-      - name: Sign in to Azure (OIDC)
-        # As sign-windows' sign-in (a tenant-level sign-in, #2302).
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - name: Sign with Azure Artifact Signing
+        # Signs in to Azure, registers PSGallery and signs: see .github/actions/sign-windows-files (#5227).
+        uses: ./.github/actions/sign-windows-files
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-
-      - name: Register the PowerShell Gallery if the runner has none
-        # As sign-windows' step of the same name (#3109): the signing action's Install-Module needs PSGallery.
-        shell: pwsh
-        run: |
-          if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
-            Register-PSRepository -Default
-            $null = Get-PSRepository -Name PSGallery -ErrorAction Stop
-            Write-Host 'PSGallery was not registered: registered the default repository.'
-          } else {
-            Write-Host 'PSGallery is already registered: nothing to do.'
-          }
-
-      - name: Sign with Azure Artifact Signing
-        # sign-windows' settings (see its comments): SHA-256 digests, an RFC 3161 SHA-256 timestamp, the
-        # azure/login session as the only credential, and no dependency cache.
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
           endpoint: ${{ env.ARTIFACT_SIGNING_ENDPOINT }}
           signing-account-name: ${{ env.ARTIFACT_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ env.ARTIFACT_SIGNING_PROFILE }}
           files: |
             ${{ github.workspace }}\to-sign\x64\installer.exe
             ${{ github.workspace }}\to-sign\arm64\installer.exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
           description: TaskSmack Setup
-          description-url: https://github.com/mgradwohl/tasksmack
-          correlation-id: tasksmack-${{ github.run_id }}-${{ github.run_attempt }}-installer
-          cache-dependencies: false
-          exclude-environment-credential: true
-          exclude-workload-identity-credential: true
-          exclude-managed-identity-credential: true
-          exclude-shared-token-cache-credential: true
-          exclude-visual-studio-credential: true
-          exclude-visual-studio-code-credential: true
-          exclude-azure-cli-credential: false
-          exclude-azure-powershell-credential: true
-          exclude-azure-developer-cli-credential: true
-          exclude-interactive-browser-credential: true
+          correlation-id-suffix: -installer
 
       - name: Check the signatures and restore the names
         # Each installer Valid, signed by WINDOWS_EXPECTED_SIGNER and timestamped, then given back its

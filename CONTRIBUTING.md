@@ -3811,7 +3811,8 @@ its backport PR merges; follow up with a fix PR if that run fails.
 With signing on, `release.yml` does this:
 
 0. `sign-nsis-plugins` (like `sign-windows`: `windows-2025`, `release-signing`, no build; its only checkout is
-   `.github/actions/setup-nsis`, run with `run-makensis: false`, so it unpacks and hash-checks the pinned NSIS but
+   `.github/actions/setup-nsis` and `.github/actions/sign-windows-files`, sparse and with no credentials kept,
+   setup-nsis run with `run-makensis: false`, so it unpacks and hash-checks the pinned NSIS but
    runs none of it) signs every DLL in that NSIS's `Plugins\x86-unicode`, the plugins makensis embeds, and uploads
    them with `plugins.json` (each one's unsigned and signed SHA-256) as `nsis-plugins-signed` (#4864). Every job
    below that runs makensis (`build-windows`, `build-windows-installer`, `verify-reproducibility-windows`) first
@@ -3827,10 +3828,13 @@ With signing on, `release.yml` does this:
    never downloads. The first pass's `project.nsi`, `NSIS.InstallOptions.ini`, uninstaller and
    installer go up as `windows-nsis-<arch>`. NSIS is 3.13 from `.github/actions/setup-nsis`, pinned by
    SHA-256 (`windows-2025` ships none, `windows-11-arm` 3.10).
-2. `sign-windows` (on `windows-2025`; no checkout, no build; in `release-signing`, and with
+2. `sign-windows` (on `windows-2025`; no build, and its only checkout is the signing action,
+   `.github/actions/sign-windows-files`, sparse and with no credentials kept (#5227), so no build code
+   or third-party code shares the job; in `release-signing`, and with
    `sign-windows-installer` and `sign-nsis-plugins` the only jobs with `id-token: write` apart from `create-release`'s Sigstore
    signing and attestations) downloads both unsigned `.zip`s and uninstallers, extracts the two executables from each
-   `.zip`, signs in with `azure/login` and signs all six files with `azure/artifact-signing-action`
+   `.zip`, signs in with `azure/login` and signs all six files with `azure/artifact-signing-action` (both through
+   the one local action, `.github/actions/sign-windows-files`, which `sign-windows-installer` and `sign-nsis-plugins` use too)
    (SHA-256 file digest, RFC 3161 SHA-256 timestamp from `http://timestamp.acs.microsoft.com`, every
    credential type but the Azure CLI's excluded). It then writes each signed executable back over its
    own entry in its `.zip`, checks that nothing else in the `.zip` changed, and uploads the signed
@@ -3844,7 +3848,8 @@ With signing on, `release.yml` does this:
    whole and run a command on it, which in the first pass copies it out and here copies the signed one
    over it, so the installer embeds that file. The installer goes up as
    `windows-unsigned-installer-<arch>`.
-4. `sign-windows-installer` (like `sign-windows`: `windows-2025`, no checkout, `release-signing`) signs
+4. `sign-windows-installer` (like `sign-windows`: `windows-2025`, only the signing action checked out,
+   `release-signing`) signs
    both installers the same way and uploads them as `windows-installer-<arch>`, which `create-release`
    downloads beside the `.zip`s.
 5. `validate-windows-package` (both architectures) runs `cmake/VerifyWindowsSignatures.cmake` on the
