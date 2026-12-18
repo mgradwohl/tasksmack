@@ -69,6 +69,11 @@ inline constexpr const char* CANCELLED_MESSAGE = "Cancelled; the partial dump fi
 /// and until it has exited the process is still traced.
 inline constexpr int DETACH_WAIT_MS = 2000;
 
+/// How long a cancelled or failed dump gives gcore's group, after SIGTERM, to end before it's killed (#5201): gdb
+/// detaches from the process on SIGTERM and puts it back as it was, where SIGKILL can leave it stopped. The wait and
+/// wake above stay the fallback for a gdb that doesn't end in time.
+inline constexpr int GCORE_TERM_GRACE_MS = 1000;
+
 /// The state letter of a process from its /proc/<pid>/stat: the field after comm's closing parenthesis
 /// (comm may hold ')' itself, so the last one counts). Nullopt when there is none.
 [[nodiscard]] inline std::optional<char> stateFromStat(std::string_view stat)

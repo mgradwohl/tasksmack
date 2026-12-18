@@ -18,6 +18,7 @@
 #include "Platform/Linux/LinuxProcessActionsDetail.h"
 #include "Platform/Linux/LinuxProcessControl.h"
 #include "Platform/Linux/PosixGuards.h"
+#include "Platform/Linux/PosixSpawn.h"
 #include "Platform/Linux/ProcParsing.h"
 #include "Platform/Linux/ProcPrivileges.h"
 #include "Platform/Linux/SyscallTrace.h"
@@ -1737,6 +1738,66 @@ TEST(LinuxProcessActionsDumpTest, ACancelledDumpWakesATargetItLeftStopped)
     ASSERT_FALSE(dump.has_value());
     EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
     EXPECT_FALSE(LinuxCoreDump::isStoppedState(stateOf())) << "state " << stateOf();
+}
+
+// #5201: a cancel asks gcore's group to end first, so gdb can detach and put the target back itself, instead of being
+// killed while attached. This fake does what gdb's SIGTERM handler does: wakes the target and exits.
+TEST(LinuxProcessActionsDumpTest, ACancelledDumpLetsGcoreEndOnSigtermFirst)
+{
+    const SleepingChild child;
+    ASSERT_TRUE(child.started());
+    const TestSupport::ScopedTempDir work("tasksmack_dump_term_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_term_out");
+    const std::filesystem::path termed = work.path / "gcore-termed";
+    // The sleep runs in the background so the trap runs at once, not after it.
+    LinuxProcessActions actions(
+        fakeDumpTools(work.path,
+                      std::format("{}printf 'PART' > \"$2.$3\"\ntrap 'kill -CONT \"$3\"; : > \"{}\"; exit 1' TERM\nsleep 30 &\nwait $!\n",
+                                  STOP_TARGET_AS_GDB_DOES,
+                                  termed.string())),
+        syscallsWithPtrace(&ptraceAllowed));
+    std::stop_source stop;
+    std::jthread canceller = cancelOncePartialShows(stop, dumps.path, child.target().pid);
+    const ProcessDumpResult dump = actions.createDump(child.target(), dumps.path, stop.get_token());
+    canceller.join();
+    ASSERT_FALSE(dump.has_value());
+    EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
+    EXPECT_TRUE(std::filesystem::exists(termed)) << "gcore was killed without being asked to end";
+    std::ifstream stat(std::format("/proc/{}/stat", child.target().pid));
+    const std::string line((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
+    EXPECT_FALSE(LinuxCoreDump::isStoppedState(LinuxCoreDump::stateFromStat(line).value_or('?'))) << line;
+    EXPECT_TRUE(filesIn(dumps.path).empty());
+}
+
+// #5201: a gcore (or gdb) that doesn't end on SIGTERM is killed once the grace is over, and the wake still puts the
+// target back.
+TEST(LinuxProcessActionsDumpTest, AGcoreThatIgnoresSigtermIsKilledAfterTheGraceAndTheTargetWoken)
+{
+    const SleepingChild child;
+    ASSERT_TRUE(child.started());
+    const TestSupport::ScopedTempDir work("tasksmack_dump_noterm_tools");
+    const TestSupport::ScopedTempDir dumps("tasksmack_dump_noterm_out");
+    // Ignored, and so ignored by the sleep it runs too: the whole group outlives SIGTERM.
+    LinuxProcessActions actions(
+        fakeDumpTools(work.path, std::format("trap '' TERM\n{}printf 'PART' > \"$2.$3\"\nsleep 30\n", STOP_TARGET_AS_GDB_DOES)),
+        syscallsWithPtrace(&ptraceAllowed));
+    std::stop_source stop;
+    std::jthread canceller = cancelOncePartialShows(stop, dumps.path, child.target().pid);
+    const ProcessDumpResult dump = actions.createDump(child.target(), dumps.path, stop.get_token());
+    canceller.join();
+    ASSERT_FALSE(dump.has_value());
+    EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
+    std::ifstream stat(std::format("/proc/{}/stat", child.target().pid));
+    const std::string line((std::istreambuf_iterator<char>(stat)), std::istreambuf_iterator<char>());
+    EXPECT_FALSE(LinuxCoreDump::isStoppedState(LinuxCoreDump::stateFromStat(line).value_or('?'))) << line;
+    EXPECT_TRUE(filesIn(dumps.path).empty());
+}
+
+// #5201: the group scan the grace waits on sees this test's own group, and no members in a group that doesn't exist.
+TEST(PosixChildGuardTest, GroupHasRunningMemberSeesARunningGroupAndNotAMissingOne)
+{
+    EXPECT_TRUE(Platform::Posix::groupHasRunningMember(::getpgrp()));
+    EXPECT_FALSE(Platform::Posix::groupHasRunningMember(0x3FFFFFF0));
 }
 
 /// The tool path the last ptrace check was asked about, by ptraceAllowedRecordingTool.
