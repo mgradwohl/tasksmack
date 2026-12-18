@@ -462,6 +462,11 @@ function Invoke-PrGate {
             # JSON is. "No checks reported" is pending (read again next poll). Anything else with no JSON is GitHub
             # not answering: CHECKS_TRIES of those in a row stop the gate with exit 7, its last error kept.
             $reply = Invoke-Gh @('pr', 'checks', $pr, '--repo', $repo, '--json', 'name,workflow,bucket,startedAt,link')
+            # A gh without pr checks --json (an old package) won't answer however often it's asked (#5248).
+            if ($reply.Code -ne 0 -and $reply.ErrorText -match 'unknown flag: --json') {
+                $ghVersion = (Invoke-Gh @('--version')).Out -split '\r?\n' | Select-Object -First 1
+                Stop-Gate 2 "this gh ($ghVersion) has no 'pr checks --json', which the gate reads checks with: install a current gh (winget upgrade GitHub.cli)"
+            }
             $rows = @()
             $answered = $true
             try { $rows = @(ConvertFrom-GhJson $reply.Out) } catch { $answered = $false }
@@ -475,7 +480,9 @@ function Invoke-PrGate {
                 $checkFailures++
                 $rows = @()
                 if ($checkFailures -ge $CHECKS_TRIES) {
-                    Stop-Gate 7 "GitHub didn't answer: gh pr checks $pr -- $(if ($reply.LastError) { $reply.LastError } else { 'no message' })"
+                    # The first line that says something: gh's usage text after an error ends in a blank line (#5248).
+                    $said = @($reply.ErrorText -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -First 1
+                    Stop-Gate 7 "GitHub didn't answer: gh pr checks $pr -- $(if ($said) { $said } else { 'no message' })"
                 }
             }
             $rows = @($rows | Where-Object { $_ })
