@@ -89,6 +89,34 @@ TEST(ImageSignatureTest, TheTooltipSaysHowItIsSignedOrWhyNot)
     EXPECT_FALSE(std::string_view(SIGNATURE_NOT_CHECKED_NOTE).contains("protected")) << "the reason is the other note's now";
 }
 
+// #5239: a check of a file bound at a location an administrator, not Windows, owns says so after its text (the column's
+// and the row's suffix, a view of a constant) and on its own line in the tooltip; the label itself is unchanged.
+TEST(ImageSignatureTest, ALocationNotConfirmedIsSaidAfterTheTextAndInTheTooltip)
+{
+    SignatureCheck check{.signature = ImageSignature::Embedded, .note = {}, .signer = "NVIDIA Corporation", .locationConfirmed = false};
+    EXPECT_EQ(signatureLabel(check), "NVIDIA Corporation");
+    EXPECT_EQ(signatureLocationSuffix(check), " (location not confirmed)");
+    EXPECT_EQ(signatureLocationSuffix(check).data(), SIGNATURE_LOCATION_SUFFIX.data()) << "allocates nothing";
+    const std::string tooltip = signatureTooltip(check);
+    EXPECT_TRUE(tooltip.starts_with("Verified: the file carries an Authenticode signature by NVIDIA Corporation.")) << tooltip;
+    EXPECT_TRUE(tooltip.ends_with("\n" + std::string(SIGNATURE_LOCATION_NOTE))) << tooltip;
+    EXPECT_TRUE(std::string_view(SIGNATURE_LOCATION_NOTE)
+                    .starts_with("Location not confirmed: its file or a folder above it isn't known to be Windows' own"));
+
+    check.note = "Its file wasn't confirmed by Windows as the one it started from: x";
+    EXPECT_TRUE(signatureTooltip(check).ends_with(".\n" + std::string(SIGNATURE_LOCATION_NOTE))) << "after the note's line";
+    check.signature = ImageSignature::Unsigned;
+    EXPECT_TRUE(signatureTooltip(check).ends_with(SIGNATURE_LOCATION_NOTE));
+
+    check.locationConfirmed = true;
+    EXPECT_EQ(signatureLocationSuffix(check), "");
+    EXPECT_FALSE(signatureTooltip(check).contains("Location not confirmed"));
+    EXPECT_EQ(
+        signatureTooltip(SignatureCheck{.signature = ImageSignature::NotChecked, .note = {}, .signer = {}, .locationConfirmed = false}),
+        SIGNATURE_NOT_CHECKED_NOTE)
+        << "nothing checked, nothing located";
+}
+
 TEST(ImageSignatureTest, VerifiedSortsFirstBySignerThenUnsignedInvalidAndUnchecked)
 {
     const SignatureCheck intel{.signature = ImageSignature::Catalog, .note = {}, .signer = "Intel Corporation"};
@@ -409,6 +437,42 @@ TEST_F(CheckSignatureTest, ABoundImageIsClosedOnceWhateverThrows)
     EXPECT_EQ(fakes().closed, 1);
     EXPECT_THROW((void) readImagePublisher(fns, "started", process), int);
     EXPECT_EQ(fakes().closed, 2);
+}
+
+bool g_boundLocationConfirmed = true; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables) - the fake binding's
+
+// #5239: a binding whose location isn't confirmed gives its check locationConfirmed false, set after the cache: the
+// cache is the file's (its name and stamp), so the next binding of the same file, confirmed, reads its own answer.
+TEST_F(CheckSignatureTest, ABindingsUnconfirmedLocationReachesItsCheckButNotTheCache)
+{
+    fakes().embedded["vendor-service.exe"] = 0;
+    SignatureFunctions fns = fakeFunctions();
+    fns.openProcessImage = [](const ImageProcess& /*process*/) -> std::expected<BoundImage, BindFailure>
+    {
+        return BoundImage{
+            .image = {.file = fakeFile(), .stamp = stampOf(1)},
+            .path = "vendor-service.exe",
+            .notCompared = {},
+            .locationConfirmed = g_boundLocationConfirmed,
+        };
+    };
+    SignatureCache cache;
+    const ImageProcess process{.pid = 1, .startTimeTicks = 2};
+    g_boundLocationConfirmed = false;
+    const ImageCheck unconfirmed = checkImage(fns, &cache, "started", "started", process);
+    EXPECT_EQ(unconfirmed.check.signature, ImageSignature::Embedded);
+    EXPECT_FALSE(unconfirmed.check.locationConfirmed);
+    EXPECT_EQ(signatureLocationSuffix(unconfirmed.check), SIGNATURE_LOCATION_SUFFIX);
+
+    g_boundLocationConfirmed = true;
+    const ImageCheck confirmed = checkImage(fns, &cache, "started", "started", process);
+    EXPECT_EQ(fakes().embeddedChecks["vendor-service.exe"], 1) << "the second from the cache";
+    EXPECT_EQ(confirmed.check.signature, ImageSignature::Embedded);
+    EXPECT_TRUE(confirmed.check.locationConfirmed);
+
+    g_boundLocationConfirmed = false;
+    EXPECT_FALSE(checkImage(fns, &cache, "started", "started", process).check.locationConfirmed) << "nor the other way";
+    g_boundLocationConfirmed = true;
 }
 
 TEST_F(CheckSignatureTest, TheCacheIsKeyedByPathFileIdChangeTimeSizeAndUsn)

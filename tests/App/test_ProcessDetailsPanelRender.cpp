@@ -511,11 +511,17 @@ TEST_F(ProcessDetailsPanelRenderTest, TheSignatureRowShowsTheVerifiedSignerOrWhy
     EXPECT_TRUE(text.contains("Invalid")) << text;
     EXPECT_FALSE(text.contains(std::string(ProcessSignatureText::VERIFIED_MARK) + " ")) << text;
 
-    text = render(*panel, {}, 3.0);
+    // #5239: bound under an administrator's folder, its location not confirmed: said after the signer.
+    text = render(
+        *panel, {.signature = Platform::ImageSignature::Embedded, .note = {}, .signer = "Contoso Ltd", .locationConfirmed = false}, 3.0);
+    EXPECT_TRUE(text.contains(std::string(ProcessSignatureText::VERIFIED_MARK) + " Contoso Ltd (location not confirmed)")) << text;
+
+    text = render(*panel, {}, 4.0);
     EXPECT_TRUE(text.contains("Not checked yet")) << text;
+    EXPECT_FALSE(text.contains("location not confirmed")) << text;
 
     panel->setProcessCapabilities({});
-    text = render(*panel, {.signature = Platform::ImageSignature::Unsigned, .note = {}, .signer = {}}, 4.0);
+    text = render(*panel, {.signature = Platform::ImageSignature::Unsigned, .note = {}, .signer = {}}, 5.0);
     EXPECT_FALSE(text.contains("Signature")) << text;
     EXPECT_FALSE(text.contains("Unsigned")) << text;
 }

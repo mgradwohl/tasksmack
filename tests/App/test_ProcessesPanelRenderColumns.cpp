@@ -224,11 +224,21 @@ TEST_F(ProcessesPanelRenderTest, TheSignatureColumnShowsTheVerifiedSignerOrWhyNo
                 TestMocks::makeProcessCounters(103, "locked", 'S', 30, 10, 1300, std::uint64_t{2} << 20U, 100);
             locked.signature =
                 Platform::SignatureCheck{.signature = Platform::ImageSignature::Unknown, .note = "Access is denied", .signer = {}};
+            // #5239: a service bound under an administrator's folder, its location not confirmed.
+            Platform::ProcessCounters vendor =
+                TestMocks::makeProcessCounters(105, "vendor", 'S', 30, 10, 1500, std::uint64_t{2} << 20U, 100);
+            vendor.signature = Platform::SignatureCheck{
+                .signature = Platform::ImageSignature::Embedded,
+                .note = {},
+                .signer = "Contoso Ltd",
+                .locationConfirmed = false,
+            };
             probe->withProcess(std::move(system))
                 .withProcess(std::move(homebrew))
                 .withProcess(std::move(tampered))
                 .withProcess(std::move(locked))
-                .withProcess(TestMocks::makeProcessCounters(104, "pending", 'S', 30, 10, 1400, std::uint64_t{2} << 20U, 100));
+                .withProcess(TestMocks::makeProcessCounters(104, "pending", 'S', 30, 10, 1400, std::uint64_t{2} << 20U, 100))
+                .withProcess(std::move(vendor));
             Platform::ProcessCapabilities caps = probe->capabilities();
             caps.hasSignature = true;
             probe->setCapabilities(caps);
@@ -251,6 +261,8 @@ TEST_F(ProcessesPanelRenderTest, TheSignatureColumnShowsTheVerifiedSignerOrWhyNo
     EXPECT_TRUE(text.contains("Invalid")) << text;
     EXPECT_TRUE(text.contains("Not checked")) << text;
     EXPECT_TRUE(text.contains(ProcessRowFormat::UNAVAILABLE_CELL_TEXT)) << "pending isn't checked yet:\n" << text;
+    EXPECT_TRUE(text.contains("Contoso Ltd")) << text;
+    EXPECT_TRUE(text.contains(Platform::SIGNATURE_LOCATION_SUFFIX)) << "the vendor's location isn't confirmed:\n" << text;
 
     // Hovering the column's cells shows each one's detail (the tooltip waits for the mouse to rest, so the
     // hover delays are zeroed and the column swept).
@@ -292,6 +304,100 @@ TEST_F(ProcessesPanelRenderTest, TheSignatureColumnShowsTheVerifiedSignerOrWhyNo
     }
     EXPECT_TRUE(verifiedTip) << "the verified cell's tooltip";
     EXPECT_TRUE(invalidTip) << "the invalid cell's tooltip, with its reason";
+    panel->onDetach();
+    UserConfig::get().settings().processColumns.setVisible(ProcessColumn::Signature, false);
+}
+
+// #5239 review: in a Signature column too narrow for a long signer, the muted " (location not confirmed)" after it
+// still shows inside the cell: the signer is cut short to keep room for it. Too narrow even for the suffix, the suffix
+// is cut short at the cell's edge rather than drawn past it. Checked by where its glyphs are drawn, not the logged
+// text, which has the whole suffix whether or not it was clipped.
+TEST_F(ProcessesPanelRenderTest, ANarrowSignatureCellKeepsTheLocationNoteInside)
+{
+    UserConfig::get().settings().processColumns.setVisible(ProcessColumn::Signature, true);
+    const auto panel = std::make_unique<ProcessesPanel>(
+        []
+        {
+            auto probe = std::make_unique<TestMocks::MockProcessProbe>();
+            Platform::ProcessCounters vendor = TestMocks::makeProcessCounters(100, "vendor", 'R', 30, 10, 1000, std::uint64_t{2} << 20U, 1);
+            vendor.signature = Platform::SignatureCheck{
+                .signature = Platform::ImageSignature::Embedded,
+                .note = {},
+                .signer = "Contoso Worldwide Holdings International Limited Corporation of Everywhere",
+                .locationConfirmed = false,
+            };
+            Platform::ProcessCounters system =
+                TestMocks::makeProcessCounters(101, "explorer", 'R', 30, 10, 1100, std::uint64_t{2} << 20U, 1);
+            system.signature =
+                Platform::SignatureCheck{.signature = Platform::ImageSignature::Catalog, .note = {}, .signer = "Microsoft Windows"};
+            Platform::ProcessCounters homebrew =
+                TestMocks::makeProcessCounters(102, "homebrew", 'R', 30, 10, 1200, std::uint64_t{2} << 20U, 1);
+            homebrew.signature = Platform::SignatureCheck{.signature = Platform::ImageSignature::Unsigned, .note = {}, .signer = {}};
+            probe->withProcess(std::move(vendor)).withProcess(std::move(system)).withProcess(std::move(homebrew));
+            Platform::ProcessCapabilities caps = probe->capabilities();
+            caps.hasSignature = true;
+            probe->setCapabilities(caps);
+            return ProcessesPanelPlatform{
+                .probe = std::move(probe),
+                .actions = std::make_unique<TestMocks::MockProcessActions>(),
+                .icons = nullptr,
+            };
+        },
+        ignoreEvents());
+    attachAndSeed(*panel);
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
+    panel->onEvent(shown);
+    renderUntilLoaded(*panel);
+    ASSERT_TRUE(renderAndCapture(*panel).contains(Platform::SIGNATURE_LOCATION_SUFFIX));
+
+    const std::string_view suffix = Platform::SIGNATURE_LOCATION_SUFFIX;
+    const float suffixWidth = ImGui::CalcTextSize(suffix.data(), suffix.data() + suffix.size()).x;
+    ASSERT_GT(suffixWidth, 0.0F);
+    ASSERT_NE(processTable(), nullptr);
+    ImGuiTable* const table = ImGui::TableFindByID(processTable()->ID);
+    const int signature = static_cast<int>(toIndex(ProcessColumn::Signature));
+    const ImU32 muted = ImGui::ColorConvertFloat4ToU32(UI::Theme::get().scheme().textMuted);
+    const float headerBottom = table->OuterRect.Min.y + ImGui::GetTextLineHeight() + (ImGui::GetStyle().CellPadding.y * 2.0F);
+
+    // The muted glyphs' extent in the rows, from the Signature column's left edge to the right edge of the column after
+    // it (State, which draws nothing muted for a running process), where a note drawn past the cell would land.
+    struct Extent
+    {
+        float minX = FLT_MAX;
+        float maxX = -FLT_MAX;
+    };
+    const auto mutedExtent = [&](const ImGuiTableColumn& column)
+    {
+        const float right = column.NextEnabledColumn >= 0 ? table->Columns[column.NextEnabledColumn].MaxX : column.MaxX + 400.0F;
+        Extent extent;
+        for (const ImDrawVert& vert : table->InnerWindow->DrawList->VtxBuffer)
+        {
+            if (vert.col == muted && vert.pos.y > headerBottom && vert.pos.x >= column.MinX && vert.pos.x <= right)
+            {
+                extent.minX = std::min(extent.minX, vert.pos.x);
+                extent.maxX = std::max(extent.maxX, vert.pos.x);
+            }
+        }
+        return extent;
+    };
+
+    for (const float width : {suffixWidth + 40.0F, suffixWidth * 0.5F})
+    {
+        table->Columns[signature].WidthRequest = width;
+        static_cast<void>(renderAndCapture(*panel));
+        static_cast<void>(renderAndCapture(*panel));
+        const ImGuiTableColumn& column = table->Columns[signature];
+        ASSERT_LE(column.WidthGiven, width + 1.0F) << "the column wasn't narrowed to " << width;
+        const Extent extent = mutedExtent(column);
+        ASSERT_LT(extent.minX, extent.maxX) << "no location note drawn at width " << width;
+        EXPECT_LE(extent.maxX, column.ClipRect.Max.x + 1.0F) << "the note runs past the cell at width " << width;
+        EXPECT_GE(extent.minX, column.ClipRect.Min.x - 1.0F) << width;
+        if (width > suffixWidth)
+        {
+            // Room for the whole note: it is drawn whole, the signer cut short before it.
+            EXPECT_GE(extent.maxX - extent.minX, suffixWidth * 0.85F) << "the note is cut short at width " << width;
+        }
+    }
     panel->onDetach();
     UserConfig::get().settings().processColumns.setVisible(ProcessColumn::Signature, false);
 }

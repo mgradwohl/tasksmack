@@ -604,7 +604,7 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .compareObjectHandles = nullptr,
         .localFile = {},
         .reOpenFile = nullptr,
-        .userCouldHaveChanged = nullptr,
+        .whoCouldHavePlaced = nullptr,
         .getPackageFullName = nullptr,
 #else
         .getMappedFileName = &GetMappedFileNameW,
@@ -613,7 +613,7 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .compareObjectHandles = Windows::compareObjectHandlesFunction(),
         .localFile = Windows::systemLocalFileFunctions(),
         .reOpenFile = &ReOpenFile,
-        .userCouldHaveChanged = &Windows::userCouldHaveChanged,
+        .whoCouldHavePlaced = &Windows::whoCouldHavePlaced,
         .getPackageFullName = &GetPackageFullName,
 #endif
 #ifdef TASKSMACK_NO_FILE_LOCATION
@@ -1568,7 +1568,7 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
             .compareObjectHandles = m_Fns.compareObjectHandles,
             .localFile = m_Fns.localFile,
             .reOpenFile = m_Fns.reOpenFile,
-            .userCouldHaveChanged = m_Fns.userCouldHaveChanged,
+            .whoCouldHavePlaced = m_Fns.whoCouldHavePlaced,
             .getPackageFullName = m_Fns.getPackageFullName,
         },
         process.handle.get(),
@@ -1582,6 +1582,11 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
     if (!image->notCompared.empty())
     {
         spdlog::info("Hashing the executable of PID {}: {}", target.pid, image->notCompared);
+    }
+    if (!image->locationConfirmed)
+    {
+        // Hashed all the same (#5239): an administrator, not Windows, owns its file or a folder on the way to it.
+        spdlog::info("Hashing the executable of PID {}: its location isn't confirmed", target.pid);
     }
     std::expected<Sha256::Digest, std::string> digest = hashOpenFile(image->file.get(), stop);
     if (!digest.has_value() && stop.stop_requested())
