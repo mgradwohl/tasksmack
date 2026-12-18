@@ -726,6 +726,16 @@ class PrGateTests(FakeGhCase):
         self.assertEqual(self.dispatches(), 1)
         self.assertTrue(self.called("pr merge"))
 
+    def test_a_crlf_record_is_read_as_its_id(self):
+        # agent:Windows on #5264: an older pr-gate.ps1 wrote the record with CRLF line ends.
+        self.state.mkdir(parents=True)
+        (self.state / "heavy-o_r-4900").write_bytes(f"{HEAD} 502\r\n".encode())
+        result = self.gate(self.perf_rules([[self.heavy(HEAD, 502)], [self.heavy(HEAD, 503, when="2026-12-08T11:00:00Z")]],
+                                           jobs={502: {"benchmark-regression": "skipped"}}), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("waiting for the Heavy Checks run dispatched on this head", result.stdout)
+        self.assertEqual(self.dispatches(), 0)
+
     def test_a_head_heavy_checks_never_benchmarks_stops_after_three_dispatches(self):
         self.state.mkdir(parents=True)
         (self.state / "heavy-o_r-4900").write_text(f"{HEAD} 0\n{HEAD} 501\n{HEAD} 502\n", encoding="utf-8")

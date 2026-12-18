@@ -233,6 +233,7 @@ heavy_checks() {
         while read -r rec_sha rec_id; do
             [[ "${rec_sha}" == "${HEAD_SHA}" ]] || continue
             dispatched=$((dispatched + 1))
+            rec_id="${rec_id%$'\r'}" # a record an older pr-gate.ps1 wrote has CRLF line ends
             [[ "${rec_id}" =~ ^[0-9]+$ ]] && last_id="${rec_id}" || last_id=0
         done <"${HEAVY_RECORD}"
     fi
