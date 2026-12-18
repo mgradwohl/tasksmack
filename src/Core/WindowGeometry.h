@@ -695,4 +695,47 @@ fitRestoreTarget(const Rect& target, std::span<const Rect> displays, std::option
     return inside;
 }
 
+/// How long a restore the window manager answered late is followed, and how often it is asked for again (#5215).
+inline constexpr std::uint64_t LATE_RESTORE_FOLLOW_MS = 1000;
+inline constexpr int LATE_RESTORE_ATTEMPTS = 2;
+
+/// A restore the window manager answered late (#5215). WSLg's Weston XWM can take longer to let go of a maximized
+/// window than SDL_SyncWindow() waits for, so the rectangle Window::restore() asks for meets a window that is still
+/// maximized, and Weston then leaves it at the maximized origin. Window::restore() keeps the rectangle it asked for
+/// until the deadline (an SDL_GetTicks() time), and asks for it again if the window turns up normal elsewhere.
+struct LateRestore
+{
+    Rect target;
+    std::uint64_t deadlineMs = 0;
+    int attemptsLeft = LATE_RESTORE_ATTEMPTS;
+};
+
+/// What a late restore does next: lateRestoreStep().
+enum class LateRestoreStep : std::uint8_t
+{
+    Wait,     ///< Still maximized: the window manager hasn't let go yet
+    AskAgain, ///< Normal, but not where it was asked to be: ask for the rectangle again
+    Done,     ///< Where it was asked to be, out of attempts, or past the deadline: forget it
+};
+
+/// The next step of a late restore, from the window's live rectangle and whether it is normal (not maximized,
+/// minimized or fullscreen) now.
+[[nodiscard]] constexpr auto lateRestoreStep(const LateRestore& late, const Rect& live, bool normal, std::uint64_t nowMs) noexcept
+    -> LateRestoreStep
+{
+    if (nowMs > late.deadlineMs)
+    {
+        return LateRestoreStep::Done;
+    }
+    if (!normal)
+    {
+        return LateRestoreStep::Wait;
+    }
+    if (live == late.target || late.attemptsLeft <= 0)
+    {
+        return LateRestoreStep::Done;
+    }
+    return LateRestoreStep::AskAgain;
+}
+
 } // namespace Core::WindowGeometry
