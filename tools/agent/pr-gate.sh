@@ -217,24 +217,26 @@ heavy_checks() {
     done <<<"${runs}"
 
     # Nothing to go on: dispatch one and wait for it. Every run on this head has finished without benchmarking (one
-    # still going returned above), so the record keeps how many there were at each dispatch: "sha count" per line.
-    # More finished since the last dispatch means that run ended without a verdict (push-scope failed, or
-    # concurrency cancelled it), and it's dispatched again, up to HEAVY_DISPATCHES times, rather than waited for
-    # until the timeout (#5237).
+    # still going returned above), so the record keeps the newest of those runs' ids at each dispatch: "sha id" per
+    # line. A newer one finished since means that run ended without a verdict (push-scope failed, or concurrency
+    # cancelled it), and it's dispatched again, up to HEAVY_DISPATCHES times, rather than waited for until the
+    # timeout (#5237). Ids, not a count: GitHub's run ids only grow, and a count stops growing once the listing is
+    # full (#5262 review).
     HEAVY="wait"
-    local finished=0 dispatched=0 last_count="" rec_sha rec_count
+    local newest=0 dispatched=0 last_id=0 rec_sha rec_id
     while IFS="${SEP}" read -r id sha status url; do
-        [[ "${sha}" != "${HEAD_SHA}" ]] || finished=$((finished + 1))
+        [[ "${sha}" == "${HEAD_SHA}" && "${id}" =~ ^[0-9]+$ ]] || continue
+        ((id <= newest)) || newest="${id}"
     done <<<"${runs}"
     if [[ -f "${HEAVY_RECORD}" ]]; then
-        # A line from before #5237 has no count: it's read as 0.
-        while read -r rec_sha rec_count; do
+        # A line from before #5237 has no id: read as 0, so any finished run on the head counts as newer.
+        while read -r rec_sha rec_id; do
             [[ "${rec_sha}" == "${HEAD_SHA}" ]] || continue
             dispatched=$((dispatched + 1))
-            last_count="${rec_count:-0}"
+            [[ "${rec_id}" =~ ^[0-9]+$ ]] && last_id="${rec_id}" || last_id=0
         done <"${HEAVY_RECORD}"
     fi
-    if ((dispatched > 0)) && ((finished <= last_count)); then
+    if ((dispatched > 0)) && ((newest <= last_id)); then
         log "waiting for the Heavy Checks run dispatched on this head to start"
         return 0
     fi
@@ -242,7 +244,7 @@ heavy_checks() {
         die 1 "Heavy Checks ran ${dispatched} time(s) on head ${HEAD_SHA:0:8} and never benchmarked it; look at its runs (scope benchmark) on ${HEAD_REF}"
     fi
     gh_retry workflow run "${HEAVY_WORKFLOW}" --repo "${REPO}" --ref "${HEAD_REF}" -f scope=benchmark >/dev/null
-    echo "${HEAD_SHA} ${finished}" >>"${HEAVY_RECORD}"
+    echo "${HEAD_SHA} ${newest}" >>"${HEAVY_RECORD}"
     if ((dispatched > 0)); then
         log "performance: the Heavy Checks run dispatched on this head finished without benchmarking; dispatched another (${HEAD_REF}), waiting"
     else

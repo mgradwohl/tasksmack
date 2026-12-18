@@ -54,10 +54,10 @@ main() {
     [[ "${repo}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "cancel-superseded: not a repository name: ${repo}" >&2; exit 2; }
     # Only runs whose head is in this repository (#5237): a fork's pull request on a branch of the same name
     # (patch-1) lists under that name too, and its CI isn't this pull request's to cancel. gh run list can't say
-    # which repository a run's head came from; the REST API's head_repository can.
+    # which repository a run's head came from; the REST API's head_repository can. GitHub names ignore case.
     local runs
     runs="$("${gh}" api --method GET "repos/${repo}/actions/runs" -f branch="${head_ref}" -F per_page=100 \
-        --jq '.workflow_runs[] | select(.head_repository.full_name == "'"${repo}"'") | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") | [.id, .head_sha, .name] | map(tostring) | join("\u001f")')" || exit 7
+        --jq '.workflow_runs[] | select((.head_repository.full_name // "" | ascii_downcase) == ("'"${repo}"'" | ascii_downcase)) | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") | [.id, .head_sha, .name] | map(tostring) | join("\u001f")')" || exit 7
     # The head again, after the list: a push in between must not have its own new runs cancelled as old ones.
     local now_head
     now_head="$("${gh}" pr view "${pr}" --repo "${repo}" --json headRefOid --jq .headRefOid)" || exit 7

@@ -711,12 +711,24 @@ class PrGateTests(FakeGhCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.dispatches(), 2)
         self.assertIn("finished without benchmarking; dispatched another", result.stdout)
-        self.assertEqual((self.state / "heavy-o_r-4900").read_text(encoding="utf-8"), f"{HEAD} 0\n{HEAD} 1\n")
+        self.assertEqual((self.state / "heavy-o_r-4900").read_text(encoding="utf-8"), f"{HEAD} 0\n{HEAD} 501\n")
+        self.assertTrue(self.called("pr merge"))
+
+    def test_a_run_that_finished_after_a_full_listing_still_counts(self):
+        # #5262 review: the listing is capped, so once it's full a newly finished run pushes an old one off and a
+        # count stays the same. The newest id still grows.
+        self.state.mkdir(parents=True)
+        (self.state / "heavy-o_r-4900").write_text(f"{HEAD} 501\n", encoding="utf-8")
+        skipped = {"benchmark-regression": "skipped"}
+        runs = [[self.heavy(HEAD, 502)], [self.heavy(HEAD, 503, when="2026-12-08T11:00:00Z"), self.heavy(HEAD, 502)]]
+        result = self.gate(self.perf_rules(runs, jobs={502: skipped}), "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.dispatches(), 1)
         self.assertTrue(self.called("pr merge"))
 
     def test_a_head_heavy_checks_never_benchmarks_stops_after_three_dispatches(self):
         self.state.mkdir(parents=True)
-        (self.state / "heavy-o_r-4900").write_text(f"{HEAD} 0\n{HEAD} 1\n{HEAD} 2\n", encoding="utf-8")
+        (self.state / "heavy-o_r-4900").write_text(f"{HEAD} 0\n{HEAD} 501\n{HEAD} 502\n", encoding="utf-8")
         skipped = {"benchmark-regression": "skipped"}
         runs = [[self.heavy(HEAD, 503), self.heavy(HEAD, 502), self.heavy(HEAD, 501)]]
         result = self.gate(self.perf_rules(runs, jobs={i: skipped for i in (501, 502, 503)}), "4900")
@@ -924,6 +936,15 @@ class CancelSupersededTests(FakeGhCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(message, result.stderr)
                 self.assertFalse(self.called("actions/runs"))
+
+    def test_the_repository_name_matches_whatever_its_case(self):
+        # #5262 review: GitHub names ignore case; --repo O/R must still find o/r's runs.
+        rules = self.rules()
+        rules[1]["match"] = ["api", "repos/O/R/actions/runs", "branch=fix/thing"]
+        result = self.run_tool(CANCEL, rules, "--repo", "O/R", "4900")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.called("run cancel", "12"))
+        self.assertFalse(self.called("run cancel", "15"))
 
     def test_it_refuses_a_repository_name_it_cant_put_in_a_filter(self):
         result = self.run_tool(CANCEL, self.rules(), "--repo", 'o/r") | halt_error', "4900")
