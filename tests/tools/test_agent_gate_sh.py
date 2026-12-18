@@ -828,9 +828,12 @@ class PrGateTests(FakeGhCase):
         self.assertFalse(self.called("pr merge"))
 
     def test_the_whole_script_is_read_before_it_runs(self):
-        # Editing a running gate must not change what it does: the body is one function, called on the last lines.
-        lines = [line for line in GATE.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(lines[-2:], ['main "$@"', "exit"])
+        # Editing a running gate must not change what it does: the body is one function, called on the last line
+        # with the exit on that line too, so nothing is read after main returns (#5262).
+        for tool in (GATE, CANCEL):
+            with self.subTest(tool=tool.name):
+                lines = [line for line in tool.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(lines[-1], 'main "$@"; exit')
 
 
 class ClassifyFailureTests(FakeGhCase):
