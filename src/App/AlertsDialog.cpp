@@ -15,6 +15,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -65,8 +66,9 @@ void drawTable(const State& state)
 /// The settings (#3078, moved here from Settings by #5170): for each alert, a switch, and "at or over [90] % for [60] s".
 /// The two numbers are disabled while it is off; one out of range is brought in when the field is left. Where a row would
 /// be wider than @p maxRowWidth (large text in a small window) the condition goes under the switch, on one line or two,
-/// so every field stays in reach.
-void renderSettings(State& state, float maxRowWidth)
+/// so every field stays in reach. A kind this machine has nothing to read for (@p unreadable, #5296) is disabled, with a
+/// note under it; its setting is kept, for a machine that gains the sensor.
+void renderSettings(State& state, const std::array<bool, Domain::ALERT_KIND_COUNT>& unreadable, float maxRowWidth)
 {
     Domain::AlertSettings& alerts = state.alerts;
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -105,6 +107,8 @@ void renderSettings(State& state, float maxRowWidth)
         const auto kind = static_cast<Domain::AlertKind>(index);
         Domain::AlertSetting& alert = alerts[kind];
         ImGui::PushID(static_cast<int>(index));
+        const bool cantRead = unreadable.at(index);
+        ImGui::BeginDisabled(cantRead);
         UI::Widgets::outlinedCheckbox(AlertText::kindName(kind), &alert.enabled);
         ImGui::BeginDisabled(!alert.enabled);
         placeAt(limitX, besideName);
@@ -124,6 +128,13 @@ void renderSettings(State& state, float maxRowWidth)
         ImGui::SameLine();
         ImGui::TextUnformatted("s");
         ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        if (cantRead)
+        {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + maxRowWidth);
+            ImGui::TextColored(UI::Theme::get().scheme().textMuted, "%s", AlertText::unreadableNote(kind));
+            ImGui::PopTextWrapPos();
+        }
         ImGui::PopID();
         if (left)
         {
@@ -216,7 +227,7 @@ Action render(State& state, const Domain::AlertPublication& alerts)
     (void) UI::Widgets::sectionHeader(ICON_FA_TRIANGLE_EXCLAMATION, "Alerts");
     ImGui::Separator();
     ImGui::Spacing();
-    renderSettings(state, rowWidth);
+    renderSettings(state, alerts.unreadable, rowWidth);
     UI::Widgets::sectionGap();
 
     (void) UI::Widgets::sectionHeader(ICON_FA_CLOCK, "This session");

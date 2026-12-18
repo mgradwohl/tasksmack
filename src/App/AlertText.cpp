@@ -59,6 +59,12 @@ const char* kindUnit(Domain::AlertKind kind) noexcept
     return kind == Domain::AlertKind::CpuTemperature ? "°C" : "%";
 }
 
+const char* unreadableNote(Domain::AlertKind kind) noexcept
+{
+    return kind == Domain::AlertKind::CpuTemperature ? "This computer reports no CPU temperature, so this alert can't start."
+                                                     : "This computer reports nothing for this alert, so it can't start.";
+}
+
 std::string whatText(const Domain::AlertRecord& record)
 {
     const bool oneProcess = record.kind == Domain::AlertKind::ProcessCpu;

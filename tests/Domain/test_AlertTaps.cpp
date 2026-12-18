@@ -123,10 +123,66 @@ TEST(AlertTapsTest, TheCpusTemperatureIsHandedOn)
     tap->sample();
     ASSERT_EQ(monitor->publication()->activeCount, 1U);
     EXPECT_DOUBLE_EQ(monitor->publication()->records.front().peak, 95.0);
+    EXPECT_FALSE(monitor->publication()->unreadable.at(static_cast<std::size_t>(AlertKind::CpuTemperature)));
     celsius = 50.0;
     model->sample();
     tap->sample();
     EXPECT_EQ(monitor->publication()->activeCount, 0U);
+}
+
+// #5296: a machine whose sensors place nothing on the CPU (Windows' thermal zones have no driver link) can't watch its
+// temperature, and the alerts say so once the sensors have been read: not before, so the dialog doesn't flicker.
+TEST(AlertTapsTest, AMachineWithNoCpuTemperatureIsSaidToHaveNone)
+{
+    const auto model = std::make_shared<SensorModel>(
+        []
+        {
+            return SensorModel::Reader(
+                []
+                {
+                    Platform::SensorsInfo info;
+                    info.available = true;
+                    info.listed = true;
+                    Platform::SensorDevice device;
+                    device.name = "Thermal zones";
+                    device.id = "thermal";
+                    device.readings.push_back(Platform::SensorReading{.kind = Platform::SensorKind::Temperature,
+                                                                      .label = "\\_TZ.TZ00",
+                                                                      .id = "TZ00",
+                                                                      .value = 95.0,
+                                                                      .high = {},
+                                                                      .critical = {}});
+                    info.devices.push_back(std::move(device));
+                    return info;
+                });
+        },
+        std::chrono::milliseconds(1000));
+    const auto monitor = monitorFor(AlertKind::CpuTemperature, 90);
+    const auto tap = makeSensorAlertTap(model, monitor);
+    constexpr auto CPU_TEMPERATURE = static_cast<std::size_t>(AlertKind::CpuTemperature);
+    tap->sample();
+    EXPECT_FALSE(monitor->publication()->unreadable.at(CPU_TEMPERATURE)) << "not before the sensors have been read";
+    model->sample();
+    tap->sample();
+    EXPECT_TRUE(tap->lastSampleMayHavePublished()) << "the UI is woken to show it";
+    EXPECT_TRUE(monitor->publication()->unreadable.at(CPU_TEMPERATURE));
+    EXPECT_EQ(monitor->publication()->activeCount, 0U) << "95 °C on a zone that isn't the CPU's starts nothing";
+    const std::uint64_t version = monitor->publication()->version;
+    model->sample();
+    tap->sample();
+    EXPECT_EQ(monitor->publication()->version, version) << "the same answer again publishes nothing";
+}
+
+TEST(AlertTapsTest, ASourceFoundLaterClearsTheUnreadableNote)
+{
+    const auto monitor = monitorFor(AlertKind::CpuTemperature, 90);
+    constexpr auto CPU_TEMPERATURE = static_cast<std::size_t>(AlertKind::CpuTemperature);
+    EXPECT_TRUE(monitor->noteSource(AlertKind::CpuTemperature, false));
+    EXPECT_FALSE(monitor->noteSource(AlertKind::CpuTemperature, false));
+    EXPECT_TRUE(monitor->publication()->unreadable.at(CPU_TEMPERATURE));
+    EXPECT_TRUE(monitor->noteSource(AlertKind::CpuTemperature, true)) << "a driver loaded later";
+    EXPECT_FALSE(monitor->publication()->unreadable.at(CPU_TEMPERATURE));
+    EXPECT_FALSE(monitor->publication()->unreadable.at(static_cast<std::size_t>(AlertKind::Cpu)));
 }
 
 TEST(AlertTapsTest, EveryProcessesCpuIsHandedOn)

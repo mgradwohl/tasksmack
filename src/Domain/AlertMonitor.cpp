@@ -194,6 +194,20 @@ bool AlertMonitor::observe(AlertKind kind, std::chrono::steady_clock::time_point
     return true;
 }
 
+bool AlertMonitor::noteSource(AlertKind kind, bool found)
+{
+    const auto index = static_cast<std::size_t>(kind);
+    const std::scoped_lock lock(m_Mutex);
+    if (m_Publication.load()->unreadable.at(index) == !found)
+    {
+        return false; // every reading after the first: nothing is copied
+    }
+    std::shared_ptr<AlertPublication> next = nextLocked();
+    next->unreadable.at(index) = !found;
+    commitLocked(std::move(next));
+    return true;
+}
+
 bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, std::span<const ProcessSnapshot> processes)
 {
     const std::scoped_lock lock(m_Mutex);
