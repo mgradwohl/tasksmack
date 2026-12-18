@@ -90,6 +90,10 @@ static void BM_WindowsMemoryCompression_WholeSnapshot(benchmark::State& state)
 }
 BENCHMARK(BM_WindowsMemoryCompression_WholeSnapshot)->Unit(benchmark::kMicrosecond);
 
+// What a machine with memory compression off skips with: .github/workflows/win-benchmark.yml lists this text as a skip
+// a hosted runner may simply hit, so every benchmark that needs the process says it the same way (#5225).
+constexpr const char* NO_MEMORY_COMPRESSION = "no Memory Compression process (compression is off)";
+
 static void BM_WindowsMemoryCompression_SessionList(benchmark::State& state)
 {
     const auto query = Platform::Windows::ntQuerySystemInformation();
@@ -104,7 +108,7 @@ static void BM_WindowsMemoryCompression_SessionList(benchmark::State& state)
                          : std::nullopt;
     if (!found.has_value())
     {
-        state.SkipWithError("no Memory Compression process (compression is off)");
+        state.SkipWithError(NO_MEMORY_COMPRESSION);
         return;
     }
     for (auto _ : state)
@@ -136,7 +140,7 @@ static void BM_WindowsSystemProbe_SampleWithProcessSamplerReading(benchmark::Sta
     const auto published = slot->read();
     if (!published.has_value() || !published->present)
     {
-        state.SkipWithError("no Memory Compression reading (compression is off)");
+        state.SkipWithError(NO_MEMORY_COMPRESSION);
         return;
     }
     const auto query = Platform::Windows::ntQuerySystemInformation();
