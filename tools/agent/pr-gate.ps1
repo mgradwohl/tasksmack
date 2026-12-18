@@ -284,7 +284,8 @@ function Get-HeavyChecks {
         Stop-Gate 1 "Heavy Checks ran $dispatched time(s) on head $(Get-ShortSha $HeadSha) and never benchmarked it; look at its runs (scope benchmark) on $HeadRef"
     }
     [void](Invoke-GhRetry @('workflow', 'run', $HEAVY_WORKFLOW, '--repo', $Repo, '--ref', $HeadRef, '-f', 'scope=benchmark'))
-    Add-Content -LiteralPath $Record -Value "$HeadSha $finished"
+    # LF, not Add-Content's CRLF: pr-gate.sh reads the same file and would keep the \r in the count.
+    [System.IO.File]::AppendAllText($Record, "$HeadSha $finished`n")
     if ($dispatched -gt 0) {
         Write-GateLog "performance: the Heavy Checks run dispatched on this head finished without benchmarking; dispatched another ($HeadRef), waiting"
     }

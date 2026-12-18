@@ -253,17 +253,18 @@ try {
     }
     Invoke-Test 'a new holder of the merging lock gets the whole wait' {
         # #5237: the wait was timed from the first holder, so a second one that took the lock later got only what was
-        # left of it. Each poll is a second apart and the wait is 4: #4901 holds it for about 2, then #4902.
+        # left of it. Each poll is a second apart and the wait is 4: #4901 holds it for about 3 polls, then #4902 for 4
+        # more, crossing the original deadline (4 s after #4901 first appeared) before the lock is released.
         $rules = Get-GateRules @(Get-Checks @(, @('pass', 'build')))
         $holder = { param($n) Get-Json @(@{ number = $n }) }
-        $rules = Set-Rule $rules @('pr list', 'merging') @((& $holder 4901), (& $holder 4901), (& $holder 4901), (& $holder 4902), (Get-Json @()))
+        $rules = Set-Rule $rules @('pr list', 'merging') @((& $holder 4901), (& $holder 4901), (& $holder 4901), (& $holder 4902), (& $holder 4902), (& $holder 4902), (& $holder 4902), (Get-Json @()))
         $env:TASKSMACK_GATE_LOCK_SECONDS = '4'
         try { $r = Invoke-Tool -Script $gate -Rules $rules -ToolArgs '-Repo', 'o/r', '-Interval', '1', '-Timeout', '1', '4900' }
         finally { $env:TASKSMACK_GATE_LOCK_SECONDS = $null }
         Assert-Code $r 0
         Assert-Contains $r.Out 'waiting for #4902'
         Assert-True (-not $r.Out.Contains('going ahead')) 'went ahead of the second holder'
-        Assert-True ((Get-CallCount 'pr list') -eq 5) "pr list called $(Get-CallCount 'pr list') times"
+        Assert-True ((Get-CallCount 'pr list') -eq 8) "pr list called $(Get-CallCount 'pr list') times"
     }
     Invoke-Test 'a holder that keeps the merging lock is gone ahead of' {
         $rules = Set-Rule (Get-GateRules @(Get-Checks @(, @('pass', 'build')))) @('pr list', 'merging') @(Get-Json @(@{ number = 4901 }))
@@ -722,9 +723,18 @@ Start-Sleep -Seconds 60
         Assert-Code $r 0
         Assert-True ((Get-CallCount 'workflow run') -eq 2) "dispatched $(Get-CallCount 'workflow run') times"
         Assert-Contains $r.Out 'finished without benchmarking; dispatched another'
-        $record = (Get-Content -LiteralPath (Join-Path $statePath 'heavy-o_r-4900') -Raw) -replace "`r", ''
-        Assert-True ($record -ceq "$HEAD 0`n$HEAD 1`n") "record: [$record]"
+        $raw = [IO.File]::ReadAllText((Join-Path $statePath 'heavy-o_r-4900'))
+        Assert-True (-not $raw.Contains("`r")) 'the record has a carriage return, which the .sh reader keeps'
+        Assert-True ($raw -ceq "$HEAD 0`n$HEAD 1`n") "record: [$raw]"
         Assert-True (Test-Called 'pr merge') 'no merge'
+    }
+    Invoke-Test 'performance: a record with CRLF line endings is read' {
+        New-Item -ItemType Directory -Path $statePath -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $statePath 'heavy-o_r-4900'), "$HEAD 0`r`n")
+        $r = Invoke-Gate (Get-PerfRules -Runs @(@(), @(Get-HeavyRun $HEAD 501))) '4900'
+        Assert-Code $r 0
+        Assert-Contains $r.Out 'waiting for the Heavy Checks run dispatched on this head'
+        Assert-True ((Get-CallCount 'workflow run') -eq 0) 'dispatched again'
     }
     Invoke-Test "performance: a head Heavy Checks never benchmarks stops after three dispatches" {
         New-Item -ItemType Directory -Path $statePath -Force | Out-Null
@@ -902,7 +912,21 @@ Start-Sleep -Seconds 60
         $r = Invoke-Tool -Script $cancel -Rules (Get-CancelRules) -ToolArgs '-Repo', 'o/r") | halt_error', '4900'
         Assert-Code $r 2
         Assert-Contains $r.Err 'not a repository name'
+        # The name is checked before any gh call, so a malformed one is a usage error, not a GitHub failure (exit 7).
+        Assert-True (-not (Test-Called 'pr view')) 'asked GitHub about the pull request first'
         Assert-True (-not (Test-Called 'actions/runs')) 'listed runs'
+    }
+    Invoke-Test 'cancel: the repository name is compared without regard to case' {
+        $rules = Get-CancelRules
+        $runs = @(
+            @{ id = 21; head_sha = $oldSha; status = 'queued'; name = 'CI'; head_repository = @{ full_name = 'o/r' } }
+            @{ id = 22; head_sha = $oldSha; status = 'queued'; name = 'CI'; head_repository = @{ full_name = 'someone/r' } }
+        )
+        $rules[1] = @{ match = @('api', 'repos/O/R/actions/runs', 'branch=fix/thing'); answers = @(Get-Json @{ workflow_runs = $runs }) }
+        $r = Invoke-Tool -Script $cancel -Rules $rules -ToolArgs '-Repo', 'O/R', '4900'
+        Assert-Code $r 0
+        Assert-True (Test-Called 'run cancel', '21') 'run 21 (same repository, other case) not cancelled'
+        Assert-True (-not (Test-Called 'run cancel', '22')) "a fork's run was cancelled"
     }
 }
 finally {

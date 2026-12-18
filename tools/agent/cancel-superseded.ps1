@@ -65,6 +65,9 @@ function Invoke-CancelSuperseded {
         if ($null -eq $text) { return 7 }
         $repo = ($text | ConvertFrom-Json).nameWithOwner
     }
+    # Before any gh call, so a bad name is a usage error: only characters a GitHub name can have, as the .sh's --jq
+    # filter needs.
+    if ($repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') { Stop-Tool 2 "cancel-superseded: not a repository name: $repo" }
 
     $text = Invoke-Gh @('pr', 'view', $pr, '--repo', $repo, '--json', 'headRefName,headRefOid,isCrossRepository')
     if ($null -eq $text) { return 7 }
@@ -79,8 +82,6 @@ function Invoke-CancelSuperseded {
         Stop-Tool 2 "cancel-superseded: #$pr's head is ${headRef}: never cancel that branch's runs"
     }
 
-    # Only characters a GitHub name can have, as the .sh's --jq filter needs.
-    if ($repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') { Stop-Tool 2 "cancel-superseded: not a repository name: $repo" }
     # Only runs whose head is in this repository (#5237): a fork's pull request on a branch of the same name
     # (patch-1) lists under that name too, and its CI isn't this pull request's to cancel. gh run list can't say
     # which repository a run's head came from; the REST API's head_repository can.
@@ -91,7 +92,7 @@ function Invoke-CancelSuperseded {
     $listed = if ($parsed -and $parsed.PSObject.Properties['workflow_runs']) { @($parsed.workflow_runs | Where-Object { $_ }) } else { @() }
     $runs = @($listed | Where-Object {
             $_.status -in $running -and $_.PSObject.Properties['head_repository'] -and $_.head_repository -and
-            [string]$_.head_repository.full_name -ceq $repo
+            [string]$_.head_repository.full_name -ieq $repo
         })
     # The head again, after the list: a push in between must not have its own new runs cancelled as old ones.
     $text = Invoke-Gh @('pr', 'view', $pr, '--repo', $repo, '--json', 'headRefOid')
