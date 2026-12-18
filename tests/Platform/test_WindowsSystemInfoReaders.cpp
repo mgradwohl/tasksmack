@@ -151,20 +151,12 @@ TEST(WindowsBootPerformanceTest, ErrorsSayWhy)
 
 // ========== Thermal zones (#1522) ==========
 
-std::vector<WindowsThermalZones::ZoneSample> g_Zones; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-std::uint32_t g_ZoneStatus = 0;                       // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-
-[[nodiscard]] WindowsThermalZones::Functions fakeZoneFunctions(std::vector<WindowsThermalZones::ZoneSample> zones, std::uint32_t status)
+/// The device the zones in @p zones, read with PDH status @p status, make.
+[[nodiscard]] SensorsInfo zonesAs(const std::vector<WindowsThermalZones::ZoneSample>& zones, std::uint32_t status)
 {
-    g_Zones = std::move(zones);
-    g_ZoneStatus = status;
-    return {
-        .readZones = [](std::vector<WindowsThermalZones::ZoneSample>& out) -> std::uint32_t
-        {
-            out = g_Zones;
-            return g_ZoneStatus;
-        },
-    };
+    SensorsInfo info;
+    WindowsThermalZones::addZones(info, zones, status);
+    return info;
 }
 
 TEST(WindowsThermalZonesTest, LabelsDropTheAcpiScope)
@@ -177,13 +169,12 @@ TEST(WindowsThermalZonesTest, LabelsDropTheAcpiScope)
 
 TEST(WindowsThermalZonesTest, ZonesAreOneDeviceInCelsius)
 {
-    std::vector<WindowsThermalZones::ZoneSample> zones{
+    const std::vector<WindowsThermalZones::ZoneSample> zones{
         {.instance = "\\_TZ.TZ01", .kelvin = 318.15},
         {.instance = "\\_TZ.TZ00", .kelvin = 300.0},
         {.instance = "\\_TZ.TZ02", .kelvin = 0.0}, // unpopulated
     };
-    SensorsInfo info;
-    WindowsThermalZones::readSensors(info, fakeZoneFunctions(std::move(zones), 0));
+    const SensorsInfo info = zonesAs(zones, 0);
     EXPECT_TRUE(info.available);
     EXPECT_EQ(info.family, OsFamily::Windows);
     EXPECT_TRUE(info.listed);
@@ -205,9 +196,7 @@ TEST(WindowsThermalZonesTest, ZonesAreOneDeviceInCelsius)
 // #2340: two instances whose labels match ("\_TZ.TZ00" and "TZ00") keep their own identities.
 TEST(WindowsThermalZonesTest, ZonesSharingALabelKeepTheirOwnIdentity)
 {
-    SensorsInfo info;
-    WindowsThermalZones::readSensors(
-        info, fakeZoneFunctions({{.instance = "\\_TZ.TZ00", .kelvin = 300.0}, {.instance = "TZ00", .kelvin = 310.0}}, 0));
+    const SensorsInfo info = zonesAs({{.instance = "\\_TZ.TZ00", .kelvin = 300.0}, {.instance = "TZ00", .kelvin = 310.0}}, 0);
     ASSERT_EQ(info.devices.size(), 1U);
     ASSERT_EQ(info.devices[0].readings.size(), 2U);
     EXPECT_EQ(info.devices[0].readings[0].label, "TZ00");
@@ -226,16 +215,14 @@ TEST(WindowsThermalZonesTest, NoZonesIsListedAndAFailureIsNot)
     };
     for (const std::uint32_t status : NO_ZONES)
     {
-        SensorsInfo none;
-        WindowsThermalZones::readSensors(none, fakeZoneFunctions({}, status));
+        const SensorsInfo none = zonesAs({}, status);
         EXPECT_TRUE(none.available);
         EXPECT_TRUE(none.listed) << status;
         EXPECT_TRUE(none.devices.empty());
     }
 
     constexpr std::uint32_t PDH_ACCESS_DENIED = 0xC0000BDBU;
-    SensorsInfo failed;
-    WindowsThermalZones::readSensors(failed, fakeZoneFunctions({{.instance = "\\_TZ.TZ00", .kelvin = 300.0}}, PDH_ACCESS_DENIED));
+    const SensorsInfo failed = zonesAs({{.instance = "\\_TZ.TZ00", .kelvin = 300.0}}, PDH_ACCESS_DENIED);
     EXPECT_TRUE(failed.available);
     EXPECT_FALSE(failed.listed);
     EXPECT_TRUE(failed.devices.empty());
@@ -287,11 +274,14 @@ class FakeZoneQuery final : public WindowsThermalZones::ZoneQuery
         ++m_Log.collects;
         return m_Log.collectStatus;
     }
-    std::uint32_t readZones(std::vector<WindowsThermalZones::ZoneSample>& zones, std::size_t& instances) override
+    std::expected<std::size_t, std::uint32_t> readZones(std::vector<WindowsThermalZones::ZoneSample>& zones) override
     {
-        instances = m_Log.instances.value_or(m_Log.zones.size());
         zones.insert(zones.end(), m_Log.zones.begin(), m_Log.zones.end());
-        return m_Log.readStatus;
+        if (m_Log.readStatus != 0)
+        {
+            return std::unexpected(m_Log.readStatus);
+        }
+        return m_Log.instances.value_or(m_Log.zones.size());
     }
     void removeCounter() override
     {
@@ -305,12 +295,11 @@ class FakeZoneQuery final : public WindowsThermalZones::ZoneQuery
 [[nodiscard]] WindowsThermalZones::QueryFunctions fakeQueryFunctions(FakeQueryLog& log)
 {
     return {
-        .open = [&log](std::uint32_t& status) -> std::unique_ptr<WindowsThermalZones::ZoneQuery>
+        .open = [&log] -> std::expected<std::unique_ptr<WindowsThermalZones::ZoneQuery>, std::uint32_t>
         {
             if (log.openFails)
             {
-                status = 0xC0000BDBU;
-                return nullptr;
+                return std::unexpected(0xC0000BDBU);
             }
             return std::make_unique<FakeZoneQuery>(log);
         },

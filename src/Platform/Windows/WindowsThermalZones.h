@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -46,13 +47,6 @@ struct ZoneSample
     double kelvin = 0.0;
 };
 
-/// The calls readSensors() makes.
-struct Functions
-{
-    /// Every thermal zone's temperature, from one collection of COUNTER_PATH; the PDH status (0 on success).
-    std::uint32_t (*readZones)(std::vector<ZoneSample>& zones) = nullptr;
-};
-
 /// One open thermal zone query (#5182): the PDH query and, once added, its counter. Destroying it closes the query.
 class ZoneQuery
 {
@@ -68,17 +62,18 @@ class ZoneQuery
     [[nodiscard]] virtual std::uint32_t addCounter() = 0;
     /// Takes one collection of the counter added; the PDH status.
     [[nodiscard]] virtual std::uint32_t collect() = 0;
-    /// Appends every instance's value from the last collection; the PDH status. @p instances is how many instances PDH
-    /// reported, including any left out of @p zones for want of a valid value: 0 means PDH reported none.
-    [[nodiscard]] virtual std::uint32_t readZones(std::vector<ZoneSample>& zones, std::size_t& instances) = 0;
+    /// Appends every instance's value from the last collection to @p zones. The result is how many instances PDH
+    /// reported, including any left out of @p zones for want of a valid value (0 means PDH reported none), or the PDH
+    /// status.
+    [[nodiscard]] virtual std::expected<std::size_t, std::uint32_t> readZones(std::vector<ZoneSample>& zones) = 0;
     /// Takes the counter off the query again, so addCounter() can add it afresh.
     virtual void removeCounter() = 0;
 };
 
-/// What a ZoneReader calls: opens a query (null with the PDH status in @p status when it can't), and the clock.
+/// What a ZoneReader calls: opens a query (the PDH status, never 0, when it can't), and the clock.
 struct QueryFunctions
 {
-    std::function<std::unique_ptr<ZoneQuery>(std::uint32_t& status)> open;
+    std::function<std::expected<std::unique_ptr<ZoneQuery>, std::uint32_t>()> open;
     std::function<std::chrono::steady_clock::time_point()> now = []
     {
         return std::chrono::steady_clock::now();
@@ -90,9 +85,6 @@ struct QueryFunctions
 
 /// The real table, over PDH (WindowsThermalZones.cpp; Windows only).
 [[nodiscard]] QueryFunctions systemQueryFunctions();
-
-/// The real table, over PDH (WindowsThermalZones.cpp; Windows only).
-[[nodiscard]] Functions systemFunctions();
 
 /// A PDH status that means there are no thermal zones to read.
 [[nodiscard]] constexpr bool meansNoZones(std::uint32_t status) noexcept
@@ -122,8 +114,9 @@ class ZoneReader
         {
             return m_NoZones->status;
         }
-        std::size_t instances = 0;
-        const std::uint32_t status = collectOnce(zones, instances);
+        const std::expected<std::size_t, std::uint32_t> result = collectOnce(zones);
+        const std::uint32_t status = result.has_value() ? 0U : result.error();
+        const std::size_t instances = result.value_or(0U);
         m_Fns.afterPdh();
         if (status == 0 && instances > 0)
         {
@@ -149,30 +142,30 @@ class ZoneReader
         std::uint32_t status = 0;
     };
 
-    [[nodiscard]] std::uint32_t collectOnce(std::vector<ZoneSample>& zones, std::size_t& instances)
+    [[nodiscard]] std::expected<std::size_t, std::uint32_t> collectOnce(std::vector<ZoneSample>& zones)
     {
         if (!m_Query)
         {
-            std::uint32_t openStatus = 0;
-            m_Query = m_Fns.open(openStatus);
-            if (!m_Query)
+            auto opened = m_Fns.open();
+            if (!opened.has_value())
             {
-                return openStatus != 0 ? openStatus : 1U;
+                return std::unexpected(opened.error());
             }
+            m_Query = *std::move(opened);
         }
         if (!m_CounterAdded)
         {
             if (const std::uint32_t status = m_Query->addCounter(); status != 0)
             {
-                return status;
+                return std::unexpected(status);
             }
             m_CounterAdded = true;
         }
         if (const std::uint32_t status = m_Query->collect(); status != 0)
         {
-            return status;
+            return std::unexpected(status);
         }
-        return m_Query->readZones(zones, instances);
+        return m_Query->readZones(zones);
     }
 
     QueryFunctions m_Fns;
@@ -232,14 +225,6 @@ inline void addZones(SensorsInfo& info, const std::vector<ZoneSample>& zones, st
                       [](const SensorReading& left, const SensorReading& right)
                       { return std::tie(left.label, left.id) < std::tie(right.label, right.id); });
     info.devices.push_back(std::move(device));
-}
-
-/// The thermal zones through @p fns, as one device (see addZones()).
-inline void readSensors(SensorsInfo& info, const Functions& fns)
-{
-    std::vector<ZoneSample> zones;
-    const std::uint32_t status = fns.readZones(zones);
-    addZones(info, zones, status);
 }
 
 /// The thermal zones @p reader reads, as one device (see addZones()).

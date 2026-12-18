@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <span>
 #include <string>
@@ -32,17 +33,20 @@ namespace Platform::WindowsThermalZones
 namespace
 {
 
-/// Every instance's formatted value of @p counter, after one collection. @p instances is how many instances PDH
-/// reported, those with no valid value included (0 only when it reported none).
-[[nodiscard]] PDH_STATUS readCounterArray(PDH_HCOUNTER counter, std::vector<ZoneSample>& zones, std::size_t& instances)
+/// Appends every instance's formatted value of @p counter to @p zones, after one collection. The result is how many
+/// instances PDH reported, those with no valid value included (0 only when it reported none), or the PDH status.
+[[nodiscard]] std::expected<std::size_t, PDH_STATUS> readCounterArray(PDH_HCOUNTER counter, std::vector<ZoneSample>& zones)
 {
-    instances = 0;
     DWORD bytes = 0;
     DWORD count = 0;
     PDH_STATUS status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, nullptr);
     if (static_cast<DWORD>(status) != PDH_MORE_DATA)
     {
-        return status; // ERROR_SUCCESS here means no instances
+        if (status == ERROR_SUCCESS)
+        {
+            return 0U; // no instances
+        }
+        return std::unexpected(status);
     }
     // The items come first, then their names, in the one buffer.
     std::vector<PDH_FMT_COUNTERVALUE_ITEM_W> buffer((bytes + sizeof(PDH_FMT_COUNTERVALUE_ITEM_W) - 1) /
@@ -50,9 +54,9 @@ namespace
     status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &bytes, &count, buffer.data());
     if (status != ERROR_SUCCESS)
     {
-        return status;
+        return std::unexpected(status);
     }
-    instances = std::min<std::size_t>(count, buffer.size());
+    const std::size_t instances = std::min<std::size_t>(count, buffer.size());
     for (const PDH_FMT_COUNTERVALUE_ITEM_W& item : std::span(buffer.data(), instances))
     {
         if (item.szName == nullptr || (item.FmtValue.CStatus != PDH_CSTATUS_VALID_DATA && item.FmtValue.CStatus != PDH_CSTATUS_NEW_DATA))
@@ -63,7 +67,7 @@ namespace
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
         zones.push_back({.instance = WinString::wideToUtf8(item.szName), .kelvin = item.FmtValue.doubleValue});
     }
-    return ERROR_SUCCESS;
+    return instances;
 }
 
 /// The real query: a PDH query open from sample to sample, its counter added once (#5182).
@@ -86,9 +90,14 @@ class PdhZoneQuery final : public ZoneQuery
         return static_cast<std::uint32_t>(PdhCollectQueryData(m_Query.get()));
     }
 
-    [[nodiscard]] std::uint32_t readZones(std::vector<ZoneSample>& zones, std::size_t& instances) override
+    [[nodiscard]] std::expected<std::size_t, std::uint32_t> readZones(std::vector<ZoneSample>& zones) override
     {
-        return static_cast<std::uint32_t>(readCounterArray(m_Counter, zones, instances));
+        const std::expected<std::size_t, PDH_STATUS> result = readCounterArray(m_Counter, zones);
+        if (!result.has_value())
+        {
+            return std::unexpected(static_cast<std::uint32_t>(result.error()));
+        }
+        return *result;
     }
 
     void removeCounter() override
@@ -105,47 +114,17 @@ class PdhZoneQuery final : public ZoneQuery
     PDH_HCOUNTER m_Counter = nullptr;
 };
 
-/// One collection of the thermal zone counter, through a query opened and closed within the call: what
-/// Functions::readZones is, for the live test.
-[[nodiscard]] std::uint32_t readZones(std::vector<ZoneSample>& zones)
-{
-    PdhZoneQuery query;
-    if (const PDH_STATUS status = query.open(); status != ERROR_SUCCESS)
-    {
-        return static_cast<std::uint32_t>(status);
-    }
-    std::uint32_t status = query.addCounter();
-    if (status == 0)
-    {
-        status = query.collect();
-    }
-    if (status == 0)
-    {
-        std::size_t instances = 0;
-        status = query.readZones(zones, instances);
-    }
-    // PDH's connection, and the perf providers it loaded, outlive the query (#1898).
-    Windows::keepComForPerfProviders();
-    return status;
-}
-
 } // namespace
-
-Functions systemFunctions()
-{
-    return {.readZones = &readZones};
-}
 
 QueryFunctions systemQueryFunctions()
 {
     return {
-        .open = [](std::uint32_t& status) -> std::unique_ptr<ZoneQuery>
+        .open = [] -> std::expected<std::unique_ptr<ZoneQuery>, std::uint32_t>
         {
             auto query = std::make_unique<PdhZoneQuery>();
-            status = static_cast<std::uint32_t>(query->open());
-            if (status != 0)
+            if (const auto status = static_cast<std::uint32_t>(query->open()); status != 0)
             {
-                return nullptr;
+                return std::unexpected(status);
             }
             return query;
         },
