@@ -1174,7 +1174,7 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
     lookForWindowAppIds(m_Fns.system.steadyNow());
     if (m_ServiceAccounts.has_value())
     {
-        m_ServiceAccounts->startSample();
+        m_ServiceAccounts->startSample(m_Fns.system.steadyNow());
     }
 
     const auto addProcess = [&](const Windows::ProcessSnapshotEntry& entry)
@@ -1714,7 +1714,7 @@ void WindowsProcessProbe::inferOwner(const Windows::ProcessSnapshotEntry& entry,
         {
             return sidOfAccount(name, now);
         };
-        account = m_ServiceAccounts->accountOf(entry.pid, nameOf, sidOf);
+        account = m_ServiceAccounts->accountOf(entry.pid, entry.info.createTime.QuadPart, nameOf, sidOf);
     }
     if (!account.has_value())
     {

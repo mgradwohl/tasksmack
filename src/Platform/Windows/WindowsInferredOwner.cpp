@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 
+#include "Domain/SamplingConfig.h"
 #include "OrdinalCase.h"
 #include "WindowsHandles.h"
 #include "WindowsNtQuery.h"
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -181,12 +183,30 @@ sessionAccountSid(std::wstring_view imagePath, std::wstring_view parentImagePath
         {equalsOrdinalIgnoreCase(imageName, DESKTOP_WINDOW_MANAGER) ? WINDOW_MANAGER_RID : FONT_DRIVER_HOST_RID, 0, session});
 }
 
-std::optional<AccountName> ServiceHostAccounts::accountOf(std::uint32_t pid, const NameOfSid& nameOf, const SidOfName& sidOf)
+std::optional<AccountName>
+ServiceHostAccounts::accountOf(std::uint32_t pid, std::int64_t createTime, const NameOfSid& nameOf, const SidOfName& sidOf)
 {
-    if (!m_Listed)
+    const bool stale =
+        !m_RefreshedAt.has_value() || m_Now - *m_RefreshedAt >= std::chrono::seconds{Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS};
+    const bool newerThanList = createTime >= m_ListedAtTicks;
+    if (!m_ListedThisSample && (stale || newerThanList))
     {
-        m_Listed = true; // once a sample, whether or not it can be read
-        list();
+        m_ListedThisSample = true; // once a sample at most, whether or not it can be read
+        if (stale)
+        {
+            m_StartNames.clear(); // read anew with the list, so a changed account shows
+        }
+        if (list())
+        {
+            if (stale)
+            {
+                m_RefreshedAt = m_Now;
+            }
+        }
+        else
+        {
+            m_RefreshedAt.reset(); // read whole next sample
+        }
     }
     const auto services = m_ServicesByPid.find(pid);
     if (services == m_ServicesByPid.end())
@@ -204,7 +224,7 @@ std::optional<AccountName> ServiceHostAccounts::accountOf(std::uint32_t pid, con
     return std::nullopt;
 }
 
-void ServiceHostAccounts::list()
+bool ServiceHostAccounts::list()
 {
     m_ServicesByPid.clear();
     if (!m_Scm)
@@ -213,9 +233,13 @@ void ServiceHostAccounts::list()
                                         InjectedServiceHandleCloser{.close = m_Api.closeServiceHandle});
         if (!m_Scm)
         {
-            return;
+            return false;
         }
     }
+    // Taken before the list is read: a process started before this is in it, if it hosts a service.
+    FILETIME listedAt{};
+    m_SystemTime(&listedAt);
+    m_ListedAtTicks = static_cast<std::int64_t>((static_cast<std::uint64_t>(listedAt.dwHighDateTime) << 32U) | listedAt.dwLowDateTime);
     if (m_Computer.empty())
     {
         std::array<wchar_t, MAX_COMPUTERNAME_LENGTH + 1> name{};
@@ -247,7 +271,7 @@ void ServiceHostAccounts::list()
         if (ok == FALSE && GetLastError() != ERROR_MORE_DATA)
         {
             m_Scm.reset(); // opened again next time: the Service Control Manager may have restarted
-            return;
+            return false;
         }
         for (const ENUM_SERVICE_STATUS_PROCESSW& service : std::span(buffer).first(std::min<std::size_t>(count, buffer.size())))
         {
@@ -263,13 +287,24 @@ void ServiceHostAccounts::list()
         const std::size_t size = std::clamp((needed / sizeof(ENUM_SERVICE_STATUS_PROCESSW)) + 1, buffer.size(), MAX_BUFFER_ENTRIES);
         if (ok != FALSE || (count == 0 && resume == from && size == buffer.size()))
         {
-            return; // all of them, or a list that isn't getting anywhere
+            return ok != FALSE; // all of them, or a list that isn't getting anywhere: read again next sample
         }
         buffer.resize(size);
     }
 }
 
-std::wstring ServiceHostAccounts::startName(const std::wstring& service) const
+const std::wstring& ServiceHostAccounts::startName(const std::wstring& service)
+{
+    // One that can't be read is kept too, as empty: asked again with the next refresh, not each time.
+    const auto known = m_StartNames.find(service);
+    if (known != m_StartNames.end())
+    {
+        return known->second;
+    }
+    return m_StartNames.emplace(service, readStartName(service)).first->second;
+}
+
+std::wstring ServiceHostAccounts::readStartName(const std::wstring& service) const
 {
     const InjectableServiceHandle opened(m_Api.openService(m_Scm.get(), service.c_str(), SERVICE_QUERY_CONFIG),
                                          InjectedServiceHandleCloser{.close = m_Api.closeServiceHandle});

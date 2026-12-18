@@ -27,6 +27,7 @@
 #include "WindowsProcessProbeMath.h"
 #include "WindowsServiceConfig.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -76,32 +77,54 @@ sessionAccountSid(std::wstring_view imagePath, std::wstring_view parentImagePath
 [[nodiscard]] bool hasSessionAccount(std::wstring_view imageName) noexcept;
 
 /// The accounts of the processes that host services. Not thread-safe: WindowsProcessProbe's enumerate() owns it.
+///
+/// The running services' list and each service's account are kept between samples (#5228), since each is a call to the
+/// Service Control Manager. The list is read again, at most once a sample and only when accountOf() needs it:
+/// - when it is Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS old, or was never read whole; the accounts are then
+///   read again too;
+/// - when the process asked about started after the list was read, so may be a service started since, or another
+///   process with a number the list gave a service that has stopped. Once read again, the list is newer than that
+///   process, so one that hosts no service causes one list, not one each time it is asked about.
 class ServiceHostAccounts
 {
   public:
-    explicit ServiceHostAccounts(const ServiceConfigFunctions& api) : m_Api(api)
+    /// GetSystemTimePreciseAsFileTime's signature: the clock process creation times are in.
+    using SystemTimeFn = VOID(WINAPI*)(LPFILETIME);
+
+    explicit ServiceHostAccounts(const ServiceConfigFunctions& api, SystemTimeFn systemTime = &::GetSystemTimePreciseAsFileTime)
+        : m_Api(api), m_SystemTime(systemTime)
     {}
 
-    /// Lists the running services again before the next accountOf(): called once a sample.
-    void startSample() noexcept
+    /// Called once a sample, at @p now: lets accountOf() read the list again in it, if it needs to.
+    void startSample(std::chrono::steady_clock::time_point now) noexcept
     {
-        m_Listed = false;
+        m_Now = now;
+        m_ListedThisSample = false;
     }
 
-    /// The account the services in @p pid run as; nullopt when it hosts none, or none whose account can be read. The
-    /// list is read at most once a sample, and only when this asks for it.
-    [[nodiscard]] std::optional<AccountName> accountOf(std::uint32_t pid, const NameOfSid& nameOf, const SidOfName& sidOf);
+    /// The account the services in @p pid run as; nullopt when it hosts none, or none whose account can be read.
+    /// @p createTime is the process's creation time, as FILETIME's 100 ns ticks. Reads the list only as the class says.
+    [[nodiscard]] std::optional<AccountName>
+    accountOf(std::uint32_t pid, std::int64_t createTime, const NameOfSid& nameOf, const SidOfName& sidOf);
 
   private:
-    void list();
-    /// Its lpServiceStartName; empty when it can't be read.
-    [[nodiscard]] std::wstring startName(const std::wstring& service) const;
+    /// Reads the list; false if it couldn't be read whole.
+    [[nodiscard]] bool list();
+    /// Its lpServiceStartName, from the cache or read; empty when it can't be read.
+    [[nodiscard]] const std::wstring& startName(const std::wstring& service);
+    [[nodiscard]] std::wstring readStartName(const std::wstring& service) const;
 
     ServiceConfigFunctions m_Api;
+    SystemTimeFn m_SystemTime;
     InjectableServiceHandle m_Scm;
     std::wstring m_Computer; ///< This computer's name, read with the first list
-    bool m_Listed = false;
+    std::chrono::steady_clock::time_point m_Now;
+    bool m_ListedThisSample = false;
+    /// When the list and the accounts were last read anew; nullopt until one is read whole, and after one that wasn't.
+    std::optional<std::chrono::steady_clock::time_point> m_RefreshedAt;
+    std::int64_t m_ListedAtTicks = 0; ///< The system time the list was last read from, as FILETIME's ticks
     std::unordered_map<std::uint32_t, std::vector<std::wstring>> m_ServicesByPid;
+    std::unordered_map<std::wstring, std::wstring> m_StartNames; ///< By service name; empty for one that can't be read
 };
 
 } // namespace Platform::Windows

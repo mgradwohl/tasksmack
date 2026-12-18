@@ -103,6 +103,13 @@ inline constexpr int ACCOUNT_NAME_CACHE_TTL_SECONDS = 300;
 // change while it runs: running elevated is a new TaskSmack, with a new probe that asks everything anew.
 inline constexpr int OPEN_REFUSED_RETRY_SECONDS = 30;
 
+// How long WindowsProcessProbe keeps the running services' list and their accounts, by which it names the owner of
+// a process it can't open (seconds) (#4786, #5228). Each list and each account read is a call to the Service Control
+// Manager, and a busy unelevated machine has a process that needs one in most samples. A process started after the
+// list was read has it read again at once, at most once a sample, so a service started since is found; a service
+// whose account was changed shows it within this long.
+inline constexpr int SERVICE_LIST_REFRESH_SECONDS = 60;
+
 // How often, and when, Domain::KeyedLookup asks again for a key whose lookup threw or answered empty (#3794):
 // KEYED_LOOKUP_FIRST_RETRY_SECONDS after the first answer, then KEYED_LOOKUP_LATER_RETRY_SECONDS after each
 // retry's, KEYED_LOOKUP_EMPTY_RETRIES times in all; then the answer is kept for the session. The shell's Apps
