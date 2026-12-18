@@ -40,6 +40,14 @@ void AlertNotifications::seen() noexcept
     }
 }
 
+void AlertNotifications::windowFocusChanged(bool focused) noexcept
+{
+    if (m_Notifier != nullptr)
+    {
+        m_Notifier->windowFocusChanged(focused);
+    }
+}
+
 void AlertNotifications::update(const Domain::AlertPublication& alerts, bool enabled)
 {
     if (const std::optional<Outcome> sent = m_Sending.poll(); sent.has_value() && !sent->has_value())

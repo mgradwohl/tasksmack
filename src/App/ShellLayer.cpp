@@ -584,9 +584,12 @@ void ShellLayer::onHiddenUpdate()
     m_Panels.updateWhileHidden();
     // A window minimized while it had the focus can come here before onUpdate() sees the focus go: restoring it to the
     // front must still count as gaining it, so an alert that came while it was hidden is seen then (#5240).
-    if (!m_Host->windowHasInputFocus())
+    if (!m_Host->windowHasInputFocus() && m_HadInputFocus)
     {
         m_HadInputFocus = false;
+        // And the notifier must not keep "focused" while the window is away: an alert's banner ending now is one the user
+        // has not seen (#5289).
+        m_Panels.alertWindowFocusChanged(false);
     }
 }
 
@@ -631,6 +634,8 @@ void ShellLayer::onUpdate(float deltaTime)
     if (const bool focused = m_Host->windowHasInputFocus(); focused != m_HadInputFocus)
     {
         m_HadInputFocus = focused;
+        // First, so a banner that ends after the seen() below, or any time while focused, takes its icon away (#5289).
+        m_Panels.alertWindowFocusChanged(focused);
         if (focused)
         {
             m_Panels.alertNotificationsSeen();

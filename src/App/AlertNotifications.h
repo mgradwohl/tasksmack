@@ -33,6 +33,10 @@ class AlertNotifications
     /// The user has seen TaskSmack: the notifier can take away what it kept for them (#5240). Never blocks.
     void seen() noexcept;
 
+    /// The window gained or lost the input focus (#5289): an alert whose banner ends while it has it counts as seen.
+    /// Never blocks.
+    void windowFocusChanged(bool focused) noexcept;
+
     /// What one notification says of @p started (one or more): the alert itself, or "3 alerts started" and the first few,
     /// so that a busy moment shows one notification and not one each.
     [[nodiscard]] static Platform::DesktopNotification textFor(std::span<const Domain::AlertRecord> started);

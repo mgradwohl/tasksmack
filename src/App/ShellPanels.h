@@ -117,6 +117,8 @@ class ShellPanels
     [[nodiscard]] std::shared_ptr<const Domain::AlertPublication> alerts() const noexcept;
     /// AlertNotifications::seen(): the user has come to TaskSmack's window, so its alerts' notifications are seen (#5240).
     void alertNotificationsSeen() noexcept;
+    /// AlertNotifications::windowFocusChanged(): the window gained or lost the input focus (#5289).
+    void alertWindowFocusChanged(bool focused) noexcept;
 
     /// Test seams (#3078): what notifications are sent with from now on, and the monitor they are read from.
     void setDesktopNotifierForTesting(std::shared_ptr<Platform::IDesktopNotifier> notifier);

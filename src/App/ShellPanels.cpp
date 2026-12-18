@@ -279,6 +279,11 @@ void ShellPanels::alertNotificationsSeen() noexcept
     m_Impl->m_AlertNotifications.seen();
 }
 
+void ShellPanels::alertWindowFocusChanged(bool focused) noexcept
+{
+    m_Impl->m_AlertNotifications.windowFocusChanged(focused);
+}
+
 void ShellPanels::prepareAttach()
 {
     // What the panel platforms share and must be made on this thread, before the samplers' threads build

@@ -62,6 +62,14 @@ class FakeNotifier final : public Platform::IDesktopNotifier
         const std::scoped_lock lock(m_Mutex);
         return m_Sent;
     }
+    void windowFocusChanged(bool focused) noexcept override
+    {
+        m_Focused = focused;
+    }
+    [[nodiscard]] bool focused() const noexcept
+    {
+        return m_Focused;
+    }
     [[nodiscard]] int seenCount() const noexcept
     {
         return m_Seen;
@@ -82,6 +90,7 @@ class FakeNotifier final : public Platform::IDesktopNotifier
     std::vector<DesktopNotification> m_Sent;
     std::shared_future<void> m_Release;
     std::optional<std::string> m_Failure;
+    std::atomic<bool> m_Focused = false;
     std::atomic<int> m_Seen = 0;
 };
 
@@ -164,6 +173,18 @@ TEST_F(AlertNotificationsTest, SeenReachesTheNotifier)
 
     AlertNotifications none(nullptr);
     none.seen();
+}
+
+// #5289: the window's focus reaches the notifier too.
+TEST_F(AlertNotificationsTest, TheWindowFocusReachesTheNotifier)
+{
+    m_Notifications.windowFocusChanged(true);
+    EXPECT_TRUE(m_Notifier->focused());
+    m_Notifications.windowFocusChanged(false);
+    EXPECT_FALSE(m_Notifier->focused());
+
+    AlertNotifications none(nullptr);
+    none.windowFocusChanged(true);
 }
 
 TEST_F(AlertNotificationsTest, OnesThatStartWhileOffAreNeverToldOf)

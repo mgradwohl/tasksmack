@@ -904,6 +904,10 @@ class CountingNotifier final : public Platform::IDesktopNotifier
     {
         ++m_Seen;
     }
+    void windowFocusChanged(bool focused) noexcept override
+    {
+        m_Focused = focused;
+    }
     [[nodiscard]] int shown() const noexcept
     {
         return m_Shown;
@@ -912,8 +916,13 @@ class CountingNotifier final : public Platform::IDesktopNotifier
     {
         return m_Seen;
     }
+    [[nodiscard]] bool focused() const noexcept
+    {
+        return m_Focused;
+    }
 
   private:
+    std::atomic<bool> m_Focused = false;
     std::atomic<int> m_Shown = 0;
     std::atomic<int> m_Seen = 0;
 };
@@ -975,6 +984,40 @@ TEST_F(ShellLayerDetachTest, RestoringAWindowMinimizedWhileFocusedSaysTheAlertsA
     m_Log.inputFocus = true; // restored to the front
     m_Shell->onUpdate(1.0F / 60.0F);
     EXPECT_EQ(notifier->seenCount(), 2);
+}
+
+// #5289: the notifier is told of the focus as it changes, so a banner that ends while the window has it counts as seen.
+TEST_F(ShellLayerDetachTest, TheNotifierKnowsWhetherTheWindowHasTheFocus)
+{
+    const auto notifier = std::make_shared<CountingNotifier>();
+    makeShell(false);
+    m_Shell->setDesktopNotifierForTesting(notifier);
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_FALSE(notifier->focused());
+    m_Log.inputFocus = true;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_TRUE(notifier->focused());
+    m_Log.inputFocus = false;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_FALSE(notifier->focused());
+}
+
+// #5289: a window minimized while focused draws no more frames, so only onHiddenUpdate() can say the focus is gone: a flag
+// left true would clear an alert's icon that the user never saw.
+TEST_F(ShellLayerDetachTest, AMinimizedWindowDoesNotLeaveTheNotifierFocused)
+{
+    const auto notifier = std::make_shared<CountingNotifier>();
+    makeShell(false);
+    m_Shell->setDesktopNotifierForTesting(notifier);
+    m_Log.inputFocus = true;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    ASSERT_TRUE(notifier->focused());
+    m_Log.inputFocus = false; // minimized
+    m_Shell->onHiddenUpdate();
+    EXPECT_FALSE(notifier->focused());
+    m_Log.inputFocus = true; // restored
+    m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_TRUE(notifier->focused());
 }
 
 } // namespace
