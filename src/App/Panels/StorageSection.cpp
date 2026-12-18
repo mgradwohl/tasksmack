@@ -135,25 +135,6 @@ constexpr float MIN_DISK_CELL_WIDTH_EM = 30.0F;
     };
 }
 
-/// The one disk's sensors (#4876): those of its drive, or with no per-disk history yet the one disk any sensor
-/// names; none otherwise.
-std::span<const Domain::HomedSensor> singleDiskSensors(const RenderContext& ctx)
-{
-    if (ctx.sensorHomes == nullptr)
-    {
-        return {};
-    }
-    if (ctx.publication != nullptr && ctx.publication->perDiskHistory.size() == 1)
-    {
-        return diskSensors(ctx.sensorHomes, ctx.publication->perDiskHistory.front().deviceName);
-    }
-    if (ctx.sensorHomes->disks.size() == 1)
-    {
-        return ctx.sensorHomes->disks.begin()->second;
-    }
-    return {};
-}
-
 /// The sensors of a disk this tab draws no chart for (#4876), one muted line each, so they aren't lost: one the
 /// storage model doesn't list, or a second disk while the one-disk chart shows.
 void renderUnlistedDiskSensors(const RenderContext& ctx, const UI::Theme& theme)
@@ -181,25 +162,6 @@ void renderUnlistedDiskSensors(const RenderContext& ctx, const UI::Theme& theme)
         const std::string name = device == disk ? disk : std::format("{} ({})", disk, device);
         ImGui::TextColored(theme.scheme().textMuted, ICON_FA_TEMPERATURE_HALF "  %s: %s", name.c_str(), line.c_str());
     }
-}
-
-/// The temperature the one-disk chart draws (#4876): its disk's, or with no per-disk history yet the one disk
-/// any sensor names; nullptr otherwise.
-const Domain::HomedSensor* singleDiskTemperature(const RenderContext& ctx)
-{
-    if (ctx.sensorHomes == nullptr)
-    {
-        return nullptr;
-    }
-    if (ctx.publication != nullptr && ctx.publication->perDiskHistory.size() == 1)
-    {
-        return diskTemperature(ctx.sensorHomes, ctx.publication->perDiskHistory.front().deviceName);
-    }
-    if (ctx.sensorHomes->disks.size() == 1)
-    {
-        return Domain::firstTemperature(ctx.sensorHomes->disks.begin()->second);
-    }
-    return nullptr;
 }
 
 /// Draws @p temperature, when there is one, against the chart's right-hand temperature axis
@@ -435,7 +397,8 @@ std::size_t diskChartBarColumns(const RenderContext& ctx)
 {
     // No publication: the section draws only its "unavailable" band, so there is no chart for the Network chart to
     // leave a column for, whatever the sensors read.
-    return (ctx.publication != nullptr && !usesDiskGrid(ctx.publication) && singleDiskTemperature(ctx) != nullptr)
+    return (ctx.publication != nullptr && !usesDiskGrid(ctx.publication) &&
+            singleDiskTemperature(ctx.sensorHomes, ctx.publication) != nullptr)
              ? STORAGE_NOW_BAR_COLUMNS_WITH_TEMPERATURE
              : STORAGE_NOW_BAR_COLUMNS;
 }
@@ -727,7 +690,7 @@ void renderStorageSection(RenderContext& ctx)
         // Shares the tab's height with the network chart above it (#959).
         const float plotHeight = (ctx.fill != nullptr) ? ctx.fill->plotHeight() : HISTORY_PLOT_HEIGHT_DEFAULT;
         // The one disk's temperature (#4876), on a right-hand axis of its own.
-        const Domain::HomedSensor* const temperature = singleDiskTemperature(ctx);
+        const Domain::HomedSensor* const temperature = singleDiskTemperature(ctx.sensorHomes, ctx.publication);
         const auto diskPlot = [&]
         {
             const UI::Widgets::HistoryChart chart(UI::Widgets::withDataGeneration(
@@ -788,7 +751,7 @@ void renderStorageSection(RenderContext& ctx)
         // The disk's temperature is a bar beside Read and Write, and its reading is in the value strip (#5171); the
         // Network Throughput chart above reserves the same columns (diskChartBarColumns()), so their bars line up. A
         // drive with more than one sensor lists them all on the heading's line ("Composite 42°C · Sensor 1 45°C").
-        const std::span<const Domain::HomedSensor> allSensors = singleDiskSensors(ctx);
+        const std::span<const Domain::HomedSensor> allSensors = singleDiskSensors(ctx.sensorHomes, ctx.publication);
         const std::string otherSensors = allSensors.size() > 1 ? SensorOverlay::summaryLine(allSensors) : std::string();
         (void) UI::Widgets::sectionHeader(ICON_FA_HARD_DRIVE, "Disk I/O History", otherSensors, alignedDisk);
         NowBarList diskBars;

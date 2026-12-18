@@ -1697,6 +1697,49 @@ TEST_F(SystemSectionsRenderTest, ADiskTemperatureBarKeepsTheDiskChartAlignedWith
     EXPECT_NEAR(diskPlot->FrameRect.Max.x, network->FrameRect.Max.x, 1.0F) << "the NowBar columns start at different x";
 }
 
+// #5234: the one-disk chart's temperature is the first temperature of the sensors the same choice names, for no
+// homes, one listed disk, an unlisted lone disk and several disks.
+TEST(StorageSectionTest, TheSingleDiskTemperatureIsTheFirstOfTheSingleDiskSensors)
+{
+    const auto sensor = [](const char* label, Platform::SensorKind kind)
+    {
+        return Domain::HomedSensor{
+            .key = label,
+            .deviceName = "Disk",
+            .reading = {.kind = kind, .label = label, .id = label, .value = 40.0, .high = {}, .critical = {}},
+            .history = {},
+            .range = std::nullopt,
+        };
+    };
+    const auto expectSame = [](const Domain::SensorHomes* homes, const Domain::StoragePublication* publication)
+    {
+        const std::span<const Domain::HomedSensor> sensors = StorageSection::singleDiskSensors(homes, publication);
+        EXPECT_EQ(StorageSection::singleDiskTemperature(homes, publication), Domain::firstTemperature(sensors));
+        return sensors;
+    };
+    EXPECT_TRUE(expectSame(nullptr, nullptr).empty());
+
+    Domain::SensorHomes homes;
+    homes.disks["Disk 0"] = {sensor("Fan", Platform::SensorKind::Fan), sensor("Temperature", Platform::SensorKind::Temperature)};
+    const std::span<const Domain::HomedSensor> lone = expectSame(&homes, nullptr); // no history yet: the one disk
+    ASSERT_EQ(lone.size(), 2U);
+    ASSERT_NE(StorageSection::singleDiskTemperature(&homes, nullptr), nullptr);
+    EXPECT_EQ(StorageSection::singleDiskTemperature(&homes, nullptr)->reading.label, "Temperature");
+
+    Domain::StoragePublication publication;
+    publication.perDiskHistory.resize(1);
+    publication.perDiskHistory.front().deviceName = "0 C:";
+    EXPECT_EQ(expectSame(&homes, &publication).size(), 2U);
+    EXPECT_EQ(StorageSection::singleDiskTemperature(&homes, &publication), StorageSection::diskTemperature(&homes, "0 C:"));
+    publication.perDiskHistory.front().deviceName = "1 D:"; // listed, but with no sensors
+    EXPECT_TRUE(expectSame(&homes, &publication).empty());
+    EXPECT_EQ(StorageSection::singleDiskTemperature(&homes, &publication), nullptr);
+
+    homes.disks["Disk 1"] = {sensor("Temperature", Platform::SensorKind::Temperature)};
+    publication.perDiskHistory.clear();
+    EXPECT_TRUE(expectSame(&homes, &publication).empty()); // two disks and no history: no choice
+    EXPECT_EQ(StorageSection::singleDiskTemperature(&homes, &publication), nullptr);
+}
 // #5171: every chart's temperature bar is its reading in °C, filled as a share of 100°C as its line is drawn, and
 // hatched with N/A when it has no reading.
 TEST(SensorOverlayTest, ATemperatureBarIsItsReadingAsAShareOfTheLinesScale)

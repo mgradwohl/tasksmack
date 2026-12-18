@@ -463,6 +463,40 @@ TEST(StartAtLoginOtherAccountTest, WithNoAnswerInTimeNothingIsChangedUntilItIsTr
     EXPECT_EQ(setting.status().state, StartAtLoginState::On);
 }
 
+// #5234: a frame's poll() with no startup check due (the account's answer still out) changes nothing, however many
+// frames pass, and the check still runs once the answer is there.
+TEST(StartAtLoginOtherAccountTest, PollingWhileTheStartupCheckIsNotDueChangesNothing)
+{
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    const auto entry = std::make_shared<FakeStartAtLogin>(true);
+    const auto check = std::make_shared<SessionAccountCheck>(
+        [released]
+        {
+            released.wait();
+            return Platform::SessionAccount{};
+        },
+        std::chrono::milliseconds{20});
+    StartAtLoginSetting setting(entry, check);
+    setting.startupCheck(true, "0.0.1+older", buildIdentity());
+    setting.waitForTesting();
+    const FakeStartAtLogin::Data before = entry->with([](const FakeStartAtLogin::Data& d) { return d; });
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        EXPECT_FALSE(setting.poll());
+    }
+    const FakeStartAtLogin::Data after = entry->with([](const FakeStartAtLogin::Data& d) { return d; });
+    EXPECT_EQ(after.reads + after.writes + after.removes + after.markTakes,
+              before.reads + before.writes + before.removes + before.markTakes);
+    release.set_value();
+    while (!check->result().has_value())
+    {
+        std::this_thread::yield();
+    }
+    static_cast<void>(setting.poll());
+    setting.waitForTesting();
+    EXPECT_TRUE(setting.status().fromStartupCheck);
+}
 // #5136 security review: while the startup check waits for the answer, the user turns the setting off. Once the
 // answer is there the startup check runs first, takes the mark, and follows the user's choice: it writes nothing
 // back. Then their change runs, and only the startup check's status answers whether TaskSmack was uninstalled.

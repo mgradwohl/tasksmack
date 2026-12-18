@@ -16,6 +16,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -69,7 +70,7 @@ struct SensorHomes
 [[nodiscard]] const HomedSensor* cpuTemperature(const SensorHomes& homes) noexcept;
 
 /// The first temperature in @p sensors (a disk's "Composite"), or nullptr.
-[[nodiscard]] const HomedSensor* firstTemperature(const std::vector<HomedSensor>& sensors) noexcept;
+[[nodiscard]] const HomedSensor* firstTemperature(std::span<const HomedSensor> sensors) noexcept;
 
 /// The name a disk's sensors are kept by in SensorHomes::disks, from the storage snapshot's name for that disk (#4893):
 /// Windows' "0 C:" (the disk's number and its drive letters, which can change) is "Disk 0"; any other name is itself.

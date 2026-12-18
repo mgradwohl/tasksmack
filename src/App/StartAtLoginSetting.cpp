@@ -273,9 +273,10 @@ bool StartAtLoginSetting::poll()
         m_Status = std::move(*status);
     }
     // The startup check first, once it can know whose entry it is, then a change asked for meanwhile (#5136).
-    if (std::optional<StartupCheck> again = m_StartupCheck; again.has_value() && !m_Worker.busy() && startupCheckDue())
+    if (m_StartupCheck.has_value() && !m_Worker.busy() && startupCheckDue())
     {
-        startupCheck(again->intended, std::move(again->seenBy), std::move(again->thisBuild));
+        StartupCheck again = *m_StartupCheck; // copied only when due: poll() runs every frame (#5234)
+        startupCheck(again.intended, std::move(again.seenBy), std::move(again.thisBuild));
     }
     if (!m_Worker.busy() && m_Pending.has_value())
     {
