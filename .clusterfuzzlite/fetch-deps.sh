@@ -50,7 +50,19 @@ fetch_dep() {
     if [[ "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" != "$sha" ]]; then
         rm -rf "$dir"
         git init -q "$dir"
-        git -C "$dir" fetch -q --depth 1 "$url" "$sha"
+        # A network blip is retried, each try bounded (#5297: one took git's own 300 s connect timeout to fail).
+        local attempt
+        for attempt in 1 2 3; do
+            if timeout --kill-after=10s 120s git -C "$dir" fetch -q --depth 1 "$url" "$sha"; then
+                break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+                echo "error: fetch-deps: couldn't fetch $name ($sha) from $url after 3 tries" >&2
+                return 1
+            fi
+            echo "fetch-deps: fetching $name failed (try $attempt of 3); retrying" >&2
+            sleep 10
+        done
         git -C "$dir" checkout -q FETCH_HEAD
     fi
     apply_patches "$dir" "$@"
