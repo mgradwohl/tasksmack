@@ -74,7 +74,8 @@ try {
     Assert-True ($paths.Count -eq 4) "Expected four PATHs:`n$output"
     Assert-True ($paths[1] -ceq $paths[2] -and $paths[2] -ceq $paths[3]) "PATH changed between entries 2, 3 and 4:`n$($paths -join "`n")"
     $entries = $paths[3] -split ';'
-    foreach ($needle in @('Windows Kits', 'Microsoft SDKs', 'Microsoft.NET', 'Common7\IDE', 'MSBuild')) {
+    # The fake's own entries only: a runner's PATH has real ones too (the Azure CLI's Microsoft SDKs folder, say).
+foreach ($needle in @('Fake Kits\Windows Kits', 'Fake Kits\Microsoft SDKs', 'Fake Win\Microsoft.NET\Framework64', 'Fake Win\Microsoft.NET\Framework\', 'fake vs*Common7\IDE', 'fake vs*MSBuild')) {
         Assert-True (@($entries | Where-Object { $_ -like "*$needle*" }).Count -le 1) "PATH has $needle more than once:`n$($paths[3])"
     }
     Assert-True (@($entries | Where-Object { $_ -like '*fakebin' }).Count -eq 1) "fakebin is not in PATH exactly once:`n$($paths[3])"
