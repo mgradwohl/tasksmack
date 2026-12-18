@@ -46,6 +46,8 @@ if path.endswith("/git/ref/heads/main"):
     print(os.environ["FAKE_MAIN_SHA"])
     sys.exit(0)
 if "/compare/" in path:
+    if os.environ.get("FAKE_FAIL") == "compare":
+        sys.exit("HTTP 503: Service Unavailable")
     base, head = path.split("/compare/", 1)[1].split("...")
     assert head == os.environ["FAKE_MAIN_SHA"], head
     print("ahead" if base in os.environ["FAKE_ON_MAIN"].split() else "diverged")
@@ -199,6 +201,19 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(out, {"restored": "false", "backup-age-days": "unknown"})
         self.assertNotIn("/zip", log)
+
+    def test_a_failed_compare_with_nothing_trusted_is_unknown(self):
+        # Copilot on #5244: a compare that fails doesn't show the commit is off main, so it's unknown, not none.
+        result, out, log = self.run_script([artifact(12, "2025-12-01T08:00:00Z")], fail="compare")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out, {"restored": "false", "backup-age-days": "unknown"})
+        self.assertNotIn("/zip", log)
+
+    def test_a_failed_compare_still_lets_mains_head_be_trusted(self):
+        result, out, _ = self.run_script([artifact(16, "2025-12-10T09:00:00Z"), artifact(12, "2025-12-01T08:00:00Z", sha=MAIN_SHA)],
+                                         fail="compare")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out, {"restored": "true", "backup-age-days": "10"})
 
     def test_only_a_fork_backup_is_none(self):
         result, out, _ = self.run_script([artifact(15, "2025-12-10T09:00:00Z", head_repo=2222)])

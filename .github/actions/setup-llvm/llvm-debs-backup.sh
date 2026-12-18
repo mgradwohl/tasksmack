@@ -50,19 +50,33 @@ if ! candidates=$("$GH" api "repos/${REPO}/actions/artifacts?name=${NAME}&per_pa
 fi
 rm -f "$errors"
 listing=""
+unverified=false # a compare that failed: whether that candidate is on main isn't known
 while read -r cand_id cand_sha cand_created; do
   [[ -n "${cand_id:-}" ]] || continue
   if [[ ! "${cand_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
     continue
   fi
   # On main's history: main's head is that commit, or is ahead of it with nothing of its own (ahead, not diverged).
-  if [[ "$cand_sha" == "$main_sha" ]] \
-    || [[ "$("$GH" api "repos/${REPO}/compare/${cand_sha}...${main_sha}" --jq '.status' 2>/dev/null)" == "ahead" ]]; then
+  if [[ "$cand_sha" == "$main_sha" ]]; then
+    listing="${cand_id} ${cand_created}"
+    break
+  fi
+  if ! status=$("$GH" api "repos/${REPO}/compare/${cand_sha}...${main_sha}" --jq '.status' 2>/dev/null); then
+    echo "::notice::Couldn't check whether LLVM .deb backup artifact ${cand_id}'s commit ${cand_sha} is on main."
+    unverified=true
+    continue
+  fi
+  if [[ "$status" == "ahead" ]]; then
     listing="${cand_id} ${cand_created}"
     break
   fi
   echo "::notice::Not using LLVM .deb backup artifact ${cand_id}: its run's commit ${cand_sha} isn't on main's history."
 done <<< "$candidates"
+# None trusted, and one couldn't be checked: unknown, as a failed listing is, so the cache warm doesn't take it for
+# "no backup" and upload another.
+if [[ -z "$listing" && "$unverified" == "true" ]]; then
+  finish false unknown
+fi
 if [[ -z "$listing" ]]; then
   echo "No LLVM .deb backup ${NAME} from main."
   finish false none
