@@ -5020,26 +5020,74 @@ TEST(LinuxProcessActionsRootTest, AsRootSetSchedPolicySetsRoundRobin)
 }
 
 // #5275 (#5201): a dump cancelled while the real gdb that gcore runs is attached and copying the target's memory ends
-// on SIGTERM, within the grace, with gdb's own detach: the target is left running and untraced, and no file stays.
-// Only as root (gdb may then attach to any process); CI installs gdb for this suite's root passes, so a skip there
-// (gdb missing) fails the step.
+// with gdb ending on SIGTERM, within the grace: never SIGKILLed, the target left running and untraced, no file left.
+// The real gcore script runs from a folder of its own, beside a gdb wrapper that runs the real gdb and records how it
+// ended: the wrapper outlives SIGTERM (gdb itself keeps the default handling), and a SIGKILL to the group kills it too,
+// so no record means gdb was killed. Only as root (gdb may then attach to any process); CI installs gdb for this
+// suite's root passes, so a skip there (gdb missing) fails the step.
 TEST(LinuxProcessActionsRootTest, AsRootACancelledRealGcoreEndsOnSigtermAndLeavesTheTargetRunning)
 {
     if (::geteuid() != 0)
     {
         GTEST_SKIP() << "needs root: CI runs this suite under sudo";
     }
-    const SyscallTrace::Tools tools = LinuxProcessActions::discoverSyscallTraceTools();
-    if (tools.coreDumperPath.empty())
+    const SyscallTrace::Tools found = LinuxProcessActions::discoverSyscallTraceTools();
+    const std::filesystem::path systemGcore = found.coreDumperPath;
+    const std::filesystem::path systemGdb = systemGcore.parent_path() / "gdb";
+    std::error_code ec;
+    if (systemGcore.empty() || !std::filesystem::exists(systemGdb, ec))
     {
-        GTEST_SKIP() << "gcore isn't installed (gdb): CI installs it for this suite";
+        GTEST_SKIP() << "gcore or gdb isn't installed: CI installs gdb for this suite";
     }
+
+    // Everything the test makes goes when it ends, a failed assertion included: the target (512 MiB) and the folder
+    // under /root, where a root dump must go (#4176), with the tools and any core in it.
+    struct Cleanup
+    {
+        pid_t target = -1;
+        std::filesystem::path folder;
+        Cleanup() = default;
+        Cleanup(const Cleanup&) = delete;
+        Cleanup& operator=(const Cleanup&) = delete;
+        Cleanup(Cleanup&&) = delete;
+        Cleanup& operator=(Cleanup&&) = delete;
+        ~Cleanup()
+        {
+            if (target > 0)
+            {
+                ::kill(target, SIGKILL);
+                int status = 0;
+                ::waitpid(target, &status, 0);
+            }
+            std::error_code ignored;
+            std::filesystem::remove_all(folder, ignored);
+        }
+    } cleanup;
+    cleanup.folder = std::filesystem::path("/root") / std::format("tasksmack-5275-{}", ::getpid());
+    const std::filesystem::path tools = cleanup.folder / "tools";
+    const std::filesystem::path dumps = cleanup.folder / "dumps";
+    std::filesystem::create_directories(tools, ec);
+    std::filesystem::create_directories(dumps, ec);
+    std::filesystem::permissions(cleanup.folder, std::filesystem::perms::owner_all, ec);
+    std::filesystem::permissions(dumps, std::filesystem::perms::owner_all, ec);
+    ASSERT_TRUE(std::filesystem::copy_file(systemGcore, tools / "gcore", ec)) << ec.message();
+    const std::filesystem::path gdbExit = cleanup.folder / "gdb-exit";
+    // ':' as the trap, not '': an ignored signal stays ignored across exec, a handled one goes back to the default. A
+    // trapped signal ends a wait early, so it waits again until gdb is gone.
+    std::ofstream(tools / "gdb") << std::format("#!/bin/sh\ntrap ':' TERM\n'{}' \"$@\" &\ngdb=$!\nwait \"$gdb\"; status=$?\n"
+                                                "while kill -0 \"$gdb\" 2>/dev/null; do wait \"$gdb\"; status=$?; done\n"
+                                                "echo \"$status\" > '{}'\n",
+                                                systemGdb.string(),
+                                                gdbExit.string());
+    std::filesystem::permissions(tools / "gdb", std::filesystem::perms::owner_all, ec);
+    std::filesystem::permissions(tools / "gcore", std::filesystem::perms::owner_all, ec);
+
     // A target big enough that gdb is still copying it when the cancel comes: 512 MiB, every page touched.
     std::array<int, 2> ready{-1, -1};
     ASSERT_EQ(::pipe(ready.data()), 0);
-    const pid_t target = ::fork();
-    ASSERT_GE(target, 0);
-    if (target == 0)
+    cleanup.target = ::fork();
+    ASSERT_GE(cleanup.target, 0);
+    if (cleanup.target == 0)
     {
         ::close(ready[0]);
         constexpr std::size_t SIZE = std::size_t{512} * 1024 * 1024;
@@ -5055,21 +5103,13 @@ TEST(LinuxProcessActionsRootTest, AsRootACancelledRealGcoreEndsOnSigtermAndLeave
             ::pause();
         }
     }
+    const pid_t target = cleanup.target;
     ::close(ready[1]);
     char done = 0;
     const bool started = ::read(ready[0], &done, 1) == 1;
     ::close(ready[0]);
-    const auto reap = [target]
-    {
-        ::kill(target, SIGKILL);
-        int status = 0;
-        ::waitpid(target, &status, 0);
-    };
-    if (!started)
-    {
-        reap();
-        FAIL() << "the target didn't start";
-    }
+    ASSERT_TRUE(started) << "the target didn't start";
+
     const auto field = [target](std::string_view key) -> std::string
     {
         std::ifstream status(std::format("/proc/{}/status", target));
@@ -5087,18 +5127,15 @@ TEST(LinuxProcessActionsRootTest, AsRootACancelledRealGcoreEndsOnSigtermAndLeave
     {
         return field("TracerPid:") != "0";
     };
-    const auto stopped = [&field]
+    const auto state = [&field]
     {
-        const std::string state = field("State:");
-        return !state.empty() && (state.front() == 't' || state.front() == 'T');
+        const std::string text = field("State:");
+        return text.empty() ? '?' : text.front();
     };
 
-    const std::filesystem::path dumps = std::filesystem::path("/root") / std::format("tasksmack-5275-{}", ::getpid());
-    std::error_code ec;
-    std::filesystem::create_directories(dumps, ec);
-    std::filesystem::permissions(dumps, std::filesystem::perms::owner_all, ec);
-
-    LinuxProcessActions actions(tools);
+    SyscallTrace::Tools dumpTools = found;
+    dumpTools.coreDumperPath = (tools / "gcore").string();
+    LinuxProcessActions actions(dumpTools);
     const ProcessTarget processTarget = [target]
     {
         std::ifstream stat(std::format("/proc/{}/stat", target));
@@ -5112,12 +5149,16 @@ TEST(LinuxProcessActionsRootTest, AsRootACancelledRealGcoreEndsOnSigtermAndLeave
     std::jthread canceller(
         [&]
         {
+            const auto attached = [&]
+            {
+                return traced() && (state() == 't' || state() == 'T');
+            };
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            while (!(traced() && stopped()) && std::chrono::steady_clock::now() < deadline)
+            while (!attached() && std::chrono::steady_clock::now() < deadline)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
-            sawGdbAttached = traced() && stopped();
+            sawGdbAttached = attached();
             cancelledAt = std::chrono::steady_clock::now();
             stop.request_stop();
         });
@@ -5128,18 +5169,27 @@ TEST(LinuxProcessActionsRootTest, AsRootACancelledRealGcoreEndsOnSigtermAndLeave
     EXPECT_TRUE(sawGdbAttached) << "gdb never attached to the target";
     ASSERT_FALSE(dump.has_value()) << "the dump finished before the cancel";
     EXPECT_EQ(dump.error(), "Cancelled; the partial dump file was deleted");
+    // How gdb ended, from the wrapper: no record means the group was SIGKILLed, wrapper and all.
+    std::string gdbStatus;
+    std::ifstream(gdbExit) >> gdbStatus;
+    ASSERT_FALSE(gdbStatus.empty()) << "gdb was killed (no exit was recorded), so it never got to detach";
+    EXPECT_NE(gdbStatus, "137") << "gdb was SIGKILLed";
     EXPECT_LT(ended - cancelledAt, std::chrono::milliseconds(LinuxCoreDump::GCORE_TERM_GRACE_MS))
-        << "gdb didn't end on SIGTERM within the grace, so it was killed";
+        << "the group didn't end within the grace";
+    // Still alive, not a zombie (which has no tracer and isn't stopped either), and neither traced nor stopped.
+    siginfo_t exited{};
+    ASSERT_EQ(::waitid(P_PID, static_cast<id_t>(target), &exited, WEXITED | WNOHANG | WNOWAIT), 0);
+    EXPECT_EQ(exited.si_pid, 0) << "the target exited";
+    EXPECT_NE(state(), 'Z');
     EXPECT_FALSE(traced()) << "gdb is still attached";
-    EXPECT_FALSE(stopped()) << "the target was left stopped";
+    EXPECT_NE(state(), 't');
+    EXPECT_NE(state(), 'T') << "the target was left stopped";
     std::size_t left = 0;
     for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(dumps, ec))
     {
         ++left;
     }
     EXPECT_EQ(left, 0U) << "a dump file was left behind";
-    reap();
-    std::filesystem::remove_all(dumps, ec);
 }
 
 // #3620, #3374: as root, a tool TaskSmack runs as root comes only from the system's own directories. A fake strace,
