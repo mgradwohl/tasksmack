@@ -44,6 +44,19 @@ constexpr std::string_view PCI_IDS = "# pci.ids excerpt\n"
                                      "C 06  Bridge\n"
                                      "C 0d  Wireless controller\n";
 
+// #5231: GpuNames::IdsFiles parses pci.ids once for a vendor, keeping all its devices, and names each card from that.
+TEST(HwIdsParserTest, ParseVendorDevicesKeepsEveryDeviceOfTheVendorsAskedFor)
+{
+    const HwIds::IdNames names = HwIds::parseVendorDevices(PCI_IDS, {0x8086});
+    ASSERT_EQ(names.vendors.size(), 1U);
+    EXPECT_EQ(names.vendors.at(0x8086), "Intel Corporation");
+    ASSERT_EQ(names.devices.size(), 2U) << "both of Intel's devices, none of NVIDIA's, and no subsystem line";
+    EXPECT_EQ(names.devices.at(HwIds::deviceKey(0x8086, 0x46A6)), "Alder Lake-P GT2 [Iris Xe Graphics]");
+    EXPECT_EQ(names.devices.at(HwIds::deviceKey(0x8086, 0x51F0)), "Alder Lake-P PCH CNVi WiFi");
+    EXPECT_EQ(names.className(0x03, 0x00), "VGA compatible controller") << "the classes, as parseIds() keeps them";
+    EXPECT_TRUE(HwIds::parseVendorDevices(PCI_IDS, {}).devices.empty());
+}
+
 TEST(HwIdsParserTest, KeepsOnlyWhatIsAskedFor)
 {
     const HwIds::IdNames names = HwIds::parseIds(PCI_IDS, {0x8086}, {HwIds::deviceKey(0x8086, 0x51F0), HwIds::deviceKey(0x10DE, 0x2786)});

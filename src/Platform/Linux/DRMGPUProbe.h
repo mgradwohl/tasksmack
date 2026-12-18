@@ -163,11 +163,11 @@ class DRMGPUProbe : public IGPUProbe
         // lowest-numbered temp*_input (i915: temp1_input, unlabelled). Empty if the hwmon has none.
         std::string temperaturePath;
         // amdgpu's hwmon power in microwatts (#4886): power1_average, else power1_input (as ROCm SMI's
-        // fallback, #2464). Empty for i915/xe, which report energy instead, and for a card with neither.
-        std::string powerPath;
+        // fallback, #2464). None for i915/xe, which report energy instead, and for a card with neither.
+        std::optional<std::string> powerPath;
         // amdgpu's hwmon fan duty, pwm1 against pwm1_max (ROCm SMI's raw fan units, #734), where the
-        // card has a fan. Empty otherwise: an APU or a passively cooled card.
-        std::string fanPath;
+        // card has a fan. None otherwise: an APU or a passively cooled card.
+        std::optional<std::string> fanPath;
         // The card's model name (#4395, Platform/Linux/GpuNames.h), found the first time it is listed
         // and kept until a rescan changes the cards: the ids files are read once, never per sample.
         std::string name;
@@ -210,8 +210,8 @@ class DRMGPUProbe : public IGPUProbe
     [[nodiscard]] static std::string findRenderNodePath(const std::string& devicePath);
     /// The hwmon energy counter file the power draw is derived from, or "" (see DRMCard::energyPath).
     [[nodiscard]] static std::string findEnergyPath(const std::string& hwmonPath);
-    /// amdgpu's hwmon power file, or "" (see DRMCard::powerPath).
-    [[nodiscard]] static std::string findPowerPath(const std::string& hwmonPath);
+    /// amdgpu's hwmon power file, if it has one (see DRMCard::powerPath).
+    [[nodiscard]] static std::optional<std::string> findPowerPath(const std::string& hwmonPath);
     /// The hwmon temperature input the card's temperature is read from, or "" (see DRMCard::temperaturePath).
     [[nodiscard]] static std::string findTemperaturePath(const std::string& hwmonPath);
     /// The current-frequency file for the card's driver: i915's cardN/gt_cur_freq_mhz or xe's

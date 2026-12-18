@@ -28,5 +28,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         }
     }
     static_cast<void>(names.className(0x03, 0x00));
+    // parseVendorDevices() (#5231): every device kept belongs to a vendor asked for, and none is empty.
+    for (const auto& [key, name] : Platform::HwIds::parseVendorDevices(text, vendors).devices)
+    {
+        if (!vendors.contains(static_cast<std::uint16_t>(key >> 16U)) || name.empty())
+        {
+            __builtin_trap();
+        }
+    }
     return 0;
 }

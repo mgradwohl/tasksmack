@@ -67,9 +67,10 @@ template<typename T> [[nodiscard]] bool parseIdLine(std::string_view line, std::
     return !name.empty();
 }
 
-/// Parses pci.ids or usb.ids @p text, keeping the vendors in @p vendors, the devices in @p devices (by
-/// deviceKey()) and every PCI class. Lines it doesn't recognise are skipped.
-[[nodiscard]] inline IdNames parseIds(std::string_view text, const std::set<std::uint16_t>& vendors, const std::set<std::uint32_t>& devices)
+/// parseIds() and parseVendorDevices(): the vendors in @p vendors, the devices @p keepDevice(vendor, device) wants,
+/// and every PCI class.
+template<typename KeepDevice>
+[[nodiscard]] IdNames parseIdsWhere(std::string_view text, const std::set<std::uint16_t>& vendors, const KeepDevice& keepDevice)
 {
     enum class Block : std::uint8_t
     {
@@ -122,7 +123,7 @@ template<typename T> [[nodiscard]] bool parseIdLine(std::string_view line, std::
         line.remove_prefix(1);
         if (std::uint16_t device = 0; block == Block::Vendor && parseIdLine(line, 4, device, name))
         {
-            if (devices.contains(deviceKey(vendor, device)))
+            if (keepDevice(vendor, device))
             {
                 names.devices.emplace(deviceKey(vendor, device), name);
             }
@@ -133,6 +134,21 @@ template<typename T> [[nodiscard]] bool parseIdLine(std::string_view line, std::
         }
     }
     return names;
+}
+
+/// Parses pci.ids or usb.ids @p text, keeping the vendors in @p vendors, the devices in @p devices (by
+/// deviceKey()) and every PCI class. Lines it doesn't recognise are skipped.
+[[nodiscard]] inline IdNames parseIds(std::string_view text, const std::set<std::uint16_t>& vendors, const std::set<std::uint32_t>& devices)
+{
+    return parseIdsWhere(
+        text, vendors, [&devices](std::uint16_t vendor, std::uint16_t device) { return devices.contains(deviceKey(vendor, device)); });
+}
+
+/// As parseIds(), keeping every device of the vendors in @p vendors: for a caller that names several devices one at
+/// a time and would otherwise parse the whole file for each (#5231).
+[[nodiscard]] inline IdNames parseVendorDevices(std::string_view text, const std::set<std::uint16_t>& vendors)
+{
+    return parseIdsWhere(text, vendors, [&vendors](std::uint16_t vendor, std::uint16_t /*device*/) { return vendors.contains(vendor); });
 }
 
 } // namespace Platform::HwIds

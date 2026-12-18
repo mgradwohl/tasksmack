@@ -15,6 +15,7 @@
 // per IdsFiles: the GPU tab's probe keeps each card's name, System Information names its adapters on
 // each read of the section. Never per sample. Standard library only, so the fixture tests run everywhere.
 
+#include "Platform/AsciiTrim.h"
 #include "Platform/HwIdsParser.h"
 #include "Platform/Linux/LinuxOsInfo.h"
 #include "Platform/Linux/PciDisplayDevices.h"
@@ -24,6 +25,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -33,20 +35,6 @@
 
 namespace Platform::GpuNames
 {
-
-/// @p text without its leading and trailing spaces and tabs.
-[[nodiscard]] constexpr std::string_view trimmed(std::string_view text) noexcept
-{
-    while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
-    {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r'))
-    {
-        text.remove_suffix(1);
-    }
-    return text;
-}
 
 /// The product name amdgpu.ids @p text gives device @p deviceId at revision @p revision; none when it
 /// lists none. A line is "15D8,\tC2,\tAMD Radeon Vega 8 Graphics"; comments ('#') and the format
@@ -70,8 +58,8 @@ namespace Platform::GpuNames
         {
             continue;
         }
-        const std::string_view deviceText = trimmed(line.substr(0, firstComma));
-        const std::string_view revisionText = trimmed(line.substr(firstComma + 1, secondComma - firstComma - 1));
+        const std::string_view deviceText = trimAscii(line.substr(0, firstComma));
+        const std::string_view revisionText = trimAscii(line.substr(firstComma + 1, secondComma - firstComma - 1));
         std::uint16_t lineDevice = 0;
         std::uint8_t lineRevision = 0;
         const auto [deviceEnd, deviceError] = std::from_chars(deviceText.data(), deviceText.data() + deviceText.size(), lineDevice, 16);
@@ -82,7 +70,7 @@ namespace Platform::GpuNames
         {
             continue;
         }
-        if (const std::string_view name = trimmed(line.substr(secondComma + 1)); !name.empty())
+        if (const std::string_view name = trimAscii(line.substr(secondComma + 1)); !name.empty())
         {
             return std::string(name);
         }
@@ -95,12 +83,12 @@ namespace Platform::GpuNames
 /// unless it is empty or the name already starts with its first word. None for an empty name.
 [[nodiscard]] inline std::optional<std::string> pciIdsModelName(std::string_view vendor, std::string_view deviceName)
 {
-    std::string_view model = trimmed(deviceName);
+    std::string_view model = trimAscii(deviceName);
     if (model.ends_with(']'))
     {
         if (const std::size_t open = model.rfind('['); open != std::string_view::npos)
         {
-            if (const std::string_view inner = trimmed(model.substr(open + 1, model.size() - open - 2)); !inner.empty())
+            if (const std::string_view inner = trimAscii(model.substr(open + 1, model.size() - open - 2)); !inner.empty())
             {
                 model = inner;
             }
@@ -149,12 +137,8 @@ class IdsFiles
                 return *std::move(amd);
             }
         }
-        if (!m_PciIds)
-        {
-            m_PciIds = LinuxOsInfo::readIdsFile(m_Root, "pci.ids");
-        }
+        const HwIds::IdNames& names = pciIdsNames(vendorId);
         const std::uint32_t key = HwIds::deviceKey(vendorId, deviceId);
-        const HwIds::IdNames names = HwIds::parseIds(*m_PciIds, {vendorId}, std::set<std::uint32_t>{key});
         if (const auto it = names.devices.find(key); it != names.devices.end())
         {
             // A vendor TaskSmack has no short name for keeps pci.ids' own ("VMware SVGA II Adapter").
@@ -172,9 +156,25 @@ class IdsFiles
     }
 
   private:
+    /// pci.ids' names for @p vendorId and all its devices, parsed the first time a card of that vendor is named and
+    /// kept: the file is about 1.3 MB, and parsing it for every card named was most of the cost (#5231).
+    [[nodiscard]] const HwIds::IdNames& pciIdsNames(std::uint16_t vendorId)
+    {
+        if (!m_PciIds)
+        {
+            m_PciIds = LinuxOsInfo::readIdsFile(m_Root, "pci.ids");
+        }
+        if (const auto it = m_PciIdsByVendor.find(vendorId); it != m_PciIdsByVendor.end())
+        {
+            return it->second;
+        }
+        return m_PciIdsByVendor.emplace(vendorId, HwIds::parseVendorDevices(*m_PciIds, {vendorId})).first->second;
+    }
+
     std::filesystem::path m_Root;
     std::optional<std::string> m_AmdgpuIds;
     std::optional<std::string> m_PciIds;
+    std::map<std::uint16_t, HwIds::IdNames> m_PciIdsByVendor; ///< By vendor id; pciIdsNames()
 };
 
 } // namespace Platform::GpuNames
