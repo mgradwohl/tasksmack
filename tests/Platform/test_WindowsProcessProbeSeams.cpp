@@ -1153,13 +1153,17 @@ TEST_F(WindowsProcessProbeSeamTest, AProcessWithNoServiceIsLookedAtInItsFirstSam
         EXPECT_TRUE(process.user.empty());
         EXPECT_FALSE(process.userInferred);
     }
-    EXPECT_EQ(fake().serviceLists, 3);
+    EXPECT_EQ(fake().serviceLists, 1) << "the list kept: the process started before it was read (#5228)";
 
+    // Its next look after the list's refresh reads the list again.
     fake().servicePid = PID;
     fake().user = L"backup";
+    static_assert(Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS >= Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS);
     fake().now += std::chrono::seconds{Domain::Sampling::OPEN_REFUSED_RETRY_SECONDS};
+    EXPECT_TRUE(find(probe.enumerate()).user.empty());
+    fake().now += std::chrono::seconds{Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS};
     EXPECT_EQ(find(probe.enumerate()).user, "backup");
-    EXPECT_EQ(fake().serviceLists, 4);
+    EXPECT_EQ(fake().serviceLists, 2);
 }
 
 TEST_F(WindowsProcessProbeSeamTest, DwmIsNamedByItsSessionOnlyWhenWinlogonStartedIt)

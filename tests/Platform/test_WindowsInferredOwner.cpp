@@ -2,6 +2,7 @@
 /// @brief The accounts worked out for processes Windows won't let a standard user read (#4786), against a fake
 /// Service Control Manager. No service is opened or changed.
 
+#include "Domain/SamplingConfig.h"
 #include "Platform/Windows/WindowsInferredOwner.h"
 #include "Platform/Windows/WindowsNtQuery.h"
 #include "Platform/Windows/WindowsProcessProbeMath.h"
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -52,11 +54,14 @@ struct FakeScm
     bool failList = false;
     bool pageByPage = false; ///< One service a call, with ERROR_MORE_DATA until the last
     int managerOpens = 0;
-    int lists = 0;
+    int lists = 0;        ///< EnumServicesStatusExW calls
+    int serviceOpens = 0; ///< OpenServiceW calls, granted or not
+    int queries = 0;      ///< QueryServiceConfigW calls
     int closes = 0;
-    DWORD needed = 0;        ///< What a call that fails with ERROR_MORE_DATA asks for
-    DWORD largestBuffer = 0; ///< The most bytes a call was given
-    bool stuck = false;      ///< ERROR_MORE_DATA with nothing listed, always
+    LONGLONG systemTime = 2'000; ///< What GetSystemTimePreciseAsFileTime says, in FILETIME's ticks
+    DWORD needed = 0;            ///< What a call that fails with ERROR_MORE_DATA asks for
+    DWORD largestBuffer = 0;     ///< The most bytes a call was given
+    bool stuck = false;          ///< ERROR_MORE_DATA with nothing listed, always
 };
 
 FakeScm& fake()
@@ -79,6 +84,7 @@ SC_HANDLE WINAPI fakeOpenSCManager(LPCWSTR /*machine*/, LPCWSTR /*database*/, DW
 
 SC_HANDLE WINAPI fakeOpenService(SC_HANDLE /*scm*/, LPCWSTR name, DWORD /*access*/)
 {
+    ++fake().serviceOpens;
     for (std::size_t i = 0; i < fake().services.size(); ++i)
     {
         if (fake().services[i].name == name && !fake().services[i].denied)
@@ -97,6 +103,7 @@ BOOL WINAPI fakeClose(SC_HANDLE /*handle*/)
 
 BOOL WINAPI fakeQueryConfig(SC_HANDLE service, LPQUERY_SERVICE_CONFIGW config, DWORD /*size*/, LPDWORD /*needed*/)
 {
+    ++fake().queries;
     *config = {};
     config->lpServiceStartName = fake().services.at(reinterpret_cast<std::uintptr_t>(service) - MANAGER - 1).account.data();
     return TRUE;
@@ -155,6 +162,23 @@ ServiceConfigFunctions fakeScm()
         .openSCManager = &fakeOpenSCManager,
         .enumServicesStatusEx = &fakeEnum,
     };
+}
+
+VOID WINAPI fakeSystemTime(LPFILETIME time)
+{
+    const auto ticks = static_cast<std::uint64_t>(fake().systemTime);
+    time->dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFF'FFFFU);
+    time->dwHighDateTime = static_cast<DWORD>(ticks >> 32U);
+}
+
+/// A process started before the fake clock's first reading, so in any list.
+constexpr std::int64_t OLD_PROCESS = 1'000;
+/// The process sampler's clock at the first sample.
+const std::chrono::steady_clock::time_point START{};
+
+ServiceHostAccounts fakeAccounts()
+{
+    return ServiceHostAccounts(fakeScm(), &fakeSystemTime);
 }
 
 /// Names the three well-known accounts' SIDs, in another language than English.
@@ -314,29 +338,145 @@ TEST(WindowsInferredOwnerTest, AProcesssPathIsWrittenAsSystem32sIs)
     EXPECT_TRUE(kernelImagePath(nullptr, GetCurrentProcessId()).empty());
 }
 
-TEST_F(ServiceHostAccountsTest, AHostRunsAsItsServicesAccountAndTheListIsReadOnceASample)
+TEST_F(ServiceHostAccountsTest, AHostRunsAsItsServicesAccountAndTheListIsReadOnlyWhenNeeded)
 {
     fake().services = {
         {.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"},
         {.name = L"Backup", .pid = 20, .account = L"CORP\\backup"},
     };
     {
-        ServiceHostAccounts accounts(fakeScm());
-        accounts.startSample();
+        ServiceHostAccounts accounts = fakeAccounts();
+        accounts.startSample(START);
         EXPECT_EQ(fake().lists, 0) << "nothing is read until it's asked for";
-        EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), systemAccount());
-        EXPECT_EQ(accounts.accountOf(20, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
-        EXPECT_EQ(accounts.accountOf(30, nameOf, sidOf), std::nullopt);
+        EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
+        EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+        EXPECT_EQ(accounts.accountOf(30, OLD_PROCESS, nameOf, sidOf), std::nullopt);
         EXPECT_EQ(fake().lists, 1);
 
+        // Dnscache's account was changed and it restarted, in a new process 30, well within the refresh; process 10 is
+        // gone. The list read for the new process reads the account anew too.
         fake().services[0].pid = 30;
-        accounts.startSample();
-        EXPECT_EQ(accounts.accountOf(30, nameOf, sidOf), systemAccount());
-        EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
+        fake().services[0].account = L"CORP\\backup";
+        fake().systemTime = 4'000;
+        accounts.startSample(START + std::chrono::seconds{1});
+        EXPECT_EQ(accounts.accountOf(30, 3'000, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+        EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), std::nullopt);
         EXPECT_EQ(fake().lists, 2);
         EXPECT_EQ(fake().managerOpens, 1);
+        EXPECT_EQ(fake().queries, 3) << "Dnscache's account read again with the list";
     }
-    EXPECT_EQ(fake().closes, 4) << "three services and the manager";
+    EXPECT_EQ(fake().closes, 4) << "Dnscache twice, Backup once, and the manager";
+}
+
+TEST_F(ServiceHostAccountsTest, SamplesWithinTheRefreshReadTheListAndEachAccountOnce)
+{
+    fake().services = {
+        {.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"},
+        {.name = L"Backup", .pid = 20, .account = L"CORP\\backup"},
+        {.name = L"Denied", .pid = 30, .account = L"LocalSystem", .denied = true},
+    };
+    ServiceHostAccounts accounts = fakeAccounts();
+    for (int second = 0; second < Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS; ++second)
+    {
+        accounts.startSample(START + std::chrono::seconds{second});
+        EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
+        EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+        EXPECT_EQ(accounts.accountOf(30, OLD_PROCESS, nameOf, sidOf), std::nullopt);
+        EXPECT_EQ(accounts.accountOf(40, OLD_PROCESS, nameOf, sidOf), std::nullopt) << "hosts no service";
+    }
+    EXPECT_EQ(fake().lists, 1);
+    EXPECT_EQ(fake().queries, 2);
+    EXPECT_EQ(fake().serviceOpens, 3) << "the one that can't be read is asked once too";
+}
+
+TEST_F(ServiceHostAccountsTest, AProcessStartedAfterTheListHasItReadAgainOnceASample)
+{
+    fake().services = {{.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"}};
+    ServiceHostAccounts accounts = fakeAccounts();
+    accounts.startSample(START);
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(fake().lists, 1); // Read at 2'000
+
+    // A service started since, in process 50, and two other new processes that
+    // host none.
+    fake().services.push_back({.name = L"Backup", .pid = 50, .account = L"CORP\\backup"});
+    fake().systemTime = 3'000;
+    accounts.startSample(START + std::chrono::seconds{1});
+    EXPECT_EQ(accounts.accountOf(60, 2'600, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().lists, 2);
+    EXPECT_EQ(accounts.accountOf(50, 2'500, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+    EXPECT_EQ(accounts.accountOf(70, 2'700, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().lists, 2) << "once a sample at most";
+
+    // The list is newer than all of them now, so asking about them again reads
+    // nothing.
+    for (int second = 2; second < 10; ++second)
+    {
+        accounts.startSample(START + std::chrono::seconds{second});
+        EXPECT_EQ(accounts.accountOf(60, 2'600, nameOf, sidOf), std::nullopt);
+        EXPECT_EQ(accounts.accountOf(70, 2'700, nameOf, sidOf), std::nullopt);
+        EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
+    }
+    EXPECT_EQ(fake().lists, 2);
+    EXPECT_EQ(fake().queries, 3) << "Dnscache's account read again after the second list, Backup's once";
+
+    // Dnscache stopped and another process got its number: that one isn't given
+    // its account.
+    fake().services.erase(fake().services.begin());
+    fake().systemTime = 5'000;
+    accounts.startSample(START + std::chrono::seconds{10});
+    EXPECT_EQ(accounts.accountOf(10, 4'000, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().lists, 3);
+}
+
+TEST_F(ServiceHostAccountsTest, AClockMovedBackMakesTheListStale)
+{
+    constexpr auto HOUR = std::int64_t{36'000'000'000}; // in FILETIME's 100 ns ticks
+    constexpr std::int64_t LISTED = 100 * HOUR;
+    fake().services = {
+        {.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"},
+        {.name = L"Backup", .pid = 20, .account = L"CORP\\backup"},
+    };
+    fake().systemTime = LISTED;
+    ServiceHostAccounts accounts = fakeAccounts();
+    accounts.startSample(START);
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(fake().lists, 1);
+
+    // The clock is moved back an hour, Dnscache stops, and another process gets its number, with a creation time
+    // before the list's: the list is read again all the same, and it isn't given Dnscache's account.
+    fake().services.erase(fake().services.begin());
+    fake().systemTime = LISTED - HOUR;
+    accounts.startSample(START + std::chrono::seconds{1});
+    EXPECT_EQ(accounts.accountOf(10, LISTED - (HOUR / 2), nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().lists, 2);
+    EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+
+    // Read at the clock's new time, the list is kept as before.
+    fake().systemTime = LISTED - HOUR + 1;
+    accounts.startSample(START + std::chrono::seconds{2});
+    EXPECT_EQ(accounts.accountOf(30, OLD_PROCESS, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().lists, 2);
+}
+
+TEST_F(ServiceHostAccountsTest, TheListAndAccountsAreReadAgainAfterTheRefresh)
+{
+    fake().services = {{.name = L"Backup", .pid = 20, .account = L"CORP\\backup"}};
+    ServiceHostAccounts accounts = fakeAccounts();
+    accounts.startSample(START);
+    EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+
+    fake().services[0].account = L"LocalSystem"; // its account changed
+    const auto refresh = std::chrono::seconds{Domain::Sampling::SERVICE_LIST_REFRESH_SECONDS};
+    accounts.startSample(START + refresh - std::chrono::seconds{1});
+    EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), (AccountName{.user = "backup", .domain = "CORP"}));
+    EXPECT_EQ(fake().lists, 1);
+    EXPECT_EQ(fake().queries, 1);
+
+    accounts.startSample(START + refresh);
+    EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(fake().lists, 2);
+    EXPECT_EQ(fake().queries, 2);
 }
 
 TEST_F(ServiceHostAccountsTest, AServiceThatCantBeReadLeavesItToTheNextInTheSameProcess)
@@ -347,9 +487,9 @@ TEST_F(ServiceHostAccountsTest, AServiceThatCantBeReadLeavesItToTheNextInTheSame
         {.name = L"AlsoDenied", .pid = 20, .account = L"LocalSystem", .denied = true},
     };
     fake().pageByPage = true;
-    ServiceHostAccounts accounts(fakeScm());
-    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), systemAccount());
-    EXPECT_EQ(accounts.accountOf(20, nameOf, sidOf), std::nullopt);
+    ServiceHostAccounts accounts = fakeAccounts();
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), std::nullopt);
     EXPECT_EQ(fake().lists, 3) << "one for each page";
 }
 
@@ -363,12 +503,12 @@ TEST_F(ServiceHostAccountsTest, AServiceThatIsStartingOrStoppingNamesNoProcess)
         {.name = L"Pausing", .pid = 40, .account = L"LocalSystem", .state = SERVICE_PAUSE_PENDING},
         {.name = L"Continuing", .pid = 50, .account = L"LocalSystem", .state = SERVICE_CONTINUE_PENDING},
     };
-    ServiceHostAccounts accounts(fakeScm());
-    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
-    EXPECT_EQ(accounts.accountOf(20, nameOf, sidOf), std::nullopt);
-    EXPECT_EQ(accounts.accountOf(30, nameOf, sidOf), systemAccount());
-    EXPECT_EQ(accounts.accountOf(40, nameOf, sidOf), systemAccount());
-    EXPECT_EQ(accounts.accountOf(50, nameOf, sidOf), systemAccount());
+    ServiceHostAccounts accounts = fakeAccounts();
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(accounts.accountOf(30, OLD_PROCESS, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(accounts.accountOf(40, OLD_PROCESS, nameOf, sidOf), systemAccount());
+    EXPECT_EQ(accounts.accountOf(50, OLD_PROCESS, nameOf, sidOf), systemAccount());
 }
 
 TEST_F(ServiceHostAccountsTest, AListTooLongForOneBufferIsReadInPartsOfTheLargestAllowed)
@@ -381,37 +521,43 @@ TEST_F(ServiceHostAccountsTest, AListTooLongForOneBufferIsReadInPartsOfTheLarges
     fake().pageByPage = true;
     fake().needed = MOST;
     {
-        ServiceHostAccounts accounts(fakeScm());
-        EXPECT_EQ(accounts.accountOf(20, nameOf, sidOf), systemAccount());
+        ServiceHostAccounts accounts = fakeAccounts();
+        EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), systemAccount());
     }
     EXPECT_GT(fake().largestBuffer, MOST / 2);
     EXPECT_LE(fake().largestBuffer, MOST);
 
-    // One that lists nothing, even into that, ends.
+    // One that lists nothing, even into that, ends, and is read whole again next
+    // sample.
     fake().stuck = true;
     fake().lists = 0;
-    ServiceHostAccounts accounts(fakeScm());
-    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
+    ServiceHostAccounts accounts = fakeAccounts();
+    accounts.startSample(START);
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), std::nullopt);
     EXPECT_EQ(fake().lists, 2) << "the first buffer, then the largest";
+    fake().stuck = false;
+    accounts.startSample(START + std::chrono::seconds{1});
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
 }
 
 TEST_F(ServiceHostAccountsTest, AManagerThatCantBeOpenedOrListedIsTriedAgainNextSample)
 {
     fake().services = {{.name = L"Dnscache", .pid = 10, .account = L"LocalSystem"}};
     fake().denyManager = true;
-    ServiceHostAccounts accounts(fakeScm());
-    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
+    ServiceHostAccounts accounts = fakeAccounts();
+    accounts.startSample(START);
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), std::nullopt);
 
     fake().denyManager = false;
-    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt) << "not again in the same sample";
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), std::nullopt) << "not again in the same sample";
     fake().failList = true;
-    accounts.startSample();
-    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), std::nullopt);
+    accounts.startSample(START + std::chrono::seconds{1});
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), std::nullopt);
     EXPECT_EQ(fake().closes, 1) << "the handle that failed";
 
     fake().failList = false;
-    accounts.startSample();
-    EXPECT_EQ(accounts.accountOf(10, nameOf, sidOf), systemAccount());
+    accounts.startSample(START + std::chrono::seconds{2});
+    EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
     EXPECT_EQ(fake().managerOpens, 2);
 }
 
