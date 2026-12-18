@@ -288,4 +288,79 @@ $r = Invoke-Bump
 Assert-True ($r.Error -match 'does not hold the bump' -and $r.Error -match 'never force-pushes' -and $script:ghCreates.Count -eq 0) "a stale remote bump branch is refused: $($r.Error)"
 Assert-True (@($script:gitCalls | Where-Object { $_[0] -in 'push', 'worktree', 'branch' }).Count -eq 0) 'a stale remote branch is not pushed over or deleted'
 
+# The Verify step (#5246): from the first version with RPMs (0.12.0) both are required, listed in SHA256SUMS and
+# attested; a release from before them is still verifiable without. gh is mocked; the download writes fake files.
+Assert-True (@($assets -match '\.rpm$').Count -eq 0) 'v0.11.1 has no RPMs'
+$rpmAssets = Get-ExpectedAssets '0.12.0'
+foreach ($name in 'TaskSmack-0.12.0-Linux.rpm', 'TaskSmack-0.12.0-linux-aarch64.rpm') {
+    Assert-True ($name -in $rpmAssets) "$name missing from v0.12.0's expected assets"
+}
+$script:fakeFiles = @()
+$script:fakeSums = @()
+$script:noAttestation = @()
+$script:attested = @()
+function Invoke-Gh {
+    param([string[]]$Arguments)
+    if ($Arguments[0] -eq 'release' -and $Arguments[1] -eq 'download') {
+        $dir = $Arguments[$Arguments.IndexOf('--dir') + 1]
+        foreach ($name in $script:fakeFiles) { Set-Content -LiteralPath (Join-Path $dir $name) -Value "content of $name" }
+        $lines = foreach ($name in $script:fakeSums) {
+            "$((Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash.ToLowerInvariant())  $name"
+        }
+        Set-Content -LiteralPath (Join-Path $dir 'SHA256SUMS') -Value $lines
+        return @()
+    }
+    throw "unexpected gh $($Arguments -join ' ')"
+}
+function Invoke-GhJson { param([string[]]$Arguments) return [pscustomobject]@{ body = 'Real notes.'; isDraft = $false; isPrerelease = $false } }
+function gh {
+    # gh attestation verify <path> ...: fails for the files in $script:noAttestation.
+    $name = Split-Path -Leaf $args[2]
+    $script:attested += $name
+    $global:LASTEXITCODE = $(if ($name -in $script:noAttestation) { 1 } else { 0 })
+}
+# Authenticode is not what these cases test: the zips "contain" an exe, and every signature is valid.
+function Expand-Archive {
+    param([string]$LiteralPath, [string]$DestinationPath, [switch]$Force)
+    New-Item -ItemType Directory -Force $DestinationPath | Out-Null
+    Set-Content -LiteralPath (Join-Path $DestinationPath 'TaskSmack.exe') -Value 'exe'
+}
+function Get-AuthenticodeSignature {
+    param([string]$LiteralPath)
+    return [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = 'CN=Matt Gradwohl' }; TimeStamperCertificate = [pscustomobject]@{} }
+}
+function Invoke-VerifyCase {
+    param([string]$Value, [string[]]$Files, [string[]]$Sums, [string[]]$NoAttestation = @())
+    $script:fakeFiles = $Files; $script:fakeSums = $Sums; $script:noAttestation = $NoAttestation; $script:attested = @()
+    $result = [pscustomobject]@{ Output = ''; Error = $null; Attested = @() }
+    $script:log = [System.Collections.Generic.List[string]]::new()
+    # Local to this call: the step's Write-Host lines are kept, so the failing rows can be read after its throw.
+    function Write-Host { param([Parameter(ValueFromRemainingArguments)]$Text) $script:log.Add("$Text") }
+    try { Invoke-VerifyStep -Value $Value | Out-Null } catch { $result.Error = $_.Exception.Message }
+    $result.Output = $script:log -join "`n"
+    $result.Attested = $script:attested
+    return $result
+}
+$packagesOf = { param($v) @(Get-ExpectedAssets $v | Where-Object { $_ -match '\.(exe|zip|deb|rpm|tar\.gz)$' }) }
+$all = @(Get-ExpectedAssets '0.12.0')
+$allPackages = & $packagesOf '0.12.0'
+$rpm = 'TaskSmack-0.12.0-Linux.rpm'
+$rpmArm = 'TaskSmack-0.12.0-linux-aarch64.rpm'
+$r = Invoke-VerifyCase '0.12.0' -Files $all -Sums $allPackages
+Assert-True ($null -eq $r.Error -and $r.Output -match '\*\*PASS\*\*') "a complete v0.12.0 passes: $($r.Output) $($r.Error)"
+Assert-True ($rpm -in $r.Attested -and $rpmArm -in $r.Attested) "both RPMs reach gh attestation verify: $($r.Attested -join ', ')"
+foreach ($missingRpm in $rpm, $rpmArm) {
+    $r = Invoke-VerifyCase '0.12.0' -Files @($all | Where-Object { $_ -ne $missingRpm }) -Sums @($allPackages | Where-Object { $_ -ne $missingRpm })
+    Assert-True ($r.Error -and $r.Output -match "missing: $([regex]::Escape($missingRpm))") "$missingRpm absent from the assets must fail: $($r.Output)"
+    $r = Invoke-VerifyCase '0.12.0' -Files $all -Sums @($allPackages | Where-Object { $_ -ne $missingRpm })
+    Assert-True ($r.Error -and $r.Output -match "not listed: $([regex]::Escape($missingRpm))") "$missingRpm absent from SHA256SUMS must fail: $($r.Output)"
+    $r = Invoke-VerifyCase '0.12.0' -Files $all -Sums $allPackages -NoAttestation @($missingRpm)
+    Assert-True ($r.Error -and $r.Output -match "FAIL\s+Attestation $([regex]::Escape($missingRpm))") "$missingRpm without an attestation must fail: $($r.Output)"
+}
+$old = @(Get-ExpectedAssets '0.11.1')
+$r = Invoke-VerifyCase '0.11.1' -Files $old -Sums (& $packagesOf '0.11.1')
+Assert-True ($null -eq $r.Error -and $r.Output -match '\*\*PASS\*\*') "v0.11.1 has no RPMs and still passes: $($r.Output) $($r.Error)"
+Assert-True (@($r.Attested -match '\.rpm$').Count -eq 0) 'no RPM is attested for v0.11.1'
+Remove-Item function:gh, function:Expand-Archive, function:Get-AuthenticodeSignature
+
 Write-Host 'release tests passed'

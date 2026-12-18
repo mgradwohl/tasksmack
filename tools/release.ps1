@@ -100,14 +100,20 @@ function Get-ReleaseBranch {
     return "release/$($parts[0]).$($parts[1])"
 }
 
+# The first release that ships the two RPMs (#4449, release.yml). v0.11.x has none, so those stay verifiable.
+$script:FirstRpmVersion = [version]'0.12.0'
+
 function Get-ExpectedAssets {
     param([string]$Value)
-    return @(
+    $assets = @(
         "TaskSmack-$Value-win64.exe", "TaskSmack-$Value-windows-arm64.exe",
         "TaskSmack-$Value-win64.zip", "TaskSmack-$Value-windows-arm64.zip",
         "TaskSmack-$Value-Linux.deb", "TaskSmack-$Value-Linux.tar.gz",
-        "TaskSmack-$Value-linux-aarch64.deb", "TaskSmack-$Value-linux-aarch64.tar.gz",
-        'SHA256SUMS', 'SHA256SUMS.bundle')
+        "TaskSmack-$Value-linux-aarch64.deb", "TaskSmack-$Value-linux-aarch64.tar.gz")
+    if ([version]$Value -ge $script:FirstRpmVersion) {
+        $assets += "TaskSmack-$Value-Linux.rpm", "TaskSmack-$Value-linux-aarch64.rpm"
+    }
+    return $assets + @('SHA256SUMS', 'SHA256SUMS.bundle')
 }
 
 function Get-TagCommands {
@@ -395,7 +401,7 @@ function Invoke-VerifyStep {
             if (-not (Test-Path -LiteralPath $path)) { $bad += "$name (not downloaded)"; continue }
             if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sums[$name]) { $bad += $name }
         }
-        $packages = @(Get-ExpectedAssets $Value | Where-Object { $_ -match '\.(exe|zip|deb|tar\.gz)$' })
+        $packages = @(Get-ExpectedAssets $Value | Where-Object { $_ -match '\.(exe|zip|deb|rpm|tar\.gz)$' })
         $unlisted = @($packages | Where-Object { -not $sums.ContainsKey($_) })
         Add-Row 'SHA256SUMS' $(if ($bad.Count -eq 0 -and $unlisted.Count -eq 0 -and $sums.Count -gt 0) { 'PASS' } else { 'FAIL' }) `
             "$($sums.Count) entries$(if ($bad) { "; mismatch: $($bad -join ', ')" })$(if ($unlisted) { "; not listed: $($unlisted -join ', ')" })"
