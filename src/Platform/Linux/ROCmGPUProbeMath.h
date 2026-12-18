@@ -192,11 +192,10 @@ using DeviceIdLookupFn = std::uint32_t (*)(std::uint32_t, std::uint64_t*);
     return "amd_" + std::to_string(deviceIdx);
 }
 
-/// The sysfs name ("0000:03:00.0") of the PCI device whose rsmi_dev_pci_id_get() BDF id is `bdfId`,
-/// for its power/runtime_status (#1117). ROCm SMI packs it as
-/// (domain << 32) | (bus << 8) | (device << 3) | function.
 /// The bus, device and function ROCm SMI's BDF id packs, as GPUInfo::pciLocation: what ties the GPU to its
-/// amdgpu hwmon chip on the GPU tab (#4876).
+/// amdgpu hwmon chip on the GPU tab (#4876). ROCm SMI packs it as
+/// (domain << 32) | (bus << 8) | (device << 3) | function. The one decoding of it: sysfsPciAddress() builds on this,
+/// so the sysfs path and the hwmon link can't come to name different devices (#5224).
 [[nodiscard]] constexpr PciLocation pciLocation(std::uint64_t bdfId) noexcept
 {
     constexpr unsigned DOMAIN_SHIFT = 32U;
@@ -213,18 +212,13 @@ using DeviceIdLookupFn = std::uint32_t (*)(std::uint32_t, std::uint64_t*);
     };
 }
 
+/// The sysfs name ("0000:03:00.0") of the PCI device whose rsmi_dev_pci_id_get() BDF id is `bdfId`,
+/// for its power/runtime_status (#1117): pciLocation()'s, formatted.
 [[nodiscard]] inline std::string sysfsPciAddress(std::uint64_t bdfId)
 {
-    constexpr unsigned DOMAIN_SHIFT = 32U;
-    constexpr unsigned BUS_SHIFT = 8U;
-    constexpr unsigned DEVICE_SHIFT = 3U;
-    constexpr std::uint64_t BUS_MASK = 0xFFU;
-    constexpr std::uint64_t DEVICE_MASK = 0x1FU;
-    constexpr std::uint64_t FUNCTION_MASK = 0x7U;
-    return PciRuntimePm::pciAddress(static_cast<std::uint32_t>(bdfId >> DOMAIN_SHIFT),
-                                    static_cast<std::uint32_t>((bdfId >> BUS_SHIFT) & BUS_MASK),
-                                    static_cast<std::uint32_t>((bdfId >> DEVICE_SHIFT) & DEVICE_MASK),
-                                    static_cast<std::uint32_t>(bdfId & FUNCTION_MASK));
+    const PciLocation location = pciLocation(bdfId);
+    // pciLocation() always sets the domain and function: ROCm SMI packs both into every id.
+    return PciRuntimePm::pciAddress(location.domain.value_or(0U), location.bus, location.device, location.function.value_or(0U));
 }
 
 // The APU classification (isAmdApu and its tables) lives in AmdApu.h, shared with DRMGPUProbe (#1344).

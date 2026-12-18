@@ -249,30 +249,34 @@ readScaled(const std::filesystem::path& dir, const InputFamily& family, unsigned
     return true;
 }
 
-/// The PCI function a hwmon chip at @p dir drives, from its `device` link's target ("../../../0000:03:00.0"),
-/// or "" when the chip's device isn't a PCI function (an NVMe controller's nvme0, a platform device) (#4876).
-[[nodiscard]] inline std::string hwmonPciAddress(const std::filesystem::path& dir)
+/// Where a hwmon chip's `device` link at @p dir points, as written; none without one (#4876).
+[[nodiscard]] inline std::optional<std::string> hwmonDeviceTarget(const std::filesystem::path& dir)
 {
     std::error_code ec;
     const std::filesystem::path target = std::filesystem::read_symlink(dir / "device", ec);
     if (ec)
     {
-        return {};
+        return std::nullopt;
     }
-    const std::string name = target.filename().string();
-    return isPciAddress(name) ? name : std::string{};
+    return target.string();
 }
 
-/// Where a hwmon chip's `device` link at @p dir points, as written, or empty without one (#4876).
-[[nodiscard]] inline std::string hwmonDeviceTarget(const std::filesystem::path& dir)
+/// The PCI function a hwmon chip drives, from its `device` link's @p target ("../../../0000:03:00.0", as
+/// hwmonDeviceTarget() reads it); none when the chip's device isn't a PCI function (an NVMe controller's nvme0, a
+/// platform device) (#4876).
+[[nodiscard]] inline std::optional<std::string> hwmonPciAddress(const std::string& target)
 {
-    std::error_code ec;
-    const std::filesystem::path target = std::filesystem::read_symlink(dir / "device", ec);
-    return ec ? std::string{} : target.string();
+    std::string name = std::filesystem::path(target).filename().string();
+    if (!isPciAddress(name))
+    {
+        return std::nullopt;
+    }
+    return name;
 }
 
-/// The class code of the PCI function a hwmon chip at @p dir drives, from its device's `class` ("0x030000"), or 0.
-[[nodiscard]] inline std::uint32_t hwmonPciClass(const std::filesystem::path& dir)
+/// The class code of the PCI function a hwmon chip at @p dir drives, from its device's `class` ("0x030000"); none
+/// when it can't be read, so a real class of 0 (a pre-2.0 "unclassified" function) isn't taken for unread (#5224).
+[[nodiscard]] inline std::optional<std::uint32_t> hwmonPciClass(const std::filesystem::path& dir)
 {
     const std::string text = LinuxOsInfo::readLine(dir / "device/class");
     const std::size_t start = text.starts_with("0x") ? 2 : 0;
@@ -281,7 +285,7 @@ readScaled(const std::filesystem::path& dir, const InputFamily& family, unsigned
     const char* const last = text.c_str() + text.size();
     if (first == last || std::from_chars(first, last, value, 16).ptr != last)
     {
-        return 0;
+        return std::nullopt;
     }
     return value;
 }
@@ -373,13 +377,20 @@ struct SensorLinkFacts
     std::vector<SensorCpuLocation> cpus;
 };
 
-/// The hwmon directories under @p root, sorted by index ("hwmon0", "hwmon1", ... "hwmon10").
-[[nodiscard]] inline std::vector<std::pair<unsigned, std::filesystem::path>> hwmonChipDirs(const std::filesystem::path& root, bool& listed)
+/// A hwmon chip's index ("hwmon2": 2) and directory.
+using HwmonChipDirs = std::vector<std::pair<unsigned, std::filesystem::path>>;
+
+/// The hwmon directories under @p root, sorted by index ("hwmon0", "hwmon1", ... "hwmon10"); none when
+/// /sys/class/hwmon can't be listed.
+[[nodiscard]] inline std::optional<HwmonChipDirs> hwmonChipDirs(const std::filesystem::path& root)
 {
     std::error_code ec;
     std::filesystem::directory_iterator chips(root / "sys/class/hwmon", ec);
-    listed = !ec;
-    std::vector<std::pair<unsigned, std::filesystem::path>> chipDirs;
+    if (ec)
+    {
+        return std::nullopt;
+    }
+    HwmonChipDirs chipDirs;
     for (; !ec && chips != std::filesystem::directory_iterator{}; chips.increment(ec))
     {
         const std::string name = chips->path().filename().string();
@@ -400,15 +411,17 @@ struct SensorLinkFacts
 {
     SensorLinkFacts links;
     links.hwmonDisks = diskHwmons(root);
-    bool listed = false;
-    for (const auto& [index, dir] : hwmonChipDirs(root, listed))
+    for (const auto& [index, dir] : hwmonChipDirs(root).value_or(HwmonChipDirs{}))
     {
-        const std::string pciAddress = hwmonPciAddress(dir);
+        std::optional<std::string> device = hwmonDeviceTarget(dir);
+        std::optional<std::string> address = device.has_value() ? hwmonPciAddress(*device) : std::nullopt;
+        // A PCI function whose class can't be read keeps its address and reads as class 0, as before #5224.
+        const std::uint32_t pciClass = address.has_value() ? hwmonPciClass(dir).value_or(0U) : 0U;
         links.hwmonPci.emplace(dir.filename().string(),
                                SensorLinkFacts::Pci{
-                                   .address = pciAddress,
-                                   .pciClass = pciAddress.empty() ? 0U : hwmonPciClass(dir),
-                                   .device = hwmonDeviceTarget(dir),
+                                   .address = std::move(address).value_or(std::string{}),
+                                   .pciClass = pciClass,
+                                   .device = std::move(device).value_or(std::string{}),
                                });
     }
     links.cpus = readCpuLocations(root);
@@ -424,16 +437,25 @@ struct SensorLinkFacts
                                {
                                    const auto it = links.hwmonPci.find(chip.second.filename().string());
                                    // The same chip, not just the same number: one readlink per chip per sample.
-                                   return it != links.hwmonPci.end() && it->second.device == hwmonDeviceTarget(chip.second);
+                                   return it != links.hwmonPci.end() &&
+                                          it->second.device == hwmonDeviceTarget(chip.second).value_or(std::string{});
                                });
 }
 
-/// The facts under @p root into @p info, tied to their components by @p links (readSensorLinkFacts()).
-inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info, const SensorLinkFacts& links)
+/// The facts under @p root into @p info, tied to their components by @p links (readSensorLinkFacts()), for the chips
+/// in @p chipDirs (hwmonChipDirs(), none when it couldn't be listed): a caller that already listed them for
+/// linksCover() passes that list, so /sys/class/hwmon is listed once a sample (#5224).
+inline void readSensorFacts(const std::filesystem::path& root,
+                            SensorsInfo& info,
+                            const SensorLinkFacts& links,
+                            const std::optional<HwmonChipDirs>& chipList)
 {
     info.available = true;
+    info.listed = chipList.has_value();
     // Listed first and sorted by hwmon index, so devices of the same name are numbered in a stable order.
-    const std::vector<std::pair<unsigned, std::filesystem::path>> chipDirs = hwmonChipDirs(root, info.listed);
+    const std::span<const std::pair<unsigned, std::filesystem::path>> chipDirs =
+        chipList.has_value() ? std::span<const std::pair<unsigned, std::filesystem::path>>(*chipList)
+                             : std::span<const std::pair<unsigned, std::filesystem::path>>{};
 
     std::set<std::string> hwmonNames;
     std::map<std::string, unsigned> seen;
@@ -502,6 +524,12 @@ inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info
         });
     }
     info.cpus = links.cpus;
+}
+
+/// As above, listing the chips itself.
+inline void readSensorFacts(const std::filesystem::path& root, SensorsInfo& info, const SensorLinkFacts& links)
+{
+    readSensorFacts(root, info, links, hwmonChipDirs(root));
 }
 
 /// The facts under @p root into @p info, with the link facts read now: for a one-off read.

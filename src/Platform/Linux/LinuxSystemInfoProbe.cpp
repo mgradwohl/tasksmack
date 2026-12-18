@@ -234,16 +234,16 @@ SensorsInfo LinuxSystemInfoProbe::readSensors()
 {
     SensorsInfo info;
     const auto now = std::chrono::steady_clock::now();
-    bool listed = false;
-    const auto chipDirs = LinuxSensors::hwmonChipDirs(m_Root, listed);
+    // Listed once a sample (#5224): the same list tells whether the links still cover every chip and is read.
+    const std::optional<LinuxSensors::HwmonChipDirs> chipDirs = LinuxSensors::hwmonChipDirs(m_Root);
     if (!m_SensorLinks.has_value() ||
         now - m_SensorLinksReadAt >= std::chrono::seconds(Domain::Sampling::SENSOR_LINKS_RESCAN_INTERVAL_SECONDS) ||
-        !LinuxSensors::linksCover(*m_SensorLinks, chipDirs))
+        !LinuxSensors::linksCover(*m_SensorLinks, chipDirs.value_or(LinuxSensors::HwmonChipDirs{})))
     {
         m_SensorLinks = LinuxSensors::readSensorLinkFacts(m_Root);
         m_SensorLinksReadAt = now;
     }
-    LinuxSensors::readSensorFacts(m_Root, info, *m_SensorLinks);
+    LinuxSensors::readSensorFacts(m_Root, info, *m_SensorLinks, chipDirs);
     return info;
 }
 
