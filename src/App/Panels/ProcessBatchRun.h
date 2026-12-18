@@ -44,6 +44,10 @@ struct BatchRunOutcome
 {
     Detail::ActionResultMessage message;
     bool anySucceeded = false;
+    /// A batch Suspend or Resume's processes it worked on (#5232), by identity: the row menu waits for newer samples of
+    /// each before judging its state. Empty for any other batch.
+    // NOLINTNEXTLINE(readability-redundant-member-init) - {} lets designated initializers omit it without a warning
+    std::vector<Platform::ProcessTarget> stateChangedOf{};
 };
 
 /// The outcome of a run that threw, or for which no thread could be started.
@@ -88,8 +92,13 @@ class BatchRun
         return m_Task.start(
             [actions = &actions, action, targets = std::move(targets), ownPid, done = m_Done](const std::stop_token& stopToken)
             {
-                const BatchResult result = runBatchAction(*actions, action, targets, ownPid, stopToken, done.get());
-                return BatchRunOutcome{.message = formatBatchResultMessage(action, result), .anySucceeded = result.succeeded > 0};
+                BatchResult result = runBatchAction(*actions, action, targets, ownPid, stopToken, done.get());
+                return BatchRunOutcome{
+                    .message = formatBatchResultMessage(action, result),
+                    .anySucceeded = result.succeeded > 0,
+                    .stateChangedOf =
+                        Detail::changesState(action) ? std::move(result.succeededTargets) : std::vector<Platform::ProcessTarget>{},
+                };
             });
     }
 

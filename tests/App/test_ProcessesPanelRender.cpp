@@ -389,9 +389,13 @@ TEST_F(ProcessesPanelRenderTest, CopyNameAndCopyCommandLinePutThemOnTheClipboard
 TEST_F(ProcessesPanelRenderTest, SuspendFromTheRowMenuIsConfirmedThenSent)
 {
     TestMocks::MockProcessActions* actions = nullptr;
-    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions);
+    const auto gate = std::make_shared<SamplerGate>();
+    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions, gate);
+    const SamplerGate::ReleaseOnExit released(*gate);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
+    // No newer generation until the wait is checked: the frames below can't age it out (#5232).
+    ASSERT_TRUE(holdSampler(*panel, *gate));
 
     std::optional<std::int32_t> menuPid = openARowMenu(*panel);
     ASSERT_TRUE(menuPid.has_value());
@@ -405,16 +409,8 @@ TEST_F(ProcessesPanelRenderTest, SuspendFromTheRowMenuIsConfirmedThenSent)
     EXPECT_EQ(actions->stopCount(), 1);
     EXPECT_EQ(actions->lastStopPid(), menuPid.value_or(-1));
 
-    // The wait is for this process, by PID and start time (the fixture's: init 100, server 1000, worker 1100).
-    const auto startOf = [](std::int32_t pid) -> std::uint64_t
-    {
-        if (pid == 1)
-        {
-            return 100;
-        }
-        return pid == 100 ? 1000 : 1100;
-    };
-    const Platform::ProcessTarget suspended{.pid = menuPid.value_or(-1), .startTimeTicks = startOf(menuPid.value_or(-1))};
+    // The wait is for this process, by PID and start time.
+    const Platform::ProcessTarget suspended{.pid = menuPid.value_or(-1), .startTimeTicks = mockStartTicks(menuPid.value_or(-1))};
     EXPECT_TRUE(panel->rowStateWaitsForTesting(suspended));
     EXPECT_FALSE(panel->rowStateWaitsForTesting({.pid = suspended.pid, .startTimeTicks = suspended.startTimeTicks + 1}))
         << "a reused PID is another process";
@@ -423,16 +419,10 @@ TEST_F(ProcessesPanelRenderTest, SuspendFromTheRowMenuIsConfirmedThenSent)
     {
         closePopups(*panel);
     }
+    EXPECT_TRUE(panel->rowStateWaitsForTesting(suspended)) << "no newer generation came while the sampler was held";
     // Two newer generations, which still show every process running (the mock's states never change).
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (panel->rowStateWaitsForTesting(suspended) && std::chrono::steady_clock::now() < deadline)
-    {
-        panel->requestRefresh(); // a new snapshot, rather than waiting a refresh interval for each
-        panel->onUpdate(1.0F / 60.0F);
-        static_cast<void>(renderAndCapture(*panel));
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    ASSERT_FALSE(panel->rowStateWaitsForTesting(suspended));
+    gate->release();
+    ASSERT_TRUE(updateUntilRowStatesAreFresh(*panel, {suspended}));
     menuPid = openARowMenu(*panel);
     ASSERT_TRUE(menuPid.has_value());
     pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
@@ -446,9 +436,14 @@ TEST_F(ProcessesPanelRenderTest, SuspendFromTheRowMenuIsConfirmedThenSent)
 TEST_F(ProcessesPanelRenderTest, ResumeFromTheRowMenuStaysOnRightAfterASuspend)
 {
     TestMocks::MockProcessActions* actions = nullptr;
-    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions);
+    const auto gate = std::make_shared<SamplerGate>();
+    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions, gate);
+    const SamplerGate::ReleaseOnExit released(*gate);
     ASSERT_NE(actions, nullptr);
     renderUntilLoaded(*panel);
+    // No newer generation until Resume is sent: the frames that find the row's menu again can't age the wait out, as
+    // a live sampler on a slow runner could (#5232).
+    ASSERT_TRUE(holdSampler(*panel, *gate));
 
     std::optional<std::int32_t> menuPid = openARowMenu(*panel);
     ASSERT_TRUE(menuPid.has_value());
@@ -471,6 +466,86 @@ TEST_F(ProcessesPanelRenderTest, ResumeFromTheRowMenuStaysOnRightAfterASuspend)
     panel->waitForRowActionForTesting();
     EXPECT_EQ(actions->resumeCount(), 1);
     EXPECT_EQ(actions->lastResumePid(), suspendedPid);
+    gate->release(); // before the sampler is stopped
+    panel->onDetach();
+}
+
+// #5232: a batch Suspend from the row menu on a selection starts the same wait for each process it worked on, so once
+// the selection is narrowed to one of them, its menu keeps Resume on until two newer generations are adopted. A process
+// left out of the batch isn't waited for: its Resume stays off while it runs.
+TEST_F(ProcessesPanelRenderTest, ABatchSuspendKeepsResumeOnForEachOfItsProcesses)
+{
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto gate = std::make_shared<SamplerGate>();
+    const auto panel = attachedPanelWithActions([](Core::Event&) {}, actions, gate);
+    const SamplerGate::ReleaseOnExit released(*gate);
+    ASSERT_NE(actions, nullptr);
+    renderUntilLoaded(*panel);
+    ASSERT_EQ(panel->processCount(), 3U);
+    // Held from here: the rows stay where rowHeights() found them, and no generation ages the waits out.
+    ASSERT_TRUE(holdSampler(*panel, *gate));
+    const std::map<std::int32_t, float> heights = rowHeights(*panel, 3);
+    ASSERT_EQ(heights.size(), 3U);
+    std::vector<std::pair<float, std::int32_t>> byHeight;
+    byHeight.reserve(heights.size());
+    for (const auto& [pid, y] : heights)
+    {
+        byHeight.emplace_back(y, pid);
+    }
+    std::ranges::sort(byHeight);
+    const auto [topY, top] = byHeight.front();
+    const auto [middleY, middle] = byHeight[1];
+    const auto [bottomY, bottom] = byHeight.back();
+
+    // The top two rows selected, and Suspend for both from the menu of one of them.
+    clickAt(*panel, topY);
+    clickAt(*panel, middleY, /*ctrl=*/true);
+    ASSERT_EQ(panel->selectionCount(), 2U);
+    ASSERT_TRUE(openRowMenuAt(*panel, middleY).has_value());
+    ASSERT_EQ(panel->selectionCount(), 2U) << "a right-click on a selected row keeps the selection";
+    pressPopupItem(*panel, std::format("{} Suspend 2 processes...###Suspend", ICON_FA_PAUSE));
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    ASSERT_NE(ImGui::GetTopMostPopupModal(), nullptr);
+    pressModalButton(*panel, "Suspend");
+    ASSERT_TRUE(updateUntilBatchResult(*panel, "Suspend sent to 2 processes")); // from the batch's worker (#2142)
+    EXPECT_EQ(actions->stopCount(), 2);
+
+    const Platform::ProcessTarget topTarget{.pid = top, .startTimeTicks = mockStartTicks(top)};
+    const Platform::ProcessTarget middleTarget{.pid = middle, .startTimeTicks = mockStartTicks(middle)};
+    const Platform::ProcessTarget bottomTarget{.pid = bottom, .startTimeTicks = mockStartTicks(bottom)};
+    EXPECT_TRUE(panel->rowStateWaitsForTesting(topTarget));
+    EXPECT_TRUE(panel->rowStateWaitsForTesting(middleTarget));
+    EXPECT_FALSE(panel->rowStateWaitsForTesting(bottomTarget)) << "not in the batch";
+
+    // The process left out: its row's menu still judges it by the state it has, so Resume is off.
+    if (topPopup() != nullptr)
+    {
+        closePopups(*panel);
+    }
+    clickAt(*panel, bottomY);
+    ASSERT_EQ(panel->selectionCount(), 1U);
+    ASSERT_EQ(openRowMenuAt(*panel, bottomY), bottom);
+    pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
+    panel->waitForRowActionForTesting();
+    EXPECT_EQ(actions->resumeCount(), 0) << "Resume is off for a running process not in the batch";
+
+    // The selection narrowed to one of the batch's processes: Resume is on in its menu, and acts at once.
+    if (topPopup() != nullptr)
+    {
+        closePopups(*panel);
+    }
+    clickAt(*panel, topY);
+    ASSERT_EQ(panel->selectionCount(), 1U);
+    ASSERT_EQ(openRowMenuAt(*panel, topY), top);
+    pressPopupItem(*panel, std::format("{} Resume###Resume", ICON_FA_PLAY));
+    panel->waitForRowActionForTesting();
+    EXPECT_EQ(actions->resumeCount(), 1);
+    EXPECT_EQ(actions->lastResumePid(), top);
+
+    // Two newer generations end both waits.
+    gate->release();
+    EXPECT_TRUE(updateUntilRowStatesAreFresh(*panel, {topTarget, middleTarget}));
     panel->onDetach();
 }
 

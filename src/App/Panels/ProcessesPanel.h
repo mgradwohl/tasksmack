@@ -726,8 +726,8 @@ class ProcessesPanel : public Panel
                       std::optional<Platform::ProcessTarget> changesStateOf = std::nullopt);
     // The process the running single-process action sets the priority of (#3467); none for any other.
     std::optional<Platform::ProcessTarget> m_RowRunPriorityTarget;
-    // The processes a row Suspend or Resume just worked on (#5232): the newest generation adopted may have been sampled
-    // before the action, so the row menu turns neither off for them until two newer ones are adopted.
+    // The processes a row or batch Suspend or Resume just worked on (#5232): the newest generation adopted may have been
+    // sampled before the action, so the row menu turns neither off for them until two newer ones are adopted.
     Detail::FreshStateWait m_RowStateWait;
     // The processes the running batch sets the priority of (#3467); empty for any other batch.
     std::vector<Platform::ProcessTarget> m_BatchPriorityTargets;

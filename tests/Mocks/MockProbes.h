@@ -290,8 +290,19 @@ class MockProcessProbe : public Platform::IProcessProbe
         m_TicksPerSecond = tps;
     }
 
+    /// Runs @p hook at the start of every enumerate(), on the sampler's thread: a test can hold the sampler there, so no
+    /// newer generation is published until it lets it go (#5232). Set before the probe is handed to its sampler.
+    void setBeforeEnumerate(std::function<void()> hook)
+    {
+        m_BeforeEnumerate = std::move(hook);
+    }
+
     [[nodiscard]] std::vector<Platform::ProcessCounters> enumerate() override
     {
+        if (m_BeforeEnumerate)
+        {
+            m_BeforeEnumerate();
+        }
         m_EnumerateCount.fetch_add(1);
         return m_Counters;
     }
@@ -452,6 +463,7 @@ class MockProcessProbe : public Platform::IProcessProbe
     std::optional<Platform::PackageEnergyReading> m_PackageEnergy;
     Platform::SocketTrafficReading m_SocketTraffic;
     std::function<void()> m_OnSocketRead;
+    std::function<void()> m_BeforeEnumerate;
     std::map<std::int32_t, Platform::MemoryRollup> m_MemoryRollups;
     std::vector<std::int32_t> m_MemoryRollupsDenied;
     mutable std::atomic<int> m_MemoryRollupReads{0};

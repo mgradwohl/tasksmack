@@ -80,6 +80,12 @@ inline constexpr std::int32_t REALTIME_PRIORITY_NICE = Domain::Priority::classNi
     return kind == Platform::AuthorizedAction::Kind::Stop || kind == Platform::AuthorizedAction::Kind::Resume;
 }
 
+/// Whether @p action changes the process's state (#4757, #5232): Suspend or Resume.
+[[nodiscard]] constexpr bool changesState(ProcessAction action) noexcept
+{
+    return action == ProcessAction::Stop || action == ProcessAction::Resume;
+}
+
 /// Why @p action can't do anything to a process in state @p stateCode (Domain::processStateCode(), #4757), as its
 /// disabled button's or menu item's tooltip says, or null while it can. Suspend only for one not suspended yet, and
 /// Resume not for one that plainly runs. Any other state leaves Resume on: a process in disk sleep may have a stop
@@ -119,9 +125,9 @@ inline constexpr std::int32_t REALTIME_PRIORITY_NICE = Domain::Priority::classNi
 /// card and the Processes table's row menu (#5232) wait the same.
 inline constexpr int OLD_STATE_SAMPLES = 2;
 
-/// The processes a row Suspend or Resume has just worked on (#5232), each by its identity (PID and start time), so a
-/// reused PID is another process: their state, as stateRefusal() judges it, is unknown until OLD_STATE_SAMPLES newer
-/// samples have been taken in. The row menu reads the newest one it has, which may predate the action.
+/// The processes a row or batch Suspend or Resume has just worked on (#5232), each by its identity (PID and start time),
+/// so a reused PID is another process: their state, as stateRefusal() judges it, is unknown until OLD_STATE_SAMPLES
+/// newer samples have been taken in. The row menu reads the newest one it has, which may predate the action.
 class FreshStateWait
 {
   public:

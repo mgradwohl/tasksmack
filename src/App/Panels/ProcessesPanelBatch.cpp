@@ -242,6 +242,11 @@ void ProcessesPanel::renderBatchIoPriorityDialog()
 void ProcessesPanel::showBatchOutcome(ProcessBatch::BatchRunOutcome outcome)
 {
     setRowResultLine(std::move(outcome.message));
+    // A batch Suspend or Resume: the state the row menu has for each process it worked on may be from before it (#5232).
+    for (const Platform::ProcessTarget& target : outcome.stateChangedOf)
+    {
+        m_RowStateWait.start(target);
+    }
     if (outcome.anySucceeded)
     {
         requestRefresh(); // Show the processes acted on without waiting for the next sample
