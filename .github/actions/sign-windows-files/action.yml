@@ -1,0 +1,98 @@
+name: 'Sign Windows files'
+description: >-
+  Sign files with Azure Artifact Signing (#5227): the one place release.yml's sign-nsis-plugins, sign-windows
+  and sign-windows-installer sign in to Azure (OIDC), make sure PowerShell has its Gallery, and run
+  azure/artifact-signing-action, so a credential exclusion, the timestamp service or an action pin can't
+  drift between the three. The calling job keeps its `environment: release-signing`, `permissions:
+  id-token: write` and `if:`: azure/login's OIDC token comes from the job's id-token permission, so it works
+  from inside this action. A composite action can't read `secrets`, `vars` or `env`, so the job passes the
+  client and tenant IDs and the signing account's endpoint, name and certificate profile as inputs. Signing
+  runs only on Windows; signtool signs ARM64 images on an x64 runner too.
+inputs:
+  client-id:
+    description: "The Entra app's client ID (secrets.AZURE_CLIENT_ID): the app whose federated credential trusts the release-signing environment."
+    required: true
+  tenant-id:
+    description: 'The Entra tenant ID (secrets.AZURE_TENANT_ID).'
+    required: true
+  endpoint:
+    description: "The signing account's endpoint (env.ARTIFACT_SIGNING_ENDPOINT)."
+    required: true
+  signing-account-name:
+    description: "The signing account's name (env.ARTIFACT_SIGNING_ACCOUNT)."
+    required: true
+  certificate-profile-name:
+    description: "The certificate profile's name (env.ARTIFACT_SIGNING_PROFILE)."
+    required: true
+  files:
+    description: >-
+      The files to sign, one absolute path per line, as azure/artifact-signing-action's `files` takes them.
+    required: true
+  description:
+    description: "The signature's description, as the signed file's properties show it."
+    required: true
+  correlation-id-suffix:
+    description: >-
+      Appended to tasksmack-<run id>-<run attempt> to make the signing request's correlation ID, so each
+      job's requests can be told apart in the signing account's log: empty for sign-windows, '-nsis-plugins'
+      and '-installer' for the others.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Sign in to Azure (OIDC)
+      # A tenant-level sign-in: the app's only role is Artifact Signing Certificate Profile Signer on the
+      # signing account, which doesn't make the subscription visible to it, so a subscription sign-in
+      # fails with "No subscriptions found". Signing needs only the Code Signing data-plane token (#2302).
+      uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        allow-no-subscriptions: true
+
+    - name: Register the PowerShell Gallery if the runner has none
+      # The signing action installs its module with `Install-Module -Repository PSGallery`, which fails
+      # with "Unable to find repository 'PSGallery'" on the occasional runner whose PowerShell has no
+      # PSGallery registered (#3109). Register the default gallery only when it's missing, and say which
+      # case this runner was. No token is involved.
+      shell: pwsh
+      run: |
+        if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
+          Register-PSRepository -Default
+          $null = Get-PSRepository -Name PSGallery -ErrorAction Stop
+          Write-Host 'PSGallery was not registered: registered the default repository.'
+        } else {
+          Write-Host 'PSGallery is already registered: nothing to do.'
+        }
+
+    - name: Sign with Azure Artifact Signing
+      # SHA-256 file digests and an RFC 3161 SHA-256 timestamp from Microsoft's timestamp service:
+      # the certificates last about three days, so only the timestamp keeps a signature valid after
+      # its certificate expires. Every credential type but the Azure CLI's is excluded, so the action
+      # signs only as the azure/login session above (the action's OIDC documentation). The action's
+      # dependency cache is off: a cache entry any workflow on main could write would otherwise
+      # supply the signing tools, so the module comes from PSGallery on every run (#3109 kept it off).
+      uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      with:
+        endpoint: ${{ inputs.endpoint }}
+        signing-account-name: ${{ inputs.signing-account-name }}
+        certificate-profile-name: ${{ inputs.certificate-profile-name }}
+        files: ${{ inputs.files }}
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+        description: ${{ inputs.description }}
+        description-url: https://github.com/mgradwohl/tasksmack
+        correlation-id: tasksmack-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.correlation-id-suffix }}
+        cache-dependencies: false
+        exclude-environment-credential: true
+        exclude-workload-identity-credential: true
+        exclude-managed-identity-credential: true
+        exclude-shared-token-cache-credential: true
+        exclude-visual-studio-credential: true
+        exclude-visual-studio-code-credential: true
+        exclude-azure-cli-credential: false
+        exclude-azure-powershell-credential: true
+        exclude-azure-developer-cli-credential: true
+        exclude-interactive-browser-credential: true

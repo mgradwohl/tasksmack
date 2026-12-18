@@ -35,7 +35,8 @@
 - codeql.yml "Keep results under src/": a result is kept when any of its locations, code-flow steps
   or related locations is under src/, so a taint flow from src/ into a third-party sink survives;
   only results with no src/ location at all are dropped (#2992).
-- release.yml sign-windows and sign-windows-installer "Register the PowerShell Gallery if the runner has
+- .github/actions/sign-windows-files (#5227), which sign-windows, sign-windows-installer and sign-nsis-plugins
+  all use, "Register the PowerShell Gallery if the runner has
   none": runs just before the signing action, whose Install-Module needs PSGallery, and registers the
   default gallery only when it's missing (#3109). Run with pwsh against stub repository cmdlets.
 - release.yml sign-nsis-plugins (#4864): with signing on, every NSIS plugin is signed before any makensis runs,
@@ -1891,40 +1892,46 @@ class ReleaseConfigurationBuiltBeforeTheTagTests(unittest.TestCase):
 
 class SigningGalleryRegistrationTests(unittest.TestCase):
     """#3109: azure/artifact-signing-action's `Install-Module -Repository PSGallery` failed on a runner
-    whose PowerShell had no PSGallery, so each signing job registers it first when it's missing."""
+    whose PowerShell had no PSGallery, so the signing action registers it first when it's missing. The one
+    action all three signing jobs of release.yml use (#5227) holds the step."""
 
-    WORKFLOW = WORKFLOWS / "release.yml"
+    WORKFLOW = REPO / ".github" / "actions" / "sign-windows-files" / "action.yml"
     JOBS = ("sign-windows", "sign-windows-installer", "sign-nsis-plugins")
+    RELEASE = WORKFLOWS / "release.yml"
     REGISTER = "Register the PowerShell Gallery if the runner has none"
     SIGN = "Sign with Azure Artifact Signing"
     GUARD = "if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {"
 
-    def test_each_signing_job_registers_the_gallery_just_before_the_signing_action(self):
+    def test_the_action_registers_the_gallery_just_before_the_signing_action(self):
+        names = step_names_in_action(self.WORKFLOW)
+        self.assertEqual(names, ["Sign in to Azure (OIDC)", self.REGISTER, self.SIGN])
+        sign = find_step(self.WORKFLOW, self.SIGN)
+        self.assertTrue(sign.uses.startswith("azure/artifact-signing-action@"), sign.uses)
+
+    def test_each_signing_job_signs_through_the_one_action_with_nothing_of_its_own(self):
         for job in self.JOBS:
             with self.subTest(job=job):
-                names = step_names(self.WORKFLOW, job)
-                self.assertIn(self.REGISTER, names)
-                self.assertEqual(names.index(self.SIGN), names.index(self.REGISTER) + 1)
-                sign = find_step(self.WORKFLOW, self.SIGN, job=job)
-                self.assertTrue(sign.uses.startswith("azure/artifact-signing-action@"), sign.uses)
+                names = step_names(self.RELEASE, job)
+                self.assertEqual(names.count(self.SIGN), 1)
+                self.assertNotIn(self.REGISTER, names)
+                self.assertNotIn("Sign in to Azure (OIDC)", names)
+                sign = find_step(self.RELEASE, self.SIGN, job=job)
+                self.assertEqual(sign.uses, "./.github/actions/sign-windows-files")
+                self.assertEqual(sign.condition, "")
 
     def test_the_register_step_is_the_guarded_default_registration(self):
-        for job in self.JOBS:
-            with self.subTest(job=job):
-                step = find_step(self.WORKFLOW, self.REGISTER, job=job)
-                self.assertEqual(step.shell, "pwsh")
-                self.assertEqual(step.condition, "")
-                self.assertEqual(step.env, {})
-                lines = step.run.splitlines()
-                self.assertEqual(lines[0], self.GUARD)
-                self.assertEqual(lines[1].strip(), "Register-PSRepository -Default")
-                # Both jobs run the same script.
-                self.assertEqual(step.run, find_step(self.WORKFLOW, self.REGISTER, job=self.JOBS[0]).run)
+        step = find_step(self.WORKFLOW, self.REGISTER)
+        self.assertEqual(step.shell, "pwsh")
+        self.assertEqual(step.condition, "")
+        self.assertEqual(step.env, {})
+        lines = step.run.splitlines()
+        self.assertEqual(lines[0], self.GUARD)
+        self.assertEqual(lines[1].strip(), "Register-PSRepository -Default")
 
     def run_step(self, registered: bool) -> subprocess.CompletedProcess:
         """The step's script under pwsh, with Get-PSRepository and Register-PSRepository stubbed by
         functions (which PowerShell resolves before cmdlets) that log their calls."""
-        script = find_step(self.WORKFLOW, self.REGISTER, job=self.JOBS[0]).run
+        script = find_step(self.WORKFLOW, self.REGISTER).run
         stubs = (
             f"$script:registered = ${str(registered).lower()}\n"
             "function Get-PSRepository {\n"
@@ -1966,6 +1973,11 @@ class SigningGalleryRegistrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("Register-PSRepository", result.stdout)
         self.assertIn("PSGallery is already registered: nothing to do.", result.stdout)
+
+
+def step_names_in_action(action: Path) -> list[str]:
+    """The names of a composite action's steps, in order."""
+    return re.findall(r"^\s*- name:\s*(.*?)\s*$", action.read_text(encoding="utf-8"), re.M)
 
 
 def run_pwsh_step(script: str, directory: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -2038,8 +2050,7 @@ class NsisPluginSigningTests(unittest.TestCase):
         self.assertIn("run-makensis: 'false'", text)
         sign = find_step(self.WORKFLOW, "Sign with Azure Artifact Signing", job="sign-nsis-plugins")
         self.assertEqual(sign.uses, find_step(self.WORKFLOW, "Sign with Azure Artifact Signing", job="sign-windows").uses)
-        login = find_step(self.WORKFLOW, "Sign in to Azure (OIDC)", job="sign-nsis-plugins")
-        self.assertEqual(login.uses, find_step(self.WORKFLOW, "Sign in to Azure (OIDC)", job="sign-windows").uses)
+        self.assertEqual(sign.uses, "./.github/actions/sign-windows-files")
         self.assertIn("name: nsis-plugins-signed", text)
 
     def test_setup_nsis_runs_nothing_from_the_zip_when_told_not_to(self):

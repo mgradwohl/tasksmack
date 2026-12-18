@@ -3830,7 +3830,8 @@ With signing on, `release.yml` does this:
 2. `sign-windows` (on `windows-2025`; no checkout, no build; in `release-signing`, and with
    `sign-windows-installer` and `sign-nsis-plugins` the only jobs with `id-token: write` apart from `create-release`'s Sigstore
    signing and attestations) downloads both unsigned `.zip`s and uninstallers, extracts the two executables from each
-   `.zip`, signs in with `azure/login` and signs all six files with `azure/artifact-signing-action`
+   `.zip`, signs in with `azure/login` and signs all six files with `azure/artifact-signing-action` (both through
+   the one local action, `.github/actions/sign-windows-files`, which `sign-windows-installer` and `sign-nsis-plugins` use too)
    (SHA-256 file digest, RFC 3161 SHA-256 timestamp from `http://timestamp.acs.microsoft.com`, every
    credential type but the Azure CLI's excluded). It then writes each signed executable back over its
    own entry in its `.zip`, checks that nothing else in the `.zip` changed, and uploads the signed
