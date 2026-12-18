@@ -726,11 +726,12 @@ endif()
 # leaving a TaskSmack.exe that won't start. Only that installer, named by CPACK_SYSTEM_NAME (cmake/Packaging.cmake), gets
 # a check for native ARM64 (x64.nsh's IsNativeARM64, which asks IsWow64Process2 and so also answers for the emulated x86
 # stub); the x64 one needs none, since every supported machine is x64 or ARM64. Elsewhere it exits with
-# TASKSMACK_WRONG_ARCH_EXIT_CODE (1633, ERROR_INSTALL_PLATFORM_UNSUPPORTED's number) before anything is changed, with a
-# message naming the right installer. CPack's template has one .onInit and no hook in it, so the check is the first of
-# the install section's lines (CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS, before the in-use check and the upgrade step), which
-# also runs a silent (/S) install; an interactive one is stopped when the user starts the install, not before the first
-# page. WinGet's manifest needs no row for the code: it never offers this installer to an x64 PC. Checked by
+# TASKSMACK_WRONG_ARCH_EXIT_CODE (1633, ERROR_INSTALL_PLATFORM_UNSUPPORTED's number), with a message naming the right
+# installer. CPack's template has one .onInit and no hook in it, so the check is the first of the install section's
+# lines (CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS, before the in-use check and the upgrade step), which also runs a silent
+# (/S) install; an interactive one is stopped when the user starts the install, not before the first page. The
+# section's SetOutPath has made the install folder by then, so the check removes it again if it's empty (#5226); the
+# parent folders a /D= path created aren't removed. WinGet's manifest needs no row for the code: it never offers this installer to an x64 PC. Checked by
 # tests/tools/test_nsis_arch.py. The lines go in through variables, so the tests that read the
 # bracket arguments of the blocks above don't see an architecture-specific block.
 if(CPACK_GENERATOR STREQUAL "NSIS" AND CPACK_SYSTEM_NAME STREQUAL "windows-arm64")
@@ -742,9 +743,13 @@ if(CPACK_GENERATOR STREQUAL "NSIS" AND CPACK_SYSTEM_NAME STREQUAL "windows-arm64
   ; TaskSmack's ARM64 check (#4446): END
 ]=])
     set(_ts_arch_guard [=[
-  ; TaskSmack's ARM64 check (#4446): this installer is for Windows on Arm, before anything is changed.
+  ; TaskSmack's ARM64 check (#4446): this installer is for Windows on Arm. The section's SetOutPath has made the install
+  ; folder by now (#5226), so it is removed again if it's empty: the output path moves off it first, since Windows won't
+  ; remove a current directory, and RMDir without the recursive switch leaves an existing install or anything else alone.
   ${IfNot} ${IsNativeARM64}
     MessageBox MB_OK|MB_ICONSTOP "This installer is for TaskSmack on Windows on Arm, and this PC isn't one.$\r$\n$\r$\nDownload TaskSmack-@PROJECT_VERSION@-win64.exe, the installer for x64 Windows, and run that instead." /SD IDOK
+    SetOutPath "$TEMP"
+    RMDir "$INSTDIR"
     SetErrorLevel ${TASKSMACK_WRONG_ARCH_EXIT_CODE}
     Quit
   ${EndIf}
