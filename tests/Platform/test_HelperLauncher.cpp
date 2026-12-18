@@ -275,6 +275,14 @@ TEST(HelperLauncherTest, WithoutItsOwnFullPathNothingIsStarted)
     EXPECT_EQ(fake.calls, 0) << "never a helper found relative to the current directory";
 }
 
+// #5229: the refusal for a path that can't be read names the Win32 error, as launch()'s does.
+TEST(HelperLauncherTest, AvailabilityNamesTheErrorWhenItsOwnPathCantBeRead)
+{
+    const auto refused = HelperLauncher::availability(&failingModuleFileName);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error(), std::format("couldn't tell where TaskSmack is: {}", WinString::win32ErrorText(ERROR_ACCESS_DENIED)));
+}
+
 // #3676: a pipe name the helper would read back differently raises no prompt for a helper that couldn't serve it.
 TEST(HelperLauncherTest, AParameterTheHelperWouldMisreadStartsNothing)
 {

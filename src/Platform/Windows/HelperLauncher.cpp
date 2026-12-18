@@ -383,12 +383,12 @@ void LearnedReadsBroker::learnFrom(std::expected<Broker::Response, std::string>&
     }
 }
 
-std::expected<void, std::string> availability()
+std::expected<void, std::string> availability(BrokerHelper::GetModuleFileNameFn getModuleFileName)
 {
-    const auto image = BrokerHelper::ownImage();
+    const auto image = BrokerHelper::ownImage(getModuleFileName);
     if (!image.has_value())
     {
-        return std::unexpected(std::string("couldn't tell where TaskSmack is"));
+        return std::unexpected(std::format("couldn't tell where TaskSmack is: {}", Platform::WinString::win32ErrorText(image.error())));
     }
     return availability(isProcessElevated(), *image, &BrokerHelper::checkUnchangeableByParent);
 }
