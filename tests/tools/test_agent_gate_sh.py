@@ -222,6 +222,25 @@ class PrGateTests(FakeGhCase):
         self.assertIn("#4901 has held the merging lock", result.stdout)
         self.assertTrue(self.called("pr merge"))
 
+    def test_a_script_rewritten_while_the_gate_runs_is_not_read_again(self):
+        # #5262: bash reads a script as it goes. The gate's body is one function, but after main returned bash read
+        # the next line from the old offset, so a gate whose script was edited in place under it (a branch switch,
+        # an edit) printed "unexpected EOF" after merging. Exit is on main's line now.
+        copy = self.dir / "pr-gate.sh"
+        data = GATE.read_bytes()
+        copy.write_bytes(data)
+        rules = self.rules([checks(("pending", "build")), checks(("pass", "build"))])
+        proc = subprocess.Popen([BASH, str(copy), "--repo", "o/r", "--interval", "1", "--timeout", "1", "4900"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.tool_env(rules))
+        time.sleep(0.5)  # it's waiting out the pending check now
+        with open(copy, "r+b") as f:  # in place, same inode, as an editor or a checkout over it may do
+            f.write(b"#" * (len(data) - 200) + b"\n" + b'echo "unterminated\n' * 40)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertNotIn("unexpected EOF", err)
+        self.assertNotIn("syntax error", err)
+        self.assertTrue(self.called("pr merge"))
+
     def test_no_merge_only_reports(self):
         result = self.gate(self.rules([checks(("pass", "build"))]), "--no-merge", "4900")
         self.assertEqual(result.returncode, 0, result.stderr)

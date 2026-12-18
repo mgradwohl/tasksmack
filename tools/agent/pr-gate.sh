@@ -564,5 +564,6 @@ main() {
     log "not merged within ${LOCK_MINUTES} min; auto-merge stays on, and the merging lock is released"
 }
 
-main "$@"
-exit
+# One line, so bash has read the exit before main runs: after main returns it reads nothing more from this file,
+# which may have been edited or switched to another branch in the meantime (#5262).
+main "$@"; exit

@@ -82,5 +82,6 @@ main() {
     [[ "${failed}" -eq 0 ]] || exit 7
 }
 
-main "$@"
-exit
+# One line, so bash has read the exit before main runs: after main returns it reads nothing more from this file,
+# which may have been edited or switched to another branch in the meantime (#5262).
+main "$@"; exit
