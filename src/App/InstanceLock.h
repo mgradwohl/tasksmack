@@ -9,6 +9,10 @@
 #include <string>
 #include <utility>
 
+#ifndef _WIN32
+#include "Platform/Linux/PosixGuards.h"
+#endif
+
 namespace Platform
 {
 class IHandedOverFolder;
@@ -110,17 +114,20 @@ class InstanceLock
 #ifdef _WIN32
     void* m_Handle = nullptr; // HANDLE; nullptr when not held
 #else
-    int m_Fd = -1;       // -1 when not held
-    int m_FolderFd = -1; // the settings folder, flock()ed (#4756); -1 when not held
+    // Owned where they're taken (#5233): a constructor that throws after a lock is taken has no destructor run, so a
+    // raw descriptor would keep the lock, and the next launch would be told TaskSmack is already running. The folder's
+    // is declared first so the file's is released first, as the destructor did by hand before.
+    Platform::Posix::FdGuard m_FolderFd{-1}; // the settings folder, flock()ed (#4756); invalid when not held
+    Platform::Posix::FdGuard m_Fd{-1};       // invalid when not held
 #endif
 
 #ifdef _WIN32
     /// Takes the byte-range lock on @p handle, an open lock file this object now owns.
     void lock(void* handle);
 #else
-    /// Takes flock(LOCK_EX | LOCK_NB) on @p fd, an open lock file this object now owns: Acquired, or why not (another
-    /// instance holds it, or the lock failed), with @p fd closed. True when it was taken.
-    bool lockFd(int fd);
+    /// Takes flock(LOCK_EX | LOCK_NB) on @p fd, an open lock file: Acquired, with @p fd kept as m_Fd, or why not
+    /// (another instance holds it, or the lock failed), with @p fd closed. True when it was taken.
+    bool lockFd(Platform::Posix::FdGuard fd);
     /// Takes flock(LOCK_EX | LOCK_NB) on a fresh descriptor of the folder @p folderFd names (#4756). False, with the
     /// status HeldByAnotherInstance, when another process holds it. A folder that can't be opened or locked otherwise
     /// (a file system without flock) leaves the file's lock to decide, as before: true.

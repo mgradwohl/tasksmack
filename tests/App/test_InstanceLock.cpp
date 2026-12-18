@@ -1,14 +1,17 @@
 #include "App/InstanceLock.h"
 #include "Core/ConfigDirOverride.h"
+#include "Domain/AllocationFailureHook.h"
 
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <random>
 #include <string>
@@ -139,6 +142,41 @@ TEST_F(InstanceLockTest, ALockFileSwappedForSomethingElseStillFindsTheRunningIns
     ASSERT_TRUE(std::filesystem::create_directory(path));
     const InstanceLock second(path);
     EXPECT_EQ(second.status(), InstanceLock::Status::HeldByAnotherInstance) << second.error();
+}
+
+// #5233: a constructor that throws has no destructor run, so a lock taken before the throw must be owned already. Every
+// allocation the constructor makes is failed in turn, including those after the folder's lock is taken; after each
+// throw, a new launch must still get the lock.
+TEST_F(InstanceLockTest, AConstructorThatThrowsKeepsNoLock)
+{
+#ifdef TASKSMACK_NO_ALLOCATOR_HOOK
+    GTEST_SKIP() << TASKSMACK_NO_ALLOCATOR_HOOK;
+#else
+    // A name longer than the standard library's small-string buffer, so taking the name after the folder's lock is
+    // taken allocates too: the throw that path reaches is the one that leaked the folder's lock.
+    const auto path = m_Dir / "tasksmack-instance-lock-with-a-long-name.lock";
+    int throws = 0;
+    for (std::int64_t failing = 0; failing < 1000; ++failing)
+    {
+        SCOPED_TRACE(failing);
+        try
+        {
+            TestSupport::armAllocationFailure(failing);
+            const InstanceLock lock(path);
+            TestSupport::armAllocationFailure(-1);
+            EXPECT_EQ(lock.status(), InstanceLock::Status::Acquired) << lock.error();
+            break; // no allocation left to fail
+        }
+        catch (const std::bad_alloc&)
+        {
+            TestSupport::armAllocationFailure(-1);
+            ++throws;
+            const InstanceLock next(path);
+            ASSERT_EQ(next.status(), InstanceLock::Status::Acquired) << "a lock taken before the throw was kept";
+        }
+    }
+    EXPECT_GT(throws, 0);
+#endif
 }
 
 // The #4916 review: an older TaskSmack locks only the file. A launch it turns away mustn't keep the folder's lock while

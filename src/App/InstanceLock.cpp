@@ -135,11 +135,11 @@ InstanceLock::InstanceLock(const std::filesystem::path& lockPath, const Testing&
         return;
     }
     // lockFd() owns it from here: it keeps it as m_Fd, or closes it.
-    const int held = fd.release();
-    if (!lockFd(held))
+    if (!lockFd(std::move(fd)))
     {
         return;
     }
+    const int held = m_Fd.get();
     // The lock file too, whether this run made it or an older one left it root's: the user's next run
     // opens it read-write (#2437).
     if (owner.has_value() && (testing.failChown || ::fchown(held, owner->uid, owner->gid) != 0) && handOverError.empty())
@@ -182,28 +182,24 @@ bool InstanceLock::lockFolder(int folderFd)
         }
         return true;
     }
-    m_FolderFd = fd.release();
+    m_FolderFd = std::move(fd);
     return true;
 }
 
-bool InstanceLock::lockFd(int fd)
+bool InstanceLock::lockFd(Platform::Posix::FdGuard fd)
 {
-    int result = ::flock(fd, LOCK_EX | LOCK_NB);
+    int result = ::flock(fd.get(), LOCK_EX | LOCK_NB);
     while (result != 0 && errno == EINTR)
     {
-        result = ::flock(fd, LOCK_EX | LOCK_NB);
+        result = ::flock(fd.get(), LOCK_EX | LOCK_NB);
     }
     if (result != 0)
     {
         const int lockError = errno;
-        ::close(fd);
+        fd = Platform::Posix::FdGuard(-1); // closed now, before the folder's is let go
         // Not this instance's after all: the folder goes too, or a rejected launch waiting on its "already running" box
         // would hold it after an older TaskSmack (which locks only the file) exits.
-        if (m_FolderFd >= 0)
-        {
-            ::close(m_FolderFd);
-            m_FolderFd = -1;
-        }
+        m_FolderFd = Platform::Posix::FdGuard(-1);
         if (lockError == EWOULDBLOCK)
         {
             m_Status = Status::HeldByAnotherInstance;
@@ -214,7 +210,7 @@ bool InstanceLock::lockFd(int fd)
         }
         return false;
     }
-    m_Fd = fd;
+    m_Fd = std::move(fd);
     m_Status = Status::Acquired;
     return true;
 }
@@ -234,8 +230,8 @@ InstanceLock::InstanceLock(const Platform::IHandedOverFolder& folder, const std:
         m_Error = std::move(handle.error());
         return;
     }
-    // The handle is the descriptor, as a void* (IHandedOverFolder's handle type).
-    static_cast<void>(lockFd(static_cast<int>(reinterpret_cast<std::intptr_t>(*handle))));
+    // The handle is the descriptor, as a void* (IHandedOverFolder's handle type), owned from here.
+    static_cast<void>(lockFd(Platform::Posix::FdGuard(static_cast<int>(reinterpret_cast<std::intptr_t>(*handle)))));
 }
 #endif
 
@@ -281,16 +277,8 @@ InstanceLock::~InstanceLock()
     {
         ::CloseHandle(static_cast<HANDLE>(m_Handle)); // releases the lock
     }
-#else
-    if (m_Fd >= 0)
-    {
-        ::close(m_Fd); // releases the lock
-    }
-    if (m_FolderFd >= 0)
-    {
-        ::close(m_FolderFd); // and the folder's
-    }
 #endif
+    // On Linux the guards close the lock file's descriptor, then the folder's, each releasing its lock (#5233).
 }
 
 namespace
