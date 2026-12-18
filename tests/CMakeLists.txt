@@ -63,133 +63,125 @@ endforeach()
 # tasksmack_gtest_add_suites(): one ctest entry per gtest suite, not per case (#1871)
 include(../cmake/GTestSuites.cmake)
 
+# A test that runs a PowerShell 7 script under ${TASKSMACK_PWSH}. Every one of them goes through here (#5274):
+# - RESOURCE_LOCK pwsh-script-tests: the PowerShell script tests take turns (#2054). Each starts pwsh, several
+#   compile C# with Add-Type, and some start further pwsh or stub processes; run together under `ctest -j` on a
+#   4-core CI runner they slowed each other down many times over (CMakeCacheScript, 1.5-4.4 s alone, passed 60 s
+#   beside ResizeCaptureScript, BenchScript and BenchShScript). Taking turns costs about a minute in all
+#   (EtwCaptureScript 33-52 s, BenchScript 14-17 s, the rest under 5 s each on CI), which the gtest suites fill
+#   on the other slots.
+# - LABELS pwsh-script: reusable-build-test.yml reruns these once on windows-11-arm (#2832).
+# - TIMEOUT: their own, rather than the CI steps' 60 s --timeout: about twice the slowest CI time seen, measured
+#   with the scripts all running at once (EtwCaptureScript 74 s, BenchScript 44 s, ResizeCaptureScript 26 s), and
+#   120 s (the default here) for the short ones.
+# A test that needs an ENVIRONMENT sets it with its own set_tests_properties() after the call.
+function(tasksmack_add_pwsh_test)
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "NAME;SCRIPT;TIMEOUT" "")
+    if(NOT ARG_TIMEOUT)
+        set(ARG_TIMEOUT 120)
+    endif()
+    add_test(NAME ${ARG_NAME} COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${ARG_SCRIPT})
+    set_tests_properties(${ARG_NAME} PROPERTIES RESOURCE_LOCK pwsh-script-tests LABELS pwsh-script TIMEOUT ${ARG_TIMEOUT})
+endfunction()
+
 if(WIN32)
     find_program(TASKSMACK_PWSH NAMES pwsh)
     if(TASKSMACK_PWSH)
-        add_test(NAME ResizeCaptureScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-profile-etw-resize.ps1)
+        tasksmack_add_pwsh_test(NAME ResizeCaptureScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-profile-etw-resize.ps1)
         # Runs real stub apps through the app-capture lifecycle (#1186).
-        add_test(NAME EtwCaptureScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-profile-etw.ps1)
-        add_test(NAME EtwAnalysisScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-analyze-etw.ps1)
+        tasksmack_add_pwsh_test(NAME EtwCaptureScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-profile-etw.ps1 TIMEOUT 180)
+        tasksmack_add_pwsh_test(NAME EtwAnalysisScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-analyze-etw.ps1)
         # tools/cmake-cache.ps1, the CMakeCache.txt reader bench.ps1 and the ETW scripts share (#1479).
-        add_test(NAME CMakeCacheScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-cmake-cache.ps1)
+        tasksmack_add_pwsh_test(NAME CMakeCacheScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-cmake-cache.ps1)
         # tools/clang-tidy.ps1, and tools/clang-tidy.sh from Git Bash, report a finding in a project header
         # the analyzed .cpp includes, as CI's Windows clang-tidy does (#3500). A fixture and a one-entry
         # compile database; about two seconds. Skips when clang-tidy isn't installed.
-        add_test(NAME ClangTidyHeadersScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-clang-tidy-headers.ps1)
+        tasksmack_add_pwsh_test(NAME ClangTidyHeadersScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-clang-tidy-headers.ps1)
         # tools/check-format.ps1, tools/clang-format.ps1 and coverage.ps1's ignore regex find the sources of a
         # checkout under a folder named build (#3528): a junction to the checkout and a small copy, in TEMP.
         # Skips the two script runs when clang-format isn't installed.
-        add_test(NAME FormatSourcesScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-format-sources.ps1)
+        tasksmack_add_pwsh_test(NAME FormatSourcesScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-format-sources.ps1)
         # tools/bench.ps1 against a stub benchmark binary: exit-code propagation (#1423) and the
         # provenance manifest (#1424). The stub benchmark is a Python script when CMake's interpreter
         # is passed in (much cheaper to start than PowerShell).
-        add_test(NAME BenchScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-bench.ps1)
+        tasksmack_add_pwsh_test(NAME BenchScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-bench.ps1 TIMEOUT 180)
         set_tests_properties(BenchScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_PYTHON=${Python3_EXECUTABLE}")
         # tools/bench.ps1 -Baseline measures flagged benchmarks across launches with
         # tools/bench-across-launches.py and checks the median across them (#3448). A stub binary
         # copies canned runs; no benchmark runs. About 25 seconds alone (a PowerShell start per launch),
         # so it gets BenchScript's 180 s below.
-        add_test(NAME BenchAcrossLaunchesPs1Script
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-bench-across-launches.ps1)
+        tasksmack_add_pwsh_test(NAME BenchAcrossLaunchesPs1Script SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-bench-across-launches.ps1 TIMEOUT 180)
         set_tests_properties(BenchAcrossLaunchesPs1Script PROPERTIES ENVIRONMENT "TASKSMACK_TEST_PYTHON=${Python3_EXECUTABLE}")
         # tools/pgo.ps1 --help exits 0 and an unknown command exits 1 (#4239); no build runs.
-        add_test(NAME PgoScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-pgo.ps1)
+        tasksmack_add_pwsh_test(NAME PgoScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-pgo.ps1)
         # tools/check-prereqs.ps1 reads a two-component ccache version (#2350); one full checker run.
-        add_test(NAME CheckPrereqsScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-check-prereqs.ps1)
+        tasksmack_add_pwsh_test(NAME CheckPrereqsScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-check-prereqs.ps1)
         # tools/dev-env.ps1 replaces a stale Visual Studio environment, takes a whole command line, and fails clearly
         # with no Visual Studio (#4906); a fake installation, so none is needed.
-        add_test(NAME DevEnvScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-dev-env.ps1)
+        tasksmack_add_pwsh_test(NAME DevEnvScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-dev-env.ps1)
         # Windows PowerShell 5.1 gets a clear "needs PowerShell 7" message from the tools scripts, not parse
         # errors from a non-ASCII byte (#4319): #Requires lines, ASCII-only newcomer scripts, the 5.1 parser.
-        add_test(NAME Ps1CompatScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-ps1-compat.ps1)
+        tasksmack_add_pwsh_test(NAME Ps1CompatScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-ps1-compat.ps1)
         # tools/time-trace.ps1 (#4907): the argument checks, which JSON files are traces, and the merge, on fixture
         # trace files; -NoOpen, so nothing is opened.
-        add_test(NAME TimeTracePs1Script
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-time-trace.ps1)
+        tasksmack_add_pwsh_test(NAME TimeTracePs1Script SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-time-trace.ps1)
         # tools/ui-compare.ps1 (#4907): the argument checks, the dependency seeding and a whole run in a throwaway
         # git repository with a stub cmake and ctest, which write fake frames for the real report script. The real
         # scenario suite (it drives the mouse) never runs.
-        add_test(NAME UiComparePs1Script
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-ui-compare.ps1)
+        tasksmack_add_pwsh_test(NAME UiComparePs1Script SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-ui-compare.ps1 TIMEOUT 240)
         set_tests_properties(UiComparePs1Script PROPERTIES ENVIRONMENT "TASKSMACK_TEST_PYTHON=${Python3_EXECUTABLE}")
         # tools/iwyu.ps1 reads wslpath's UTF-8 output as UTF-8, so a non-ASCII user name survives (#4321).
         # Stub wsl; WSL itself never runs.
-        add_test(NAME IwyuScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-iwyu.ps1)
+        tasksmack_add_pwsh_test(NAME IwyuScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-iwyu.ps1)
         # tools/setup-dev.ps1 installs winget's newest version of a package, with a warning, when the
         # catalog no longer carries the pinned one (#2844). Stub winget; nothing is installed.
-        add_test(NAME SetupDevScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-setup-dev.ps1)
+        tasksmack_add_pwsh_test(NAME SetupDevScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-setup-dev.ps1)
         # tools/newcomer-check.ps1's stall rule (#4781): a setup step whose process tree makes no progress for
         # the window, or that sits behind a Bad Image box, is failed instead of waiting out the setup timeout.
         # Short real shells (a sleep, a spin); nothing is installed.
-        add_test(NAME NewcomerCheckScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-newcomer-check.ps1)
+        tasksmack_add_pwsh_test(NAME NewcomerCheckScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-newcomer-check.ps1)
         # The Authenticode gate's decision (cmake/VerifyWindowsSignatures.cmake): only an Artifact
         # Signing certificate passes, not a trusted self-signed CN=Matt Gradwohl one (#2990). The
         # certificates are made in memory; nothing is signed, stored or trusted.
-        add_test(NAME VerifyWindowsSignaturesScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-verify-windows-signatures.ps1)
+        tasksmack_add_pwsh_test(NAME VerifyWindowsSignaturesScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-verify-windows-signatures.ps1)
         set_tests_properties(VerifyWindowsSignaturesScript PROPERTIES ENVIRONMENT "TASKSMACK_TEST_CMAKE=${CMAKE_COMMAND}")
         # tools/check-windows-imports.ps1 (#4439): a shipped PE importing the MSVC runtime, a UCRT API set or a
         # DLL outside the allowlist fails the release check. PEs built from bytes, x64 and ARM64.
-        add_test(NAME CheckWindowsImportsScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-check-windows-imports.ps1)
+        tasksmack_add_pwsh_test(NAME CheckWindowsImportsScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-check-windows-imports.ps1)
         # The NSIS installer's second pass (#2302): only a .zip whose files are the ones the uninstaller
         # deletes is packaged, with the given uninstaller. Stub makensis; nothing is installed.
-        add_test(NAME BuildWindowsInstallerScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-build-windows-installer.ps1)
+        tasksmack_add_pwsh_test(NAME BuildWindowsInstallerScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-build-windows-installer.ps1)
         # tools/resize-perf-summary.ps1, measure-idle.ps1's ResizePerf summary reader: a window that drew no
         # frame (minimized) is left out of the frame and loop figures, n/a when none drew one (#3210).
-        add_test(NAME ResizePerfSummaryScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-resize-perf-summary.ps1)
+        tasksmack_add_pwsh_test(NAME ResizePerfSummaryScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-resize-perf-summary.ps1)
         # tools/idle-sample.ps1, measure-idle.ps1's wake-ups, thread modules, timer resolution, phases,
         # dwm and machine load, and memory series (#3715): recorded figures, and one 3 s phase of a
         # hidden, sleeping pwsh. TaskSmack is never launched.
-        add_test(NAME MeasureIdleScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-measure-idle.ps1)
+        tasksmack_add_pwsh_test(NAME MeasureIdleScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-measure-idle.ps1)
         # tools/winget-manifest.ps1 fills in packaging/winget/'s templates from a release's SHA256SUMS (#3486).
         # Fixture SHA256SUMS files; nothing is downloaded, and winget isn't needed.
-        add_test(NAME WingetManifestScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-winget-manifest.ps1)
+        tasksmack_add_pwsh_test(NAME WingetManifestScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-winget-manifest.ps1)
         # tools/check-winget-manifests.ps1, which release.yml's dry run runs on the previous release's manifests
         # (#3822): schema, version, installer URLs and hashes, from manifests winget-manifest.ps1 wrote and then
         # broke one way at a time. Fixture installers; nothing is downloaded, and winget isn't needed.
-        add_test(NAME CheckWingetManifestsScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-check-winget-manifests.ps1)
+        tasksmack_add_pwsh_test(NAME CheckWingetManifestsScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-check-winget-manifests.ps1)
         # tools/release.ps1 (#4854): its argument checks, the tag commands and the bump pull request's text. gh is
         # never called; nothing is downloaded, pushed or dispatched.
-        add_test(NAME ReleaseScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-release.ps1)
+        tasksmack_add_pwsh_test(NAME ReleaseScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-release.ps1)
         # The agent merge gate's PowerShell versions, tools/agent/pr-gate.ps1, classify-failure.ps1 and
         # cancel-superseded.ps1 (#4905), against a fake gh: the cases tests/tools/test_agent_gate_sh.py runs on the
         # .sh versions. gh is never called; nothing reaches GitHub. About 35 s (a pwsh start per case).
-        add_test(NAME AgentGatePs1Script
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-agent-gate.ps1)
+        tasksmack_add_pwsh_test(NAME AgentGatePs1Script SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-agent-gate.ps1 TIMEOUT 240)
         # tools/sandbox-install-check.ps1 (#4854): its argument checks, the .wsb and the in-Sandbox script it
         # writes. No Sandbox starts and nothing is downloaded.
-        add_test(NAME SandboxInstallCheckScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-sandbox-install-check.ps1)
+        tasksmack_add_pwsh_test(NAME SandboxInstallCheckScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-sandbox-install-check.ps1)
         # tools/release-smoke-check.ps1 starts each run in an empty work folder (#3530). Only its work-folder
         # functions run, in TEMP; the smoke check itself launches TaskSmack, so it never runs here.
-        add_test(NAME ReleaseSmokeCheckScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-release-smoke-check.ps1)
+        tasksmack_add_pwsh_test(NAME ReleaseSmokeCheckScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-release-smoke-check.ps1)
         # release.yml's Windows upgrade check (#3757): which release tools/fetch-previous-windows-release.ps1
         # upgrades from, its SHA256SUMS check, and how tools/windows-upgrade-check.ps1 judges the installed
         # folder, the winget entry and config.toml. Only those functions run; nothing is downloaded or installed.
-        add_test(NAME WindowsUpgradeCheckScript
-            COMMAND ${TASKSMACK_PWSH} -NoProfile -File ${CMAKE_SOURCE_DIR}/tools/test-windows-upgrade-check.ps1)
+        tasksmack_add_pwsh_test(NAME WindowsUpgradeCheckScript SCRIPT ${CMAKE_SOURCE_DIR}/tools/test-windows-upgrade-check.ps1)
         # The PowerShell script tests take turns (#2054). Each starts pwsh, several compile C# with
         # Add-Type, and some start further pwsh or stub processes; run together under `ctest -j` on a
         # 4-core CI runner they slowed each other down many times over (CMakeCacheScript, 1.5-4.4 s
@@ -201,27 +193,13 @@ if(WIN32)
         # time seen, measured with the scripts all running at once (EtwCaptureScript 74 s, BenchScript
         # 44 s, ResizeCaptureScript 26 s), and 120 s for the short ones.
         #
-        # The `pwsh-script` label marks every test that runs under pwsh (#2832): on the windows-11-arm
-        # runner the interpreter itself dies now and then, a few seconds into a script, with .NET's
-        # "Fatal error. Internal CLR error. (0x80131506)" (ctest: SEGFAULT), and only there, so
-        # reusable-build-test.yml gives these entries, and no others, a second attempt on that leg.
-        # A new pwsh test joins both lists below (#3746: MeasureIdleScript, left out, died that way).
-        set_tests_properties(ResizeCaptureScript EtwCaptureScript EtwAnalysisScript CMakeCacheScript BenchScript
-            BenchAcrossLaunchesPs1Script CheckPrereqsScript DevEnvScript SetupDevScript NewcomerCheckScript VerifyWindowsSignaturesScript
-            BuildWindowsInstallerScript ResizePerfSummaryScript MeasureIdleScript WingetManifestScript
-            ClangTidyHeadersScript FormatSourcesScript ReleaseSmokeCheckScript WindowsUpgradeCheckScript
-            CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript AgentGatePs1Script
-            TimeTracePs1Script UiComparePs1Script PROPERTIES
-            RESOURCE_LOCK pwsh-script-tests
-            LABELS pwsh-script)
-        set_tests_properties(ResizeCaptureScript EtwAnalysisScript CMakeCacheScript CheckPrereqsScript DevEnvScript SetupDevScript
-            NewcomerCheckScript VerifyWindowsSignaturesScript BuildWindowsInstallerScript ResizePerfSummaryScript MeasureIdleScript
-            WingetManifestScript ClangTidyHeadersScript FormatSourcesScript ReleaseSmokeCheckScript WindowsUpgradeCheckScript
-            CheckWingetManifestsScript ReleaseScript SandboxInstallCheckScript TimeTracePs1Script
-            PROPERTIES TIMEOUT 120)
-        set_tests_properties(UiComparePs1Script PROPERTIES TIMEOUT 240)
-        set_tests_properties(AgentGatePs1Script PROPERTIES TIMEOUT 240)
-        set_tests_properties(EtwCaptureScript BenchScript BenchAcrossLaunchesPs1Script PROPERTIES TIMEOUT 180)
+        # tasksmack_add_pwsh_test(), above, gives every test that runs under pwsh the `pwsh-script` label
+        # (#2832): on the windows-11-arm runner the interpreter itself dies now and then, a few seconds into
+        # a script, with .NET's "Fatal error. Internal CLR error. (0x80131506)" (ctest: SEGFAULT), and only
+        # there, so reusable-build-test.yml gives the labelled entries, and no others, a second attempt on
+        # that leg. The function sets the label, the lock and the TIMEOUT in one place, so a new pwsh test
+        # can't be left off a hand-kept list (#5274: PgoScript, IwyuScript, Ps1CompatScript and
+        # CheckWindowsImportsScript were, and IwyuScript and PgoScript died that way; #3746 before them).
     else()
         # Say so rather than leave the ETW script tests silently missing from ctest (#1187).
         message(WARNING "pwsh (PowerShell 7) not found: the ResizeCaptureScript, EtwCaptureScript, "
