@@ -2652,7 +2652,10 @@ TEST(WindowsProcessDumpTest, AMissingFolderIsNamedAndACancelLeavesNoFile)
     const RunningChild child;
     ASSERT_TRUE(child.started());
     const DumpFolder folder;
-    WindowsProcessActions actions;
+    // No held folder, as an unelevated session has (#4164): an elevated one holds it, and says "can't be opened" instead.
+    WindowsProcessFunctions functions = realWindowsProcessFunctions();
+    functions.holdDumpFolder = nullptr;
+    WindowsProcessActions actions(functions);
 
     const std::filesystem::path missing = folder.path() / "missing";
     ProcessDumpResult result = actions.createDump(child.target(), missing, std::stop_token{});

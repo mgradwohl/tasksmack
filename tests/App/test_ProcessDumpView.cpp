@@ -1520,7 +1520,9 @@ TEST(ProcessDumpViewTest, TheRememberedFolderIsTheConfigsAsWritten)
     auto& config = UserConfig::get();
     const std::string original = config.settings().dumpFolder;
     config.settings().dumpFolder = "D:\\Dumps";
-    EXPECT_EQ(DumpDetail::rememberedDumpFolder(), Core::utf8ToPath("D:\\Dumps")) << "unchecked: the worker checks it";
+    // An elevated Windows or root session trusts no stored folder (#4141, #4163), so it reads empty there.
+    const std::filesystem::path expected = DumpDetail::noDefaultDumpFolder() ? std::filesystem::path{} : Core::utf8ToPath("D:\\Dumps");
+    EXPECT_EQ(DumpDetail::rememberedDumpFolder(), expected) << "unchecked: the worker checks it";
     config.settings().dumpFolder = original;
 }
 
@@ -1565,7 +1567,10 @@ TEST(ProcessDumpViewTest, AHandOffSessionIgnoresTheHandedOverDumpFolder)
     EXPECT_NE(DumpDetail::rememberedDumpFolder(), Core::utf8ToPath("C:\\Windows\\System32"))
         << "the handed-over config's folder isn't used";
     Core::ConfigDirOverride::setActiveForTesting(previous);
-    EXPECT_EQ(DumpDetail::rememberedDumpFolder(), Core::utf8ToPath("C:\\Windows\\System32")) << "outside a hand-off, as written";
+    // Elevated (or root), no stored folder is trusted even outside a hand-off (#4141, #4163).
+    const std::filesystem::path asWritten =
+        DumpDetail::noDefaultDumpFolder() ? std::filesystem::path{} : Core::utf8ToPath("C:\\Windows\\System32");
+    EXPECT_EQ(DumpDetail::rememberedDumpFolder(), asWritten) << "outside a hand-off, as written";
     config.settings().dumpFolder = original;
 }
 } // namespace
