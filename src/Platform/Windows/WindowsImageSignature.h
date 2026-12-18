@@ -208,6 +208,33 @@ struct SignatureFunctions
     /// signature worker asks before each process's turn and drops one that has, with no binding or check. False
     /// when that can't be told (access denied, say): the check then runs. Nullable: no process is dropped this way.
     bool (*processExited)(const ImageProcess& process) = nullptr;
+    /// Drops what openProcessImage keeps on the calling thread so the next process of the same file reads only its
+    /// memory (#5241, Windows::ImageFileCache): the signature worker calls it each time its queue empties, and
+    /// readImagePublisher() after its one binding. Nullable: nothing is kept.
+    void (*releaseImageReads)() noexcept = nullptr;
+};
+
+/// Calls SignatureFunctions::releaseImageReads, if set, when it goes out of scope (#5241), so what the bindings kept is
+/// dropped even when a binding or a check throws past it.
+class ImageReadsRelease
+{
+  public:
+    explicit ImageReadsRelease(void (*release)() noexcept) noexcept : m_Release(release)
+    {}
+    ImageReadsRelease(const ImageReadsRelease&) = delete;
+    ImageReadsRelease& operator=(const ImageReadsRelease&) = delete;
+    ImageReadsRelease(ImageReadsRelease&&) = delete;
+    ImageReadsRelease& operator=(ImageReadsRelease&&) = delete;
+    ~ImageReadsRelease()
+    {
+        if (m_Release != nullptr)
+        {
+            m_Release();
+        }
+    }
+
+  private:
+    void (*m_Release)() noexcept;
 };
 
 /// WinVerifyTrust results (HRESULTs) that the check tells apart.
@@ -558,7 +585,13 @@ readImagePublisher(const SignatureFunctions& fns, const std::string& path, const
     }
     if (process.has_value() && fns.openProcessImage != nullptr)
     {
-        std::expected<BoundImage, BindFailure> bound = fns.openProcessImage(*process);
+        std::expected<BoundImage, BindFailure> bound = [&fns, &process]
+        {
+            // One binding, on the probe's thread: nothing to keep for the next, even if the binding throws (the probe
+            // catches that and goes on sampling, so nothing else would release it).
+            const ImageReadsRelease release{fns.releaseImageReads};
+            return fns.openProcessImage(*process);
+        }();
         if (bound.has_value())
         {
             return readHeldPublisher(fns, bound->path, bound->image.file.get());

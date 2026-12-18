@@ -102,6 +102,11 @@ openProcessImageForCheck(const WindowsSignature::ImageProcess& process);
 /// process probe sets it (SignatureFunctions::processExited), beside openProcessImage.
 [[nodiscard]] bool processExitedForCheck(const WindowsSignature::ImageProcess& process);
 
+/// Drops the image files' bytes openProcessImageForCheck() kept on the calling thread for the next process of the same
+/// file (#5241, Windows::ImageFileCache). Not in systemSignatureFunctions(): the process probe sets it
+/// (SignatureFunctions::releaseImageReads), beside openProcessImage.
+void releaseImageReadsForCheck() noexcept;
+
 /// The system's calls, as WindowsImageSignature.h's checkSignature() takes them (UTF-8 paths).
 [[nodiscard]] WindowsSignature::SignatureFunctions systemSignatureFunctions() noexcept;
 

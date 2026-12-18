@@ -10,9 +10,11 @@
 /// is privileged, nothing is started and nothing outside the temp folder changes.
 
 #include "Platform/ImageReadRefusal.h"
+#include "Platform/PeImageMatch.h"
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsImageFile.h"
+#include "Platform/Windows/WindowsImageSignature.h"
 #include "Platform/Windows/WindowsLocalNtFile.h"
 #include "Platform/Windows/WindowsNtQuery.h"
 
@@ -46,6 +48,7 @@
 #include <optional>
 #include <print>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -213,9 +216,11 @@ struct FakeProcess
     static inline int mappedQueries = 0;
     static inline int handleComparisons = 0;
     static inline ACCESS_MASK reOpenAccess = 0;
+    static inline int tokensMade = 0; // identification tokens made for a placement walk (#5241)
 
     static void reset(const std::filesystem::path& image)
     {
+        tokensMade = 0;
         mappedName = ntNameOf(image);
         creationName = mappedName;
         imageFileSize = 3;
@@ -420,10 +425,11 @@ struct FakeProcess
     /// The handle must be a real one, a folder exactly when @p kind says so: the user for the file when couldHavePlaced,
     /// for a folder whose NT name is in changeable, and for anything else wrong; an administrator for the file when
     /// fileByAdministrators and for a folder in administratorsFolders (#5239); else Windows.
-    static Windows::PlacedBy whoCouldHavePlaced(HANDLE object, Windows::PlacedObject kind)
+    static Windows::PlacedBy whoCouldHavePlaced(HANDLE object, Windows::PlacedObject kind, Windows::PlacementToken& token)
     {
         using Windows::PlacedBy;
         placementChecks.push_back(kind);
+        static_cast<void>(token.get()); // as the system's asks for it, at every AccessCheck
         BY_HANDLE_FILE_INFORMATION info{};
         if (GetFileInformationByHandle(object, &info) == 0 ||
             ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) == (kind == Windows::PlacedObject::File))
@@ -510,6 +516,12 @@ struct FakeProcess
     {
         return evidence;
     }
+    /// The system's token, counted.
+    static Windows::UniqueHandle identificationToken()
+    {
+        ++tokensMade;
+        return Windows::identificationToken();
+    }
 
     /// Every call faked but the file opens. @p compare: whether the image's memory can be read (fails: unreadable),
     /// which an image away from its entry point needs for its PEB.
@@ -534,6 +546,8 @@ struct FakeProcess
             .whoCouldHavePlaced = &whoCouldHavePlaced,
             .getPackageFullName = &getPackageFullName,
             .refusalEvidence = &refusalEvidence,
+            .identificationToken = &identificationToken,
+            .readFile = nullptr,
         };
     }
 };
@@ -825,6 +839,32 @@ TEST_F(WindowsImageBindingTest, AFileTheUserCouldHavePutAtItsCreationNameIsRefus
     const auto unknown = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
     ASSERT_FALSE(unknown.has_value());
     EXPECT_EQ(unknown.error(), unconfirmed("its file's permissions don't let TaskSmack ask" + std::string(PLACED)));
+}
+
+// #5241: a walk down the name it was started from makes TaskSmack's token once for all its checks, the root, each
+// folder and the file, and a walk that stops before its first check makes none.
+TEST_F(WindowsImageBindingTest, AWalkToTheNameItWasStartedFromMakesOneTokenForAllItsChecks)
+{
+    FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+    FakeProcess::packaged = true;
+    const auto kept = bind(false);
+    ASSERT_TRUE(kept.has_value()) << kept.error();
+    ASSERT_GE(FakeProcess::placementChecks.size(), 3U) << "the root, each folder, then the file";
+    EXPECT_EQ(FakeProcess::tokensMade, 1);
+
+    FakeProcess::tokensMade = 0;
+    const auto again = bind(false);
+    ASSERT_TRUE(again.has_value()) << again.error();
+    EXPECT_EQ(FakeProcess::tokensMade, 1) << "one a walk: the next binding's walk makes its own";
+
+    FakeProcess::reset(m_Image);
+    FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+    FakeProcess::packaged = true;
+    FakeProcess::deviceType = 0x2; // FILE_DEVICE_CD_ROM: refused before anything on the volume is judged
+    const auto refused = bind(false);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_TRUE(FakeProcess::placementChecks.empty());
+    EXPECT_EQ(FakeProcess::tokensMade, 0);
 }
 
 // Round three of the #4075 review: a file another account owns but the user could write (one an elevated process of
@@ -1387,9 +1427,12 @@ struct StagedSelf
     static inline bool entryNotImage = false;
     static inline std::uintptr_t pebField = 0;
     static inline std::uintptr_t pebHint = 0;
-    static inline std::wstring creationName; // what ProcessImageFileName answers, when set
-    static inline bool askerDenied = false;  // OpenProcess for PROCESS_QUERY_INFORMATION is refused, as by privilege
-    static inline bool reOpenDenied = false; // ReOpenFile for FILE_EXECUTE is refused
+    static inline std::wstring creationName;   // what ProcessImageFileName answers, when set
+    static inline bool askerDenied = false;    // OpenProcess for PROCESS_QUERY_INFORMATION is refused, as by privilege
+    static inline bool reOpenDenied = false;   // ReOpenFile for FILE_EXECUTE is refused
+    static inline int fileReads = 0;           // ReadFile calls on the held file (#5241)
+    static inline std::uintptr_t tamperAt = 0; // when set, this byte of the image reads changed in memory
+    static inline std::uint64_t stampTime = 1; // the ChangeTime stampOf() answers
 
     static LONG NTAPI ntQueryInformationProcess(HANDLE process, ULONG infoClass, PVOID info, ULONG length, PULONG written)
     {
@@ -1438,7 +1481,37 @@ struct StagedSelf
             *read = size;
             return TRUE;
         }
-        return ReadProcessMemory(process, address, buffer, size, read);
+        const BOOL done = ReadProcessMemory(process, address, buffer, size, read);
+        const auto from = reinterpret_cast<std::uintptr_t>(address);
+        if (done != FALSE && tamperAt != 0 && tamperAt >= from && tamperAt - from < *read)
+        {
+            static_cast<std::byte*>(buffer)[tamperAt - from] ^= std::byte{0xFF}; // the code that runs isn't the file's
+        }
+        return done;
+    }
+    static BOOL WINAPI readFile(HANDLE file, LPVOID buffer, DWORD size, LPDWORD read, LPOVERLAPPED overlapped)
+    {
+        ++fileReads;
+        return ReadFile(file, buffer, size, read, overlapped);
+    }
+    /// The held file's identity and size, read through it, at ChangeTime stampTime: a new stampTime is the file
+    /// changed (#5241).
+    static std::optional<WindowsSignature::FileStamp> stampOf(HANDLE file)
+    {
+        FILE_ID_INFO id{};
+        FILE_STANDARD_INFO standard{};
+        if (GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id)) == 0 ||
+            GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof(standard)) == 0)
+        {
+            return std::nullopt;
+        }
+        return WindowsSignature::FileStamp{
+            .fileId = WindowsSignature::makeFileId(id.VolumeSerialNumber,
+                                                   std::span<const std::uint8_t, WindowsSignature::FileId::SIZE>(id.FileId.Identifier)),
+            .changeTime = stampTime,
+            .size = static_cast<std::uint64_t>(standard.EndOfFile.QuadPart),
+            .usn = 0,
+        };
     }
     static HANDLE WINAPI openProcess(DWORD access, BOOL inherit, DWORD pid)
     {
@@ -1481,11 +1554,15 @@ struct StagedSelf
         creationName.clear();
         askerDenied = false;
         reOpenDenied = false;
+        fileReads = 0;
+        tamperAt = 0;
+        stampTime = 1;
     }
 
     [[nodiscard]] static Windows::ImageFileFunctions functions()
     {
         Windows::ImageFileFunctions fns = Windows::systemImageFileFunctions();
+        fns.readFile = &readFile;
         fns.ntQueryInformationProcess = &ntQueryInformationProcess;
         fns.virtualQueryEx = &virtualQueryEx;
         fns.readProcessMemory = &readProcessMemory;
@@ -1645,6 +1722,26 @@ struct ProgramDecoy
     return path;
 }
 
+/// What the cache and token tests count and answer.
+struct Counted
+{
+    static inline int tokensMade = 0;                                    ///< tokens countedToken() made
+    static inline std::optional<WindowsSignature::FileStamp> cacheStamp; ///< what cacheStamp() answers
+};
+/// The system's token, counted.
+[[nodiscard]] Windows::UniqueHandle countedToken()
+{
+    ++Counted::tokensMade;
+    return Windows::identificationToken();
+}
+
+/// Windows::whoCouldHavePlaced() for @p object, as a walk of its own.
+[[nodiscard]] Windows::PlacedBy placedBy(HANDLE object, Windows::PlacedObject kind)
+{
+    Windows::PlacementToken token(&Windows::identificationToken);
+    return Windows::whoCouldHavePlaced(object, kind, token);
+}
+
 class WindowsImageBindingRealTest : public ::testing::Test
 {
   protected:
@@ -1792,14 +1889,14 @@ TEST_F(WindowsImageBindingRealTest, WhetherTheUserCouldHaveChangedAFileOrFolder)
     using Windows::PlacedObject;
     const Windows::UniqueHandle own = openForRead(ownExecutable());
     ASSERT_TRUE(own);
-    EXPECT_EQ(Windows::whoCouldHavePlaced(own.get(), PlacedObject::File), PlacedBy::User);
+    EXPECT_EQ(placedBy(own.get(), PlacedObject::File), PlacedBy::User);
     const Windows::UniqueHandle ownFolder = openFolder(ownExecutable().parent_path());
     ASSERT_TRUE(ownFolder) << GetLastError();
-    EXPECT_EQ(Windows::whoCouldHavePlaced(ownFolder.get(), PlacedObject::Folder), PlacedBy::User);
+    EXPECT_EQ(placedBy(ownFolder.get(), PlacedObject::Folder), PlacedBy::User);
 
     const Windows::UniqueHandle system = openForRead(systemFile(L"cmd.exe"));
     ASSERT_TRUE(system);
-    EXPECT_EQ(Windows::whoCouldHavePlaced(system.get(), PlacedObject::File), PlacedBy::Windows);
+    EXPECT_EQ(placedBy(system.get(), PlacedObject::File), PlacedBy::Windows);
     const Windows::UniqueHandle systemFolder = openFolder(systemFile(L"cmd.exe").parent_path());
     ASSERT_TRUE(systemFolder) << GetLastError();
     const Windows::UniqueHandle windowsFolder = openFolder(systemFile(L"cmd.exe").parent_path().parent_path());
@@ -1810,16 +1907,16 @@ TEST_F(WindowsImageBindingRealTest, WhetherTheUserCouldHaveChangedAFileOrFolder)
     // keeps fewer bindings (it fails closed, and can usually ask Windows anyway); these hold for a standard token.
     if (!tokenIsElevated())
     {
-        EXPECT_EQ(Windows::whoCouldHavePlaced(systemFolder.get(), PlacedObject::Folder), PlacedBy::Windows);
-        EXPECT_EQ(Windows::whoCouldHavePlaced(windowsFolder.get(), PlacedObject::Folder), PlacedBy::Windows);
-        EXPECT_EQ(Windows::whoCouldHavePlaced(root.get(), PlacedObject::VolumeRoot), PlacedBy::Windows);
+        EXPECT_EQ(placedBy(systemFolder.get(), PlacedObject::Folder), PlacedBy::Windows);
+        EXPECT_EQ(placedBy(windowsFolder.get(), PlacedObject::Folder), PlacedBy::Windows);
+        EXPECT_EQ(placedBy(root.get(), PlacedObject::VolumeRoot), PlacedBy::Windows);
     }
-    EXPECT_EQ(Windows::whoCouldHavePlaced(root.get(), PlacedObject::Folder), PlacedBy::User) << "any user may add a folder to the root";
+    EXPECT_EQ(placedBy(root.get(), PlacedObject::Folder), PlacedBy::User) << "any user may add a folder to the root";
 
     const Windows::UniqueHandle temp = openFolder(std::filesystem::temp_directory_path());
     ASSERT_TRUE(temp) << GetLastError();
-    EXPECT_EQ(Windows::whoCouldHavePlaced(temp.get(), PlacedObject::Folder), PlacedBy::User);
-    EXPECT_EQ(Windows::whoCouldHavePlaced(INVALID_HANDLE_VALUE, PlacedObject::File), PlacedBy::User) << "a descriptor that can't be read";
+    EXPECT_EQ(placedBy(temp.get(), PlacedObject::Folder), PlacedBy::User);
+    EXPECT_EQ(placedBy(INVALID_HANDLE_VALUE, PlacedObject::File), PlacedBy::User) << "a descriptor that can't be read";
 
     // A locked file or folder this test makes is the user's own, which refuses it; but an elevated test's is owned by
     // Administrators (an administrator's default owner), which TaskSmack's account can't change either: bound, not
@@ -1842,7 +1939,7 @@ TEST_F(WindowsImageBindingRealTest, WhetherTheUserCouldHaveChangedAFileOrFolder)
     {
         const Windows::UniqueHandle file = openForRead(locked);
         ASSERT_TRUE(file) << GetLastError();
-        EXPECT_EQ(Windows::whoCouldHavePlaced(file.get(), PlacedObject::File), lockedOwnersAnswer(file.get())) << "locked";
+        EXPECT_EQ(placedBy(file.get(), PlacedObject::File), lockedOwnersAnswer(file.get())) << "locked";
     }
     std::error_code ec;
     std::filesystem::remove(locked, ec);
@@ -1855,7 +1952,7 @@ TEST_F(WindowsImageBindingRealTest, WhetherTheUserCouldHaveChangedAFileOrFolder)
     {
         const Windows::UniqueHandle handle = openFolder(folder);
         ASSERT_TRUE(handle) << GetLastError();
-        EXPECT_EQ(Windows::whoCouldHavePlaced(handle.get(), PlacedObject::Folder), lockedOwnersAnswer(handle.get())) << "locked";
+        EXPECT_EQ(placedBy(handle.get(), PlacedObject::Folder), lockedOwnersAnswer(handle.get())) << "locked";
     }
     std::filesystem::remove(folder, ec); // the temp folder's FILE_DELETE_CHILD removes it
     EXPECT_FALSE(ec) << ec.message();
@@ -1869,6 +1966,278 @@ TEST_F(WindowsImageBindingRealTest, ThisProcessBindsAtItsEntryPointWithWindowsAn
         Windows::systemImageFileFunctions(), self.get(), static_cast<std::int32_t>(GetCurrentProcessId()), {});
     ASSERT_TRUE(bound.has_value()) << bound.error();
     EXPECT_TRUE(bound->notCompared.empty()) << bound->notCompared;
+}
+
+/// A cache with room for the whole of this test's own executable.
+[[nodiscard]] Windows::ImageFileCache cacheForOwnExecutable()
+{
+    std::error_code ec;
+    const auto size = static_cast<std::size_t>(std::filesystem::file_size(ownExecutable(), ec));
+    return Windows::ImageFileCache(&StagedSelf::stampOf, size + Windows::ImageFileCache::BLOCK_BYTES);
+}
+
+// #5241: the file's side of the comparison is read once for every process of one file, and only the image's memory
+// each time after; a changed stamp (the file written since) reads the file again and drops what was kept of it.
+TEST_F(WindowsImageBindingRealTest, AnImagesFileIsReadOnceForEveryBindingOfItAtOneStamp)
+{
+    const Windows::UniqueHandle self = openSelf();
+    ASSERT_TRUE(self);
+    const auto pid = static_cast<std::int32_t>(GetCurrentProcessId());
+    Windows::ImageFileCache cache = cacheForOwnExecutable();
+    const auto bindSelf = [&](Windows::ImageFileCache* through)
+    {
+        const auto bound = Windows::openProcessImageFile(StagedSelf::functions(), self.get(), pid, {}, through);
+        EXPECT_TRUE(bound.has_value()) << bound.error();
+        if (bound.has_value())
+        {
+            EXPECT_TRUE(bound->notCompared.empty()) << bound->notCompared;
+        }
+    };
+
+    bindSelf(nullptr);
+    const int uncached = StagedSelf::fileReads;
+    ASSERT_GT(uncached, 0);
+
+    StagedSelf::fileReads = 0;
+    bindSelf(&cache);
+    const int first = StagedSelf::fileReads;
+    EXPECT_GT(first, 0) << "the first binding reads the file";
+    EXPECT_GT(cache.bytes(), 0U);
+    EXPECT_EQ(cache.files(), 1U);
+
+    StagedSelf::fileReads = 0;
+    for (int process = 0; process < 3; ++process)
+    {
+        bindSelf(&cache);
+    }
+    EXPECT_EQ(StagedSelf::fileReads, 0) << "three more processes of the same file read only their memory";
+
+    bindSelf(nullptr);
+    EXPECT_EQ(StagedSelf::fileReads, uncached) << "without the cache each binding reads the file, as before";
+
+    StagedSelf::fileReads = 0;
+    StagedSelf::stampTime = 2; // the file written since: its stamp is another
+    bindSelf(&cache);
+    EXPECT_EQ(StagedSelf::fileReads, first) << "a changed file is read again, all of it";
+    EXPECT_EQ(cache.files(), 1U) << "what was kept of it at its old stamp is dropped";
+
+    cache.clear();
+    EXPECT_EQ(cache.bytes(), 0U);
+    EXPECT_EQ(cache.files(), 0U);
+}
+
+// #5241: Process Herpaderping's check holds with the file's side from the cache. The image's memory is still read for
+// each process, so one whose code differs is refused exactly as reading the file refuses it.
+TEST_F(WindowsImageBindingRealTest, AnImageThatDiffersFromItsFileIsRefusedWhenTheFileComesFromTheCache)
+{
+    const Windows::UniqueHandle self = openSelf();
+    ASSERT_TRUE(self);
+    const auto pid = static_cast<std::int32_t>(GetCurrentProcessId());
+    Windows::ImageFileCache cache = cacheForOwnExecutable();
+    const auto kept = Windows::openProcessImageFile(StagedSelf::functions(), self.get(), pid, {}, &cache);
+    ASSERT_TRUE(kept.has_value()) << kept.error();
+
+    StagedSelf::tamperAt = reinterpret_cast<std::uintptr_t>(StagedSelf::realEntry); // its code in memory changed
+    StagedSelf::fileReads = 0;
+    const auto cached = Windows::openProcessImageFile(StagedSelf::functions(), self.get(), pid, {}, &cache);
+    EXPECT_EQ(StagedSelf::fileReads, 0) << "the file's side came from the cache";
+    const auto read = Windows::openProcessImageFile(StagedSelf::functions(), self.get(), pid, {});
+    ASSERT_FALSE(cached.has_value());
+    ASSERT_FALSE(read.has_value());
+    EXPECT_EQ(cached.error(), read.error()) << "the same refusal as reading the file";
+    EXPECT_TRUE(cached.error().starts_with("Its image in memory doesn't match its executable (")) << cached.error();
+}
+
+/// The stamp the cache tests' file has, whatever the handle.
+[[nodiscard]] std::optional<WindowsSignature::FileStamp> cacheStamp(HANDLE /*file*/)
+{
+    return Counted::cacheStamp;
+}
+/// A stamp for file @p id (0: none, as a file system without file IDs) of @p size bytes.
+[[nodiscard]] WindowsSignature::FileStamp stampFor(std::uint8_t id, std::uint64_t size, std::uint64_t changeTime = 1)
+{
+    std::array<std::uint8_t, WindowsSignature::FileId::SIZE> bytes{};
+    bytes.front() = id;
+    return {.fileId = WindowsSignature::makeFileId(7, bytes), .changeTime = changeTime, .size = size, .usn = 0};
+}
+
+/// A file's bytes, each its offset's low byte plus @p seed, and how many reads of it were made.
+struct FakeFileBytes
+{
+    std::vector<std::byte> bytes;
+    int reads = 0;
+    std::uint64_t bytesRead = 0; // every byte asked of the file
+
+    FakeFileBytes(std::size_t size, std::uint8_t seed) : bytes(size)
+    {
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            bytes[i] = static_cast<std::byte>((i + seed) & 0xFFU);
+        }
+    }
+    /// Reads them as the file's own reader does: false when any of what is asked for is past the end.
+    [[nodiscard]] PeImage::ReadAt reader()
+    {
+        return [this](std::uint64_t offset, std::span<std::byte> out)
+        {
+            ++reads;
+            bytesRead += out.size();
+            if (offset > bytes.size() || out.size() > bytes.size() - offset)
+            {
+                return false;
+            }
+            std::copy_n(bytes.begin() + static_cast<std::ptrdiff_t>(offset), out.size(), out.begin());
+            return true;
+        };
+    }
+};
+
+// #5241: what the cache serves is the file's bytes exactly, across blocks and to the end, and a read past the end
+// fails as the file's does; a second read of a file at the same stamp reads nothing.
+TEST(WindowsImageFileCacheTest, ItServesTheFilesOwnBytesAndReadsAFileOnce)
+{
+    constexpr std::size_t BLOCK = Windows::ImageFileCache::BLOCK_BYTES;
+    FakeFileBytes file((2 * BLOCK) + 123, 5);
+    Counted::cacheStamp = stampFor(1, file.bytes.size());
+    Windows::ImageFileCache cache(&cacheStamp, 8 * BLOCK);
+    const std::uint64_t size = file.bytes.size();
+    const auto expectBytes = [&](const PeImage::ReadAt& read, std::uint64_t offset, std::size_t count)
+    {
+        std::vector<std::byte> out(count);
+        ASSERT_TRUE(read(offset, out)) << offset;
+        EXPECT_TRUE(std::ranges::equal(out, std::span(file.bytes).subspan(static_cast<std::size_t>(offset), count))) << offset;
+    };
+    {
+        const PeImage::ReadAt read = cache.reader(nullptr, size, file.reader());
+        expectBytes(read, BLOCK - 10, 20); // across a block's end
+        expectBytes(read, 0, 64);
+        expectBytes(read, size - 7, 7); // the file's last bytes, in its short last block
+        std::vector<std::byte> past(8);
+        EXPECT_FALSE(read(size - 7, past)) << "past the end, as the file answers";
+    }
+    EXPECT_EQ(cache.bytes(), size);
+    file.reads = 0;
+    {
+        const PeImage::ReadAt read = cache.reader(nullptr, size, file.reader());
+        expectBytes(read, 0, static_cast<std::size_t>(size));
+    }
+    EXPECT_EQ(file.reads, 0) << "the same file at the same stamp";
+
+    Counted::cacheStamp = stampFor(1, size, 2); // written since
+    {
+        const PeImage::ReadAt read = cache.reader(nullptr, size, file.reader());
+        expectBytes(read, 0, 16);
+    }
+    EXPECT_EQ(file.reads, 1);
+    EXPECT_EQ(cache.files(), 1U);
+    EXPECT_EQ(cache.bytes(), BLOCK) << "only the new stamp's block";
+}
+
+// #5241: the cache holds at most its bytes, dropping the least recently used file first; a file larger than all of it
+// keeps what fits and reads the rest each time, still correctly; a file with no ID, or whose stamp can't be read, isn't
+// kept at all.
+TEST(WindowsImageFileCacheTest, ItKeepsAtMostItsBytesAndNothingOfAFileItCantKnowAgain)
+{
+    constexpr std::size_t BLOCK = Windows::ImageFileCache::BLOCK_BYTES;
+    Windows::ImageFileCache cache(&cacheStamp, 2 * BLOCK);
+    FakeFileBytes first(BLOCK, 1);
+    FakeFileBytes second(BLOCK, 2);
+    FakeFileBytes third(BLOCK, 3);
+    const auto readAll = [&](FakeFileBytes& file, std::uint8_t id)
+    {
+        Counted::cacheStamp = stampFor(id, file.bytes.size());
+        const PeImage::ReadAt read = cache.reader(nullptr, file.bytes.size(), file.reader());
+        std::vector<std::byte> out(file.bytes.size());
+        EXPECT_TRUE(read(0, out));
+        EXPECT_TRUE(out == file.bytes);
+    };
+    readAll(first, 1);
+    readAll(second, 2);
+    EXPECT_EQ(cache.bytes(), 2 * BLOCK);
+    readAll(first, 1); // the most recently used now
+    readAll(third, 3); // drops the second, the least recently used
+    EXPECT_EQ(cache.files(), 2U);
+    EXPECT_EQ(cache.bytes(), 2 * BLOCK);
+    first.reads = 0;
+    second.reads = 0;
+    readAll(first, 1);
+    EXPECT_EQ(first.reads, 0) << "kept";
+    readAll(second, 2);
+    EXPECT_EQ(second.reads, 1) << "dropped, and read again";
+
+    cache.clear();
+    FakeFileBytes large(3 * BLOCK, 4);
+    readAll(large, 4);
+    EXPECT_EQ(cache.bytes(), 2 * BLOCK) << "what fits";
+    large.reads = 0;
+    readAll(large, 4);
+    EXPECT_EQ(large.reads, 1) << "the block that didn't fit, read again";
+    // Small unaligned reads where nothing more fits each read only what they ask, never a whole block they can't keep.
+    large.bytesRead = 0;
+    {
+        Counted::cacheStamp = stampFor(4, large.bytes.size());
+        const PeImage::ReadAt read = cache.reader(nullptr, large.bytes.size(), large.reader());
+        std::uint64_t asked = 0;
+        for (std::size_t offset = (2 * BLOCK) + 3; offset + 100 <= large.bytes.size(); offset += 4093)
+        {
+            std::vector<std::byte> out(100);
+            ASSERT_TRUE(read(offset, out));
+            EXPECT_TRUE(std::ranges::equal(out, std::span(large.bytes).subspan(offset, out.size()))) << offset;
+            asked += out.size();
+        }
+        EXPECT_EQ(large.bytesRead, asked) << "no more than an uncached read";
+    }
+    EXPECT_EQ(cache.bytes(), 2 * BLOCK);
+
+    cache.clear();
+    FakeFileBytes unknown(BLOCK, 6);
+    readAll(unknown, 0); // no file ID
+    unknown.reads = 0;
+    readAll(unknown, 0);
+    EXPECT_EQ(unknown.reads, 1);
+    Counted::cacheStamp.reset(); // a stamp that can't be read
+    const PeImage::ReadAt read = cache.reader(nullptr, unknown.bytes.size(), unknown.reader());
+    std::vector<std::byte> out(16);
+    EXPECT_TRUE(read(0, out));
+    EXPECT_EQ(unknown.reads, 2);
+    EXPECT_EQ(cache.files(), 0U);
+    EXPECT_EQ(cache.bytes(), 0U);
+}
+
+// #5241: a walk's token is made at its first AccessCheck and kept for the rest; an object whose descriptor can't be
+// read, or whose owner is the user's, is answered before any token is made.
+TEST_F(WindowsImageBindingRealTest, ThePlacementTokenIsMadeOnceAndOnlyForAnAccessCheck)
+{
+    using Windows::PlacedBy;
+    using Windows::PlacedObject;
+    Counted::tokensMade = 0;
+    Windows::PlacementToken token(&countedToken);
+    // Open without READ_CONTROL, so its descriptor can't be read (INVALID_HANDLE_VALUE wouldn't do: it is this
+    // process's pseudo-handle, whose descriptor can be).
+    const Windows::UniqueHandle unreadable = openForIdentity(ownExecutable());
+    ASSERT_TRUE(unreadable);
+    EXPECT_EQ(Windows::whoCouldHavePlaced(unreadable.get(), PlacedObject::File, token), PlacedBy::User);
+    EXPECT_EQ(Counted::tokensMade, 0) << "a descriptor that can't be read needs no token";
+    // An elevated test's build output is owned by Administrators, which goes on to the AccessCheck.
+    if (!tokenIsElevated())
+    {
+        const Windows::UniqueHandle own = openForRead(ownExecutable());
+        ASSERT_TRUE(own);
+        EXPECT_EQ(Windows::whoCouldHavePlaced(own.get(), PlacedObject::File, token), PlacedBy::User);
+        EXPECT_EQ(Counted::tokensMade, 0) << "nor does the user's own file";
+    }
+    Counted::tokensMade = 0;
+    Windows::PlacementToken walk(&countedToken);
+
+    const Windows::UniqueHandle system = openForRead(systemFile(L"cmd.exe"));
+    ASSERT_TRUE(system);
+    const PlacedBy cmd = Windows::whoCouldHavePlaced(system.get(), PlacedObject::File, walk);
+    EXPECT_EQ(cmd, placedBy(system.get(), PlacedObject::File)) << "the same answer as a token of its own";
+    EXPECT_EQ(Windows::whoCouldHavePlaced(system.get(), PlacedObject::File, walk), cmd);
+    EXPECT_EQ(Counted::tokensMade, 1) << "made at the first AccessCheck and kept";
+
+    Windows::PlacementToken none(nullptr);
+    EXPECT_EQ(Windows::whoCouldHavePlaced(system.get(), PlacedObject::File, none), PlacedBy::User) << "no token: the user's";
 }
 
 // The image away from its entry point (#4075), as a .NET Framework executable's or a relocated one's is: found by the

@@ -439,6 +439,38 @@ TEST_F(CheckSignatureTest, ABoundImageIsClosedOnceWhateverThrows)
     EXPECT_EQ(fakes().closed, 2);
 }
 
+int g_imageReadsReleased = 0; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables) - counted by the fake release
+
+// #5241: readImagePublisher() releases what its one binding kept, also when the binding throws: the probe catches that
+// and goes on sampling, so nothing else would release it on that thread.
+TEST_F(CheckSignatureTest, ThePublishersBindingReleasesItsKeptReadsEvenWhenItThrows)
+{
+    SignatureFunctions fns = fakeFunctions();
+    fns.readPublisher = [](const std::string& /*path*/, void* /*file*/)
+    {
+        return std::string("Contoso");
+    };
+    fns.releaseImageReads = [] noexcept
+    {
+        ++g_imageReadsReleased;
+    };
+    fns.openProcessImage = [](const ImageProcess& /*process*/) -> std::expected<BoundImage, BindFailure>
+    {
+        return BoundImage{.image = {.file = fakeFile(), .stamp = stampOf(1)}, .path = "bound", .notCompared = {}};
+    };
+    const ImageProcess process{.pid = 1, .startTimeTicks = 2};
+    g_imageReadsReleased = 0;
+    EXPECT_EQ(readImagePublisher(fns, "started", process), "Contoso");
+    EXPECT_EQ(g_imageReadsReleased, 1);
+
+    fns.openProcessImage = [](const ImageProcess& /*process*/) -> std::expected<BoundImage, BindFailure>
+    {
+        throw 1; // NOLINT(bugprone-std-exception-baseclass) - a binding that throws after keeping some reads
+    };
+    EXPECT_THROW((void) readImagePublisher(fns, "started", process), int);
+    EXPECT_EQ(g_imageReadsReleased, 2) << "released though the binding threw";
+}
+
 bool g_boundLocationConfirmed = true; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables) - the fake binding's
 
 // #5239: a binding whose location isn't confirmed gives its check locationConfirmed false, set after the cache: the

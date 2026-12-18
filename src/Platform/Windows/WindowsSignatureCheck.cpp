@@ -411,6 +411,30 @@ namespace
 
 } // namespace
 
+namespace
+{
+
+/// The image files' bytes the comparisons on this thread read (#5241): the signature worker's, kept while it works
+/// through its queue and dropped when the queue empties (releaseImageReadsForCheck()).
+thread_local std::optional<ImageFileCache> t_ImageReads; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables) - per thread
+
+/// The calling thread's cache, made on first use.
+[[nodiscard]] ImageFileCache& threadImageReads()
+{
+    if (!t_ImageReads.has_value())
+    {
+        t_ImageReads.emplace([](HANDLE file) { return readFileStamp(TrustApiFunctions{}, file); });
+    }
+    return *t_ImageReads;
+}
+
+} // namespace
+
+void releaseImageReadsForCheck() noexcept
+{
+    t_ImageReads.reset();
+}
+
 /// The file the image of @p process was mapped from, bound and held for its signature check (#4021).
 std::expected<WindowsSignature::BoundImage, WindowsSignature::BindFailure>
 openProcessImageForCheck(const WindowsSignature::ImageProcess& process)
@@ -426,7 +450,7 @@ openProcessImageForCheck(const WindowsSignature::ImageProcess& process)
     // Only an image at its entry point, or one Windows confirms as the process's image file, binds (WindowsImageFile.h):
     // one found by the name it started with could be any file mapped under it.
     const ImageFileFunctions fns = systemImageFileFunctions();
-    std::expected<HeldImageFile, std::string> file = openProcessImageFile(fns, opened->get(), process.pid, {});
+    std::expected<HeldImageFile, std::string> file = openProcessImageFile(fns, opened->get(), process.pid, {}, &threadImageReads());
     if (!file.has_value())
     {
         // A protected process's memory map isn't shown to TaskSmack, so it never binds; code integrity required a

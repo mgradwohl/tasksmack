@@ -23,6 +23,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
@@ -74,11 +75,17 @@ class DeviceSensorReader
         Windows::BatteryDevice device;
     };
 
+    /// A disk that didn't answer, and so isn't asked again before the next rescan.
+    struct Unanswered
+    {};
+
     void rescan(std::chrono::steady_clock::time_point now);
-    /// Whether to keep the disk: false when it didn't answer.
-    [[nodiscard]] bool readDisk(const Disk& disk, SensorsInfo& info) const;
-    /// Whether to keep the battery. One whose tag is out of date was swapped: the next read looks for batteries again.
-    [[nodiscard]] bool readBattery(const Battery& battery, SensorsInfo& info);
+    /// The disk's temperatures as a device; nullopt in it when it is asleep, or not known to be awake (kept, and not
+    /// asked, which could wake it); Unanswered when it gave none (dropped).
+    [[nodiscard]] std::expected<std::optional<SensorDevice>, Unanswered> readDisk(const Disk& disk) const;
+    /// The battery's temperature as a device, or nullopt when it gave none (dropped). One whose tag is out of date was
+    /// swapped: the next read looks for batteries again.
+    [[nodiscard]] std::optional<SensorDevice> readBattery(const Battery& battery);
 
     Functions m_Fns;
     std::vector<Disk> m_Disks;
