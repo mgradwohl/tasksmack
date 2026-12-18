@@ -853,7 +853,7 @@ void Window::clearCloseRequest() noexcept
     m_ShouldClose = false;
 }
 
-void Window::setPosition(int x, int y) const
+void Window::setPosition(int x, int y)
 {
     // LCOV_EXCL_START - m_Handle is never null: the constructor throws without it, only the destructor clears it (#3221)
     if (m_Handle == nullptr)
@@ -861,6 +861,7 @@ void Window::setPosition(int x, int y) const
         return;
     }
     // LCOV_EXCL_STOP
+    m_LateRestore.reset(); // a drag from maximized moves the window itself: never pulled back (#5215)
     // Asynchronous: the custom title bar calls this on every drag and left/top-resize step, so it
     // must not wait for the window manager. applySavedGeometry() syncs once where it needs to.
     SDL_SetWindowPosition(m_Handle, x, y);
@@ -903,6 +904,7 @@ void Window::setSize(int width, int height)
         return;
     }
     // LCOV_EXCL_STOP
+    m_LateRestore.reset(); // the app sizes the window itself: never pulled back (#5215)
 
     const int clampedWidth = clampWindowDimension(width);
     const int clampedHeight = clampWindowDimension(height);
@@ -1011,6 +1013,12 @@ auto Window::getSizeInPixels() const noexcept -> std::pair<int, int>
 
 auto Window::getNormalGeometry() const -> std::optional<WindowGeometry::Rect>
 {
+    // Closed while the window manager still holds a restored window maximized (#5215): the rectangle the restore asked
+    // for, not the maximized one (#1121).
+    if (m_LateRestore.has_value() && lateRestoreHeld())
+    {
+        return m_LateRestore->target;
+    }
     return WindowGeometry::selectNormalGeometry(isMaximized(), liveRect(), m_Geometry.restoreTarget());
 }
 
@@ -1042,6 +1050,41 @@ bool Window::isNormalNow() const
     return !isMaximized() && (SDL_GetWindowFlags(m_Handle) & NOT_NORMAL) == 0;
 }
 
+bool Window::lateRestoreHeld() const
+{
+    return m_LateRestore.has_value() && (SDL_GetWindowFlags(m_Handle) & SDL_WINDOW_MAXIMIZED) != 0;
+}
+
+void Window::followLateRestore()
+{
+    if (!m_LateRestore.has_value())
+    {
+        return;
+    }
+    switch (WindowGeometry::lateRestoreStep(*m_LateRestore, liveRect(), isNormalNow(), SDL_GetTicks()))
+    {
+    case WindowGeometry::LateRestoreStep::Wait:
+        return;
+    case WindowGeometry::LateRestoreStep::Done:
+        m_LateRestore.reset();
+        return;
+    case WindowGeometry::LateRestoreStep::AskAgain:
+    {
+        --m_LateRestore->attemptsLeft;
+        const WindowGeometry::Rect& target = m_LateRestore->target;
+        spdlog::debug("Window::followLateRestore: the window manager let go elsewhere; asking for ({}, {}) {}x{} again (#5215)",
+                      target.x,
+                      target.y,
+                      target.width,
+                      target.height);
+        // Not waited for: this runs from the event loop.
+        SDL_SetWindowPosition(m_Handle, target.x, target.y);
+        SDL_SetWindowSize(m_Handle, target.width, target.height);
+        return;
+    }
+    }
+}
+
 void Window::handleGeometryChanged()
 {
     // LCOV_EXCL_START - m_Handle is never null: the constructor throws without it, only the destructor clears it (#3221)
@@ -1052,6 +1095,7 @@ void Window::handleGeometryChanged()
     // LCOV_EXCL_STOP
     const bool normalNow = isNormalNow();
     m_Geometry.observe(liveRect(), getUnitScale(), normalNow);
+    followLateRestore();
 
     // A side held below the wanted minimum (setMinimumSize(), #1945) takes it once the window has been
     // made that big, and never holds the window bigger than it was resized to. Only from a normal
@@ -1254,7 +1298,8 @@ bool Window::isMaximized() const
         {
             return (SDL_GetWindowFlags(m_Handle) & SDL_WINDOW_MAXIMIZED) != 0;
         }
-        return m_Geometry.isMaximized();
+        // A restore the window manager hasn't answered yet (#5215) leaves the window maximized until it does.
+        return m_Geometry.isMaximized() || lateRestoreHeld();
     }
 
     return (SDL_GetWindowFlags(m_Handle) & SDL_WINDOW_MAXIMIZED) != 0;
@@ -1268,6 +1313,7 @@ void Window::maximize()
         return;
     }
     // LCOV_EXCL_STOP
+    m_LateRestore.reset(); // maximized again: nothing to restore to any more (#5215)
 
     // The rectangle being left, taken before anything moves the window. It becomes the restore
     // target only when the window is normal right now: a second maximize() must not replace the
@@ -1406,6 +1452,7 @@ void Window::handleSystemRestored()
     // LCOV_EXCL_STOP
     const SDL_WindowFlags flags = SDL_GetWindowFlags(m_Handle);
     m_Geometry.systemRestored((flags & SDL_WINDOW_MAXIMIZED) != 0, (flags & SDL_WINDOW_MINIMIZED) != 0);
+    followLateRestore();
 }
 
 bool Window::restoreForShellMinimize()
@@ -1536,6 +1583,15 @@ void Window::restore()
             SDL_SetWindowSize(m_Handle, fitted.width, fitted.height);
             syncRestore();
             m_Geometry.restored();
+            // Still maximized after the wait: the window manager answers late (WSLg's Weston XWM, #5215). Followed until
+            // it lets go, then asked again if it put the window somewhere else.
+            m_LateRestore.reset();
+            if ((SDL_GetWindowFlags(m_Handle) & SDL_WINDOW_MAXIMIZED) != 0)
+            {
+                spdlog::debug("Window::restore: the window manager hasn't let go of the maximized window yet; following it (#5215)");
+                m_LateRestore =
+                    WindowGeometry::LateRestore{.target = fitted, .deadlineMs = SDL_GetTicks() + WindowGeometry::LATE_RESTORE_FOLLOW_MS};
+            }
             return;
         }
     }

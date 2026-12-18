@@ -30,7 +30,6 @@
 #include "Core/Window.h"
 #include "Core/WindowConstants.h"
 #include "Core/WindowGeometry.h"
-#include "Core/X11WindowManager.h"
 #include "Domain/SamplingConfig.h"
 #include "ScratchConfigDir.h"
 #include "UI/DpiScale.h"
@@ -151,18 +150,6 @@ inline bool compositorMaximizes()
 }
 
 /// Why a client-side drag test doesn't run on native Wayland.
-/// WSLg's X11 window manager, Weston's built-in XWM (#5151): it ignores the size asked for after a restore from its own
-/// maximize, and client moves during a title-bar drag, so the window-placement checks can't pass under it. #5215 is the
-/// work to make restore and drag right there.
-inline constexpr const char* WESTON_WINDOW_MANAGER =
-    "WSLg's window manager (Weston WM) ignores the size asked for after a restore, and moves during a drag (#5151, #5215)";
-
-/// Whether the app's window is under WSLg's Weston WM (WESTON_WINDOW_MANAGER).
-[[nodiscard]] inline bool underWestonWindowManager(const Core::Application& app)
-{
-    return Core::X11WindowManager::windowManagerName(app.getWindow().getHandle()) == "Weston WM";
-}
-
 inline constexpr const char* COMPOSITOR_DRAGS =
     "native Wayland: the compositor runs title-bar drags, border resizes and maximize (#744), so injected "
     "pointer events can't move the window; TheHitTestCallbackAnswersForTheRealWindow covers the hand-off (#2724)";

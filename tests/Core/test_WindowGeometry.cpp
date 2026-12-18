@@ -920,5 +920,46 @@ TEST(WindowGeometryMinimumKeepingSizeTest, NeverBelowZero)
 static_assert(minimumKeepingSize({0, 0}, {1600, 900}, {0, 0}) == std::pair{0, 0});
 static_assert(minimumKeepingSize({1809, 1296}, {1809, 900}, {1809, 1296}) == std::pair{1809, 900});
 
+// A restore the window manager answered late (#5215): WSLg's Weston XWM let go of the maximized window after
+// SDL_SyncWindow() gave up, and left it 1280x720 at the maximized origin (3200, 0) instead of at (4480, 720).
+constexpr Rect LATE_TARGET{.x = 4480, .y = 720, .width = 1280, .height = 720};
+constexpr Rect LATE_MAXIMIZED{.x = 3200, .y = 0, .width = 3840, .height = 2100};
+constexpr LateRestore LATE{.target = LATE_TARGET, .deadlineMs = 2000, .attemptsLeft = LATE_RESTORE_ATTEMPTS};
+
+TEST(WindowGeometryLateRestoreTest, WaitsWhileTheWindowManagerStillHoldsItMaximized)
+{
+    EXPECT_EQ(lateRestoreStep(LATE, LATE_MAXIMIZED, /*normal=*/false, 1100), LateRestoreStep::Wait);
+}
+
+TEST(WindowGeometryLateRestoreTest, AsksAgainWhenItTurnsUpNormalAtTheMaximizedOrigin)
+{
+    constexpr Rect leftAtOrigin{.x = 3200, .y = 0, .width = 1280, .height = 720};
+    EXPECT_EQ(lateRestoreStep(LATE, leftAtOrigin, /*normal=*/true, 1100), LateRestoreStep::AskAgain);
+}
+
+TEST(WindowGeometryLateRestoreTest, AsksAgainWhenItTurnsUpNormalAtTheMaximizedSize)
+{
+    EXPECT_EQ(lateRestoreStep(LATE, LATE_MAXIMIZED, /*normal=*/true, 1100), LateRestoreStep::AskAgain);
+}
+
+TEST(WindowGeometryLateRestoreTest, IsDoneOnceTheWindowIsWhereItWasAskedToBe)
+{
+    EXPECT_EQ(lateRestoreStep(LATE, LATE_TARGET, /*normal=*/true, 1100), LateRestoreStep::Done);
+}
+
+TEST(WindowGeometryLateRestoreTest, StopsAskingOnceItsAttemptsAreUsed)
+{
+    LateRestore used = LATE;
+    used.attemptsLeft = 0;
+    EXPECT_EQ(lateRestoreStep(used, LATE_MAXIMIZED, /*normal=*/true, 1100), LateRestoreStep::Done);
+}
+
+TEST(WindowGeometryLateRestoreTest, IsForgottenPastTheDeadlineEvenIfStillMaximized)
+{
+    EXPECT_EQ(lateRestoreStep(LATE, LATE_MAXIMIZED, /*normal=*/false, 2001), LateRestoreStep::Done);
+    EXPECT_EQ(lateRestoreStep(LATE, LATE_MAXIMIZED, /*normal=*/true, 2001), LateRestoreStep::Done);
+    EXPECT_EQ(lateRestoreStep(LATE, LATE_MAXIMIZED, /*normal=*/true, 2000), LateRestoreStep::AskAgain);
+}
+
 } // namespace
 } // namespace Core::WindowGeometry

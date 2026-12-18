@@ -454,8 +454,7 @@ TEST_F(WindowTest, SetAndGetPositionRoundTrip)
 
     try
     {
-        const Window window(
-            WindowSpecification{.Title = "WindowPositionTest", .Width = 640, .Height = 480, .VSync = false, .Borderless = true});
+        Window window(WindowSpecification{.Title = "WindowPositionTest", .Width = 640, .Height = 480, .VSync = false, .Borderless = true});
         window.setPosition(40, 60);
         const auto [x, y] = window.getPosition();
 

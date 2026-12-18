@@ -104,11 +104,12 @@ class Window
 
     /// Move the window. Asynchronous (no SDL_SyncWindow): the custom title bar calls it on every
     /// drag and left/top-resize step. On X11 getPosition() may report the old position until the
-    /// window manager applies the move.
-    void setPosition(int x, int y) const;
+    /// window manager applies the move. Ends a late restore (#5215): the app's own move wins.
+    void setPosition(int x, int y);
     [[nodiscard]] auto getPosition() const -> std::pair<int, int>;
     [[nodiscard]] static bool supportsPositioning() noexcept;
 
+    /// Resize the window. Ends a late restore (#5215): the app's own size wins.
     void setSize(int width, int height);
     /// Set the smallest size the user can resize the window to, in window coordinates. With
     /// MinimumSizeChange::AllowGrow a smaller window grows to it, as with SDL_SetWindowMinimumSize();
@@ -319,6 +320,14 @@ class Window
     // {0, 0} before any.
     std::pair<int, int> m_WantedMinimum{0, 0};
     std::pair<int, int> m_AppliedMinimum{0, 0};
+    // A restore the window manager answered late (#5215, WindowGeometry::LateRestore): restore() still found the
+    // window maximized after its wait. Until it ends, the window counts as maximized while the window manager holds it
+    // so, and followLateRestore() asks for the rectangle again if it turns up normal elsewhere.
+    std::optional<WindowGeometry::LateRestore> m_LateRestore;
+    // A late restore whose window manager still holds the window maximized.
+    [[nodiscard]] bool lateRestoreHeld() const;
+    // The next step of a late restore, from the window's live state: handleGeometryChanged(), handleSystemRestored().
+    void followLateRestore();
     // See setShellRestoreKeysReader(); nullptr reads the keyboard.
     ShellRestoreKeysReader m_ShellRestoreKeysReader = nullptr;
     // See setUsableBoundsReader(); nullptr asks SDL.

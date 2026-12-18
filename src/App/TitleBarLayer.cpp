@@ -785,7 +785,7 @@ void TitleBarLayer::endWindowInteraction()
     if (const std::optional<std::pair<int, int>> pending = m_Resize.pendingSize();
         m_InteractionMode == InteractionMode::Resize && pending.has_value())
     {
-        const Core::Window& window = Core::Application::get().getWindow();
+        Core::Window& window = Core::Application::get().getWindow();
         if (SDL_Window* sdlWindow = window.getHandle(); sdlWindow != nullptr)
         {
             const auto [width, height] = *pending;

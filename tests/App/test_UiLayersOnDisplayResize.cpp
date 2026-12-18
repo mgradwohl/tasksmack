@@ -273,7 +273,7 @@ class EdgeResizeDriverLayer : public Core::Layer
         {
             return;
         }
-        const Core::Window& window = Core::Application::get().getWindow();
+        Core::Window& window = Core::Application::get().getWindow();
         const App::WindowRect now = currentRect(window);
         const auto next = [this, frame](Phase phase, int frames)
         {
@@ -622,7 +622,7 @@ class FastLeftResizeDriverLayer : public Core::Layer
         {
             return;
         }
-        const Core::Window& window = Core::Application::get().getWindow();
+        Core::Window& window = Core::Application::get().getWindow();
         const App::WindowRect now = currentRect(window);
         const auto next = [this, frame](Phase phase, int frames)
         {
@@ -1391,10 +1391,6 @@ TEST_F(UiLayersOnDisplayTest, TheWindowMenusRestoreAndMaximizeDoWhatTheySay)
     try
     {
         Core::Application app(spec);
-        if (underWestonWindowManager(app))
-        {
-            GTEST_SKIP() << WESTON_WINDOW_MANAGER;
-        }
         app.pushLayer<UI::UILayer>();
         app.pushLayer<App::TitleBarLayer>();
         app.pushLayer<SystemMenuDriverLayer>(observed);
