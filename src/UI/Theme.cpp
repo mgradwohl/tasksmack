@@ -79,7 +79,7 @@ void Theme::loadThemes(const std::filesystem::path& themesDir)
     }
     for (const ThemeLoadProblem& problem : load.problems)
     {
-        m_LoadProblems.push_back({.themesDir = themesDir, .text = ThemeLoader::problemText(problem)}); // said in Settings (#5124)
+        noteLoadProblem(themesDir, ThemeLoader::problemText(problem)); // said in Settings (#5124)
     }
     std::vector<LoadedTheme> loaded = std::move(load.themes);
 
@@ -115,7 +115,7 @@ void Theme::loadThemes(const std::vector<ThemeSource>& sources, const std::files
         else
         {
             spdlog::error("{}", ThemeLoader::problemLogText(theme.error()));
-            m_LoadProblems.push_back({.themesDir = themesDir, .text = ThemeLoader::problemText(theme.error())}); // #5124
+            noteLoadProblem(themesDir, ThemeLoader::problemText(theme.error())); // #5124
         }
     }
     // Sorted by name, as ThemeLoader::loadDirectory() sorts what it finds.

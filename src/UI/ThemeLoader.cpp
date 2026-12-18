@@ -747,9 +747,8 @@ auto schemeFromTable(const toml::table& tbl) -> ColorScheme
 namespace
 {
 
-/// Calls @p onFile with each .toml file in @p themesDir. A directory that can't be read, or listed to the end, is
-/// skipped with a warning instead of throwing out of UILayer::onAttach (#1127): error_code overloads throughout.
-/// Calls @p onFile for each theme file in @p themesDir. Returns why a folder that's there couldn't be listed, or listed
+/// Calls @p onFile for each theme file in @p themesDir, with error_code overloads throughout so nothing throws out of
+/// UILayer::onAttach (#1127). Returns why a folder that's there couldn't be listed, or listed
 /// to its end (#5124); a folder that isn't there is only logged, as an optional one is normal.
 template<typename OnFile>
 [[nodiscard]] auto forEachThemeFile(const std::filesystem::path& themesDir, const OnFile& onFile) -> std::optional<std::string>
@@ -909,27 +908,14 @@ namespace
     return info;
 }
 
-} // namespace
-
-auto ThemeLoader::loadThemeInfoFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::optional<ThemeInfo>
+/// The one TOML parse of a theme's text (#5223): parseTheme() and loadThemeInfoFromString() both read through it, so a
+/// file that doesn't parse is reported the same way whichever reads it.
+[[nodiscard]] auto parseThemeTable(std::string_view tomlText, const std::filesystem::path& path)
+    -> std::expected<toml::table, ThemeLoadProblem>
 {
     try
     {
-        return themeInfoOf(toml::parse(tomlText, Core::pathToUtf8(path)), path);
-    }
-    catch (const toml::parse_error& err)
-    {
-        spdlog::error("Failed to parse theme {}: {}", Core::pathToUtf8(path), err.description());
-        return std::nullopt;
-    }
-}
-
-auto ThemeLoader::parseTheme(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, ThemeLoadProblem>
-{
-    try
-    {
-        const toml::table tbl = toml::parse(tomlText, Core::pathToUtf8(path));
-        return LoadedTheme{.info = themeInfoOf(tbl, path), .scheme = schemeFromTable(tbl)};
+        return toml::parse(tomlText, Core::pathToUtf8(path));
     }
     catch (const toml::parse_error& err)
     {
@@ -938,6 +924,34 @@ auto ThemeLoader::parseTheme(std::string_view tomlText, const std::filesystem::p
             .kind = ThemeLoadProblem::Kind::Unparsable,
             .reason = std::format("line {}: {}", err.source().begin.line, err.description()),
         });
+    }
+}
+
+} // namespace
+
+auto ThemeLoader::loadThemeInfoFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::optional<ThemeInfo>
+{
+    // The metadata only: the theme list doesn't need the colours, and a theme whose colours are wrong is still listed,
+    // then reported when it's loaded.
+    auto table = parseThemeTable(tomlText, path);
+    if (!table.has_value())
+    {
+        spdlog::error("{}", problemLogText(table.error()));
+        return std::nullopt;
+    }
+    return themeInfoOf(*table, path);
+}
+
+auto ThemeLoader::parseTheme(std::string_view tomlText, const std::filesystem::path& path) -> std::expected<LoadedTheme, ThemeLoadProblem>
+{
+    auto table = parseThemeTable(tomlText, path);
+    if (!table.has_value())
+    {
+        return std::unexpected(std::move(table.error()));
+    }
+    try
+    {
+        return LoadedTheme{.info = themeInfoOf(*table, path), .scheme = schemeFromTable(*table)};
     }
     catch (const std::exception& ex)
     {
@@ -987,20 +1001,14 @@ auto ThemeLoader::loadTheme(const std::filesystem::path& path) -> std::optional<
 
 auto ThemeLoader::loadThemeFromString(std::string_view tomlText, std::string_view sourceName) -> std::optional<ColorScheme>
 {
-    try
+    // parseTheme(), the parser loadTheme() and the folder loads use (#5223), with its problem logged as theirs is.
+    auto theme = parseTheme(tomlText, Core::utf8ToPath(sourceName));
+    if (!theme.has_value())
     {
-        return schemeFromTable(toml::parse(tomlText, sourceName));
-    }
-    catch (const toml::parse_error& err)
-    {
-        spdlog::error("Failed to parse theme {}: {}", sourceName, err.description());
+        spdlog::error("{}", problemLogText(theme.error()));
         return std::nullopt;
     }
-    catch (const std::exception& ex)
-    {
-        spdlog::error("Failed to load theme {}: {}", sourceName, ex.what());
-        return std::nullopt;
-    }
+    return std::move(theme->scheme);
 }
 
 // NOLINTEND(misc-include-cleaner)
