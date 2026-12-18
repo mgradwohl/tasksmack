@@ -259,24 +259,30 @@ function Get-HeavyChecks {
     }
 
     # Nothing to go on: dispatch one and wait for it. Every run on this head has finished without benchmarking (one
-    # still going returned above), so the record keeps how many there were at each dispatch: "sha count" per line.
-    # More finished since the last dispatch means that run ended without a verdict (push-scope failed, or
-    # concurrency cancelled it), and it's dispatched again, up to HeavyDispatches times, rather than waited for
-    # until the timeout (#5237). The same file format as pr-gate.sh's.
-    $finished = @($runs | Where-Object { [string]$_.headSha -eq $HeadSha }).Count
+    # still going returned above), so the record keeps the newest of those runs' ids at each dispatch: "sha id" per
+    # line. A newer one finished since means that run ended without a verdict (push-scope failed, or concurrency
+    # cancelled it), and it's dispatched again, up to HeavyDispatches times, rather than waited for until the
+    # timeout (#5237). Ids, not a count: GitHub's run ids only grow, and a count stops growing once the 50-run
+    # listing is full (#5262 review). The same file format as pr-gate.sh's.
+    [long]$newest = 0
+    foreach ($run in @($runs | Where-Object { [string]$_.headSha -eq $HeadSha })) {
+        $runId = [long]0
+        if ([long]::TryParse([string]$run.databaseId, [System.Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$runId) -and $runId -gt $newest) { $newest = $runId }
+    }
     $dispatched = 0
-    $lastCount = 0
+    [long]$lastId = 0
     if (Test-Path -LiteralPath $Record) {
         foreach ($line in @(Get-Content -LiteralPath $Record)) {
-            $fields = @(([string]$line).Trim() -split '\s+')
+            $fields = @(([string]$line).Trim() -split '\s+', 2)
             if ($fields[0] -cne $HeadSha) { continue }
             $dispatched++
-            # A line from before #5237 has no count: it's read as 0.
-            $parsedCount = 0
-            $lastCount = if ($fields.Count -gt 1 -and [int]::TryParse($fields[1], [ref]$parsedCount)) { $parsedCount } else { 0 }
+            # A line from before #5237 has no id, and a non-numeric one isn't one: both read as 0, so any finished
+            # run on the head counts as newer.
+            $parsedId = [long]0
+            $lastId = if ($fields.Count -gt 1 -and [long]::TryParse($fields[1], [System.Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$parsedId)) { $parsedId } else { 0 }
         }
     }
-    if ($dispatched -gt 0 -and $finished -le $lastCount) {
+    if ($dispatched -gt 0 -and $newest -le $lastId) {
         Write-GateLog 'waiting for the Heavy Checks run dispatched on this head to start'
         return 'wait'
     }
@@ -284,8 +290,8 @@ function Get-HeavyChecks {
         Stop-Gate 1 "Heavy Checks ran $dispatched time(s) on head $(Get-ShortSha $HeadSha) and never benchmarked it; look at its runs (scope benchmark) on $HeadRef"
     }
     [void](Invoke-GhRetry @('workflow', 'run', $HEAVY_WORKFLOW, '--repo', $Repo, '--ref', $HeadRef, '-f', 'scope=benchmark'))
-    # LF, not Add-Content's CRLF: pr-gate.sh reads the same file and would keep the \r in the count.
-    [System.IO.File]::AppendAllText($Record, "$HeadSha $finished`n")
+    # LF, not Add-Content's CRLF: pr-gate.sh reads the same file and would keep the \r in the id.
+    [System.IO.File]::AppendAllText($Record, "$HeadSha $newest`n")
     if ($dispatched -gt 0) {
         Write-GateLog "performance: the Heavy Checks run dispatched on this head finished without benchmarking; dispatched another ($HeadRef), waiting"
     }
