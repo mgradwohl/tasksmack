@@ -74,9 +74,14 @@ try {
     Assert-True ($paths.Count -eq 4) "Expected four PATHs:`n$output"
     Assert-True ($paths[1] -ceq $paths[2] -and $paths[2] -ceq $paths[3]) "PATH changed between entries 2, 3 and 4:`n$($paths -join "`n")"
     $entries = $paths[3] -split ';'
-    # The fake's own entries only: a runner's PATH has real ones too (the Azure CLI's Microsoft SDKs folder, say).
-foreach ($needle in @('Fake Kits\Windows Kits', 'Fake Kits\Microsoft SDKs', 'Fake Win\Microsoft.NET\Framework64', 'Fake Win\Microsoft.NET\Framework\', 'fake vs*Common7\IDE', 'fake vs*MSBuild')) {
-        Assert-True (@($entries | Where-Object { $_ -like "*$needle*" }).Count -le 1) "PATH has $needle more than once:`n$($paths[3])"
+    # Each entry the fake Visual Studio adds is there exactly once: dropped before entering, kept when PATH is copied
+    # back (#5261 review). The fake's own entries only: a runner's PATH has real ones too (the Azure CLI's Microsoft
+    # SDKs folder, say).
+    foreach ($needle in @('Fake Kits\Windows Kits\10\bin\10.0.99999.0\x64', 'Fake Kits\Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools',
+            'Fake Win\Microsoft.NET\Framework64\v4.0.30319', 'Fake Win\Microsoft.NET\Framework\v4.0.30319', 'fake vs*Common7\IDE',
+            'fake vs*MSBuild\Current\Bin')) {
+        $count = @($entries | Where-Object { $_ -like "*$needle" -or $_ -like "*$needle\" }).Count
+        Assert-True ($count -eq 1) "PATH has $needle $count times, not once:`n$($paths[3])"
     }
     Assert-True (@($entries | Where-Object { $_ -like '*fakebin' }).Count -eq 1) "fakebin is not in PATH exactly once:`n$($paths[3])"
     $before = [array]::IndexOf($entries, 'C:\UserBefore')
@@ -97,6 +102,9 @@ foreach ($needle in @('Fake Kits\Windows Kits', 'Fake Kits\Microsoft SDKs', 'Fak
     Assert-True ($got -ceq "C:\a;${vs}X\bin;C:\Program Files\LLVM\bin;C:\b") "Get-CleanPath with an install gave: $got"
     $got = Get-CleanPath -Path "C:\a;$vs\x;c:\A\;;C:\b" -Install ''
     Assert-True ($got -ceq "C:\a;$vs\x;C:\b") "Get-CleanPath without an install gave: $got"
+    # Without an install (the PATH copied back), what Visual Studio just added stays (#5261 review).
+    $got = Get-CleanPath -Path $in -Install ''
+    Assert-True ($got -ceq ($in -replace ';;', ';' -replace ';c:\\A\\', '')) "Get-CleanPath without an install dropped an entry: $got"
 
     # Dot-sourced, it changes the caller's environment and nothing else: the caller's own variables (even ones named
     # like its parameters), functions and error preference survive, and none of the script's are left behind,

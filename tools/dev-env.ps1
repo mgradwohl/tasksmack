@@ -100,10 +100,11 @@ param(
         return $null
     }
 
-    # Returns a PATH string without the entries Visual Studio's environment adds (everything under the Visual Studio
-    # installation being entered, the Windows Kits bin and Microsoft SDKs\Windows folders, the .NET Framework
-    # folders and the MSVC toolset folders), and without empty or repeated entries (case-insensitive, a trailing
-    # backslash ignored, the first one kept). Everything else keeps its order, so entering twice gives the same PATH.
+    # Returns a PATH string without empty or repeated entries (case-insensitive, a trailing backslash ignored, the
+    # first one kept). With -Install, before entering, also without the entries Visual Studio's environment adds
+    # (everything under the installation being entered, the Windows Kits bin and Microsoft SDKs\Windows folders, the
+    # .NET Framework folders and the MSVC toolset folders). Everything else keeps its order, so entering twice gives
+    # the same PATH.
     function Get-CleanPath {
         param([string]$Path, [string]$Install)
         $root = if ($Install) { $Install.TrimEnd('\', '/') + '\' } else { $null }
@@ -113,8 +114,9 @@ param(
         foreach ($entry in ($Path -split ';')) {
             if (-not $entry.Trim()) { continue }
             $normalized = $entry.Trim().TrimEnd('\', '/')
+            # Only before entering (with -Install): the PATH copied back holds the entries Visual Studio just added.
             if ($root -and ($normalized + '\').StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }
-            if (($normalized + '\') -match $vsPathPattern) { continue }
+            if ($root -and ($normalized + '\') -match $vsPathPattern) { continue }
             if ($seen.Add($normalized)) { $kept.Add($entry) }
         }
         return $kept -join ';'
