@@ -15,6 +15,10 @@
 #include "Platform/Linux/RootDumpFolder.h"
 #endif
 
+#ifdef _WIN32
+#include "Platform/Factory.h"
+#endif
+
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -110,6 +114,11 @@ TEST(ProcessDumpViewTest, ASessionWithNoDefaultFolderHasNone)
     {
         EXPECT_EQ(DumpDetail::defaultDumpDirectory(true), std::filesystem::path{}) << "a non-root view forced to no default";
     }
+#endif
+#ifdef _WIN32
+    // The session check the remembered-folder tests branch on (#5252) is elevation through UAC here: this binary never
+    // runs with --handoff, the other case. So a check that stopped seeing UAC elevation can't pass those tests unseen.
+    EXPECT_EQ(DumpDetail::noDefaultDumpFolder(), Platform::elevatedThroughUac());
 #endif
     const DumpDetail::DefaultFolderFn none = &DumpDetail::tempDumpDirectory;
     EXPECT_EQ(DumpDetail::dumpDirectory("", true, none), std::filesystem::path{}) << "nothing remembered: none";
