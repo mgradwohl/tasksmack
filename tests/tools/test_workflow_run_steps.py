@@ -2302,7 +2302,9 @@ class ChangelogReleaseNotesTests(unittest.TestCase):
     def write_release(self, body: str) -> None:
         section = "## [0.10.0] - 2026-11-20\n### Fixed\n\n- A fix\n"
         (self.tmp / "changelog-section.md").write_text(section, encoding="utf-8")
-        assets = [{"name": name} for name in ("TaskSmack-0.10.0-win64.zip", "SHA256SUMS", "SHA256SUMS.bundle")]
+        # A download the guide's table names: a release carrying none of them is an error (#5307).
+        names = ("TaskSmack-0.10.0-win64.exe", "TaskSmack-0.10.0-win64.zip", "SHA256SUMS", "SHA256SUMS.bundle")
+        assets = [{"name": name} for name in names]
         (self.fixtures / "release.json").write_text(json.dumps({"body": body, "assets": assets}), encoding="utf-8")
 
     def test_the_placeholder_is_replaced(self):
