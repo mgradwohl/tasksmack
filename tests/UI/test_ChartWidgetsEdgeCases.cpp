@@ -134,7 +134,10 @@ TEST(ChartReductionEdgeTest, TwoPointBudgetStillKeepsBothEnds)
     const std::array<double, 3> y{1.0, 2.0, 3.0};
     std::vector<ReducedPoint> points;
     reduceSeriesMinMaxPoints(x.data(), y.data(), 3, 2, 0.0, points);
-    ASSERT_LE(points.size(), 2U);
+    // Exactly the oldest and the newest sample, neither a gap: the one-point case (#5322) left this budget alone.
+    ASSERT_EQ(points.size(), 2U);
+    EXPECT_EQ(points[0], (ReducedPoint{.index = 0, .gap = false}));
+    EXPECT_EQ(points[1], (ReducedPoint{.index = 2, .gap = false}));
     reduceSeriesMinMaxPoints(x.data(), y.data(), 3, 0, 0.0, points);
     EXPECT_TRUE(points.empty());
 }
