@@ -170,7 +170,9 @@ class ProcessAlertWatch
         std::vector<Event> events;
         if (processes.empty())
         {
-            for (auto& [identity, entry] : m_Entries)
+            // Judged on a copy, swapped in once every event is built: a throw (no memory) loses no end (#5301 review).
+            std::map<Identity, Entry> next = m_Entries;
+            for (auto& [identity, entry] : next)
             {
                 if (entry.watch.observe(rule, now, std::nullopt) == AlertChange::EndedUnread)
                 {
@@ -184,7 +186,8 @@ class ProcessAlertWatch
                     });
                 }
             }
-            std::erase_if(m_Entries, [](const auto& item) { return item.second.watch.idle(); });
+            std::erase_if(next, [](const auto& item) { return item.second.watch.idle(); });
+            m_Entries.swap(next);
             return events;
         }
         // Built beside the current entries and swapped in at the end, so a throw loses no alert.
