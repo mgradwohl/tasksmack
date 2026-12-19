@@ -66,8 +66,9 @@ void drawTable(const State& state)
 /// The settings (#3078, moved here from Settings by #5170): for each alert, a switch, and "at or over [90] % for [60] s".
 /// The two numbers are disabled while it is off; one out of range is brought in when the field is left. Where a row would
 /// be wider than @p maxRowWidth (large text in a small window) the condition goes under the switch, on one line or two,
-/// so every field stays in reach. A kind this machine has nothing to read for (@p unreadable, #5296) is disabled, with a
-/// note under it; its setting is kept, for a machine that gains the sensor.
+/// so every field stays in reach. A kind this machine has nothing to read for (@p unreadable, #5296) can't be turned on and
+/// its numbers are disabled, with a note under it; one already on can still be turned off. Its setting is kept, for a
+/// machine that gains the sensor.
 void renderSettings(State& state, const std::array<bool, Domain::ALERT_KIND_COUNT>& unreadable, float maxRowWidth)
 {
     Domain::AlertSettings& alerts = state.alerts;
@@ -108,9 +109,12 @@ void renderSettings(State& state, const std::array<bool, Domain::ALERT_KIND_COUN
         Domain::AlertSetting& alert = alerts[kind];
         ImGui::PushID(static_cast<int>(index));
         const bool cantRead = unreadable.at(index);
-        ImGui::BeginDisabled(cantRead);
+        // Where nothing is read, it can't be turned on, but one that is on can still be turned off: an alert on when its
+        // sensor went away stays on (no reading ends nothing), and this is how it's ended.
+        ImGui::BeginDisabled(cantRead && !alert.enabled);
         UI::Widgets::outlinedCheckbox(AlertText::kindName(kind), &alert.enabled);
-        ImGui::BeginDisabled(!alert.enabled);
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(cantRead || !alert.enabled);
         placeAt(limitX, besideName);
         ImGui::TextUnformatted(LIMIT_TEXT);
         ImGui::SameLine();
@@ -127,7 +131,6 @@ void renderSettings(State& state, const std::array<bool, Domain::ALERT_KIND_COUN
         left = ImGui::IsItemDeactivatedAfterEdit() || left;
         ImGui::SameLine();
         ImGui::TextUnformatted("s");
-        ImGui::EndDisabled();
         ImGui::EndDisabled();
         if (cantRead)
         {
