@@ -1184,6 +1184,82 @@ class LinuxReproducibilityCompareTests(unittest.TestCase):
         self.assertIn("::warning::No packages to compare", result.stdout)
 
 
+class ReleaseLinuxPackageVersionTests(unittest.TestCase):
+    """#5313: release-linux-validate's "Verify the .deb's architecture" and "Check the .rpm's version", run with
+    bash and stub dpkg-deb and rpm: a header naming another version than the release's (or another RPM release)
+    fails, and the matching one passes."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        (self.tmp / "dist").mkdir()
+        (self.tmp / "bin").mkdir()
+        workflow = WORKFLOWS / "release-linux-validate.yml"
+        self.deb_step = find_step(workflow, "Verify the .deb's architecture", job="validate-linux-package").run
+        self.rpm_step = find_step(workflow, "Check the .rpm's version", job="validate-linux-rpm").run
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def stub(self, name: str, body: str) -> None:
+        path = self.tmp / "bin" / name
+        path.write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+
+    def env(self) -> dict[str, str]:
+        return {"PATH": posix(self.tmp / "bin") + os.pathsep + os.environ.get("PATH", ""), "EXPECTED_VERSION": "0.12.0"}
+
+    def run_deb(self, version: str) -> subprocess.CompletedProcess:
+        (self.tmp / "dist" / "TaskSmack-0.12.0-Linux.deb").write_bytes(b"deb")
+        self.stub(
+            "dpkg-deb",
+            'case "$3" in Architecture) echo amd64;; Package) echo tasksmack;; '
+            'Description) echo "A system monitor";; Version) echo "%s";; esac' % version,
+        )
+        return run_bash(self.deb_step, self.tmp, {**self.env(), "EXPECTED_DEB_ARCH": "amd64"})
+
+    def run_rpm(self, version: str, release: str) -> subprocess.CompletedProcess:
+        (self.tmp / "dist" / "TaskSmack-0.12.0-Linux.rpm").write_bytes(b"rpm")
+        self.stub("rpm", 'case "$3" in "%%{VERSION}") printf %s;; "%%{RELEASE}") printf %s;; esac' % (version, release))
+        return run_bash(self.rpm_step, self.tmp, {**self.env(), "EXPECTED_RPM_RELEASE": "1"})
+
+    @unittest.skipIf(sys.platform == "win32", "stub programs on PATH need a POSIX shell")
+    def test_a_deb_whose_header_is_the_release_version_passes(self):
+        result = self.run_deb("0.12.0")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Version 0.12.0", result.stdout)
+
+    @unittest.skipIf(sys.platform == "win32", "stub programs on PATH need a POSIX shell")
+    def test_a_deb_whose_header_names_another_version_fails(self):
+        result = self.run_deb("0.12.1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Version is '0.12.1', expected '0.12.0'", result.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "stub programs on PATH need a POSIX shell")
+    def test_an_rpm_whose_header_is_the_release_version_passes(self):
+        result = self.run_rpm("0.12.0", "1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Version 0.12.0, Release 1", result.stdout)
+
+    @unittest.skipIf(sys.platform == "win32", "stub programs on PATH need a POSIX shell")
+    def test_an_rpm_whose_version_or_release_differs_fails(self):
+        for version, release, message in (
+            ("0.12.1", "1", "Version is '0.12.1', expected '0.12.0'"),
+            ("0.12.0", "2", "Release is '2', expected '1'"),
+        ):
+            with self.subTest(version=version, release=release):
+                result = self.run_rpm(version, release)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(message, result.stdout)
+
+    def test_the_rpm_release_matches_packaging_cmake(self):
+        packaging = (REPO / "cmake" / "Packaging.cmake").read_text(encoding="utf-8")
+        declared = re.search(r'set\(CPACK_RPM_PACKAGE_RELEASE "([^"]+)"\)', packaging)
+        self.assertIsNotNone(declared, "Packaging.cmake sets CPACK_RPM_PACKAGE_RELEASE")
+        step = find_step(WORKFLOWS / "release-linux-validate.yml", "Check the .rpm's version", job="validate-linux-rpm")
+        self.assertEqual(str(step.env.get("EXPECTED_RPM_RELEASE", "")).strip('"'), declared.group(1))
+
+
 THIRD_PARTY = ".cache/fetchcontent/tomlplusplus-src/include/toml++/impl/parser.inl"
 
 
