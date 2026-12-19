@@ -130,6 +130,23 @@ jobs:
               FAILED=1
             fi
           done
+          # The loop above goes over what this rebuild made, so an original it didn't make would never be compared:
+          # each of build-linux's packages must be among the rebuild's, and neither side may have none (#5308).
+          shopt -s nullglob
+          originals=(original-dist/*.deb original-dist/*.rpm original-dist/*.tar.gz)
+          rebuilt=(dist/*.deb dist/*.rpm dist/*.tar.gz)
+          shopt -u nullglob
+          if [[ ${#originals[@]} -eq 0 || ${#rebuilt[@]} -eq 0 ]]; then
+            echo "::warning::No packages to compare (build-linux's: ${#originals[@]}, this rebuild's: ${#rebuilt[@]}) -- treating it as a reproducibility failure."
+            FAILED=1
+          fi
+          for orig in "${originals[@]}"; do
+            name=$(basename "$orig")
+            if [[ ! -f "dist/${name}" ]]; then
+              echo "::warning::$name is one of build-linux's packages, but this rebuild didn't make it -- treating it as a reproducibility failure."
+              FAILED=1
+            fi
+          done
           # The build inputs (#3393) say what a difference means. setup-llvm pins the LLVM release,
           # not apt.llvm.org's snapshot inside it, so the two builds can install different snapshots
           # when no package cache entry pinned one, and clang's version string (in every object's

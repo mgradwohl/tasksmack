@@ -1015,9 +1015,10 @@ class WindowsReproducibilityCompareTests(unittest.TestCase):
             manifest["inputs"] = {"runner_image": runner_image, "toolset": "14.44"}
         (self.tmp / directory / f"{name}-build-inputs.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    def compare(self, *, same_package: bool, original_image: str | None, rebuilt_image: str | None):
-        self.package("original-dist", b"exe")
-        self.package("dist", b"exe" if same_package else b"other exe")
+    def compare(self, *, same_package: bool, original_image: str | None, rebuilt_image: str | None, zips: bool = True):
+        if zips:
+            self.package("original-dist", b"exe")
+            self.package("dist", b"exe" if same_package else b"other exe")
         self.manifest("original-build-inputs", "a", original_image)
         self.manifest("build-inputs", "b", rebuilt_image)
         # What `shell: pwsh` runs: the step with $ErrorActionPreference set first and the last
@@ -1085,6 +1086,39 @@ class WindowsReproducibilityCompareTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::warning::No matching original artifact for TaskSmack-1.0.0-windows-x64.exe", result.stdout)
 
+    def test_an_original_installer_the_rebuild_didnt_make_fails(self):
+        # #5308: the loop goes over the rebuild's files, so an original-only package was never compared.
+        self.installer("original-dist", b"installer")
+        result = self.compare(same_package=True, original_image="image-A", rebuilt_image="image-A")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "::warning::TaskSmack-1.0.0-windows-x64.exe is one of build-windows' packages, but this rebuild didn't make it",
+            result.stdout,
+        )
+        self.assertNotIn("All Windows packages are reproducible", result.stdout)
+
+    def test_no_packages_on_either_side_fails(self):
+        result = self.compare(same_package=True, original_image="image-A", rebuilt_image="image-A", zips=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::warning::No packages to compare (build-windows': 0, this rebuild's: 0)", result.stdout)
+        self.assertNotIn("All Windows packages are reproducible", result.stdout)
+
+    def test_originals_holding_only_the_uninstaller_fail(self):
+        # Uninstall.exe isn't a package, so build-windows' side has none, whatever the rebuild made.
+        (self.tmp / "original-dist" / "Uninstall.exe").write_bytes(b"uninstaller")
+        self.package("dist", b"exe")
+        result = self.compare(same_package=True, original_image="image-A", rebuilt_image="image-A", zips=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::warning::No packages to compare (build-windows': 0, this rebuild's: 1)", result.stdout)
+        self.assertNotIn("All Windows packages are reproducible", result.stdout)
+
+    def test_the_separate_uninstaller_is_not_a_package(self):
+        # The signed path's windows-unsigned-<arch> brings an Uninstall.exe the rebuild never puts in dist/.
+        (self.tmp / "original-dist" / "Uninstall.exe").write_bytes(b"uninstaller")
+        result = self.compare(same_package=True, original_image="image-A", rebuilt_image="image-A")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("All Windows packages are reproducible", result.stdout)
+
     def test_different_packages_fail(self):
         for rebuilt_image, explanation in (
             ("image-A", "::warning::The build inputs match"),
@@ -1099,6 +1133,55 @@ class WindowsReproducibilityCompareTests(unittest.TestCase):
                 self.assertIn("::warning::TaskSmack/bin/TaskSmack.exe differs", result.stdout)
                 self.assertIn(explanation, result.stdout)
                 self.assertNotIn("All Windows packages are reproducible", result.stdout)
+
+
+@unittest.skipUnless(shutil.which(BASH), "bash is not on PATH")
+class LinuxReproducibilityCompareTests(unittest.TestCase):
+    """#5308: release-linux-reproduce's "Compare digests", run with bash: an original package the rebuild didn't make,
+    or no package at all, fails the advisory job, as a rebuilt package with no original already did."""
+
+    PACKAGES = ("TaskSmack-1.0.0-Linux.deb", "TaskSmack-1.0.0-Linux.rpm", "TaskSmack-1.0.0-Linux.tar.gz")
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        step = find_step(WORKFLOWS / "release-linux-reproduce.yml", "Compare digests", job="verify-reproducibility")
+        self.script = substitute(step.run, {"matrix.arch": "x64"})
+        for directory in ("dist", "original-dist"):
+            (self.tmp / directory).mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def compare(self, original: tuple[str, ...], rebuilt: tuple[str, ...]) -> subprocess.CompletedProcess:
+        for directory, names in (("original-dist", original), ("dist", rebuilt)):
+            for name in names:
+                (self.tmp / directory / name).write_bytes(name.encode())
+        return run_bash(self.script, self.tmp, {"RUNNER_TEMP": posix(self.tmp), "LLVM_LINUX_RELEASE": "22"})
+
+    def test_identical_packages_pass(self):
+        result = self.compare(self.PACKAGES, self.PACKAGES)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("All Linux packages are byte-for-byte identical", result.stdout)
+
+    def test_an_original_package_the_rebuild_didnt_make_fails(self):
+        result = self.compare(self.PACKAGES, self.PACKAGES[:2])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "::warning::TaskSmack-1.0.0-Linux.tar.gz is one of build-linux's packages, but this rebuild didn't make it",
+            result.stdout,
+        )
+        self.assertNotIn("All Linux packages are byte-for-byte identical", result.stdout)
+
+    def test_a_rebuilt_package_without_an_original_fails(self):
+        result = self.compare(self.PACKAGES[:2], self.PACKAGES)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::warning::No matching original artifact for TaskSmack-1.0.0-Linux.tar.gz", result.stdout)
+
+    def test_no_packages_at_all_fails(self):
+        result = self.compare((), ())
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::warning::No packages to compare", result.stdout)
 
 
 THIRD_PARTY = ".cache/fetchcontent/tomlplusplus-src/include/toml++/impl/parser.inl"
