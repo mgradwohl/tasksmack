@@ -5287,8 +5287,17 @@ TEST(LinuxProcessActionsRootTest, AsRootTheFolderHintNamesOnlyAFolderTheInvoking
             std::filesystem::remove_all(*path, ignored);
         });
     std::filesystem::permissions(rootOnly, std::filesystem::perms::owner_all, ec);
-    const TestSupport::ScopedTempDir open("tasksmack_root_folder_hint");
-    std::filesystem::permissions(open.path,
+    // Under /tmp itself, not TMPDIR, which could be a folder the user can't reach: then no leaf mode would let them in.
+    const std::filesystem::path anyoneMayOpen = std::filesystem::path("/tmp") / std::format("tasksmack-folder-hint-open-{}", ::getpid());
+    ASSERT_TRUE(std::filesystem::create_directory(anyoneMayOpen, ec)) << ec.message();
+    const auto removeAnyoneMayOpen = std::unique_ptr<const std::filesystem::path, void (*)(const std::filesystem::path*)>(
+        &anyoneMayOpen,
+        [](const std::filesystem::path* path)
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(*path, ignored);
+        });
+    std::filesystem::permissions(anyoneMayOpen,
                                  std::filesystem::perms::owner_all | std::filesystem::perms::group_read |
                                      std::filesystem::perms::group_exec | std::filesystem::perms::others_read |
                                      std::filesystem::perms::others_exec,
@@ -5298,7 +5307,7 @@ TEST(LinuxProcessActionsRootTest, AsRootTheFolderHintNamesOnlyAFolderTheInvoking
     const bool forAUser = SessionUser::invokingUserSession().has_value();
     EXPECT_EQ(actions.dumpFolderAccess(rootOnly).access, forAUser ? DumpFolderAccess::AdministratorsOnly : DumpFolderAccess::NotChecked)
         << (forAUser ? "run for a user, who can't open root's folder" : "no invoking user: nothing to hint");
-    EXPECT_EQ(actions.dumpFolderAccess(open.path).access, DumpFolderAccess::NotChecked) << "a folder the user can open";
+    EXPECT_EQ(actions.dumpFolderAccess(anyoneMayOpen).access, DumpFolderAccess::NotChecked) << "a folder the user can open";
 }
 
 TEST(LinuxProcessActionsRootTest, AsRootToolsComeOnlyFromTheSystemsOwnDirectories)
