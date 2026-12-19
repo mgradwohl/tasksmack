@@ -1506,10 +1506,15 @@ TEST(StorageModelTest, PublicationDoesNotWaitForTheWriterToCopyHistory)
     ASSERT_FALSE(result.pacingTimedOut) << "the reader stopped keeping up with the writer";
     EXPECT_EQ(model.publicationVersion(), PREFILL_SAMPLES + result.totalWrites);
     EXPECT_GT(result.reads, WRITES); // the pacing guarantees a read per write, plus the last one
-    // Only reads that land inside a write can show contention; see PublicationLatency.h.
-    ASSERT_TRUE(result.overlapAchieved) << "only " << result.overlappingReads << " reads started during a write after " << result.trials
-                                        << " trials (need " << TestPublication::MIN_OVERLAPPING_READS
-                                        << "): the scheduler never ran the reader alongside the writer, so contention wasn't measured";
+    // Only reads that land inside a write can show contention; see PublicationLatency.h. A runner that never schedules the
+    // reader during a write measured nothing, so that's a skip, not a failure (#5327): a reader held by the writer's lock
+    // still starts while the write is in progress, so the regression this guards against can't look like this.
+    if (!result.overlapAchieved)
+    {
+        GTEST_SKIP() << "only " << result.overlappingReads << " reads started during a write after " << result.trials << " trials (need "
+                     << TestPublication::MIN_OVERLAPPING_READS
+                     << "): the scheduler never ran the reader alongside the writer, so contention wasn't measured";
+    }
     // Before #868 about one read per write waited out the copy; a trial over the budget is rerun (#4245).
     EXPECT_LE(result.slowReads, TestPublication::slowReadBudget(WRITES))
         << "after " << result.trials << " trials, median write " << result.medianWriteMs << " ms, slowest read " << result.maxReadMs

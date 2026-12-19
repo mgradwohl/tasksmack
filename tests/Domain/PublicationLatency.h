@@ -20,7 +20,9 @@
 /// around each write, the reader notes whether each read started while it was up (an overlapping
 /// read), and a trial only counts once it has MIN_OVERLAPPING_READS of them. A trial short of that is
 /// rerun, up to MAX_TRIALS; overlapAchieved says whether one succeeded, and only then is slowReads
-/// meaningful.
+/// meaningful. A test whose trials never overlapped skips (#5327): nothing was measured, and a reader blocked by the
+/// writer's lock still starts inside the write, so a regression can't produce that result. When some trial did
+/// overlap and was too slow, and none passed, measure() returns that trial, so the failure isn't hidden as a skip.
 ///
 /// A trial with overlap but more than slowReadBudget(writes) slow reads is rerun too (#4245): on a loaded hosted
 /// runner, a preempted reader can be slow for reasons that have nothing to do with the lock, and one such trial
@@ -33,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -52,9 +55,10 @@ struct LatencyResult
     bool pacingTimedOut = false;           ///< The reader never caught up with a write; the writer stopped early
     std::size_t overlappingReads = 0;      ///< Reads that started while a write was in progress
     std::size_t slowOverlappingReads = 0;  ///< Of those, the slow ones
-    std::size_t trials = 0;                ///< Trials run (see MAX_TRIALS); the other fields describe the last
+    std::size_t trials = 0;                ///< Trials run (see MAX_TRIALS); the other fields describe the last, or the newest that
+                                           ///< overlapped and failed when none passed (#5327)
     std::size_t totalWrites = 0;           ///< Writes over all trials, i.e. generations published
-    bool overlapAchieved = false;          ///< The last trial had at least MIN_OVERLAPPING_READS
+    bool overlapAchieved = false;          ///< The trial described had at least MIN_OVERLAPPING_READS
 };
 
 /// Reads that must land inside a write for a trial to measure contention.
@@ -237,6 +241,9 @@ template<typename Write, typename Load, typename Version, typename Consistent>
 [[nodiscard]] LatencyResult measure(std::size_t writes, Write write, Load load, Version version, Consistent consistent)
 {
     LatencyResult result;
+    // The newest trial that overlapped and was over the slow-read budget: a measured failure, which a later trial that
+    // never overlapped mustn't hide as a skip (#5327 review).
+    std::optional<LatencyResult> measuredFailure;
     std::size_t totalWrites = 0;
     for (std::size_t trial = 1; trial <= MAX_TRIALS; ++trial)
     {
@@ -248,8 +255,18 @@ template<typename Write, typename Load, typename Version, typename Consistent>
         if ((result.overlapAchieved && result.slowReads <= slowReadBudget(writes)) || result.pacingTimedOut ||
             result.versionRegressions != 0 || result.versionAheadOfPointer != 0 || result.inconsistentReads != 0)
         {
-            break; // done, or failed in a way another trial can't fix
+            return result; // done, or failed in a way another trial can't fix
         }
+        if (result.overlapAchieved)
+        {
+            measuredFailure = result;
+        }
+    }
+    if (measuredFailure.has_value())
+    {
+        measuredFailure->trials = result.trials;
+        measuredFailure->totalWrites = totalWrites;
+        return *measuredFailure;
     }
     return result;
 }
