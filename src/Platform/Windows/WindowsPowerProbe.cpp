@@ -140,15 +140,18 @@ PowerCounters WindowsPowerProbe::read()
     // one battery's charge and rate against every battery's full capacity is no time.
     if (counters.state == BatteryState::Charging)
     {
-        const std::optional<std::uint64_t> toFull = Domain::computeBatteryTimeSec(Domain::BatteryTimeKind::ToFull,
-                                                                                  {
-                                                                                      .gaveCharge = counters.gaveCharge,
-                                                                                      .gaveRate = counters.gaveRate,
-                                                                                      .rateDirectionKnown = counters.rateDirectionKnown,
-                                                                                      .chargeNowWh = counters.chargeNowWh,
-                                                                                      .chargeFullWh = counters.chargeFullWh,
-                                                                                      .powerNowW = counters.powerNowW,
-                                                                                  });
+        // The full capacity is every battery's, not the display sum that leaves out a pack without both capacities
+        // (#5315): the live charge sums every battery, so the two must cover the same packs, or there's no time
+        const std::optional<std::uint64_t> toFull =
+            Domain::computeBatteryTimeSec(Domain::BatteryTimeKind::ToFull,
+                                          {
+                                              .gaveCharge = counters.gaveCharge && info.everyFullChargeKnown,
+                                              .gaveRate = counters.gaveRate,
+                                              .rateDirectionKnown = counters.rateDirectionKnown,
+                                              .chargeNowWh = counters.chargeNowWh,
+                                              .chargeFullWh = info.allFullChargeWh,
+                                              .powerNowW = counters.powerNowW,
+                                          });
         counters.timeToFullSec = toFull.value_or(0);
         counters.timeToFullComputed = true;
     }

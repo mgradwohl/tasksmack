@@ -51,13 +51,15 @@ struct BatteryDeviceFunctions
 /// the chemistry and names are the first answering battery's.
 struct BatteryInfo
 {
-    bool found = false;            ///< A battery answered IOCTL_BATTERY_QUERY_INFORMATION
-    bool relativeCapacity = false; ///< BATTERY_CAPACITY_RELATIVE on every battery: no mWh, so not reported
-    double designWh = 0.0;         ///< Summed over the batteries that report both capacities (#2409)
-    double fullChargeWh = 0.0;     ///< Summed over the same batteries as designWh
-    int healthPercent = -1;        ///< From the two sums
-    std::uint64_t cycleCount = 0;  ///< The most-cycled battery's; 0: not reported (the driver's "no cycle counter")
-    std::string technology;        ///< Chemistry as text ("Li-ion")
+    bool found = false;                ///< A battery answered IOCTL_BATTERY_QUERY_INFORMATION
+    bool relativeCapacity = false;     ///< BATTERY_CAPACITY_RELATIVE on every battery: no mWh, so not reported
+    double designWh = 0.0;             ///< Summed over the batteries that report both capacities (#2409)
+    double fullChargeWh = 0.0;         ///< Summed over the same batteries as designWh
+    double allFullChargeWh = 0.0;      ///< Every battery's full capacity, for the time to full (#5315); see everyFullChargeKnown
+    bool everyFullChargeKnown = false; ///< Every battery that answered gave a known full capacity: allFullChargeWh is whole
+    int healthPercent = -1;            ///< From the two sums
+    std::uint64_t cycleCount = 0;      ///< The most-cycled battery's; 0: not reported (the driver's "no cycle counter")
+    std::string technology;            ///< Chemistry as text ("Li-ion")
     std::string manufacturer;
     std::string model;
 };

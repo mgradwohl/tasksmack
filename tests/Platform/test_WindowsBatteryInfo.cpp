@@ -629,6 +629,65 @@ TEST_F(WindowsBatteryInfoTest, ProbeChargingWithASecondBatteryThatFailsGivesNoTi
     EXPECT_GT(probe.read().timeToFullSec, 0U) << "recovered";
 }
 
+// #5315: the time to full divides by the full capacity of every battery whose charge is in the live sum, not by the
+// display sum, which leaves out a battery without both capacities
+TEST_F(WindowsBatteryInfoTest, ProbeChargingTimeToFullUsesEveryBatterysFullCapacity)
+{
+    fake().paths.emplace_back(LR"(\\?\acpi#pnp0c0a#2#{72631e54-78a4-11d0-bcf7-00aa00b7b32a})");
+    fake().acLineStatus = 1;
+    fake().batteryFlag = BATTERY_FLAG_CHARGING;
+    fake().batteryLifeTime = 0xFFFFFFFF;
+    fake().fullCharged = 40'000;
+    fake().designed = 50'000;
+    fake().secondFullCharged = 30'000;
+    fake().secondDesigned = BATTERY_UNKNOWN_CAPACITY; // The second battery's design capacity isn't known
+    fake().capacity = 10'000;
+    fake().secondCapacity = 10'000;
+    fake().rate = 5'000; // 10 W going in together
+    fake().secondRate = 5'000;
+    WindowsPowerProbe probe(fakes(), &fakeGetSystemPowerStatus);
+    const PowerCounters counters = probe.read();
+    ASSERT_EQ(counters.state, BatteryState::Charging);
+    EXPECT_DOUBLE_EQ(counters.chargeFullWh, 40.0) << "the display sum still counts only the battery with both capacities";
+    EXPECT_DOUBLE_EQ(counters.chargeNowWh, 20.0);
+    // (40 + 30 - 20) Wh at 10 W: 5 h, not (40 - 20) Wh: 2 h
+    EXPECT_EQ(counters.timeToFullSec, 18'000U);
+}
+
+TEST_F(WindowsBatteryInfoTest, ProbeChargingWithABatteryOfUnknownFullCapacityGivesNoTimeToFullUntilItIsReadable)
+{
+    fake().paths.emplace_back(LR"(\\?\acpi#pnp0c0a#2#{72631e54-78a4-11d0-bcf7-00aa00b7b32a})");
+    fake().acLineStatus = 1;
+    fake().batteryFlag = BATTERY_FLAG_CHARGING;
+    fake().batteryLifeTime = 0xFFFFFFFF;
+    fake().fullCharged = 40'000;
+    fake().designed = 50'000;
+    fake().secondFullCharged = BATTERY_UNKNOWN_CAPACITY;
+    fake().secondDesigned = 72'000;
+    fake().capacity = 10'000;
+    fake().secondCapacity = 10'000;
+    fake().rate = 5'000;
+    fake().secondRate = 5'000;
+    WindowsPowerProbe probe(fakes(), &fakeGetSystemPowerStatus);
+    const PowerCounters unknown = probe.read();
+    ASSERT_EQ(unknown.state, BatteryState::Charging);
+    EXPECT_TRUE(unknown.gaveCharge && unknown.gaveRate) << "the live readings are whole; the capacity is what is missing";
+    EXPECT_DOUBLE_EQ(unknown.chargeFullWh, 40.0);
+    EXPECT_EQ(unknown.timeToFullSec, 0U);
+    EXPECT_TRUE(unknown.timeToFullComputed);
+
+    // The capacity reads again at the next re-read, which a change of power source brings
+    fake().secondFullCharged = 30'000;
+    fake().acLineStatus = 0;
+    fake().batteryFlag = BATTERY_FLAG_HIGH;
+    (void) probe.read();
+    fake().acLineStatus = 1;
+    fake().batteryFlag = BATTERY_FLAG_CHARGING;
+    const PowerCounters recovered = readUntil(probe, [](const PowerCounters& c) { return c.chargeFullWh > 60.0 && c.timeToFullSec > 0U; });
+    EXPECT_DOUBLE_EQ(recovered.chargeFullWh, 70.0);
+    EXPECT_EQ(recovered.timeToFullSec, 18'000U) << "(70 - 20) Wh at 10 W";
+}
+
 TEST_F(WindowsBatteryInfoTest, ProbeSumsTwoBatteriesStatusAndKeepsTheFirstOnesVoltage)
 {
     fake().paths.emplace_back(LR"(\\?\acpi#pnp0c0a#2#{72631e54-78a4-11d0-bcf7-00aa00b7b32a})");
