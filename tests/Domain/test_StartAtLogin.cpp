@@ -46,6 +46,8 @@ TEST(StartAtLoginTest, PathsCompareByWindowsRules)
     EXPECT_TRUE(samePath(INSTALLED, R"(c:\program files\tasksmack\TASKSMACK.EXE)", true));
     EXPECT_FALSE(samePath(INSTALLED, R"(c:\program files\tasksmack\TASKSMACK.EXE)", false));
     EXPECT_TRUE(samePath("C:/TaskSmack/TaskSmack.exe", R"(C:\TaskSmack\TaskSmack.exe)", true));
+    EXPECT_FALSE(samePath(R"(/home/u/a\b)", "/home/u/a/b", false)) << "#5311: Linux reads a '\\' as part of a name";
+    EXPECT_TRUE(samePath(R"(/home/u/a\b)", R"(/home/u/a\b)", false));
     EXPECT_FALSE(samePath(INSTALLED, PORTABLE, true));
     EXPECT_FALSE(samePath("", "", true));
     EXPECT_FALSE(samePath(INSTALLED, "", true));
@@ -61,6 +63,10 @@ TEST(StartAtLoginTest, InsideAFolderMeansBelowIt)
     EXPECT_FALSE(isInside(R"(C:\Program Files)", R"(C:\Program Files)", true));
     EXPECT_FALSE(isInside(INSTALLED, "", true));
     EXPECT_FALSE(isInside(INSTALLED, R"(\\)", true));
+    // #5311: Linux folders are '/' only; a '\' is part of a name there.
+    EXPECT_TRUE(isInside("/home/u/a/TaskSmack", "/home/u/a/", false));
+    EXPECT_FALSE(isInside(R"(/home/u/a\TaskSmack)", "/home/u/a", false));
+    EXPECT_TRUE(isInside(R"(/home/u/a\b/TaskSmack)", R"(/home/u/a\b)", false));
 }
 
 // #4309: Windows compares a non-ASCII letter's case too, so TaskSmack under C:\Users\Émile run as ...\émile is this
@@ -119,6 +125,10 @@ TEST(StartAtLoginTest, AnotherCopysEntryOffersRepair)
 
     // On Linux paths compare with their case.
     EXPECT_EQ(classify(runCommand("/opt/TaskSmack"), "/opt/tasksmack", false, false).state, State::OtherCopy);
+    // #5311: and a '\' is part of a Linux name, not a separator: one folder "a\b" isn't two folders "a/b".
+    const Status backslash = classify(runCommand(R"(/home/u/a\b/TaskSmack)"), "/home/u/a/b/TaskSmack", false, false);
+    EXPECT_EQ(backslash.state, State::OtherCopy);
+    EXPECT_EQ(statusLine(backslash, false), R"(Points to another copy: /home/u/a\b/TaskSmack. Repair points it to this copy.)");
 
     // A value that names no program (empty, not text) reads as another, unreadable one.
     const Status unreadable = classify(std::string{}, INSTALLED, true, true);

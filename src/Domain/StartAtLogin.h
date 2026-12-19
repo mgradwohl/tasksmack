@@ -61,11 +61,15 @@ inline constexpr std::string_view MINIMIZED_ARGUMENT = "--minimized";
 namespace Detail
 {
 
-/// @p path with '/' as '\', for comparing Windows paths.
-[[nodiscard]] inline std::string comparable(std::string_view path)
+/// @p path with '/' as '\' under Windows' rules (@p windows), for comparing paths. On Linux a '\' is an ordinary
+/// character of a file name (#5311): "/a\b" is one folder, "/a/b" two, so the path is left as it is.
+[[nodiscard]] inline std::string comparable(std::string_view path, bool windows)
 {
     std::string out(path);
-    std::ranges::replace(out, '/', '\\');
+    if (windows)
+    {
+        std::ranges::replace(out, '/', '\\');
+    }
     return out;
 }
 
@@ -78,19 +82,21 @@ namespace Detail
 
 } // namespace Detail
 
-/// Whether @p a and @p b name the same file: equal once '/' is read as '\' and, with @p ignoreCase (Windows),
-/// ignoring case by Unicode simple case folding, so a non-ASCII letter's case doesn't make another copy (#4309).
-/// An empty path is never the same as another.
+/// Whether @p a and @p b name the same file. With @p ignoreCase, Windows' rules: '/' is read as '\', and case is
+/// ignored by Unicode simple case folding, so a non-ASCII letter's case doesn't make another copy (#4309). Without it
+/// (Linux), byte for byte: a '\' is part of a name there, not a separator (#5311). An empty path is never the same as
+/// another.
 [[nodiscard]] inline bool samePath(std::string_view a, std::string_view b, bool ignoreCase)
 {
-    return !a.empty() && !b.empty() && Detail::sameText(Detail::comparable(a), Detail::comparable(b), ignoreCase);
+    return !a.empty() && !b.empty() && Detail::sameText(Detail::comparable(a, ignoreCase), Detail::comparable(b, ignoreCase), ignoreCase);
 }
 
 /// Whether @p path lies inside the directory @p directory (at any depth), compared as samePath() does.
 [[nodiscard]] inline bool isInside(std::string_view path, std::string_view directory, bool ignoreCase)
 {
-    std::string dir = Detail::comparable(directory);
-    while (!dir.empty() && dir.back() == '\\')
+    const char separator = ignoreCase ? '\\' : '/';
+    std::string dir = Detail::comparable(directory, ignoreCase);
+    while (!dir.empty() && dir.back() == separator)
     {
         dir.pop_back();
     }
@@ -98,8 +104,8 @@ namespace Detail
     {
         return false;
     }
-    dir += '\\';
-    const std::string file = Detail::comparable(path);
+    dir += separator;
+    const std::string file = Detail::comparable(path, ignoreCase);
     if (file.size() <= dir.size())
     {
         return false;

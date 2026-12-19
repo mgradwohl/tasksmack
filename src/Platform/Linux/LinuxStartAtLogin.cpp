@@ -121,6 +121,23 @@ std::optional<std::string> execValue(std::string_view command)
     {
         return std::nullopt;
     }
+    // A quoted program must end at its closing quote (#5310): runCommand() of a path with a '"' in it reads back as a
+    // program cut at that quote and the rest as arguments, which would start another file. Such a path is refused, so
+    // write() says this copy's path can't be written, before it replaces an existing entry.
+    const std::string_view trimmed = command.substr(command.find_first_not_of(" \t"));
+    if (trimmed.front() == '"')
+    {
+        const std::size_t after = program->size() + 2; // the quotes
+        if (after < trimmed.size() && trimmed[after] != ' ' && trimmed[after] != '\t')
+        {
+            return std::nullopt;
+        }
+    }
+    // The Desktop Entry spec allows no '=' in the executable's name or path (#5312); in an argument it's fine.
+    if (program->contains('='))
+    {
+        return std::nullopt;
+    }
     // The quoting rule: the program in double quotes, \ " ` $ inside it escaped with a backslash.
     std::string quoted = "\"";
     for (const char c : *program)
@@ -302,7 +319,10 @@ std::expected<void, std::string> LinuxStartAtLogin::write(std::string_view comma
         return std::unexpected(std::string(NO_HOME));
     }
     const std::optional<std::string> exec = StartAtLoginEntry::execValue(command);
-    if (!exec.has_value())
+    // A '"' anywhere in this copy's own path (#5310 review): the command line reads its program up to the first quote,
+    // so whatever follows it (a" "/TaskSmack as well as a"b) would start another file. Refused before the entry is
+    // touched, so an existing one stays as it was.
+    if (!exec.has_value() || m_Executable.contains('"'))
     {
         return std::unexpected(std::string("This copy's path can't be written to an autostart entry"));
     }
