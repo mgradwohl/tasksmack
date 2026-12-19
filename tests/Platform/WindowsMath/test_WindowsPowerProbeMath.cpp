@@ -473,14 +473,6 @@ TEST(BatteryStatusTest, APackWithAnUnknownOrRelativeChargeLeavesNoSumButItsRateC
     EXPECT_TRUE(none.hasVoltage) << "volts are volts";
 }
 
-TEST(BatteryStatusTest, TimeToFullComesFromTheChargingRateAsOnLinux)
-{
-    EXPECT_EQ(timeToFullSeconds(30.0, 50.0, -20.0), 3'600U);
-    EXPECT_EQ(timeToFullSeconds(30.0, 50.0, 20.0), 0U) << "discharging";
-    EXPECT_EQ(timeToFullSeconds(30.0, 50.0, -0.05), 0U) << "a trickle gives no estimate";
-    EXPECT_EQ(timeToFullSeconds(50.0, 50.0, -20.0), 0U) << "already full";
-}
-
 // =============================================================================
 // takeNewerPublication: WindowsPowerProbe's take of the battery worker's publication (#3343). A copy
 // that throws (no memory for the battery's strings) must leave the publication to be taken again: marking

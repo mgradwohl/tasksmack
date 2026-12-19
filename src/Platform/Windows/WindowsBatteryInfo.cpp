@@ -166,6 +166,8 @@ BatteryScan scanBatteries(const BatteryDeviceFunctions& api)
     info.relativeCapacity = totals.relativeCapacity;
     info.designWh = totals.designWh;
     info.fullChargeWh = totals.fullChargeWh;
+    info.allFullChargeWh = totals.allFullChargeWh;
+    info.everyFullChargeKnown = totals.everyFullChargeKnown;
     info.healthPercent = totals.healthPercent;
     info.cycleCount = totals.cycleCount;
     return scan;

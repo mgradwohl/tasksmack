@@ -229,6 +229,10 @@ struct BatteryCapacityTotals
     double fullChargeWh = 0.0;
     int healthPercent = -1;
     std::uint64_t cycleCount = 0;
+    /// The full-charge Wh of every battery, for the time to full (#5315): unlike fullChargeWh it has no battery left
+    /// out, so it covers the packs whose charge is in the live sum. Only meaningful when everyFullChargeKnown.
+    double allFullChargeWh = 0.0;
+    bool everyFullChargeKnown = false; ///< Every battery gave a known, positive full-charge capacity in mWh
 };
 
 /// The batteries' capacities combined (#2151), so they describe the same packs as
@@ -242,19 +246,30 @@ struct BatteryCapacityTotals
     totals.relativeCapacity = !batteries.empty();
     std::vector<PackCapacity> capacities;
     capacities.reserve(batteries.size());
+    bool everyFullKnown = !batteries.empty();
     for (const BatteryCapacityReading& battery : batteries)
     {
         totals.cycleCount = std::max(totals.cycleCount, battery.cycleCount);
+        const double fullWh = capacityWh(battery.fullCharged, battery.capabilities); // 0 for relative units too
+        if (fullWh > 0.0)
+        {
+            totals.allFullChargeWh += fullWh;
+        }
+        else
+        {
+            everyFullKnown = false;
+        }
         if ((battery.capabilities & BATTERY_CAPACITY_RELATIVE_BIT) != 0)
         {
             continue;
         }
         totals.relativeCapacity = false;
         capacities.push_back(PackCapacity{
-            .fullCharge = capacityWh(battery.fullCharged, battery.capabilities),
+            .fullCharge = fullWh,
             .design = capacityWh(battery.designed, battery.capabilities),
         });
     }
+    totals.everyFullChargeKnown = everyFullKnown;
     const CombinedCapacity combined = combinePackCapacities(capacities);
     totals.designWh = combined.design;
     totals.fullChargeWh = combined.fullCharge;
@@ -351,17 +366,6 @@ struct BatteryStatusTotals
         }
     }
     return totals;
-}
-
-/// Seconds to full while charging, from the remaining and full-charge Wh and the (negative) charging
-/// rate, as LinuxPowerProbe works it out; 0 (unavailable) unless charging above 0.1 W below full.
-[[nodiscard]] inline std::uint64_t timeToFullSeconds(double chargeNowWh, double chargeFullWh, double powerNowW) noexcept
-{
-    if (!(powerNowW < -0.1) || !(chargeFullWh > chargeNowWh) || chargeNowWh < 0.0)
-    {
-        return 0;
-    }
-    return static_cast<std::uint64_t>(((chargeFullWh - chargeNowWh) / -powerNowW) * 3600.0);
 }
 
 /// Takes @p published (a Domain::WorkerPublication) into @p facts when it is newer than @p takenVersion,

@@ -1,5 +1,6 @@
 #include "WindowsPowerProbe.h"
 
+#include "Domain/BatteryTime.h"
 #include "Domain/Worker.h"
 #include "Platform/PowerTypes.h"
 #include "Platform/ThreadName.h"
@@ -19,7 +20,9 @@
 // clang-format on
 
 #include <chrono>
+#include <cstdint>
 #include <exception>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <utility>
@@ -132,10 +135,26 @@ PowerCounters WindowsPowerProbe::read()
     counters.technology = info.technology;
     counters.manufacturer = info.manufacturer;
     counters.model = info.model;
-    // GetSystemPowerStatus gives no time to full; the rate and the remaining Wh do, as on Linux (#4030)
-    if (counters.state == BatteryState::Charging && m_Capabilities.hasChargeCapacity)
+    // GetSystemPowerStatus gives no time to full; the rate and the remaining Wh do, as on Linux (#4030). Only from this
+    // sample's reading of every battery (#5315): the lasting capability says nothing about whether this read worked, and
+    // one battery's charge and rate against every battery's full capacity is no time.
+    if (counters.state == BatteryState::Charging)
     {
-        counters.timeToFullSec = timeToFullSeconds(counters.chargeNowWh, counters.chargeFullWh, counters.powerNowW);
+        // The full capacity is every battery's, not the display sum that leaves out a pack without both capacities
+        // (#5315): the live charge sums every battery, so the two must cover the same packs, or there's no time
+        const std::optional<std::uint64_t> toFull =
+            Domain::computeBatteryTimeSec(Domain::BatteryTimeKind::ToFull,
+                                          {
+                                              .gaveCharge = counters.gaveCharge && info.everyFullChargeKnown,
+                                              .gaveRate = counters.gaveRate,
+                                              .rateDirectionKnown = counters.rateDirectionKnown,
+                                              .chargeNowWh = counters.chargeNowWh,
+                                              .chargeFullWh = info.allFullChargeWh,
+                                              .powerNowW = counters.powerNowW,
+                                          });
+        counters.timeToFullSec = toFull.value_or(0);
+        counters.timeToFullComputed = true;
+        counters.timeToFullCapacityWh = info.everyFullChargeKnown ? info.allFullChargeWh : 0.0; // what Domain re-checks with
     }
     return counters;
 }
