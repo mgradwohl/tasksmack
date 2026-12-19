@@ -57,7 +57,9 @@ class ProcessPriorityViewRenderTest : public ::testing::Test
         io.DeltaTime = 1.0F / 60.0F;
         // No renderer: let ImGui build and own the font atlas itself.
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-        io.Fonts->AddFontDefault();
+        // Named, not AddFontDefault(): that one picks a font by the style at load time, and ImGui 1.93.1 asserts when a
+        // test then changes the font size it picked by.
+        io.Fonts->AddFontDefaultBitmap();
     }
 
     void TearDown() override

@@ -123,7 +123,9 @@ class SettingsDialogRenderTest : public ::testing::Test
         io.DisplaySize = ImVec2(1600.0F, 900.0F);
         io.DeltaTime = 1.0F / 60.0F;
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures; // ImGui owns the font atlas
-        io.Fonts->AddFontDefault();
+        // Named, not AddFontDefault(): that one picks a font by the style at load time, and ImGui 1.93.1 asserts when a
+        // test then changes the font size it picked by.
+        io.Fonts->AddFontDefaultBitmap();
         SettingsDialog::load(m_State, UserSettings{}, themes());
     }
 
