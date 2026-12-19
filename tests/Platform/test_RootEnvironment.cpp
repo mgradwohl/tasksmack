@@ -12,6 +12,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <csignal>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
@@ -29,6 +30,7 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <sys/fsuid.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -234,6 +236,16 @@ TEST(RootEnvironmentTest, OnlyALocaleNameNotAPathIsKept)
         << "a safe LC_ALL beside an unsafe one: the name is unset, every copy (unsetenv)";
 }
 
+TEST(RootEnvironmentTest, AnEntryWithNoNameIsLeftAlone)
+{
+    // "=value" names nothing: there is no variable to unset, and unsetenv("") would fail.
+    const std::array<const char*, 3> environment{"=C:", "DISPLAY=:0", nullptr};
+    Recorder recorder;
+    const std::vector<std::string> removed = applyTo(environment.data(), RootValues{}, recorder.operations());
+    EXPECT_EQ(std::ranges::find(recorder.unset, ""), recorder.unset.end());
+    EXPECT_EQ(std::ranges::find(removed, ""), removed.end());
+}
+
 TEST(RootEnvironmentTest, OnlyAPlainOrZoneinfoTimeZoneIsKept)
 {
     for (const char* tz : {"UTC", "Europe/Paris", ":Europe/Paris", "/usr/share/zoneinfo/UTC", ":/usr/share/zoneinfo/Asia/Tokyo"})
@@ -356,6 +368,53 @@ TEST_F(XauthorityCopyTest, OpenAsUserRefusesALinkAndNeverBlocksOnAFifo)
         ::close(pipe);
     }
     EXPECT_EQ(::setfsuid(static_cast<uid_t>(-1)), static_cast<int>(::geteuid())) << "the ids are put back";
+}
+
+TEST_F(XauthorityCopyTest, AFileThatGrowsWhileReadIsRefused)
+{
+    // A /proc file reports size 0 to fstat() and reads longer: the size check passes, the read must still stop at the limit.
+    const int status = ::open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(status, 0);
+    EXPECT_EQ(readOwnedFile(status, ::geteuid(), 16), std::nullopt) << "grew past 16 bytes while being read";
+    ::close(status);
+}
+
+TEST_F(XauthorityCopyTest, OpenAsUserRefusesAnAccountThatDoesntExist)
+{
+    const std::filesystem::path cookie = write("cookie", "x");
+    constexpr uid_t NO_SUCH_ACCOUNT = 4000000123U; // no passwd entry has it
+    ASSERT_EQ(::getpwuid(NO_SUCH_ACCOUNT), nullptr);
+    EXPECT_EQ(openAsUser(cookie.string(), NO_SUCH_ACCOUNT), -1);
+}
+
+// A copy that can't be written whole (here a file-size limit, as a full /run would) is removed, never left half written.
+TEST_F(XauthorityCopyTest, ACopyWrittenOnlyInPartIsRemoved)
+{
+    const pid_t child = ::fork();
+    ASSERT_GE(child, 0);
+    if (child == 0)
+    {
+        // The limit makes write() fail with EFBIG past 4 bytes; SIGXFSZ ignored, so it's the error, not the signal.
+        static_cast<void>(std::signal(SIGXFSZ, SIG_IGN));
+        // Only the soft limit is lowered: the inherited hard one stays, as an unprivileged process can't raise it.
+        rlimit small{};
+        if (::getrlimit(RLIMIT_FSIZE, &small) != 0)
+        {
+            ::_exit(2);
+        }
+        small.rlim_cur = std::min<rlim_t>(4, small.rlim_max);
+        if (::setrlimit(RLIMIT_FSIZE, &small) != 0)
+        {
+            ::_exit(2);
+        }
+        const bool refused = !writeXauthorityCopy(m_Dir.string(), 1000, std::string(64, 'c')).has_value();
+        ::_exit(refused ? 0 : 1);
+    }
+    int result = 0;
+    ASSERT_EQ(::waitpid(child, &result, 0), child);
+    ASSERT_TRUE(WIFEXITED(result));
+    EXPECT_EQ(WEXITSTATUS(result), 0) << "1: a partial copy was returned; 2: the limit couldn't be set";
+    EXPECT_TRUE(std::filesystem::is_empty(m_Dir)) << "the partly written copy was removed";
 }
 
 TEST_F(XauthorityCopyTest, TheCopysFolderMustBeTheOwnersAndPrivate)
