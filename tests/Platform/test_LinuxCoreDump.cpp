@@ -5,7 +5,9 @@
 #include "Domain/Utf8Sanitize.h"
 #include "NonAsciiTestNames.h"
 #include "Platform/Linux/LinuxCoreDump.h"
+#include "Platform/Linux/PosixGuards.h"
 #include "Platform/Linux/SyscallTrace.h"
+#include "ScopedTempDir.h"
 
 #include <gtest/gtest.h>
 
@@ -19,6 +21,7 @@
 #include <string_view>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
@@ -178,6 +181,23 @@ TEST(LinuxCoreDumpTest, GcoreRunsTheGdbBesideIt)
     EXPECT_EQ(LinuxCoreDump::gcoreDebuggerPath("/opt/gdb-15/bin/gcore"), "/opt/gdb-15/bin/gdb");
 }
 
+// #5295: the finished dump is reopened without blocking, so a FIFO swapped in at its name is refused (not a regular file)
+// instead of holding the dump's worker in open() for good. Without O_NONBLOCK this open never returns.
+TEST(LinuxCoreDumpTest, TheFinishedDumpsReopenDoesntBlockOnAFifoSwappedIn)
+{
+    // Checked first, so a regression fails here instead of hanging in the open() below.
+    ASSERT_NE(LinuxCoreDump::FINISHED_DUMP_OPEN_FLAGS & O_NONBLOCK, 0);
+    const TestSupport::ScopedTempDir dir("tasksmack_dump_fifo");
+    const std::filesystem::path fifo = dir.path / "core.partial.1";
+    ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+    // POSIX open() is variadic
+    const Posix::FdGuard opened(::open(fifo.c_str(), LinuxCoreDump::FINISHED_DUMP_OPEN_FLAGS));
+    ASSERT_TRUE(opened.valid()) << "a read-only, non-blocking open of a FIFO returns at once";
+    struct stat current = {};
+    ASSERT_EQ(::fstat(opened.get(), &current), 0);
+    EXPECT_FALSE(S_ISREG(current.st_mode)) << "so createDump() refuses it as not the file it made";
+    EXPECT_NE(LinuxCoreDump::FINISHED_DUMP_OPEN_FLAGS & O_NOFOLLOW, 0) << "and still refuses a link";
+}
 } // namespace
 // #4176: run as root, a dump goes only into a folder only root may change, from "/" down: no link, root's, and no
 // group or other write (a sticky /tmp too), so no link can be planted where gcore writes by path.
