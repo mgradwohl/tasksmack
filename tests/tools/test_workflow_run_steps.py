@@ -1015,9 +1015,10 @@ class WindowsReproducibilityCompareTests(unittest.TestCase):
             manifest["inputs"] = {"runner_image": runner_image, "toolset": "14.44"}
         (self.tmp / directory / f"{name}-build-inputs.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    def compare(self, *, same_package: bool, original_image: str | None, rebuilt_image: str | None):
-        self.package("original-dist", b"exe")
-        self.package("dist", b"exe" if same_package else b"other exe")
+    def compare(self, *, same_package: bool, original_image: str | None, rebuilt_image: str | None, zips: bool = True):
+        if zips:
+            self.package("original-dist", b"exe")
+            self.package("dist", b"exe" if same_package else b"other exe")
         self.manifest("original-build-inputs", "a", original_image)
         self.manifest("build-inputs", "b", rebuilt_image)
         # What `shell: pwsh` runs: the step with $ErrorActionPreference set first and the last
@@ -1094,6 +1095,21 @@ class WindowsReproducibilityCompareTests(unittest.TestCase):
             "::warning::TaskSmack-1.0.0-windows-x64.exe is one of build-windows' packages, but this rebuild didn't make it",
             result.stdout,
         )
+        self.assertNotIn("All Windows packages are reproducible", result.stdout)
+
+    def test_no_packages_on_either_side_fails(self):
+        result = self.compare(same_package=True, original_image="image-A", rebuilt_image="image-A", zips=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::warning::No packages to compare (build-windows': 0, this rebuild's: 0)", result.stdout)
+        self.assertNotIn("All Windows packages are reproducible", result.stdout)
+
+    def test_originals_holding_only_the_uninstaller_fail(self):
+        # Uninstall.exe isn't a package, so build-windows' side has none, whatever the rebuild made.
+        (self.tmp / "original-dist" / "Uninstall.exe").write_bytes(b"uninstaller")
+        self.package("dist", b"exe")
+        result = self.compare(same_package=True, original_image="image-A", rebuilt_image="image-A", zips=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::warning::No packages to compare (build-windows': 0, this rebuild's: 1)", result.stdout)
         self.assertNotIn("All Windows packages are reproducible", result.stdout)
 
     def test_the_separate_uninstaller_is_not_a_package(self):
