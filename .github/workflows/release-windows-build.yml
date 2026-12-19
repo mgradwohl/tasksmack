@@ -234,6 +234,25 @@ jobs:
             Write-Host "$($_.Directory.Name)/$($_.Name) $($_.Length) bytes, SHA-256 $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
           }
 
+      - name: Check the ARM64 installer's architecture check comes first
+        # #5309: CPack's own project.nsi, which exists only after the Package step (the Test step runs before it),
+        # read by tests/tools/test_nsis_arch.py's generated-script case: the check's hidden section comes before
+        # every other section, so before "-Core installation" makes the install folder. The case skips without the
+        # variable, so the step fails unless it ran.
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        env:
+          TASKSMACK_NSIS_ARM64_PROJECT: ${{ github.workspace }}/nsis-project/project.nsi
+        run: |
+          $output = python -I tests/tools/test_nsis_arch.py -v ArchGuardTest.test_generated_project_nsi 2>&1
+          $code = $LASTEXITCODE
+          $output | Write-Host
+          if ($code -ne 0) { exit $code }
+          if (-not ($output -match 'test_generated_project_nsi .* ok$')) {
+            Write-Error "test_generated_project_nsi didn't run (skipped?), so the section order wasn't checked."
+            exit 1
+          }
+
       - name: Upload the installer's first pass
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
