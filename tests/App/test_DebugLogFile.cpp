@@ -285,6 +285,25 @@ TEST(DebugLogFileTest, ThePolicysEndFlushesWhatIsLeft)
     EXPECT_TRUE(contentsOf(log).contains("the last line"));
 }
 
+TEST(DebugLogFileTest, ARootLogIsNamedForTheUserWhoInvokedIt)
+{
+    EXPECT_EQ(App::DebugLogFile::rootLogName(std::optional<std::uint32_t>(1000)), "tasksmack-debug-1000.log");
+    EXPECT_EQ(App::DebugLogFile::rootLogName(std::optional<std::uint32_t>(0)), "tasksmack-debug-0.log");
+    EXPECT_EQ(App::DebugLogFile::rootLogName(std::nullopt), "tasksmack-debug-root.log") << "no invoking user known";
+}
+
+TEST(DebugLogFileTest, AnExceptionThatIsNotAnExceptionIsUnknown)
+{
+    App::DebugLogFile::Functions functions;
+    functions.tempFolder = [] -> std::filesystem::path
+    {
+        throw 42; // NOLINT(hicpp-exception-baseclass,bugprone-std-exception-baseclass) - what a catch (...) is for
+    };
+    const auto opened = App::DebugLogFile::open(false, functions);
+    ASSERT_FALSE(opened.has_value());
+    EXPECT_EQ(opened.error(), "unknown error");
+}
+
 TEST(DebugLogFileTest, TheElevatedLogFolderIsTaskSmackLogsUnderProgramData)
 {
     EXPECT_EQ(App::DebugLogFile::elevatedLogFolder(std::filesystem::path("C:") / "ProgramData"),
@@ -495,6 +514,115 @@ TEST(DebugLogFileTest, APlantedLogFileWithItsOwnDaclIsReplaced)
     EXPECT_FALSE(hasUntrustedSibling(App::DebugLogFile::elevatedLogFolder(scratch.programData()))) << "the stale-log delete ran in Logs";
 }
 
+TEST(DebugLogFileTest, NoUserInvokedASessionOnWindows)
+{
+    EXPECT_FALSE(App::DebugLogFile::systemInvokingUid().has_value());
+}
+
+TEST(DebugLogFileTest, ASecurityThatCantBeBuiltOpensNothing)
+{
+    const ScratchFolder scratch;
+    auto functions = functionsIn(scratch);
+    functions.folderSecurity = "this is not an SDDL string";
+    const auto opened = App::DebugLogFile::open(true, functions);
+    ASSERT_FALSE(opened.has_value());
+    EXPECT_TRUE(opened.error().contains("security can't be built")) << opened.error();
+    EXPECT_FALSE(std::filesystem::exists(scratch.programData() / "TaskSmack")) << "nothing was made";
+    EXPECT_FALSE(std::filesystem::exists(scratch.temp() / App::DebugLogFile::FILE_NAME)) << "no fallback to TEMP";
+}
+
+TEST(DebugLogFileTest, AProgramDataFolderThatCantBeOpenedSaysWhichAndWhy)
+{
+    const ScratchFolder scratch;
+    auto functions = functionsIn(scratch);
+    const std::filesystem::path missing = scratch.root() / "NoSuchProgramData";
+    functions.programDataFolder = [missing] // NOLINT(bugprone-exception-escape) - a test's copy of a path
+    {
+        return std::optional(missing);
+    };
+    const auto opened = App::DebugLogFile::open(true, functions);
+    ASSERT_FALSE(opened.has_value());
+    EXPECT_TRUE(opened.error().contains("NoSuchProgramData")) << opened.error();
+    EXPECT_TRUE(opened.error().contains("can't be opened")) << opened.error();
+    EXPECT_FALSE(std::filesystem::exists(missing)) << "never made";
+}
+
+TEST(DebugLogFileTest, ASecureFolderThatCantBeMadeSaysWhy)
+{
+    const ScratchFolder scratch;
+    const auto badSecurity = App::DebugLogFile::secureFolder(scratch.programData() / "TaskSmack", "not an SDDL string");
+    ASSERT_FALSE(badSecurity.has_value());
+    EXPECT_EQ(badSecurity.error(), "its security can't be built");
+    EXPECT_FALSE(std::filesystem::exists(scratch.programData() / "TaskSmack"));
+
+    const std::filesystem::path orphan = scratch.root() / "NoSuchParent" / "TaskSmack";
+    const auto noParent = App::DebugLogFile::secureFolder(orphan, ADMINS_SYSTEM_AND_OWNER);
+    ASSERT_FALSE(noParent.has_value());
+    EXPECT_TRUE(noParent.error().contains("NoSuchParent")) << noParent.error();
+    EXPECT_TRUE(noParent.error().contains("can't be opened")) << noParent.error();
+    EXPECT_FALSE(std::filesystem::exists(orphan.parent_path()));
+}
+
+// A stale log another program holds open without FILE_SHARE_DELETE can't be opened for the delete: an error that names the
+// log, not a write into it and not a fallback to TEMP.
+TEST(DebugLogFileTest, AStaleLogThatCantBeRemovedOpensNothing)
+{
+    const ScratchFolder scratch;
+    const std::filesystem::path logs = App::DebugLogFile::elevatedLogFolder(scratch.programData());
+    std::filesystem::create_directories(logs);
+    const std::filesystem::path log = logs / App::DebugLogFile::FILE_NAME;
+    std::ofstream(log, std::ios::binary) << "a stale log that will not go\n";
+    {
+        const Platform::Windows::UniqueHandle held(CreateFileW(
+            log.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        ASSERT_TRUE(held.valid());
+        const auto opened = App::DebugLogFile::open(true, functionsIn(scratch));
+        ASSERT_FALSE(opened.has_value());
+        EXPECT_TRUE(opened.error().contains(App::DebugLogFile::FILE_NAME)) << opened.error();
+        EXPECT_TRUE(opened.error().contains("can't be checked")) << opened.error();
+    }
+    EXPECT_EQ(contentsOf(log), "a stale log that will not go\n") << "never written to";
+    EXPECT_FALSE(std::filesystem::exists(scratch.temp() / App::DebugLogFile::FILE_NAME)) << "no fallback to TEMP";
+}
+
+/// Holds @p file open with no sharing, so nothing else can open it for DELETE.
+[[nodiscard]] Platform::Windows::UniqueHandle holdExclusively(const std::filesystem::path& file)
+{
+    return Platform::Windows::UniqueHandle(
+        CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+}
+
+// What stands where a folder goes can't be moved aside while another program holds it: an error that names the folder,
+// and no log written. The same for TaskSmack and for Logs under it.
+TEST(DebugLogFileTest, AnEntryThatCantBeMovedAsideOpensNothing)
+{
+    const ScratchFolder scratch;
+    const std::filesystem::path taskSmack = scratch.programData() / "TaskSmack";
+    std::ofstream(taskSmack, std::ios::binary) << "a file where the folder goes\n";
+    {
+        const auto held = holdExclusively(taskSmack);
+        ASSERT_TRUE(held.valid());
+        const auto opened = App::DebugLogFile::open(true, functionsIn(scratch));
+        ASSERT_FALSE(opened.has_value());
+        EXPECT_TRUE(opened.error().contains("TaskSmack")) << opened.error();
+        EXPECT_TRUE(opened.error().contains("can't be opened to move aside")) << opened.error();
+    }
+    std::filesystem::remove(taskSmack);
+
+    std::filesystem::create_directories(taskSmack);
+    const std::filesystem::path logs = App::DebugLogFile::elevatedLogFolder(scratch.programData());
+    std::ofstream(logs, std::ios::binary) << "a file where the folder goes\n";
+    {
+        const auto held = holdExclusively(logs);
+        ASSERT_TRUE(held.valid());
+        const auto opened = App::DebugLogFile::open(true, functionsIn(scratch));
+        ASSERT_FALSE(opened.has_value());
+        EXPECT_TRUE(opened.error().contains("Logs")) << opened.error();
+        EXPECT_TRUE(opened.error().contains("can't be opened to move aside")) << opened.error();
+    }
+    EXPECT_FALSE(std::filesystem::exists(scratch.temp() / App::DebugLogFile::FILE_NAME)) << "no fallback to TEMP";
+}
+
 TEST(DebugLogFileTest, AnUnknownProgramDataFolderOpensNothing)
 {
     const ScratchFolder scratch;
@@ -622,6 +750,26 @@ TEST(DebugLogFileTest, ATaskSmackFolderThatIsAJunctionIsMovedAside)
         contentsOf(App::DebugLogFile::elevatedLogFolder(scratch.programData()) / App::DebugLogFile::FILE_NAME).contains("this run"));
     EXPECT_EQ(contentsOf(target / App::DebugLogFile::FILE_NAME), "a file the user may not change\n") << "untouched";
     EXPECT_EQ(daclOf(target), daclBefore) << "the folder behind the junction isn't secured either";
+}
+
+// A ProgramData that is itself a link is not the system folder #4105 trusts: refused, never followed.
+TEST(DebugLogFileTest, AProgramDataFolderThatIsAJunctionIsNotPlain)
+{
+    const ScratchFolder scratch;
+    const std::filesystem::path link = scratch.root() / "LinkedProgramData";
+    std::filesystem::create_directory(link);
+    const auto made = makeJunction(link, scratch.programData());
+    ASSERT_FALSE(made.has_value()) << made.value_or(std::string());
+    auto functions = functionsIn(scratch);
+    functions.programDataFolder = [link] // NOLINT(bugprone-exception-escape) - a test's copy of a path
+    {
+        return std::optional(link);
+    };
+    const auto opened = App::DebugLogFile::open(true, functions);
+    removeJunction(link); // before anything can remove_all through it
+    ASSERT_FALSE(opened.has_value());
+    EXPECT_TRUE(opened.error().contains("isn't a plain folder")) << opened.error();
+    EXPECT_FALSE(std::filesystem::exists(scratch.programData() / "TaskSmack")) << "nothing made behind the link";
 }
 
 // A plain file planted at %ProgramData%\TaskSmack: opened for DELETE whatever it is, moved aside, a fresh folder made in
