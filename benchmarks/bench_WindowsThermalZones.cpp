@@ -22,12 +22,15 @@ namespace Zones = Platform::WindowsThermalZones;
 
 void bmOpenEachSample(benchmark::State& state)
 {
+    // The function table is built once, before the loop, as the old read's was; each sample's reader takes a copy of
+    // it (captureless lambdas, so no allocation), which leaves the PDH work as what the case times
+    const Zones::QueryFunctions fns = Zones::systemQueryFunctions();
     std::vector<Zones::ZoneSample> zones;
     for (auto _ : state)
     {
         zones.clear();
         // A reader that lives one sample: opens the query, adds the counter, collects once, and closes it
-        Zones::ZoneReader reader(Zones::systemQueryFunctions());
+        Zones::ZoneReader reader(fns);
         std::uint32_t status = reader.read(zones);
         benchmark::DoNotOptimize(status);
         benchmark::DoNotOptimize(zones);
