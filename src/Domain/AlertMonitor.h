@@ -129,6 +129,9 @@ struct AlertPublication
     std::uint64_t version = 0;
     std::vector<AlertRecord> records; ///< Oldest first, at most AlertMonitor::MAX_RECORDS
     std::size_t activeCount = 0;
+    /// The kinds this machine has nothing to read for (#5296): no CPU temperature sensor (all of Windows, and a Linux
+    /// VM or container without one). Such an alert can be on, and can never start. False until a sampler has looked.
+    std::array<bool, ALERT_KIND_COUNT> unreadable{};
 };
 
 class AlertMonitor
@@ -148,6 +151,10 @@ class AlertMonitor
 
     /// A reading of the machine's CPU, memory or CPU temperature (none: not read). @return Whether the list changed.
     bool observe(AlertKind kind, std::chrono::steady_clock::time_point now, std::optional<double> value) TS_EXCLUDES(m_Mutex);
+
+    /// Whether this machine has a source for @p kind, from its sampler once it has looked (#5296): published as
+    /// AlertPublication::unreadable. @return Whether that changed.
+    bool noteSource(AlertKind kind, bool found) TS_EXCLUDES(m_Mutex);
 
     /// Every process's newest snapshot. @return Whether the list changed.
     bool observeProcesses(std::chrono::steady_clock::time_point now, std::span<const ProcessSnapshot> processes) TS_EXCLUDES(m_Mutex);

@@ -17,6 +17,9 @@ namespace App::AlertText
 /// The unit after a threshold: "%" or "°C".
 [[nodiscard]] const char* kindUnit(Domain::AlertKind kind) noexcept;
 
+/// Why an alert of @p kind can't start on this machine, under its row in the Alerts dialog (#5296).
+[[nodiscard]] const char* unreadableNote(Domain::AlertKind kind) noexcept;
+
 /// "CPU at or over 90% for 1m"; a process's: "make (4242): CPU at or over 50% for 1m". Always valid UTF-8.
 [[nodiscard]] std::string whatText(const Domain::AlertRecord& record);
 

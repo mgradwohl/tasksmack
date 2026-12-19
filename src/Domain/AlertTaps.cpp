@@ -48,9 +48,12 @@ std::shared_ptr<AlertTap> makeSensorAlertTap(std::shared_ptr<const SensorModel> 
             const bool fresh = publication->version != seen;
             seen = publication->version;
             const HomedSensor* const sensor = fresh ? cpuTemperature(publication->homes) : nullptr;
-            return monitor->observe(AlertKind::CpuTemperature,
-                                    std::chrono::steady_clock::now(),
-                                    sensor != nullptr ? std::optional(sensor->reading.value) : std::nullopt);
+            // A fresh sample with no CPU temperature in it: this machine reads none, which the Alerts dialog says (#5296).
+            const bool sourceChanged = fresh && monitor->noteSource(AlertKind::CpuTemperature, sensor != nullptr);
+            const bool listChanged = monitor->observe(AlertKind::CpuTemperature,
+                                                      std::chrono::steady_clock::now(),
+                                                      sensor != nullptr ? std::optional(sensor->reading.value) : std::nullopt);
+            return sourceChanged || listChanged;
         });
 }
 
