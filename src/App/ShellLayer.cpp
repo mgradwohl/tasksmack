@@ -573,6 +573,15 @@ void ShellLayer::onSDLEvent(SDL_Event* event)
     {
         m_MinimumSizeDisplayId = 0;
     }
+    // The focus going is passed on as it happens, not at the next frame (#5289): frames can pause while events still come
+    // (graphics recovery, a long frame), and a banner ending in that gap would otherwise count as seen. SDL updates the
+    // window's focus before it sends the event, so the host's answer is already the new one. A gain waits for onUpdate(),
+    // where it also says the alerts are seen: late, that only keeps an icon a moment longer.
+    if (event != nullptr && event->type == SDL_EVENT_WINDOW_FOCUS_LOST && m_HadInputFocus && !m_Host->windowHasInputFocus())
+    {
+        m_HadInputFocus = false;
+        m_Panels.alertWindowFocusChanged(false);
+    }
 }
 
 void ShellLayer::onHiddenUpdate()
@@ -582,11 +591,15 @@ void ShellLayer::onHiddenUpdate()
     // wait for the first frame, which the loop always draws; the panels adopt the newest publication
     // when they next draw; and the rest follows input, which a hidden window doesn't get.
     m_Panels.updateWhileHidden();
-    // A window minimized while it had the focus can come here before onUpdate() sees the focus go: restoring it to the
-    // front must still count as gaining it, so an alert that came while it was hidden is seen then (#5240).
-    if (!m_Host->windowHasInputFocus())
+    // A hidden window's alerts aren't seen, whatever SDL says of its focus: a window minimized while it had the focus can
+    // come here before onUpdate() sees the focus go, and turning the display off hides it with SDL's focus left set.
+    // Restoring it to the front must still count as gaining it, so an alert that came while it was hidden is seen then
+    // (#5240), and the notifier must not keep "focused" while the window is away: an alert's banner ending now is one the
+    // user has not seen (#5289).
+    if (m_HadInputFocus)
     {
         m_HadInputFocus = false;
+        m_Panels.alertWindowFocusChanged(false);
     }
 }
 
@@ -631,6 +644,8 @@ void ShellLayer::onUpdate(float deltaTime)
     if (const bool focused = m_Host->windowHasInputFocus(); focused != m_HadInputFocus)
     {
         m_HadInputFocus = focused;
+        // First, so a banner that ends after the seen() below, or any time while focused, takes its icon away (#5289).
+        m_Panels.alertWindowFocusChanged(focused);
         if (focused)
         {
             m_Panels.alertNotificationsSeen();

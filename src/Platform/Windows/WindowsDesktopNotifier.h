@@ -7,8 +7,8 @@
 // Windows keeps the notification in its notification center only while the icon is there (#5240), so the icon stays
 // until the user has seen it: until they click the notification or the icon, which brings TaskSmack's window to the
 // front, until TaskSmack's window gets the input focus (seen()), or until the notifier goes. A banner that times out or
-// is dismissed leaves it. One notification on screen at a time: the next waits until the one on screen has gone, or for
-// ICON_LIFETIME when Windows never says so.
+// is dismissed leaves it, unless the window has the input focus then (#5289). One notification on screen at a time:
+// the next waits until the one on screen has gone, or for ICON_LIFETIME when Windows never says so.
 
 #ifdef _WIN32
 
@@ -71,6 +71,10 @@ class WindowsDesktopNotifier final : public IDesktopNotifier
     /// the icon's thread and doesn't wait, so the UI thread calls it; nothing happens before the first notification.
     void seen() noexcept override;
 
+    /// Keeps whether TaskSmack's window has the input focus (#5289): a banner that ends while it has, with none waiting,
+    /// takes the icon away as seen() does, since the user is looking at TaskSmack. A flag only; never blocks.
+    void windowFocusChanged(bool focused) noexcept override;
+
   private:
     [[nodiscard]] std::expected<void, std::string> startLocked();
     /// The icon's window is still there, on m_Thread: not closed from outside, and its thread still runs (#5140).
@@ -83,7 +87,8 @@ class WindowsDesktopNotifier final : public IDesktopNotifier
     /// The icon's, on m_Thread. Changed only under m_Mutex; atomic so that seen() reads it without m_Mutex, which notify()
     /// holds while it waits on the icon's thread.
     std::atomic<HWND> m_Window = nullptr;
-    std::jthread m_Thread; ///< Runs m_Window's messages; joined by the destructor, which closes the window first
+    std::atomic<bool> m_WindowFocused = false; ///< Set by the UI thread, read by m_Thread; declared before it, which ends first
+    std::jthread m_Thread;                     ///< Runs m_Window's messages; joined by the destructor, which closes the window first
 };
 
 } // namespace Platform::Windows

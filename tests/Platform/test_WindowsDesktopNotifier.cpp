@@ -195,6 +195,44 @@ TEST_F(WindowsDesktopNotifierTest, SeenTakesTheIconAway)
               (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY, NIM_MODIFY, NIM_DELETE, NIM_ADD, NIM_SETVERSION, NIM_MODIFY}));
 }
 
+// #5289: being in TaskSmack's window counts as seeing the alert: the banner ending while it has the focus takes the icon
+// away, once the ones waiting have been shown.
+TEST_F(WindowsDesktopNotifierTest, ABannerThatEndsWhileFocusedTakesTheIconAway)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    notifier.windowFocusChanged(true);
+    ASSERT_TRUE(notifier.notify({.title = "One", .text = "1"}).has_value());
+    ASSERT_TRUE(notifier.notify({.title = "Two", .text = "2"}).has_value());
+    sendIconEvent(NIN_BALLOONTIMEOUT);
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY})) << "Two is still to be shown";
+    sendIconEvent(NIN_BALLOONHIDE);
+    EXPECT_EQ(messages().back(), NIM_DELETE);
+    EXPECT_EQ(fake().shown, 0) << "the window is not brought up";
+    ASSERT_TRUE(notifier.notify({.title = "Three", .text = "3"}).has_value());
+    EXPECT_EQ(messages().back(), NIM_MODIFY);
+    SendMessageW(iconWindow(), WM_TIMER, 1, 0); // the lifetime ends it the same way
+    EXPECT_EQ(messages().back(), NIM_DELETE);
+}
+
+// #5289: one that ends while the window is elsewhere is waiting for the user to come back (#5240), also after a focus the
+// window has since lost.
+TEST_F(WindowsDesktopNotifierTest, ABannerThatEndsUnfocusedKeepsTheIconUntilSeen)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    notifier.windowFocusChanged(true);
+    notifier.windowFocusChanged(false);
+    ASSERT_TRUE(notifier.notify({.title = "One", .text = "1"}).has_value());
+    sendIconEvent(NIN_BALLOONTIMEOUT);
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY})) << "no NIM_DELETE";
+    notifier.seen(); // the window gaining the focus
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (messages().back() != static_cast<DWORD>(NIM_DELETE) && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(messages().back(), NIM_DELETE);
+}
+
 TEST_F(WindowsDesktopNotifierTest, OnlySoManyWaitAndAClickForgetsThem)
 {
     WindowsDesktopNotifier notifier(FAKES);

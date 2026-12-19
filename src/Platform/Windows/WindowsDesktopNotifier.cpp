@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cwchar>
@@ -103,8 +104,12 @@ template<std::size_t Size> void copyText(wchar_t (&to)[Size], std::wstring_view 
 class NotificationIcon
 {
   public:
-    NotificationIcon(HWND window, const WindowsDesktopNotifier::Calls& calls)
-        : m_Window(window), m_Calls(calls), m_Small(loadAppIcon(SM_CXSMICON, SM_CYSMICON)), m_Large(loadAppIcon(SM_CXICON, SM_CYICON))
+    NotificationIcon(HWND window, const WindowsDesktopNotifier::Calls& calls, const std::atomic<bool>& windowFocused)
+        : m_Window(window),
+          m_Calls(calls),
+          m_WindowFocused(&windowFocused),
+          m_Small(loadAppIcon(SM_CXSMICON, SM_CYSMICON)),
+          m_Large(loadAppIcon(SM_CXICON, SM_CYICON))
     {}
 
     /// Shows @p text at once when none is on screen, on the icon kept for an earlier one if it is there; or keeps it until
@@ -128,7 +133,8 @@ class NotificationIcon
     }
 
     /// The notification on screen has gone, or ICON_LIFETIME has passed: the next one waiting. With none, the icon stays,
-    /// and so the notification center's entry, until the user has seen it (#5240).
+    /// and so the notification center's entry, until the user has seen it (#5240): unless TaskSmack's window has the input
+    /// focus, where they are seeing it now (#5289).
     void next() noexcept
     {
         m_OnScreen = false;
@@ -142,6 +148,10 @@ class NotificationIcon
             {
                 return;
             }
+        }
+        if (m_WindowFocused->load())
+        {
+            seen();
         }
     }
 
@@ -251,6 +261,7 @@ class NotificationIcon
 
     HWND m_Window;
     WindowsDesktopNotifier::Calls m_Calls;
+    const std::atomic<bool>* m_WindowFocused; ///< The notifier's: set from the UI thread
     UniqueIcon m_Small;
     UniqueIcon m_Large;
     std::array<IconText, MAX_WAITING> m_Waiting; ///< Oldest first; no allocation, so the window procedure can't throw
@@ -315,7 +326,9 @@ LRESULT CALLBACK iconWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
     return window;
 }
 
-void runIconThread(const WindowsDesktopNotifier::Calls& calls, std::promise<std::expected<HWND, DWORD>> started)
+void runIconThread(const WindowsDesktopNotifier::Calls& calls,
+                   const std::atomic<bool>& windowFocused,
+                   std::promise<std::expected<HWND, DWORD>> started)
 {
     static_cast<void>(setCurrentThreadName(NOTIFICATION_THREAD_NAME));
     const std::expected<HWND, DWORD> window = createIconWindow();
@@ -324,7 +337,7 @@ void runIconThread(const WindowsDesktopNotifier::Calls& calls, std::promise<std:
         started.set_value(window);
         return;
     }
-    NotificationIcon icon(*window, calls);
+    NotificationIcon icon(*window, calls, windowFocused);
     SetWindowLongPtrW(*window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&icon));
     started.set_value(window);
     MSG message{};
@@ -402,13 +415,19 @@ void WindowsDesktopNotifier::seen() noexcept
     }
 }
 
+void WindowsDesktopNotifier::windowFocusChanged(bool focused) noexcept
+{
+    m_WindowFocused = focused; // read by the icon's thread when a banner ends; no message, no wait
+}
+
 std::expected<void, std::string> WindowsDesktopNotifier::startLocked()
 {
     std::promise<std::expected<HWND, DWORD>> started;
     std::future<std::expected<HWND, DWORD>> answer = started.get_future();
     try
     {
-        m_Thread = std::jthread([calls = m_Calls, started = std::move(started)] mutable { runIconThread(calls, std::move(started)); });
+        m_Thread = std::jthread([calls = m_Calls, &windowFocused = m_WindowFocused, started = std::move(started)] mutable
+                                { runIconThread(calls, windowFocused, std::move(started)); });
     }
     catch (const std::system_error& error)
     {

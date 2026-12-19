@@ -34,6 +34,12 @@ class IDesktopNotifier
     /// notification center only while its icon is there. Never blocks, so the UI thread calls it.
     virtual void seen() noexcept
     {}
+
+    /// Whether TaskSmack's window has the input focus now (#5289). Being in the window counts as seeing an alert: Windows
+    /// takes away what it kept for one whose banner ends while this is true. Never blocks, a flag only, so the UI thread
+    /// calls it on every change; no-op by default, so Linux is unchanged.
+    virtual void windowFocusChanged(bool /*focused*/) noexcept
+    {}
 };
 
 } // namespace Platform
