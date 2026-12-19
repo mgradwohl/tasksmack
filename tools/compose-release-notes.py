@@ -83,8 +83,33 @@ def verify_files(assets: list[str]) -> str:
     return "The `.bundle` files"
 
 
+_DOWNLOAD_NAME = re.compile(r"`(TaskSmack-[^`\s]+)`")
+
+
+def _attached_rows_only(guide: str, assets: list[str]) -> str:
+    """The guide with every table row dropped whose "Download this" cell names files none of which the release
+    carries (#5307): a 0.11.x patch's notes, composed from main's template, would otherwise list the RPMs that
+    started in 0.12.0. A row naming no file is kept; a guide left with no download row at all is an error."""
+    attached = set(assets)
+    kept: list[str] = []
+    rows = 0
+    for line in _lines(guide):
+        cells = line.split("|")
+        # "| who | download this | notes |" splits into ["", who, download, notes, ""].
+        names = _DOWNLOAD_NAME.findall(cells[2]) if line.startswith("|") and len(cells) >= 4 else []
+        if names:
+            if not attached.intersection(names):
+                continue
+            rows += 1
+        kept.append(line)
+    if rows == 0:
+        raise CompositionError("none of the guide's downloads is attached to the release")
+    return "\n".join(kept)
+
+
 def render_guide(template: str, version: str, assets: list[str]) -> str:
-    """The download guide for `version`: the template's leading comment dropped, its fields filled."""
+    """The download guide for `version`: the template's leading comment dropped, its fields filled, and only the
+    rows for downloads the release carries."""
     values = {"VERSION": version, "VERIFY_FILES": verify_files(assets)}
     text = _LEADING_COMMENT.sub("", template, count=1)
 
@@ -94,7 +119,7 @@ def render_guide(template: str, version: str, assets: list[str]) -> str:
             raise CompositionError(f"the template has an unknown field {{{{{name}}}}}")
         return values[name]
 
-    return _TEMPLATE_FIELD.sub(fill, text).strip()
+    return _attached_rows_only(_TEMPLATE_FIELD.sub(fill, text), assets).strip()
 
 
 def _anchor(header: str) -> str:
