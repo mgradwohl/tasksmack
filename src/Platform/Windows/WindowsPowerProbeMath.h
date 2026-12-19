@@ -353,17 +353,6 @@ struct BatteryStatusTotals
     return totals;
 }
 
-/// Seconds to full while charging, from the remaining and full-charge Wh and the (negative) charging
-/// rate, as LinuxPowerProbe works it out; 0 (unavailable) unless charging above 0.1 W below full.
-[[nodiscard]] inline std::uint64_t timeToFullSeconds(double chargeNowWh, double chargeFullWh, double powerNowW) noexcept
-{
-    if (!(powerNowW < -0.1) || !(chargeFullWh > chargeNowWh) || chargeNowWh < 0.0)
-    {
-        return 0;
-    }
-    return static_cast<std::uint64_t>(((chargeFullWh - chargeNowWh) / -powerNowW) * 3600.0);
-}
-
 /// Takes @p published (a Domain::WorkerPublication) into @p facts when it is newer than @p takenVersion,
 /// and advances @p takenVersion to it. All or nothing: the value is copied first, and only once that has
 /// succeeded is it moved into @p facts and the version marked taken. A copy that throws (no memory for

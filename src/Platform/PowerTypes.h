@@ -48,6 +48,10 @@ struct PowerCounters
     // Remaining time estimates in seconds (or 0 if unavailable)
     std::uint64_t timeToEmptySec = 0;
     std::uint64_t timeToFullSec = 0;
+    // Whether the probe worked that estimate out from the charge and the rate, not took it from the OS (#5315). A computed
+    // one is checked against the reading it came from (Domain/BatteryTime.h) and dropped when that was partial.
+    bool timeToEmptyComputed = false;
+    bool timeToFullComputed = false;
 
     // Voltage (mV)
     std::uint64_t voltageNowMv = 0;

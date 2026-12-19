@@ -601,6 +601,32 @@ TEST_F(WindowsBatteryInfoTest, ProbeChargingReportsANegativeRateAndATimeToFull)
     EXPECT_EQ(counters.timeToFullSec, 1'704U);
     EXPECT_EQ(counters.timeToEmptySec, 0U);
     EXPECT_TRUE(probe.capabilities().hasTimeEstimates) << "the time to full is one";
+    EXPECT_TRUE(counters.timeToFullComputed) << "worked out here, so Domain checks it against the reading";
+}
+
+// #5315: the charging setup with the second battery's status failing gives no computed time, not the first battery's
+// charge and rate against both batteries' full capacity; the next whole reading gives one again
+TEST_F(WindowsBatteryInfoTest, ProbeChargingWithASecondBatteryThatFailsGivesNoTimeToFull)
+{
+    fake().paths.emplace_back(LR"(\\?\acpi#pnp0c0a#2#{72631e54-78a4-11d0-bcf7-00aa00b7b32a})");
+    fake().acLineStatus = 1;
+    fake().batteryFlag = BATTERY_FLAG_CHARGING;
+    fake().batteryLifeTime = 0xFFFFFFFF;
+    fake().rate = 20'000;
+    fake().secondRate = 3'000;
+    WindowsPowerProbe probe(fakes(), &fakeGetSystemPowerStatus);
+    const PowerCounters whole = probe.read();
+    ASSERT_EQ(whole.state, BatteryState::Charging);
+    EXPECT_GT(whole.timeToFullSec, 0U) << "both batteries read";
+
+    fake().secondStatusError = ERROR_GEN_FAILURE;
+    const PowerCounters partial = probe.read();
+    EXPECT_FALSE(partial.gaveRate || partial.gaveCharge);
+    EXPECT_EQ(partial.timeToFullSec, 0U);
+    EXPECT_TRUE(probe.capabilities().hasChargeCapacity) << "the capability lasts; this reading is what failed";
+
+    fake().secondStatusError = 0;
+    EXPECT_GT(probe.read().timeToFullSec, 0U) << "recovered";
 }
 
 TEST_F(WindowsBatteryInfoTest, ProbeSumsTwoBatteriesStatusAndKeepsTheFirstOnesVoltage)

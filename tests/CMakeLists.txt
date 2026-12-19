@@ -821,6 +821,7 @@ set(COMMON_TEST_SOURCES
     Domain/test_ProcessConnections.cpp
     Domain/test_ProcessSecurity.cpp
     Domain/test_ProcessMemoryMap.cpp  # a memory map's totals by kind and file (#3089)
+    Domain/test_BatteryTime.cpp # the shared validity check for a computed battery time (#5315)
     Domain/test_Numeric.cpp
     Domain/test_SingleLineText.cpp
     Domain/test_Utf8Sanitize.cpp

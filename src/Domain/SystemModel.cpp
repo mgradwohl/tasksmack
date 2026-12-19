@@ -1,5 +1,6 @@
 #include "SystemModel.h"
 
+#include "BatteryTime.h"
 #include "DeferredProbe.h"
 #include "History.h"
 #include "NumaNodes.h"
@@ -1069,6 +1070,11 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
     {
         return value > 0 ? std::optional(value) : std::nullopt;
     };
+    // The probe's computed time, when the reading it came from passes the shared check
+    const auto computeValidTime = [&seconds](std::uint64_t value, BatteryTimeKind kind, const BatteryTimeInputs& inputs)
+    {
+        return computeBatteryTimeSec(kind, inputs).has_value() ? seconds(value) : std::nullopt;
+    };
 
     // Basic state
     status.isCharging = (counters.state == Platform::BatteryState::Charging);
@@ -1102,8 +1108,20 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
     status.healthPercent = percent(counters.healthPercent);
 
     // Time estimates
-    status.timeToEmptySec = seconds(counters.timeToEmptySec);
-    status.timeToFullSec = seconds(counters.timeToFullSec);
+    // A time the probe worked out from the charge and the rate holds only while that reading was whole (#5315); one the
+    // OS gave is kept as it is
+    const BatteryTimeInputs timeInputs{
+        .gaveCharge = counters.gaveCharge,
+        .gaveRate = counters.gaveRate,
+        .rateDirectionKnown = counters.rateDirectionKnown,
+        .chargeNowWh = counters.chargeNowWh,
+        .chargeFullWh = counters.chargeFullWh,
+        .powerNowW = counters.powerNowW,
+    };
+    status.timeToEmptySec = counters.timeToEmptyComputed ? computeValidTime(counters.timeToEmptySec, BatteryTimeKind::ToEmpty, timeInputs)
+                                                         : seconds(counters.timeToEmptySec);
+    status.timeToFullSec = counters.timeToFullComputed ? computeValidTime(counters.timeToFullSec, BatteryTimeKind::ToFull, timeInputs)
+                                                       : seconds(counters.timeToFullSec);
 
     // Battery details
     status.technology = counters.technology;
