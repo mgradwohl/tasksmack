@@ -214,6 +214,21 @@ jobs:
           }
 
           $failed = $false
+          # The loop below goes over what this rebuild made, so an original it didn't make would never be compared:
+          # each of build-windows' packages (the .zip and the first-pass installer, not the separate Uninstall.exe)
+          # must be among the rebuild's, and neither side may have none (#5308).
+          $originalPackages = @(Get-ChildItem original-dist/* -File -Include *.zip, *.exe | Where-Object Name -ne 'Uninstall.exe' | ForEach-Object Name)
+          $rebuiltPackages = @(Get-ChildItem dist/* -File -Include *.zip, *.exe | ForEach-Object Name)
+          if ($originalPackages.Count -eq 0 -or $rebuiltPackages.Count -eq 0) {
+            Write-Host "::warning::No packages to compare (build-windows': $($originalPackages.Count), this rebuild's: $($rebuiltPackages.Count)) -- treating it as a reproducibility failure."
+            $failed = $true
+          }
+          foreach ($name in $originalPackages) {
+            if ($name -notin $rebuiltPackages) {
+              Write-Host "::warning::$name is one of build-windows' packages, but this rebuild didn't make it -- treating it as a reproducibility failure."
+              $failed = $true
+            }
+          }
           foreach ($rebuiltZip in Get-ChildItem dist/* -File) {
             $orig = Join-Path "original-dist" $rebuiltZip.Name
             if (-not (Test-Path -LiteralPath $orig -PathType Leaf)) {
