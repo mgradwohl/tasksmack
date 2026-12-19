@@ -1819,6 +1819,53 @@ class PublishWingetChecksBeforeSubmitTests(unittest.TestCase):
         script = find_step(self.release, "Build and check the manifests with wingetcreate update", job="rehearse-winget").run
         self.assertIn("-CompareDir $templates", script)
 
+    def run_the_check_call(self, template_exit: int) -> subprocess.CompletedProcess:
+        """#5306: the step's lines from the template build to the checker's call, under pwsh, with the template build's
+        exit code fixed and the checker replaced by a script with its real param() block that prints what bound. An
+        array splat once passed '-CompareDir' as a positional value, so the checker stopped at binding."""
+        script = find_step(self.release, "Submit the update to winget-pkgs", job="publish-winget").run
+        start = script.index("$templates = Join-Path")
+        end = script.index("@compare", script.index("repo/tools/check-winget-manifests.ps1")) + len("@compare")
+        lines = script[start:end].splitlines()
+        build = next(i for i, line in enumerate(lines) if "& repo/tools/winget-manifest.ps1" in line)
+        lines[build] = f"$global:LASTEXITCODE = {template_exit}"
+        checker = (REPO / "tools" / "check-winget-manifests.ps1").read_text(encoding="utf-8")
+        params = re.search(r"^param\(.*?^\)", checker, re.S | re.M)
+        self.assertIsNotNone(params, "the checker's param() block wasn't found")
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "check-winget-manifests.ps1"
+            stub.write_text(
+                params.group(0)
+                + "\n'bound: ' + (($PSBoundParameters.Keys | Sort-Object) -join ',')\n'compare: ' + $CompareDir\n",
+                encoding="utf-8",
+            )
+            body = "\n".join(lines).replace("& repo/tools/check-winget-manifests.ps1", f"& '{stub}'")
+            step = Path(tmp) / "step.ps1"
+            step.write_text(
+                "$ErrorActionPreference = 'stop'\n$version = '0.12.0'\n$dirs = @('manifests')\n" + body + "\n",
+                encoding="utf-8",
+            )
+            env = dict(os.environ, RUNNER_TEMP=tmp, TAG="v0.12.0", GITHUB_REPOSITORY="o/r",
+                       WINGETCREATE_MANIFEST_VERSION="1.12.0")
+            return subprocess.run(
+                [PWSH, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", f". '{step}'"],
+                capture_output=True, text=True, env=env, check=False,
+            )
+
+    @unittest.skipUnless(PWSH, "pwsh is not on PATH")
+    def test_a_built_template_reaches_the_checker_by_name(self):
+        result = self.run_the_check_call(0)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("CompareDir", result.stdout.split("bound: ", 1)[1].splitlines()[0])
+        self.assertRegex(result.stdout, r"compare: .*winget-templates.manifests.t.TaskSmack.TaskSmack.0\.12\.0")
+
+    @unittest.skipUnless(PWSH, "pwsh is not on PATH")
+    def test_a_failed_template_build_calls_the_checker_without_a_comparison(self):
+        result = self.run_the_check_call(1)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertNotIn("CompareDir", result.stdout.split("bound: ", 1)[1].splitlines()[0])
+        self.assertIn("compare: \n", result.stdout + "\n")
+
 
 class ReleaseConfigurationBuiltBeforeTheTagTests(unittest.TestCase):
     """#4349: the Windows benchmarks and the ARM64 release builds compile in nightly CI, not first on the tag."""
