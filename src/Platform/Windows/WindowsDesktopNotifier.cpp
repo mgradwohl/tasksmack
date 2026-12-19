@@ -345,6 +345,13 @@ void runIconThread(const WindowsDesktopNotifier::Calls& calls,
     {
         DispatchMessageW(&message);
     }
+    // The loop ended by WM_QUIT from the notifier, or by the window's own close. Either way the icon and the window go
+    // here, on the thread that owns them; a window already destroyed has taken its icon with it.
+    icon.remove();
+    if (IsWindow(*window) != FALSE && GetWindowThreadProcessId(*window, nullptr) == GetCurrentThreadId())
+    {
+        DestroyWindow(*window);
+    }
 }
 
 BOOL CALLBACK showIfOwnWindow(HWND window, LPARAM /*param*/) noexcept
@@ -388,7 +395,12 @@ std::wstring notificationText(std::string_view text, std::size_t capacity)
 }
 
 WindowsDesktopNotifier::WindowsDesktopNotifier()
-    : WindowsDesktopNotifier(Calls{.notifyIcon = &Shell_NotifyIconW, .showApp = &showAppWindow})
+    : WindowsDesktopNotifier(Calls{
+          .notifyIcon = &Shell_NotifyIconW,
+          .showApp = &showAppWindow,
+          .postThreadMessage = &PostThreadMessageW,
+          .postMessage = &PostMessageW,
+      })
 {}
 
 WindowsDesktopNotifier::WindowsDesktopNotifier(const Calls& calls) : m_Calls(calls)
@@ -396,9 +408,13 @@ WindowsDesktopNotifier::WindowsDesktopNotifier(const Calls& calls) : m_Calls(cal
 
 WindowsDesktopNotifier::~WindowsDesktopNotifier()
 {
-    if (HWND window = m_Window.load(); window != nullptr)
+    // Only the thread this notifier owns is signalled, never m_Window: a window closed from outside leaves its handle
+    // here, and Windows can give it to an unrelated window (#5317). The thread id can't be reused while m_Thread's handle
+    // is open; one that has ended is not signalled. The thread takes the icon and its window away as its loop ends, and
+    // m_Thread, the first member to go, then joins it.
+    if (m_Thread.joinable() && WaitForSingleObject(m_Thread.native_handle(), 0) == WAIT_TIMEOUT)
     {
-        PostMessageW(window, WM_CLOSE, 0, 0); // takes the icon away and ends the thread, which m_Thread then joins
+        m_Calls.postThreadMessage(GetThreadId(m_Thread.native_handle()), WM_QUIT, 0, 0);
     }
 }
 
@@ -411,7 +427,7 @@ void WindowsDesktopNotifier::seen() noexcept
     DWORD pid = 0;
     if (window != nullptr && GetWindowThreadProcessId(window, &pid) != 0 && pid == GetCurrentProcessId())
     {
-        PostMessageW(window, WM_NOTIFICATIONS_SEEN, 0, 0);
+        m_Calls.postMessage(window, WM_NOTIFICATIONS_SEEN, 0, 0);
     }
 }
 
@@ -459,7 +475,7 @@ void WindowsDesktopNotifier::forgetWindowLocked() noexcept
     if (m_Thread.joinable())
     {
         // Its own quit too: a window closed before its thread set it up goes to DefWindowProcW, which posts none.
-        PostThreadMessageW(GetThreadId(m_Thread.native_handle()), WM_QUIT, 0, 0);
+        m_Calls.postThreadMessage(GetThreadId(m_Thread.native_handle()), WM_QUIT, 0, 0);
         m_Thread.join();
     }
 }
