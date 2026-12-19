@@ -1,8 +1,10 @@
 #include "WindowsImageFile.h"
 
+#include "OrdinalCase.h"
 #include "Platform/ImageReadRefusal.h"
 #include "Platform/PeImageMatch.h"
 #include "WinString.h"
+#include "WindowsCoTaskMem.h"
 #include "WindowsHandles.h"
 #include "WindowsHeldFileVersion.h"
 #include "WindowsLocalNtFile.h"
@@ -18,8 +20,9 @@
 #endif
 #include <windows.h> // NOLINT(misc-include-cleaner) - umbrella header; symbols reside in sub-headers
 #include <aclapi.h>   // GetSecurityInfo (whoCouldHavePlaced())
-#include <appmodel.h> // GetPackageFullName (isPackagedProcess())
+#include <appmodel.h> // GetPackageFullName, GetPackagePathByFullName (isPackagedProcess(), packageInstallFolder())
 #include <psapi.h>    // GetMappedFileNameW (K32GetMappedFileNameW, in kernel32)
+#include <shlobj.h>   // SHGetKnownFolderPath (programFilesFolder())
 #include <winternl.h> // PROCESS_BASIC_INFORMATION (the PEB's address, #4075)
 #include <winver.h>   // VerQueryValueW
 // clang-format on
@@ -527,6 +530,8 @@ ImageFileFunctions systemImageFileFunctions() noexcept
         .refusalEvidence = nullptr,
         .identificationToken = &identificationToken,
         .readFile = &ReadFile,
+        .packageInstallFolder = &packageInstallFolder,
+        .programFilesFolder = &programFilesFolder,
     };
 }
 
@@ -986,6 +991,50 @@ struct FsAttributeInformation
 /// The refusal for a file TaskSmack's user could have put where the process was started from.
 constexpr std::string_view COULD_HAVE_PLACED = "TaskSmack's account could have put the file at the name it was started from";
 
+/// The identity of the folder at the NT name @p ntName, opened by openLocalNtFile() for @p access (the walk's own open:
+/// no link followed, a local disk's only); nullopt when it can't be opened or read.
+[[nodiscard]] std::optional<FileIdentity>
+folderIdentityAt(const ImageFileFunctions& fns, std::wstring_view ntName, const LocalFileAccess& access)
+{
+    const std::expected<UniqueHandle, LocalFileError> opened = openLocalNtFile(ntName, access, fns.localFile);
+    return opened.has_value() ? fileIdentity(opened->get()) : std::nullopt;
+}
+
+/// The identity the folder under @p name must have for the walk to count @p name as Windows' own (#5290), or nullopt
+/// when it can't count, which leaves it not confirmed. @p name is a folder TaskSmack can't open, under the checked
+/// folder @p parent is open on (the walk's own handle), and counts only when it is the system volume's
+/// %ProgramFiles%\WindowsApps: it is named WindowsApps, and @p parent is %ProgramFiles% by identity
+/// (fns.programFilesFolder, never the environment). Then the folder under it must be the install folder of @p process's
+/// package by identity (fns.packageInstallFolder: none for an unpackaged process). TrustedInstaller owns that tree and
+/// only the AppX deployment service writes it, so a package's folder there is where Windows put that package. A folder
+/// has one parent and the walk follows no link, so a folder that is the install folder by identity is in WindowsApps.
+[[nodiscard]] std::optional<FileIdentity>
+expectedPackageFolder(const ImageFileFunctions& fns, HANDLE process, HANDLE parent, std::wstring_view name, const LocalFileAccess& access)
+{
+    if (fns.programFilesFolder == nullptr || fns.packageInstallFolder == nullptr ||
+        !equalsOrdinalIgnoreCase(name, std::wstring_view(L"WindowsApps")))
+    {
+        return std::nullopt;
+    }
+    const std::optional<std::wstring> programFiles = fns.programFilesFolder();
+    if (!programFiles.has_value())
+    {
+        return std::nullopt;
+    }
+    const std::optional<FileIdentity> parentIdentity = fileIdentity(parent);
+    const std::optional<FileIdentity> programFilesIdentity = folderIdentityAt(fns, *programFiles, access);
+    if (!parentIdentity.has_value() || !programFilesIdentity.has_value() || *parentIdentity != *programFilesIdentity)
+    {
+        return std::nullopt;
+    }
+    const std::optional<std::wstring> install = fns.packageInstallFolder(process);
+    if (!install.has_value())
+    {
+        return std::nullopt;
+    }
+    return folderIdentityAt(fns, *install, access);
+}
+
 /// Who could have put the file at @p started (the NT name the process was created from), when it is the file @p held
 /// and one TaskSmack's user couldn't have put there (#4075): PlacedBy::Windows when Windows placed everything on the
 /// way, PlacedBy::Administrators when an administrator owns any of it or a folder's owner can't be read (#5239, not
@@ -996,11 +1045,12 @@ constexpr std::string_view COULD_HAVE_PLACED = "TaskSmack's account could have p
 /// let the user add, remove or rename what is in it (whoCouldHavePlaced()); then the file, opened relative to its
 /// folder, must be the held one and pass the same owner rule and not be the user's to change. A folder the user may not
 /// open at all (C:\Program Files\WindowsApps) passes only under a checked folder and when each change, tried on its
-/// own, is refused, and then as not confirmed, since its owner is unknown; below it names are opened whole, through
-/// folders the user can't change. Anything else that can't
-/// be opened or read refuses it.
+/// own, is refused, and then as not confirmed, since its owner is unknown (expectedPackageFolder() has the one
+/// exception, #5290: the system's WindowsApps, with @p process's own package's folder under it, counts as Windows');
+/// below it names are opened whole, through folders the user can't change. Anything else that can't be opened or read
+/// refuses it.
 [[nodiscard]] std::expected<PlacedBy, std::string>
-placement(const ImageFileFunctions& fns, std::wstring_view started, const FileIdentity& held)
+placement(const ImageFileFunctions& fns, HANDLE process, std::wstring_view started, const FileIdentity& held)
 {
     const std::optional<SplitNtName> split = splitNtName(started);
     if (!split.has_value())
@@ -1053,6 +1103,8 @@ placement(const ImageFileFunctions& fns, std::wstring_view started, const FileId
     UniqueHandle folder = std::move(*root);
     std::wstring path(split->root);
     bool parentChecked = false; // the folder above is a checked folder, not the root, where anyone may add folders
+    // Set at the system's WindowsApps: the identity the package folder under it must have (expectedPackageFolder()).
+    std::optional<FileIdentity> packageFolder;
     const auto open = [&](std::wstring_view name, const LocalFileAccess& access)
     {
         return folder ? openLocalNtFileAt(folder.get(), name, access, fns.localFile)
@@ -1084,7 +1136,14 @@ placement(const ImageFileFunctions& fns, std::wstring_view started, const FileId
                 }
             }
             // Its owner was never read, so an administrator could have made it: bound, but not confirmed (#5239 review).
-            placedBy = PlacedBy::Administrators;
+            // Except the system's WindowsApps (#5290), decided at the folder under it, which must be the process's own
+            // package's: so only with a folder between it and the file.
+            packageFolder =
+                i + 2 < split->names.size() ? expectedPackageFolder(fns, process, folder.get(), name, FOLDER_ACCESS) : std::nullopt;
+            if (!packageFolder.has_value())
+            {
+                placedBy = PlacedBy::Administrators;
+            }
             folder = UniqueHandle(nullptr);
             parentChecked = false; // its own permissions weren't read: an unopenable folder under it is refused
         }
@@ -1093,6 +1152,16 @@ placement(const ImageFileFunctions& fns, std::wstring_view started, const FileId
             if (couldChange(next->get(), PlacedObject::Folder))
             {
                 return std::unexpected(std::string(COULD_HAVE_PLACED));
+            }
+            if (packageFolder.has_value())
+            {
+                // Under WindowsApps: Windows' only when this is the process's own package's install folder (#5290).
+                const std::optional<FileIdentity> identity = fileIdentity(next->get());
+                if (!identity.has_value() || *identity != *packageFolder)
+                {
+                    placedBy = PlacedBy::Administrators;
+                }
+                packageFolder.reset();
             }
             folder = std::move(*next);
             parentChecked = true;
@@ -1140,9 +1209,107 @@ creationPlacement(const ImageFileFunctions& fns, HANDLE process, const FileIdent
     {
         return std::unexpected(std::string("the name it was started from can't be read"));
     }
-    return placement(fns, std::wstring_view(name.Buffer, name.Length / sizeof(wchar_t)), held);
+    return placement(fns, process, std::wstring_view(name.Buffer, name.Length / sizeof(wchar_t)), held);
 }
 } // namespace
+
+std::optional<std::wstring> systemVolumeNtName(std::wstring_view path, std::wstring_view systemDirectory, std::wstring_view ntdllName)
+{
+    // "X:\..." and nothing else: no "\\?\", no share, no drive-relative "X:name".
+    const auto onDrive = [](std::wstring_view name)
+    {
+        return name.size() >= 3 && ((name[0] >= L'A' && name[0] <= L'Z') || (name[0] >= L'a' && name[0] <= L'z')) && name[1] == L':' &&
+               name[2] == L'\\';
+    };
+    if (!onDrive(path) || !onDrive(systemDirectory) || !equalsOrdinalIgnoreCase(path.substr(0, 2), systemDirectory.substr(0, 2)))
+    {
+        return std::nullopt;
+    }
+    // ntdll's NT name is "\Device\<volume>" then the system folder's path on that volume and "\ntdll.dll": that ties the
+    // system folder's drive to the device the kernel loaded ntdll from.
+    constexpr std::wstring_view DEVICE = L"\\Device\\";
+    const std::size_t deviceEnd = ntdllName.starts_with(DEVICE) ? ntdllName.find(L'\\', DEVICE.size()) : std::wstring_view::npos;
+    if (deviceEnd == std::wstring_view::npos || deviceEnd == DEVICE.size() ||
+        !equalsOrdinalIgnoreCase(ntdllName.substr(deviceEnd), std::wstring(systemDirectory.substr(2)) + L"\\ntdll.dll"))
+    {
+        return std::nullopt;
+    }
+    std::wstring_view rest = path.substr(2);
+    if (rest.size() > 1 && rest.ends_with(L'\\'))
+    {
+        rest.remove_suffix(1);
+    }
+    std::wstring name = std::wstring(ntdllName.substr(0, deviceEnd)) + std::wstring(rest);
+    // Plain names only, as the walk takes them (no ".", "..", empty name or trailing separator), and a stream never.
+    if (rest.contains(L':') || !splitNtName(name).has_value())
+    {
+        return std::nullopt;
+    }
+    return name;
+}
+
+namespace
+{
+/// systemVolumeNtName() with this system's folder and this process's ntdll.dll.
+[[nodiscard]] std::optional<std::wstring> onSystemVolume(std::wstring_view path)
+{
+    std::array<wchar_t, MAX_PATH> systemDirectory{};
+    const UINT length = GetSystemDirectoryW(systemDirectory.data(), static_cast<UINT>(systemDirectory.size()));
+    if (length == 0 || length >= systemDirectory.size())
+    {
+        return std::nullopt;
+    }
+    std::wstring ntdll(IMAGE_NAME_CHARS, L'\0');
+    const DWORD named = GetMappedFileNameW(GetCurrentProcess(), GetModuleHandleW(L"ntdll.dll"), ntdll.data(), IMAGE_NAME_CHARS);
+    if (named == 0 || named >= IMAGE_NAME_CHARS - 1)
+    {
+        return std::nullopt;
+    }
+    ntdll.resize(named);
+    return systemVolumeNtName(path, std::wstring_view(systemDirectory.data(), length), ntdll);
+}
+} // namespace
+
+std::optional<std::wstring> packageInstallFolder(HANDLE process)
+{
+    UINT32 length = 0;
+    if (GetPackageFullName(process, &length, nullptr) != ERROR_INSUFFICIENT_BUFFER || length == 0)
+    {
+        return std::nullopt; // APPMODEL_ERROR_NO_PACKAGE: not packaged
+    }
+    std::wstring fullName(length, L'\0');
+    if (GetPackageFullName(process, &length, fullName.data()) != ERROR_SUCCESS)
+    {
+        return std::nullopt;
+    }
+    fullName.resize(std::wcslen(fullName.c_str()));
+    UINT32 pathLength = 0;
+    if (GetPackagePathByFullName(fullName.c_str(), &pathLength, nullptr) != ERROR_INSUFFICIENT_BUFFER || pathLength == 0)
+    {
+        return std::nullopt;
+    }
+    std::wstring path(pathLength, L'\0');
+    if (GetPackagePathByFullName(fullName.c_str(), &pathLength, path.data()) != ERROR_SUCCESS)
+    {
+        return std::nullopt;
+    }
+    path.resize(std::wcslen(path.c_str()));
+    return onSystemVolume(path);
+}
+
+std::optional<std::wstring> programFilesFolder()
+{
+    UniqueCoTaskMem<wchar_t> path;
+    // Freed whether or not the call succeeded, as SHGetKnownFolderPath's contract asks. Its own statement: std::out_ptr
+    // sets path only when the full expression ends.
+    const HRESULT result = SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, std::out_ptr(path));
+    if (FAILED(result) || path == nullptr)
+    {
+        return std::nullopt;
+    }
+    return onSystemVolume(path.get());
+}
+
 KernelImageAnswer askWhetherImageFile(const ImageFileFunctions& fns, HANDLE process, std::int32_t pid, HANDLE file)
 {
     if (fns.ntQueryInformationProcess == nullptr || fns.openProcess == nullptr || fns.reOpenFile == nullptr)

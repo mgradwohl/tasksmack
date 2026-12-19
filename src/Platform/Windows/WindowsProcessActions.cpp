@@ -606,6 +606,8 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .reOpenFile = nullptr,
         .whoCouldHavePlaced = nullptr,
         .getPackageFullName = nullptr,
+        .packageInstallFolder = nullptr,
+        .programFilesFolder = nullptr,
 #else
         .getMappedFileName = &GetMappedFileNameW,
         .virtualQueryEx = &VirtualQueryEx,
@@ -615,6 +617,8 @@ WindowsProcessFunctions realWindowsProcessFunctions() noexcept
         .reOpenFile = &ReOpenFile,
         .whoCouldHavePlaced = &Windows::whoCouldHavePlaced,
         .getPackageFullName = &GetPackageFullName,
+        .packageInstallFolder = &Windows::packageInstallFolder,
+        .programFilesFolder = &Windows::programFilesFolder,
 #endif
 #ifdef TASKSMACK_NO_FILE_LOCATION
         .fileLocation = {}, // TaskSmackHelper.exe: no shell calls in the elevated image (#3426)
@@ -1570,6 +1574,8 @@ std::expected<std::string, std::string> WindowsProcessActions::imageSha256(const
             .reOpenFile = m_Fns.reOpenFile,
             .whoCouldHavePlaced = m_Fns.whoCouldHavePlaced,
             .getPackageFullName = m_Fns.getPackageFullName,
+            .packageInstallFolder = m_Fns.packageInstallFolder,
+            .programFilesFolder = m_Fns.programFilesFolder,
         },
         process.handle.get(),
         target.pid,

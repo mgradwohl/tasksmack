@@ -136,6 +136,11 @@ struct WindowsProcessFunctions
     HANDLE(WINAPI* reOpenFile)(HANDLE file, DWORD access, DWORD share, DWORD flags) = nullptr;
     Windows::PlacedBy (*whoCouldHavePlaced)(HANDLE object, Windows::PlacedObject kind, Windows::PlacementToken& token) = nullptr;
     LONG(WINAPI* getPackageFullName)(HANDLE process, UINT32* length, PWSTR name) = nullptr;
+    /// A packaged process's install folder and %ProgramFiles%, as NT names, which confirm the location of an image under
+    /// the system's WindowsApps (#5290; Windows::ImageFileFunctions has the detail). Null: such an image is hashed with
+    /// its location not confirmed.
+    std::optional<std::wstring> (*packageInstallFolder)(HANDLE process) = nullptr;
+    std::optional<std::wstring> (*programFilesFolder)() = nullptr;
     /// Explorer asked to show that executable selected (#3426). Null queryFullProcessImageName, or no
     /// selectInFolder and no startProcess here: no Open file location (canOpenFileLocation false), as in
     /// TaskSmackHelper.exe, which never serves one (BrokeredProcessActions keeps it the user's own).

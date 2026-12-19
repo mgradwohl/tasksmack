@@ -37,10 +37,10 @@ struct SignatureCheck
     std::string note;   ///< Untrusted or Unknown: the failing result's text; otherwise what wasn't done beside it (#4022)
     std::string signer; ///< Embedded or Catalog: the signing certificate's name ("Microsoft Windows")
     /// False when the file checked was bound to the process at a name whose file or a folder isn't known to be
-    /// Windows' own (#5239): an administrator owns it, or a folder TaskSmack can't open (WindowsApps) has an owner it
-    /// couldn't read. TaskSmack's account couldn't change it, but an elevated process of its user could have put the
-    /// file there. Shown as "location not confirmed" (SIGNATURE_LOCATION_SUFFIX). True on Linux, which never fills a
-    /// check.
+    /// Windows' own (#5239): an administrator owns it, or a folder TaskSmack can't open has an owner it couldn't read
+    /// (WindowsApps counts as Windows' for a Store app under its own package's folder there, #5290). TaskSmack's
+    /// account couldn't change it, but an elevated process of its user could have put the file there. Shown as
+    /// "location not confirmed" (SIGNATURE_LOCATION_SUFFIX). True on Linux, which never fills a check.
     bool locationConfirmed = true;
 
     friend bool operator==(const SignatureCheck&, const SignatureCheck&) = default;
