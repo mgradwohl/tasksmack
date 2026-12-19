@@ -3,6 +3,7 @@
 /// Service Control Manager. No service is opened or changed.
 
 #include "Domain/SamplingConfig.h"
+#include "Platform/Windows/WindowsImageFile.h"
 #include "Platform/Windows/WindowsInferredOwner.h"
 #include "Platform/Windows/WindowsNtQuery.h"
 #include "Platform/Windows/WindowsProcessProbeMath.h"
@@ -336,6 +337,37 @@ TEST(WindowsInferredOwnerTest, AProcesssPathIsWrittenAsSystem32sIs)
 
     EXPECT_TRUE(kernelImagePath(ntQuerySystemInformation(), 0xFFFF'FFF1U).empty()) << "no such process";
     EXPECT_TRUE(kernelImagePath(nullptr, GetCurrentProcessId()).empty());
+}
+
+// System32's NT name comes from the device ntdll.dll was mapped from, never from a drive letter (#5346).
+TEST(WindowsInferredOwnerTest, System32sNtNameIsTheDeviceNtdllWasMappedFrom)
+{
+    constexpr std::wstring_view SYSTEM = L"C:\\WINDOWS\\system32";
+    EXPECT_EQ(systemDirectoryNtName(SYSTEM, L"\\Device\\HarddiskVolume3\\Windows\\System32\\ntdll.dll"),
+              L"\\Device\\HarddiskVolume3\\WINDOWS\\system32");
+    // A drive mapping that says C: is elsewhere changes nothing: only ntdll's name is read, so ntdll's device is the answer.
+    EXPECT_EQ(systemDirectoryNtName(SYSTEM, L"\\Device\\HarddiskVolume7\\Windows\\System32\\ntdll.dll"),
+              L"\\Device\\HarddiskVolume7\\WINDOWS\\system32");
+    // The path it builds is the one sessionAccountSid() trusts.
+    const std::optional<std::wstring> named = systemDirectoryNtName(SYSTEM, L"\\Device\\HarddiskVolume3\\Windows\\System32\\ntdll.dll");
+    EXPECT_TRUE(named.has_value());
+    const std::wstring system32 = named.value_or(std::wstring{});
+    EXPECT_FALSE(sessionAccountSid(system32 + L"\\dwm.exe", system32 + L"\\winlogon.exe", system32, 1).empty());
+    EXPECT_TRUE(
+        sessionAccountSid(L"\\Device\\HarddiskVolume9\\Windows\\System32\\dwm.exe", system32 + L"\\winlogon.exe", system32, 1).empty())
+        << "a fake System32 on another volume";
+}
+
+TEST(WindowsInferredOwnerTest, System32sNtNameIsNotGuessedFromBadInput)
+{
+    constexpr std::wstring_view NTDLL = L"\\Device\\HarddiskVolume3\\Windows\\System32\\ntdll.dll";
+    EXPECT_FALSE(systemDirectoryNtName(L"", NTDLL).has_value());
+    EXPECT_FALSE(systemDirectoryNtName(L"\\\\?\\C:\\Windows\\System32", NTDLL).has_value());
+    EXPECT_FALSE(systemDirectoryNtName(L"C:Windows", NTDLL).has_value());
+    EXPECT_FALSE(systemDirectoryNtName(L"D:\\Other\\system32", NTDLL).has_value()) << "not where ntdll is";
+    EXPECT_FALSE(systemDirectoryNtName(L"C:\\Windows\\System32", L"").has_value());
+    EXPECT_FALSE(systemDirectoryNtName(L"C:\\Windows\\System32", L"\\??\\C:\\Windows\\System32\\ntdll.dll").has_value());
+    EXPECT_FALSE(systemDirectoryNtName(L"C:\\Windows\\System32", L"\\Device\\\\Windows\\System32\\ntdll.dll").has_value());
 }
 
 TEST_F(ServiceHostAccountsTest, AHostRunsAsItsServicesAccountAndTheListIsReadOnlyWhenNeeded)
