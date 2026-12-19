@@ -26,10 +26,12 @@ struct RefusedProcess
     std::string error;   ///< Why it was refused
 };
 
-/// One refusal on one line: PID, path, version, signer, then the reason. A part that can't be read says so.
+/// One refusal on one line: PID, path, version, signer, then the reason. A part that can't be read says so. The version
+/// and signer are read from the file at that path now, which a refusal can't tell is the one the process runs (the file
+/// may have been replaced, or be the very decoy refused), so the line says whose they are.
 [[nodiscard]] inline std::string formatRefusal(const RefusedProcess& refused)
 {
-    return std::format("PID {} ({}; version {}; signer {}): {}",
+    return std::format("PID {} ({}; the file now at that path: version {}, signer {}): {}",
                        refused.pid,
                        refused.path,
                        refused.version.empty() ? "unreadable" : refused.version,

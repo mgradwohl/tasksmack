@@ -304,14 +304,20 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
     std::string unconfirmed;
     std::vector<TestSupport::RefusedProcess> refused;
     std::map<std::string, int> matchedPrograms; // by file name, so the log shows that a program was compared, not just absent
-    // The path the log names a process by (#4927).
-    const auto pathOf = [](HANDLE process)
+    // The path the log names a process by (#4927); none when Windows won't say, so nothing is opened by a made-up name.
+    const auto imagePathOf = [](HANDLE process) -> std::optional<std::filesystem::path>
     {
         std::array<wchar_t, 1024> path{};
         auto length = static_cast<DWORD>(path.size());
-        return QueryFullProcessImageNameW(process, 0, path.data(), &length) != 0
-                 ? std::filesystem::path(std::wstring_view(path.data(), length))
-                 : std::filesystem::path("(path unreadable)");
+        if (QueryFullProcessImageNameW(process, 0, path.data(), &length) == 0)
+        {
+            return std::nullopt;
+        }
+        return std::filesystem::path(std::wstring_view(path.data(), length));
+    };
+    const auto pathOf = [&imagePathOf](HANDLE process)
+    {
+        return imagePathOf(process).value_or(std::filesystem::path("(path unreadable)"));
     };
     for (const DWORD pid : pids)
     {
@@ -340,15 +346,20 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
             // Named by its path, version and signer (#5314), so a one-off refusal on a runner can be diagnosed.
             // No allow-list: no program is known to need one. If one turns out to patch itself, skip it here by its
             // image path AND signer (never the file name alone), with a comment saying why that program does.
-            const std::filesystem::path path = pathOf(process.get());
+            // The version and signer are the file's now at that path: the refusal holds no handle to the one the
+            // process runs, and the report says whose they are (formatRefusal()).
+            const std::optional<std::filesystem::path> path = imagePathOf(process.get());
             TestSupport::RefusedProcess one{
                 .pid = pid,
-                .path = Core::pathToUtf8(path),
+                .path = path.has_value() ? Core::pathToUtf8(*path) : std::string("(path unreadable)"),
                 .version = {},
                 .signer = {},
                 .error = opened.error(),
             };
-            describeProgram(path, one);
+            if (path.has_value())
+            {
+                describeProgram(*path, one);
+            }
             refused.push_back(std::move(one));
             continue;
         }

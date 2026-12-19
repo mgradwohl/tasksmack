@@ -32,8 +32,8 @@ TEST(ImageMatchReportTest, ARefusalNamesItsPathVersionAndSigner)
     });
     EXPECT_NE(text.find("PID 3200"), std::string::npos) << text;
     EXPECT_NE(text.find("C:\\Tools\\patcher.exe"), std::string::npos) << text;
-    EXPECT_NE(text.find("1.2.3.4"), std::string::npos) << text;
-    EXPECT_NE(text.find("Example Corp"), std::string::npos) << text;
+    EXPECT_NE(text.find("the file now at that path: version 1.2.3.4, signer Example Corp"), std::string::npos)
+        << "said to be the file now at the path, which may not be the one the process runs: " << text;
     EXPECT_NE(text.find("doesn't match"), std::string::npos) << text;
 }
 
@@ -46,7 +46,7 @@ TEST(ImageMatchReportTest, APartThatCantBeReadSaysSo)
         .signer = "",
         .error = "why",
     });
-    EXPECT_NE(text.find("version unreadable"), std::string::npos) << text;
+    EXPECT_NE(text.find("version unreadable,"), std::string::npos) << text;
     EXPECT_NE(text.find("signer none or unreadable"), std::string::npos) << text;
 }
 
