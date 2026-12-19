@@ -21,7 +21,7 @@ The `release-compatible` presets need an x86-64-v2 CPU: Intel Nehalem (first-gen
 
 ## How do I check that a download is genuine?
 
-From v0.10.0, every release file (the `.deb`, `.tar.gz`, `.zip` and Windows installer for each architecture, the Windows build-inputs manifests and the source SBOM) can be checked against TaskSmack's release workflow in either of two ways. Releases from v0.9.1 carry a GitHub build-provenance attestation for each file; with the [GitHub CLI](https://cli.github.com/) installed and signed in, run:
+From v0.10.0, every release file (the `.deb`, the `.rpm` from v0.12.0, the `.tar.gz`, `.zip` and Windows installer for each architecture, the Windows build-inputs manifests and the source SBOM) can be checked against TaskSmack's release workflow in either of two ways. Releases from v0.9.1 carry a GitHub build-provenance attestation for each file; with the [GitHub CLI](https://cli.github.com/) installed and signed in, run:
 
 ```bash
 gh attestation verify <asset> --repo mgradwohl/tasksmack

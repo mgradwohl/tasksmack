@@ -931,8 +931,8 @@ namespace
 
 auto ThemeLoader::loadThemeInfoFromString(std::string_view tomlText, const std::filesystem::path& path) -> std::optional<ThemeInfo>
 {
-    // The metadata only: the theme list doesn't need the colours, and a theme whose colours are wrong is still listed,
-    // then reported when it's loaded.
+    // The metadata only, for a quick parse. discoverThemes() lists only themes that also load fully (#5124), so a theme
+    // whose colours are wrong is reported, not listed.
     auto table = parseThemeTable(tomlText, path);
     if (!table.has_value())
     {
