@@ -2171,11 +2171,13 @@ jobs:
           # The templates' manifests for this release, for the drift comparison (#4453). Drift is advice, so a template
           # build that fails (a ManifestVersion the templates haven't caught up with, say) is a warning, and the
           # manifests are checked without the comparison rather than not submitted.
+          # A hashtable, splatted by name: an array's '-CompareDir' would bind as a positional value, and the folder
+          # after it would find no slot, so the checker would stop at parameter binding and never submit (#5306).
           $templates = Join-Path $env:RUNNER_TEMP 'winget-templates'
-          $compare = @()
+          $compare = @{}
           & repo/tools/winget-manifest.ps1 -Version $version -ReleaseDir installers -ReleaseDate $env:RELEASE_DATE -OutDir $templates
           if ($LASTEXITCODE -eq 0) {
-            $compare = @('-CompareDir', (Join-Path $templates "manifests/t/TaskSmack/TaskSmack/$version"))
+            $compare.CompareDir = Join-Path $templates "manifests/t/TaskSmack/TaskSmack/$version"
           } else {
             Write-Host "::warning title=WinGet template drift::tools/winget-manifest.ps1 exit $LASTEXITCODE, so wingetcreate's manifests aren't compared with packaging/winget's templates; see the step log."
           }
