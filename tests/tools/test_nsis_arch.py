@@ -3,10 +3,11 @@
 
 Both NSIS installers use NSIS's x86 stub, which runs on x64 and ARM64 alike, so the windows-arm64 installer, downloaded
 by hand to an x64 PC, used to install and "succeed", leaving a TaskSmack.exe that won't start. Only the installer for
-CPACK_SYSTEM_NAME windows-arm64 checks for native ARM64 (x64.nsh's IsNativeARM64), as the first lines of the install
-section (CPACK_NSIS_EXTRA_PREINSTALL_COMMANDS: CPack's template has one .onInit and no hook in it), and exits with
-TASKSMACK_WRONG_ARCH_EXIT_CODE, after removing the empty install folder the section's SetOutPath made (#5226). The x64
-installer, and every other generator, has no such check.
+CPACK_SYSTEM_NAME windows-arm64 checks for native ARM64 (x64.nsh's IsNativeARM64), in a hidden section of its own in
+CPACK_NSIS_DEFINES (CPack's template has one .onInit and no hook in it), which comes before CPack's "-Core installation"
+and so runs before its SetOutPath makes the install folder (#5309), and exits with TASKSMACK_WRONG_ARCH_EXIT_CODE. No
+folder is made, so none is removed, and one that was there before is left as it was. The x64 installer, and every other
+generator, has no such check.
 
 The file is configured and read the way CPack does, by a cmake -P script (the file's @VAR@ values are given on the command
 line), once per system name, and the variables CPack would hand to makensis are printed. makensis isn't needed. When a
@@ -67,25 +68,35 @@ def lines(text: str) -> list[str]:
 
 
 class ArchGuardTest(unittest.TestCase):
-    def test_the_arm64_installer_checks_for_native_arm64_first(self) -> None:
+    def test_the_arm64_installer_checks_for_native_arm64_in_a_section_of_its_own(self) -> None:
         defines, preinstall = configured("NSIS", "windows-arm64")
         self.assertIn("!include x64.nsh", lines(defines))
         self.assertIn("!include LogicLib.nsh", lines(defines))
         self.assertIn(f"!define TASKSMACK_WRONG_ARCH_EXIT_CODE {EXIT_CODE}", lines(defines))
-        program = lines(preinstall)
-        start = program.index("${IfNot} ${IsNativeARM64}")
-        self.assertEqual([line for line in program[:start] if not line.startswith(";")], [], "the check is the first thing the section does")
-        end = program.index("${EndIf}")
-        guard = program[start + 1 : end]
-        self.assertEqual(len(guard), 5)
+        # #5309: a hidden section in the defines, which come before CPack's "-Core installation" in the template, so it
+        # runs before that section's SetOutPath makes the install folder. Nothing is made, so nothing is removed: a
+        # folder that was there before stays as it was (#5226's RMDir took an existing empty one with it).
+        program = lines(defines)
+        section = program.index('Section "-TaskSmack architecture check"')
+        end = program.index("SectionEnd", section)
+        body = program[section + 1 : end]
+        self.assertEqual(body[0], "${IfNot} ${IsNativeARM64}")
+        self.assertEqual(body[-1], "${EndIf}")
+        guard = body[1:-1]
+        self.assertEqual(len(guard), 3)
         self.assertTrue(guard[0].startswith("MessageBox MB_OK|MB_ICONSTOP "), guard[0])
         self.assertTrue(guard[0].endswith(" /SD IDOK"), "a silent install doesn't wait for a click")
         self.assertIn(f"TaskSmack-{VERSION}-win64.exe", guard[0], "the message names the installer to download")
-        # The section's SetOutPath already made $INSTDIR (#5226): move off it (a current directory can't be removed), then
-        # remove it with no /r, so it goes only when empty, before the exit.
-        self.assertEqual(guard[1:], ['SetOutPath "$TEMP"', 'RMDir "$INSTDIR"', "SetErrorLevel ${TASKSMACK_WRONG_ARCH_EXIT_CODE}", "Quit"])
-        self.assertIn("Call TaskSmackInUseCheck", program[end:], "the other checks follow, and still run on ARM64")
-        self.assertNotIn("TASKSMACK_WRONG_ARCH_EXIT_CODE", "".join(program[end:]))
+        self.assertEqual(guard[1:], ["SetErrorLevel ${TASKSMACK_WRONG_ARCH_EXIT_CODE}", "Quit"])
+        self.assertNotIn("RMDir", "".join(body), "nothing was made, so nothing is removed")
+        self.assertNotIn("SetOutPath", "".join(body))
+
+    def test_the_arm64_install_section_starts_as_the_x64_one_does(self) -> None:
+        _, preinstall = configured("NSIS", "windows-arm64")
+        self.assertNotIn("IsNativeARM64", preinstall)
+        self.assertNotIn("TASKSMACK_WRONG_ARCH_EXIT_CODE", preinstall)
+        self.assertEqual(lines(preinstall)[:2], ["; TaskSmack in use (#4436): the install folder, before anything is written to it.", "Push $INSTDIR"])
+        self.assertIn("Call TaskSmackInUseCheck", lines(preinstall), "the other checks still run on ARM64")
 
     def test_the_exit_code_is_not_one_of_the_other_codes(self) -> None:
         text = CONFIG.read_text(encoding="utf-8")
@@ -110,10 +121,14 @@ class ArchGuardTest(unittest.TestCase):
         text = Path(os.environ["TASKSMACK_NSIS_ARM64_PROJECT"]).read_text(encoding="utf-8-sig")
         self.assertIn("!include x64.nsh", text)
         self.assertIn(f"!define TASKSMACK_WRONG_ARCH_EXIT_CODE {EXIT_CODE}", text)
-        install = [line.strip() for line in text[text.index('Section "-Core installation"') :].splitlines()]
-        guard = install.index("${IfNot} ${IsNativeARM64}")
-        self.assertLess(guard, install.index("Call TaskSmackInUseCheck"))
-        self.assertLess(guard, min(i for i, line in enumerate(install) if line.startswith(("File ", "ExecWait", "WriteReg"))))
+        # #5309: the check's own section comes before CPack's "-Core installation" (sections run in script order), and
+        # so before its SetOutPath.
+        script = [line.strip() for line in text.splitlines()]
+        guard = script.index('Section "-TaskSmack architecture check"')
+        core = script.index('Section "-Core installation"')
+        self.assertLess(guard, core)
+        self.assertLess(guard, min(i for i, line in enumerate(script) if line.startswith("Section ") and i != guard))
+        self.assertNotIn("${IfNot} ${IsNativeARM64}", script[core:])
 
 
 if __name__ == "__main__":
