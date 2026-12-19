@@ -1468,6 +1468,15 @@ TEST_F(LinuxPowerProbeMultiPackTest, TwoBatteriesSumsNeedEveryBattery)
     const PowerCounters noRate = readWith("Discharging", "20000000", "");
     EXPECT_FALSE(noRate.gaveRate || noRate.rateDirectionKnown);
     EXPECT_TRUE(noRate.gaveCharge);
+    // #5315: the times are this probe's own, worked out against every pack's full capacity, and only from a whole
+    // reading: BAT0's 8 W alone, with BAT1's rate unread, is no time to full.
+    EXPECT_TRUE(both.timeToFullComputed && both.timeToEmptyComputed);
+    EXPECT_NEAR(both.timeToFullCapacityWh, 100.0, 1e-6);
+    EXPECT_EQ(both.timeToFullSec, static_cast<std::uint64_t>(((100.0 - 40.0) / 5.0) * 3600.0));
+    EXPECT_EQ(both.timeToEmptySec, 0U) << "charging: no time to empty";
+    EXPECT_EQ(noRate.timeToFullSec, 0U) << "a rate this sample didn't read gives no time";
+    EXPECT_TRUE(noRate.timeToFullComputed) << "still the probe's own figure, so SystemModel checks it";
+    EXPECT_EQ(readWith("Not charging", "20000000", "8000000").timeToFullSec, 0U) << "a rate with no known direction";
     const PowerCounters unread = readWith("Discharging", "", "3000000");
     EXPECT_FALSE(unread.gaveCharge);
     // #5316: a charge that couldn't be read isn't an empty battery: no combined percentage (it read 20%, not 40%) and no
