@@ -396,7 +396,13 @@ TEST_F(XauthorityCopyTest, ACopyWrittenOnlyInPartIsRemoved)
     {
         // The limit makes write() fail with EFBIG past 4 bytes; SIGXFSZ ignored, so it's the error, not the signal.
         static_cast<void>(std::signal(SIGXFSZ, SIG_IGN));
-        const rlimit small{.rlim_cur = 4, .rlim_max = RLIM_INFINITY};
+        // Only the soft limit is lowered: the inherited hard one stays, as an unprivileged process can't raise it.
+        rlimit small{};
+        if (::getrlimit(RLIMIT_FSIZE, &small) != 0)
+        {
+            ::_exit(2);
+        }
+        small.rlim_cur = std::min<rlim_t>(4, small.rlim_max);
         if (::setrlimit(RLIMIT_FSIZE, &small) != 0)
         {
             ::_exit(2);
