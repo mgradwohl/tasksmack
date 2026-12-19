@@ -47,9 +47,12 @@
 // LocalSystem it is; with Administrators anywhere (a vendor's folder an elevated installer made, C:\Program Files\NVIDIA
 // Corporation) it isn't, since an elevated process of TaskSmack's own user makes what Administrators own too, and the
 // signature and publisher are read and shown as "location not confirmed" (HeldImageFile::locationConfirmed). A folder
-// the user may not open (WindowsApps, where packaged apps live) isn't confirmed either: its owner can't be read. Any other
-// owner, the user's own included, refuses the image. The process's own DACL refuses the image. Without the calls to ask
-// at all, every image is refused.
+// the user may not open isn't confirmed either: its owner can't be read. Except the system volume's
+// %ProgramFiles%\WindowsApps, where packaged apps live, which TrustedInstaller owns and only the AppX deployment service
+// writes (#5290): it counts as Windows' when the process is packaged and the folder under it on the way is its own
+// package's install folder, by identity (the folder GetPackagePathByFullName names, opened as the walk opens one), and
+// its parent is %ProgramFiles% by identity. Any other owner, the user's own included, refuses the image. The process's own DACL refuses the
+// image. Without the calls to ask at all, every image is refused.
 //
 // The mapping taken as the image, at the entry point or the PEB's hint, must also be mapped as Windows maps a program
 // (AllocationProtect PAGE_EXECUTE_WRITECOPY, as every executable image on a measured machine was): a decoy mapped as
@@ -154,7 +157,33 @@ struct ImageFileFunctions
     PlacementToken::Make identificationToken = nullptr;
     /// ReadFile(), for the held file's side of the comparison with the image in memory (#4022). Null: kernel32's.
     BOOL(WINAPI* readFile)(HANDLE file, LPVOID buffer, DWORD size, LPDWORD read, LPOVERLAPPED overlapped) = nullptr;
+    /// The NT name of the install folder of @p process's package (#5290, packageInstallFolder()), which confirms a
+    /// WindowsApps image under it; nullopt for a process with no package, or one whose folder can't be read. Null:
+    /// none is looked up, and a WindowsApps image stays not confirmed.
+    std::optional<std::wstring> (*packageInstallFolder)(HANDLE process) = nullptr;
+    /// The NT name of %ProgramFiles% on the system volume (#5290, programFilesFolder()), the WindowsApps folder's
+    /// parent; nullopt when it can't be read. Null: a WindowsApps image stays not confirmed.
+    std::optional<std::wstring> (*programFilesFolder)() = nullptr;
 };
+
+/// @p path, a Win32 path on a drive ("C:\Program Files"), as an NT name on the system volume
+/// ("\Device\HarddiskVolume3\Program Files", #5290), given @p systemDirectory (GetSystemDirectoryW's
+/// "C:\WINDOWS\system32") and @p ntdllName, the NT name the kernel mapped this process's ntdll.dll from: the system
+/// volume's device is the one ntdll is on, and @p path's drive must be the system folder's. No drive letter is ever
+/// looked up, so a drive the user redefined for its own logon session can't change the answer. nullopt when @p path
+/// isn't a plain path on that drive ("D:\...", a share's, "\\?\..."), or ntdll's name isn't the system folder's.
+[[nodiscard]] std::optional<std::wstring>
+systemVolumeNtName(std::wstring_view path, std::wstring_view systemDirectory, std::wstring_view ntdllName);
+
+/// The system's answer for ImageFileFunctions::packageInstallFolder (#5290): GetPackageFullName() on @p process
+/// (PROCESS_QUERY_LIMITED_INFORMATION is enough; APPMODEL_ERROR_NO_PACKAGE for an unpackaged one), then
+/// GetPackagePathByFullName(), the package's install folder, as an NT name by systemVolumeNtName(). nullopt for a
+/// process with no package, a failed call, or a folder off the system volume.
+[[nodiscard]] std::optional<std::wstring> packageInstallFolder(HANDLE process);
+
+/// The system's answer for ImageFileFunctions::programFilesFolder (#5290): SHGetKnownFolderPath(FOLDERID_ProgramFiles),
+/// never the environment, as an NT name by systemVolumeNtName(). nullopt when it can't be read.
+[[nodiscard]] std::optional<std::wstring> programFilesFolder();
 
 /// TaskSmack's own token, duplicated at identification level for AccessCheck, or a null handle when it can't be.
 [[nodiscard]] UniqueHandle identificationToken();
@@ -315,9 +344,11 @@ struct HeldImageFile
     std::string notCompared;
     /// False when the binding was kept without Windows' answer and an administrator, not Windows, owns the file or a
     /// folder on the way to the name the process was started from, or a folder there TaskSmack can't open has an owner
-    /// it couldn't read (WindowsApps) (PlacedBy::Administrators, #5239): TaskSmack's
-    /// account couldn't change any of it, but an elevated process of its user could have put the file there. The
-    /// signature and publisher are still read, and the file hashed, but shown as "location not confirmed".
+    /// it couldn't read (PlacedBy::Administrators, #5239): TaskSmack's account couldn't change any of it, but an
+    /// elevated process of its user could have put the file there. The signature and publisher are still read, and the
+    /// file hashed, but shown as "location not confirmed". The one folder TaskSmack can't open that counts as Windows'
+    /// is the system volume's %ProgramFiles%\WindowsApps, for a packaged process whose image is under its own
+    /// package's install folder there (#5290).
     bool locationConfirmed = true;
 };
 

@@ -11,6 +11,7 @@
 
 #include "Platform/ImageReadRefusal.h"
 #include "Platform/PeImageMatch.h"
+#include "Platform/Windows/OrdinalCase.h"
 #include "Platform/Windows/WinString.h"
 #include "Platform/Windows/WindowsHandles.h"
 #include "Platform/Windows/WindowsImageFile.h"
@@ -30,6 +31,8 @@
 #include <windows.h>
 #include <aclapi.h>   // GetSecurityInfo (an elevated test's locked file's owner)
 #include <sddl.h>     // ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW
+#include <shlobj.h>   // SHGetKnownFolderPath (the %ProgramFiles% lookup, #5290)
+#include <tlhelp32.h> // CreateToolhelp32Snapshot (a running packaged process, #5290)
 #include <winternl.h> // PROCESS_BASIC_INFORMATION, UNICODE_STRING
 // clang-format on
 
@@ -216,11 +219,17 @@ struct FakeProcess
     static inline int mappedQueries = 0;
     static inline int handleComparisons = 0;
     static inline ACCESS_MASK reOpenAccess = 0;
-    static inline int tokensMade = 0; // identification tokens made for a placement walk (#5241)
+    static inline int tokensMade = 0;                        // identification tokens made for a placement walk (#5241)
+    static inline std::optional<std::wstring> programFiles;  // what the %ProgramFiles% lookup answers (#5290)
+    static inline std::optional<std::wstring> packageFolder; // what the package install folder lookup answers
+    static inline int packageLookups = 0;
 
     static void reset(const std::filesystem::path& image)
     {
         tokensMade = 0;
+        programFiles.reset();
+        packageFolder.reset();
+        packageLookups = 0;
         mappedName = ntNameOf(image);
         creationName = mappedName;
         imageFileSize = 3;
@@ -523,6 +532,16 @@ struct FakeProcess
         return Windows::identificationToken();
     }
 
+    static std::optional<std::wstring> packageInstallFolder(HANDLE /*process*/)
+    {
+        ++packageLookups;
+        return packageFolder;
+    }
+    static std::optional<std::wstring> programFilesFolder()
+    {
+        return programFiles;
+    }
+
     /// Every call faked but the file opens. @p compare: whether the image's memory can be read (fails: unreadable),
     /// which an image away from its entry point needs for its PEB.
     [[nodiscard]] static Windows::ImageFileFunctions functions(bool compare)
@@ -548,6 +567,8 @@ struct FakeProcess
             .refusalEvidence = &refusalEvidence,
             .identificationToken = &identificationToken,
             .readFile = nullptr,
+            .packageInstallFolder = &packageInstallFolder,
+            .programFilesFolder = &programFilesFolder,
         };
     }
 };
@@ -1052,6 +1073,273 @@ TEST_F(WindowsImageBindingTest, AnUnopenableFolderUnderAnotherIsRefused)
     const auto refused = bind(false);
     ASSERT_FALSE(refused.has_value());
     EXPECT_TRUE(refused.error().contains("the folder it was started from can't be opened")) << refused.error();
+}
+
+/// A stand-in for %ProgramFiles%\WindowsApps in the temp folder (#5290): two packages' folders, a file in each, one in a
+/// folder below the first's, and one loose in WindowsApps itself. The fakes refuse every open of a folder named
+/// WindowsApps, as the real one refuses an unelevated TaskSmack.
+struct WindowsAppsTree
+{
+    std::filesystem::path programFiles;
+    std::filesystem::path windowsApps;
+    std::filesystem::path package;
+    std::filesystem::path otherPackage;
+};
+
+class WindowsAppsBindingTest : public WindowsImageBindingTest
+{
+  protected:
+    void SetUp() override
+    {
+        WindowsImageBindingTest::SetUp();
+        m_Tree.programFiles = fileNamed(L"-pf");
+        m_Folders.push_back(m_Tree.programFiles);
+        m_Tree.windowsApps = m_Tree.programFiles / L"WindowsApps";
+        m_Tree.package = m_Tree.windowsApps / L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe";
+        m_Tree.otherPackage = m_Tree.windowsApps / L"Fabrikam.App_1.0.0.0_x64__8wekyb3d8bbwe";
+        std::filesystem::create_directories(m_Tree.package / L"bin");
+        std::filesystem::create_directories(m_Tree.otherPackage);
+        for (const std::filesystem::path& file : {
+                 m_Tree.package / L"App.exe",
+                 m_Tree.package / L"bin" / L"Tool.exe",
+                 m_Tree.otherPackage / L"Other.exe",
+                 m_Tree.windowsApps / L"Loose.exe",
+             })
+        {
+            std::ofstream(file, std::ios::binary) << "abc";
+        }
+    }
+
+    /// The faked process as a packaged app started from @p image, which Windows can't be asked about, with
+    /// %ProgramFiles% the tree's and its package's install folder @p install (nullopt: no package).
+    void startedFrom(const std::filesystem::path& image, const std::optional<std::filesystem::path>& install) const
+    {
+        FakeProcess::reset(image);
+        FakeProcess::reOpenError = ERROR_ACCESS_DENIED;
+        FakeProcess::packaged = install.has_value();
+        FakeProcess::denyFolders = {L"WindowsApps"};
+        FakeProcess::programFiles = ntFolderNameOf(m_Tree.programFiles);
+        if (install.has_value())
+        {
+            FakeProcess::packageFolder = ntFolderNameOf(*install);
+        }
+    }
+
+    /// Whether the faked process binds with its location confirmed; a refusal fails the test.
+    [[nodiscard]] static bool boundConfirmed()
+    {
+        const auto bound = bind(false);
+        EXPECT_TRUE(bound.has_value()) << bound.error();
+        return bound.has_value() && bound->locationConfirmed;
+    }
+
+    WindowsAppsTree m_Tree;
+};
+
+// #5290: a packaged process's image under its own package's install folder in the system's WindowsApps is confirmed,
+// though TaskSmack can't open WindowsApps: TrustedInstaller owns it and only the AppX deployment service writes it. A
+// file in a folder below the package's is confirmed too. Every other check stands: an administrator's package folder
+// still leaves it not confirmed.
+TEST_F(WindowsAppsBindingTest, APackagedAppUnderItsOwnPackageFolderIsConfirmed)
+{
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+    const auto bound = bind(false);
+    ASSERT_TRUE(bound.has_value()) << bound.error();
+    EXPECT_TRUE(bound->locationConfirmed);
+    EXPECT_EQ(bound->notCompared, std::string(NOTE) + std::string(PACKAGED));
+    EXPECT_EQ(FakeProcess::packageLookups, 1);
+    EXPECT_EQ(FakeProcess::placementChecks.back(), Windows::PlacedObject::File) << "the walk goes on to the file";
+
+    startedFrom(m_Tree.package / L"bin" / L"Tool.exe", m_Tree.package);
+    EXPECT_TRUE(boundConfirmed()) << "a folder below the package's";
+
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+    FakeProcess::administratorsFolders = {ntFolderNameOf(m_Tree.package)};
+    EXPECT_FALSE(boundConfirmed()) << "an administrator's package folder";
+
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+    FakeProcess::grantProbe = FILE_ADD_FILE; // WindowsApps lets the user add a file
+    const auto refused = bind(false);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error(),
+              unconfirmed(std::string(PACKAGED) + ", and TaskSmack's account could have put the file at the name it was started from"));
+}
+
+// An image under another package's folder (a decoy copied from another app, or a framework's), or loose in WindowsApps
+// itself, isn't confirmed: the folder under WindowsApps must be the process's own package's install folder.
+TEST_F(WindowsAppsBindingTest, AnImageUnderAnotherPackagesFolderIsntConfirmed)
+{
+    startedFrom(m_Tree.otherPackage / L"Other.exe", m_Tree.package);
+    EXPECT_FALSE(boundConfirmed());
+    EXPECT_EQ(FakeProcess::packageLookups, 1);
+
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.otherPackage);
+    EXPECT_FALSE(boundConfirmed()) << "its package's folder is the other one";
+
+    startedFrom(m_Tree.package / L"bin" / L"Tool.exe", m_Tree.package / L"bin");
+    EXPECT_FALSE(boundConfirmed()) << "an install folder that isn't the one under WindowsApps";
+
+    startedFrom(m_Tree.windowsApps / L"Loose.exe", m_Tree.package);
+    EXPECT_FALSE(boundConfirmed()) << "no package folder on the way";
+    EXPECT_EQ(FakeProcess::packageLookups, 0);
+}
+
+// An unpackaged process has no package to have an install folder: its image under WindowsApps isn't confirmed, and
+// the system's lookup answers no folder for this test process, which runs unpackaged.
+TEST_F(WindowsAppsBindingTest, AnUnpackagedProcessUnderWindowsAppsIsntConfirmed)
+{
+    startedFrom(m_Tree.package / L"App.exe", std::nullopt);
+    EXPECT_FALSE(boundConfirmed());
+    EXPECT_EQ(FakeProcess::packageLookups, 1);
+
+    EXPECT_FALSE(Windows::packageInstallFolder(GetCurrentProcess()).has_value());
+}
+
+// A folder named WindowsApps that isn't the system's %ProgramFiles%\WindowsApps, by its parent's identity (here one in
+// the temp folder, as one on another drive or anywhere else), isn't confirmed even for its own package; nor is an
+// unopenable folder of another name.
+TEST_F(WindowsAppsBindingTest, AWindowsAppsFolderOffTheSystemsProgramFilesIsntConfirmed)
+{
+    const std::optional<std::wstring> systemProgramFiles = Windows::programFilesFolder();
+    ASSERT_TRUE(systemProgramFiles.has_value());
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+    FakeProcess::programFiles = systemProgramFiles;
+    EXPECT_FALSE(boundConfirmed());
+    EXPECT_EQ(FakeProcess::packageLookups, 0) << "decided before the package is looked up";
+
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+    FakeProcess::denyFolders = {L"WindowsApps", m_Tree.package.filename().wstring()};
+    const auto underIt = bind(false);
+    ASSERT_FALSE(underIt.has_value()) << "an unopenable folder under an unopenable one";
+
+    const std::filesystem::path other = m_Tree.programFiles / L"OtherApps" / L"Contoso";
+    std::filesystem::create_directories(other);
+    std::ofstream(other / L"App.exe", std::ios::binary) << "abc";
+    startedFrom(other / L"App.exe", other);
+    FakeProcess::denyFolders = {L"OtherApps"};
+    EXPECT_FALSE(boundConfirmed()) << "an unopenable folder not named WindowsApps";
+    EXPECT_EQ(FakeProcess::packageLookups, 0);
+}
+
+// A lookup that fails leaves it not confirmed: no %ProgramFiles%, an install folder that can't be opened, and no
+// lookups at all (TaskSmackHelper.exe's table, a test's).
+TEST_F(WindowsAppsBindingTest, ALookupFailureIsntConfirmed)
+{
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+    FakeProcess::programFiles.reset();
+    EXPECT_FALSE(boundConfirmed()) << "no %ProgramFiles%";
+
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+    FakeProcess::packageFolder = ntFolderNameOf(m_Tree.windowsApps.parent_path()) + L"\\WindowsApps\\Missing_1.0";
+    EXPECT_FALSE(boundConfirmed()) << "an install folder that isn't there";
+
+    startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+    FakeProcess::packageFolder = ntFolderNameOf(m_Tree.package) + L"\\..";
+    EXPECT_FALSE(boundConfirmed()) << "an install folder name that can't be opened as it is";
+
+    for (const bool programFiles : {false, true})
+    {
+        startedFrom(m_Tree.package / L"App.exe", m_Tree.package);
+        Windows::ImageFileFunctions fns = FakeProcess::functions(false);
+        if (programFiles)
+        {
+            fns.programFilesFolder = nullptr;
+        }
+        else
+        {
+            fns.packageInstallFolder = nullptr;
+        }
+        const auto bound = Windows::openProcessImageFile(fns, GetCurrentProcess(), FAKE_PID, {});
+        ASSERT_TRUE(bound.has_value()) << bound.error();
+        EXPECT_FALSE(bound->locationConfirmed) << (programFiles ? "no %ProgramFiles% lookup" : "no package lookup");
+    }
+}
+
+// The system volume's NT name of a Win32 path: its drive must be the system folder's, and the device is the one the
+// kernel loaded ntdll.dll from, so no drive letter is looked up. Anything but a plain path on that drive answers none.
+TEST(WindowsSystemVolumeNtNameTest, OnlyAPlainPathOnTheSystemDriveIsNamed)
+{
+    constexpr std::wstring_view SYSTEM = L"C:\\WINDOWS\\system32";
+    constexpr std::wstring_view NTDLL = L"\\Device\\HarddiskVolume3\\Windows\\System32\\ntdll.dll";
+    const auto named = [&](std::wstring_view path)
+    {
+        return Windows::systemVolumeNtName(path, SYSTEM, NTDLL);
+    };
+    EXPECT_EQ(named(L"C:\\Program Files"), L"\\Device\\HarddiskVolume3\\Program Files");
+    EXPECT_EQ(named(L"c:\\Program Files\\WindowsApps\\Contoso_1.0\\"),
+              L"\\Device\\HarddiskVolume3\\Program Files\\WindowsApps\\Contoso_1.0");
+    EXPECT_FALSE(named(L"D:\\Program Files").has_value()) << "another drive";
+    EXPECT_FALSE(named(L"\\\\server\\share\\Program Files").has_value());
+    EXPECT_FALSE(named(L"\\\\?\\C:\\Program Files").has_value());
+    EXPECT_FALSE(named(L"C:Program Files").has_value());
+    EXPECT_FALSE(named(L"C:\\").has_value());
+    EXPECT_FALSE(named(L"C:\\Program Files\\..\\Users").has_value());
+    EXPECT_FALSE(named(L"C:\\Program Files\\\\WindowsApps").has_value());
+    EXPECT_FALSE(named(L"C:\\Program Files:stream").has_value());
+    EXPECT_FALSE(named(L"").has_value());
+    EXPECT_FALSE(Windows::systemVolumeNtName(L"C:\\Program Files", L"D:\\Windows\\system32", NTDLL).has_value());
+    EXPECT_FALSE(Windows::systemVolumeNtName(L"C:\\Program Files", SYSTEM, L"\\Device\\HarddiskVolume3\\Temp\\ntdll.dll").has_value());
+    EXPECT_FALSE(Windows::systemVolumeNtName(L"C:\\Program Files", SYSTEM, L"\\??\\C:\\Windows\\System32\\ntdll.dll").has_value());
+    EXPECT_FALSE(Windows::systemVolumeNtName(L"C:\\Program Files", SYSTEM, L"\\Device\\\\Windows\\System32\\ntdll.dll").has_value());
+}
+
+// The system's %ProgramFiles% lookup names the folder the known-folder path opens, as the kernel names it.
+TEST(WindowsSystemVolumeNtNameTest, ProgramFilesIsTheKnownFoldersNtName)
+{
+    wchar_t* path = nullptr;
+    const HRESULT result = SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &path);
+    const std::unique_ptr<wchar_t, decltype(&::CoTaskMemFree)> owned(path, &::CoTaskMemFree);
+    ASSERT_TRUE(SUCCEEDED(result) && owned != nullptr);
+    const std::wstring named = Windows::programFilesFolder().value_or(std::wstring());
+    ASSERT_FALSE(named.empty());
+    const std::wstring expected = ntFolderNameOf(owned.get());
+    ASSERT_FALSE(expected.empty());
+    EXPECT_EQ(CompareStringOrdinal(named.c_str(), -1, expected.c_str(), -1, TRUE), CSTR_EQUAL)
+        << std::filesystem::path(named).string() << " vs " << std::filesystem::path(expected).string();
+}
+
+// A packaged process already running (Windows Terminal, a Store app, a shell host), read and never started: the
+// system's lookup names its package's install folder as the kernel names the folder its image is in. Skipped when no
+// packaged process with its image under its own WindowsApps folder is running.
+TEST(WindowsSystemVolumeNtNameTest, ARunningPackagedProcesssInstallFolderHoldsItsImage)
+{
+    const std::wstring programFiles = Windows::programFilesFolder().value_or(std::wstring());
+    ASSERT_FALSE(programFiles.empty());
+    const std::wstring windowsApps = programFiles + L"\\WindowsApps\\";
+    const Windows::UniqueHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    ASSERT_TRUE(snapshot);
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    const auto startsWith = [](std::wstring_view text, std::wstring_view prefix)
+    {
+        return text.size() > prefix.size() && Windows::equalsOrdinalIgnoreCase(text.substr(0, prefix.size()), prefix);
+    };
+    for (BOOL more = Process32FirstW(snapshot.get(), &entry); more != FALSE; more = Process32NextW(snapshot.get(), &entry))
+    {
+        const Windows::UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID));
+        if (!process)
+        {
+            continue;
+        }
+        const std::optional<std::wstring> install = Windows::packageInstallFolder(process.get());
+        std::wstring image(32768, L'\0');
+        auto length = static_cast<DWORD>(image.size());
+        if (!install.has_value() || QueryFullProcessImageNameW(process.get(), PROCESS_NAME_NATIVE, image.data(), &length) == 0)
+        {
+            continue;
+        }
+        image.resize(length);
+        if (!startsWith(*install, windowsApps) || !startsWith(image, *install + L"\\"))
+        {
+            continue; // a package installed elsewhere (SystemApps), or an image in another package's folder
+        }
+        const auto installFolder = Windows::openLocalNtFile(
+            *install, {.access = FILE_READ_ATTRIBUTES, .share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, .directory = true});
+        ASSERT_TRUE(installFolder.has_value()) << std::filesystem::path(*install).string();
+        SUCCEED() << std::filesystem::path(image).string();
+        return;
+    }
+    GTEST_SKIP() << "no packaged process with its image under its own WindowsApps folder is running";
 }
 
 // A kept binding rests on owners and permissions, so only on a fixed local disk whose file system keeps them: a volume
