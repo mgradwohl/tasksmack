@@ -4,6 +4,7 @@
 
 #include "LinuxPowerProbe.h"
 
+#include "Domain/BatteryTime.h"
 #include "Platform/BatteryCapacity.h"
 #include "Platform/PowerTypes.h"
 #include "SysfsValue.h"
@@ -457,17 +458,26 @@ PowerCounters LinuxPowerProbe::combinePacks(const std::vector<PackReading>& pack
         std::ranges::all_of(packs, [](const PackReading& p) { return p.counters.gaveRate; }) && (!undirected || flowing <= 1);
     counters.rateDirectionKnown = counters.gaveRate && !undirected;
 
-    // Time remaining from the combined figures (rough)
-    const bool wattHours = chargeInWattHours(packs);
-    if (wattHours && counters.powerNowW > 0.1 && now > 0.0)
+    // Time remaining from the combined figures (rough), worked out here rather than read from the kernel: marked computed,
+    // and only from a whole reading, by the check SystemModel runs again (Domain/BatteryTime.h, #5315). A rate this
+    // sample didn't read, or one with no known direction, gives no time, as a charge missing from the sum does.
+    if (chargeInWattHours(packs))
     {
-        counters.timeToEmptySec = static_cast<std::uint64_t>((now / counters.powerNowW) * 3600.0);
-    }
-    else if (wattHours && counters.powerNowW < -0.1 && full > now)
-    {
-        // Every pack's full capacity, as the charge counts every pack: not the capacity rows' figure
-        const auto remaining = full - now;
-        counters.timeToFullSec = static_cast<std::uint64_t>((remaining / -counters.powerNowW) * 3600.0);
+        // Every pack's full capacity, as the charge counts every pack: not the capacity rows' figure, which leaves out a
+        // pack without both capacities. chargeInWattHours() means every pack gave one, or there is one pack.
+        const Domain::BatteryTimeInputs inputs{
+            .gaveCharge = counters.gaveCharge,
+            .gaveRate = counters.gaveRate,
+            .rateDirectionKnown = counters.rateDirectionKnown,
+            .chargeNowWh = now,
+            .chargeFullWh = full,
+            .powerNowW = counters.powerNowW,
+        };
+        counters.timeToEmptySec = Domain::computeBatteryTimeSec(Domain::BatteryTimeKind::ToEmpty, inputs).value_or(0);
+        counters.timeToFullSec = Domain::computeBatteryTimeSec(Domain::BatteryTimeKind::ToFull, inputs).value_or(0);
+        counters.timeToEmptyComputed = true;
+        counters.timeToFullComputed = true;
+        counters.timeToFullCapacityWh = full;
     }
     return counters;
 }
