@@ -314,8 +314,8 @@ std::optional<LinuxPowerProbe::PackReading> LinuxPowerProbe::readPack(const std:
 /// - Charge: the energy-weighted percentage, sum(now) / sum(full), when every pack gives its
 ///   capacities in the same unit and every pack reports a full capacity (#2409); one pack's own
 ///   `capacity`; otherwise unavailable rather than an unweighted average or one inflated by a pack
-///   whose charge counts but whose capacity doesn't. The time estimates follow the same rule; the
-///   charge-now Wh needs only every pack's charge in Wh (#4054).
+///   whose charge counts but whose capacity doesn't, or one lowered by a pack whose charge couldn't be read (#5316). The time estimates
+///   follow the same rule; the charge-now Wh needs only every pack's charge in Wh (#4054).
 /// - Design, full charge and health: combinePackCapacities() (Platform/BatteryCapacity.h), the rule
 ///   Windows uses too (#2409), under the same unit rule: the sums over the packs that report both,
 ///   and health from those sums, rounded and capped at 100. The Wh figures need Wh; health also
@@ -332,8 +332,10 @@ bool LinuxPowerProbe::sharesUnit(const std::vector<PackReading>& packs)
 
 bool LinuxPowerProbe::chargeCountedFor(const std::vector<PackReading>& packs)
 {
-    // The charge figures count a pack's charge only with its capacity (#2409)
-    return sharesUnit(packs) && (packs.size() == 1 || std::ranges::all_of(packs, [](const PackReading& p) { return p.full > 0.0; }));
+    // The charge figures count a pack's charge only with its capacity (#2409), and only when it was read: a pack whose
+    // energy_now or charge_now couldn't be read is no charge at all, not an empty pack (#5316).
+    return sharesUnit(packs) &&
+           (packs.size() == 1 || std::ranges::all_of(packs, [](const PackReading& p) { return p.full > 0.0 && p.counters.gaveCharge; }));
 }
 
 bool LinuxPowerProbe::chargeInWattHours(const std::vector<PackReading>& packs)
