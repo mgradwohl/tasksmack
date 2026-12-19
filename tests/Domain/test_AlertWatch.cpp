@@ -85,8 +85,25 @@ TEST(AlertWatchTest, AMissingReadingNeitherStartsNorEndsAndRestartsTheWait)
     EXPECT_EQ(firstChange(watch, 0, 9, 99.0, AlertChange::Started), std::nullopt);
     EXPECT_EQ(firstChange(watch, 10, 10, std::nullopt, AlertChange::Started), std::nullopt);
     EXPECT_EQ(firstChange(watch, 11, 25, 99.0, AlertChange::Started), 21);
-    EXPECT_EQ(firstChange(watch, 26, 60, std::numeric_limits<double>::quiet_NaN(), AlertChange::Ended), std::nullopt);
-    EXPECT_TRUE(watch.active()) << "a sensor that stopped reading doesn't say the machine cooled down";
+    EXPECT_EQ(firstChange(watch, 26, 27, std::numeric_limits<double>::quiet_NaN(), AlertChange::Ended), std::nullopt);
+    EXPECT_TRUE(watch.active()) << "two missed readings are a blip: they don't say the machine cooled down";
+}
+
+// #5301: an alert that is on ends once nothing has been read for Sampling::ALERT_MISSED_READINGS_TO_END samples in a row,
+// so a sensor that went away or a read that keeps failing doesn't leave it on for good.
+TEST(AlertWatchTest, AnAlertWithNothingReadForThreeSamplesEndsUnread)
+{
+    static_assert(Sampling::ALERT_MISSED_READINGS_TO_END == 3);
+    AlertWatch watch;
+    ASSERT_EQ(firstChange(watch, 0, 10, 99.0, AlertChange::Started), 10);
+    EXPECT_EQ(firstChange(watch, 11, 12, std::nullopt, AlertChange::EndedUnread), std::nullopt);
+    EXPECT_EQ(firstChange(watch, 13, 13, 99.0, AlertChange::Ended), std::nullopt) << "a reading between counts again from 0";
+    EXPECT_EQ(firstChange(watch, 14, 20, std::numeric_limits<double>::quiet_NaN(), AlertChange::EndedUnread), 16);
+    EXPECT_FALSE(watch.active());
+    EXPECT_TRUE(watch.idle());
+    EXPECT_DOUBLE_EQ(watch.peak(), 99.0);
+    EXPECT_EQ(firstChange(watch, 21, 30, std::nullopt, AlertChange::Started), std::nullopt) << "nothing read starts nothing";
+    EXPECT_EQ(firstChange(watch, 31, 41, 99.0, AlertChange::Started), 41) << "once it reads again, a new alert can start";
 }
 
 TEST(AlertWatchTest, ALongGapBetweenReadingsIsNotTimeOverTheThreshold)
@@ -241,6 +258,24 @@ TEST(ProcessAlertWatchTest, AnEmptyListIsAFailedReadNotEveryProcessExiting)
     EXPECT_EQ(
         watch.observe(rule, atSecond(6), std::vector{processReading(1, 10, "busy", 80.0), processReading(2, 20, "waiting", 80.0)}).size(),
         1U);
+}
+
+TEST(ProcessAlertWatchTest, FailedReadsInARowEndEveryAlertUnread)
+{
+    ProcessAlertWatch watch;
+    const AlertRule rule{.threshold = 50.0, .hold = {}};
+    ASSERT_EQ(watch.observe(rule, atSecond(0), std::vector{processReading(1, 10, "busy", 80.0)}).size(), 1U);
+    EXPECT_TRUE(watch.observe(rule, atSecond(1), {}).empty());
+    EXPECT_TRUE(watch.observe(rule, atSecond(2), {}).empty());
+    const std::vector<ProcessAlertWatch::Event> ended = watch.observe(rule, atSecond(3), {});
+    ASSERT_EQ(ended.size(), 1U);
+    EXPECT_EQ(ended.front().change, AlertChange::EndedUnread);
+    EXPECT_EQ(ended.front().pid, 10);
+    EXPECT_EQ(ended.front().startTimeTicks, 1U);
+    EXPECT_EQ(ended.front().name, "busy");
+    EXPECT_FALSE(ended.front().exited);
+    EXPECT_EQ(watch.activeCount(), 0U);
+    EXPECT_EQ(watch.peak(10, 1), std::nullopt) << "its entry is gone";
 }
 
 TEST(ProcessAlertWatchTest, AProcessNotMeasuredKeepsItsAlert)

@@ -78,6 +78,15 @@ TEST(AlertTextTest, ARowSaysWhatTheAlertWasSetToAndHowItWent)
     EXPECT_EQ(rows[2].ended, UI::Format::formatEpochDateTime(STARTED + 90));
 }
 
+TEST(AlertTextTest, AnAlertNoLongerReadSaysSo)
+{
+    AlertRecord unread = alertRecord(AlertKind::CpuTemperature, STARTED + 30);
+    unread.unread = true;
+    const std::vector<AlertText::Row> rows = AlertText::rows(publicationOf({unread}));
+    ASSERT_EQ(rows.size(), 1U);
+    EXPECT_EQ(rows[0].ended, UI::Format::formatEpochDateTime(STARTED + 30) + " (no longer read)");
+}
+
 TEST(AlertTextTest, TheStatusBarSaysHowManyAreOnThenHowManyThereWere)
 {
     EXPECT_TRUE(AlertText::statusLabel({}).empty()) << "no alert yet: no button";
