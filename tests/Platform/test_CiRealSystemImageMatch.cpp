@@ -8,9 +8,12 @@
 
 #include "Core/Utf8Path.h"
 #include "Platform/Windows/WindowsHandles.h"
+#include "Platform/Windows/WindowsHeldFileVersion.h"
 #include "Platform/Windows/WindowsImageFile.h"
 #include "Platform/Windows/WindowsNtQuery.h"
+#include "Platform/Windows/WindowsSignatureCheck.h"
 #include "Support/CiRealSystem.h"
+#include "Support/ImageMatchReport.h"
 
 #include <gtest/gtest.h>
 
@@ -33,9 +36,11 @@
 #include <format>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace
@@ -51,6 +56,40 @@ constexpr std::string_view NOT_ITS_IMAGE = "isn't the file Windows started the p
 
 class CiRealSystemImageMatchTest : public ::TestSupport::CiRealSystemTest
 {};
+
+/// The matched programs the log lists before it says "and N more": the refused ones are never cut (#5314).
+constexpr std::size_t MATCHED_LOGGED = 40;
+
+/// What can be told about @p path's program, by read-only calls: its file version and its signer (the embedded
+/// signature's, else the catalog's). Each stays empty when it can't be read. For the log of a refusal only.
+void describeProgram(const std::filesystem::path& path, TestSupport::RefusedProcess& into)
+{
+    const UniqueHandle file(
+        CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file)
+    {
+        return;
+    }
+    if (const auto version = Platform::Windows::heldFileVersion(file.get()); version.has_value())
+    {
+        into.version = std::format("{}.{}.{}.{}",
+                                   version->mostSignificant >> 16U,
+                                   version->mostSignificant & 0xFFFFU,
+                                   version->leastSignificant >> 16U,
+                                   version->leastSignificant & 0xFFFFU);
+    }
+    const Platform::Windows::TrustApiFunctions trust;
+    auto signed_ = Platform::Windows::verifyEmbeddedSignature(trust, path.wstring(), file.get());
+    if (signed_.result != 0 || signed_.signer.empty())
+    {
+        if (const auto catalog = Platform::Windows::verifyCatalogSignature(trust, path.wstring(), file.get());
+            catalog.has_value() && catalog->result == 0)
+        {
+            signed_ = *catalog;
+        }
+    }
+    into.signer = signed_.result == 0 ? signed_.signer : std::string();
+}
 
 using NtCreateSectionFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, void*, PLARGE_INTEGER, ULONG, ULONG, HANDLE);
 using NtCreateProcessExFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, void*, HANDLE, ULONG, HANDLE, HANDLE, HANDLE, ULONG);
@@ -263,6 +302,7 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
     int notCompared = 0;
     int unconfirmedCount = 0;
     std::string unconfirmed;
+    std::vector<TestSupport::RefusedProcess> refused;
     std::map<std::string, int> matchedPrograms; // by file name, so the log shows that a program was compared, not just absent
     // The path the log names a process by (#4927).
     const auto pathOf = [](HANDLE process)
@@ -295,8 +335,23 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
             }
             continue;
         }
-        EXPECT_EQ(opened.error().find(CHANGED), std::string::npos) << "PID " << pid << ": " << opened.error();
-        EXPECT_EQ(opened.error().find(NOT_ITS_IMAGE), std::string::npos) << "PID " << pid << ": " << opened.error();
+        if (opened.error().contains(CHANGED) || opened.error().contains(NOT_ITS_IMAGE))
+        {
+            // Named by its path, version and signer (#5314), so a one-off refusal on a runner can be diagnosed.
+            // No allow-list: no program is known to need one. If one turns out to patch itself, skip it here by its
+            // image path AND signer (never the file name alone), with a comment saying why that program does.
+            const std::filesystem::path path = pathOf(process.get());
+            TestSupport::RefusedProcess one{
+                .pid = pid,
+                .path = Core::pathToUtf8(path),
+                .version = {},
+                .signer = {},
+                .error = opened.error(),
+            };
+            describeProgram(path, one);
+            refused.push_back(std::move(one));
+            continue;
+        }
         if (opened.error().contains("couldn't be confirmed"))
         {
             // Its path, so the log says which program it is (#4927): a kind of image that can't be confirmed is seen.
@@ -304,15 +359,13 @@ TEST_F(CiRealSystemImageMatchTest, NoRunningProcessIsRefusedAsChanged)
             ++unconfirmedCount;
         }
     }
+    // The refused first and in full, then the counts, then the matched list (trimmed): printed before any check, so a
+    // failure's log always has it.
+    const std::string report =
+        TestSupport::formatImageMatchReport(refused, matched, notCompared, unconfirmed, matchedPrograms, MATCHED_LOGGED);
+    std::cout << report << '\n';
+    EXPECT_TRUE(refused.empty()) << report;
     EXPECT_GE(matched, 10) << "too few processes were compared to mean anything";
     // A comparison that refuses ordinary programs isn't one: most of what the runner can read must compare and match.
     EXPECT_LT(unconfirmedCount, matched) << "more processes couldn't be confirmed than matched:" << unconfirmed;
-    std::cout << "compared and matched: " << matched << "; not compared (no read access): " << notCompared
-              << "; unconfirmed:" << (unconfirmed.empty() ? " none" : unconfirmed) << '\n';
-    std::cout << "matched programs:";
-    for (const auto& [program, count] : matchedPrograms)
-    {
-        std::cout << std::format(" {} x{};", program, count);
-    }
-    std::cout << '\n';
 }

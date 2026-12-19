@@ -1209,6 +1209,7 @@ set(WINDOWS_PLATFORM_TEST_SOURCES
     Platform/test_WindowsImageSha256.cpp  # Look up on VirusTotal: the image's SHA-256 through fakes and on this test process (#3646)
     Platform/test_WindowsImageBinding.cpp  # an image bound only when Windows says it is the process's image file: decoys refused, relocated images bound (#4075)
     Platform/test_CiRealSystemImageMatch.cpp  # Herpaderping refused, and no real image refused as changed, on a CI runner (#4022)
+    Platform/test_ImageMatchReport.cpp  # the real-system image-match test's log names a refused process, version and signer (#5314)
     Platform/test_WindowsRunProgram.cpp  # Run new task: ShellExecuteExW open/runas and a cancelled UAC prompt, through fakes (#3427)
     Platform/test_WindowsWaitChain.cpp  # Analyze wait chain: the WCT session through fakes, and one real child (#3084)
     Platform/test_WindowsSignatureCheck.cpp  # WinVerifyTrust, embedded and catalog, through fakes and on notepad.exe (#3070)
