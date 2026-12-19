@@ -121,6 +121,7 @@ struct AlertRecord
     std::uint64_t startTimeTicks = 0;
     std::string processName;
     bool processExited = false; ///< It ended because the process did
+    bool unread = false;        ///< It ended because nothing was read for a while (#5301)
 };
 
 /// One generation of the session's alerts.

@@ -250,8 +250,11 @@ TEST_F(AlertMonitorTest, AProcessRowThatWasNotMeasuredIsNotAReading)
 
     ProcessSnapshot unmeasured = process(42, 20, "busy", 0.0);
     unmeasured.cpuPercentMeasured = false;
-    EXPECT_EQ(feedProcesses(71, 100, {unmeasured}), 0) << "no measurement isn't 0%";
+    EXPECT_EQ(feedProcesses(71, 72, {unmeasured}), 0) << "no measurement isn't 0%";
     EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
+    EXPECT_EQ(feedProcesses(73, 100, {unmeasured}), 1) << "but three in a row end it, no longer read (#5301)";
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 0U);
+    EXPECT_TRUE(m_Monitor.publication()->records.back().unread);
 }
 
 TEST_F(AlertMonitorTest, TheIdleProcessNeverAlerts)
@@ -260,6 +263,36 @@ TEST_F(AlertMonitorTest, TheIdleProcessNeverAlerts)
     ProcessSnapshot idle = process(0, 0, "System Idle Process", 97.0);
     idle.cpuTimeIsIdle = true;
     EXPECT_EQ(feedProcesses(0, 60, {idle, process(4, 1, "System", 1.0)}), 0);
+}
+
+TEST_F(AlertMonitorTest, AnAlertNoLongerReadEndsAndSaysSo)
+{
+    turnOn(AlertKind::CpuTemperature, 90, 0);
+    ASSERT_EQ(feed(AlertKind::CpuTemperature, 0, 0, 95.0), 1);
+    for (int second = 1; second <= 2; ++second)
+    {
+        EXPECT_FALSE(m_Monitor.observe(AlertKind::CpuTemperature, at(second), std::nullopt)) << second;
+    }
+    m_Wall = 5003;
+    EXPECT_TRUE(m_Monitor.observe(AlertKind::CpuTemperature, at(3), std::nullopt));
+    const auto list = m_Monitor.publication();
+    ASSERT_EQ(list->records.size(), 1U);
+    EXPECT_EQ(list->activeCount, 0U);
+    EXPECT_EQ(list->records.front().endedAt, 5003);
+    EXPECT_TRUE(list->records.front().unread);
+    EXPECT_FALSE(list->records.front().processExited);
+}
+
+TEST_F(AlertMonitorTest, AProcessAlertNoLongerReadEndsAndSaysSo)
+{
+    turnOn(AlertKind::ProcessCpu, 50, 0);
+    ASSERT_EQ(feedProcesses(0, 0, {process(7, 70, "spin", 80.0)}), 1);
+    EXPECT_EQ(feedProcesses(1, 3, {}), 1) << "the third failed read ends it";
+    const auto list = m_Monitor.publication();
+    ASSERT_EQ(list->records.size(), 1U);
+    EXPECT_EQ(list->activeCount, 0U);
+    EXPECT_TRUE(list->records.front().unread);
+    EXPECT_FALSE(list->records.front().processExited);
 }
 
 TEST_F(AlertMonitorTest, TheListDropsTheOldestEndedAlertFirst)

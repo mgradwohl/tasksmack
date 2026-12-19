@@ -512,4 +512,8 @@ template<typename T> [[nodiscard]] constexpr T clampChartTauMsMax(T value) noexc
 /// it) the machine slept.
 inline constexpr int ALERT_MAX_READING_GAP_MS = 3 * REFRESH_INTERVAL_MAX_MS;
 
+/// An alert that is on ends after this many samples in a row with no reading (#5301): a sensor that went away, a read that
+/// keeps failing. Fewer is a blip, which leaves it on.
+inline constexpr int ALERT_MISSED_READINGS_TO_END = 3;
+
 } // namespace Domain::Sampling

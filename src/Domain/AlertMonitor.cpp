@@ -181,6 +181,7 @@ bool AlertMonitor::observe(AlertKind kind, std::chrono::steady_clock::time_point
             .startTimeTicks = 0,
             .processName = {},
             .processExited = false,
+            .unread = false,
         });
         ++m_LastId;
     }
@@ -188,6 +189,7 @@ bool AlertMonitor::observe(AlertKind kind, std::chrono::steady_clock::time_point
     {
         record->endedAt = m_UnixSeconds();
         record->peak = watch.peak();
+        record->unread = change == AlertChange::EndedUnread;
     }
     commitLocked(std::move(next));
     kept = watch;
@@ -245,7 +247,7 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
         return raised;
     }
     // The ends first, so that in a full list makeRoom() lets an alert that ends now go, not one still on.
-    std::ranges::stable_partition(events, [](const ProcessAlertWatch::Event& event) { return event.change == AlertChange::Ended; });
+    std::ranges::stable_partition(events, [](const ProcessAlertWatch::Event& event) { return event.change != AlertChange::Started; });
     std::shared_ptr<AlertPublication> next = nextLocked();
     const std::int64_t when = m_UnixSeconds();
     std::uint64_t lastId = m_LastId;
@@ -266,6 +268,7 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
                 .startTimeTicks = event.startTimeTicks,
                 .processName = std::move(event.name),
                 .processExited = false,
+                .unread = false,
             });
         }
         else if (AlertRecord* const record = findActive(*next, AlertKind::ProcessCpu, event.pid, event.startTimeTicks); record != nullptr)
@@ -273,6 +276,7 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
             record->endedAt = when;
             record->peak = event.peak;
             record->processExited = event.exited;
+            record->unread = event.change == AlertChange::EndedUnread;
         }
     }
     raisePeaks(next->records, AlertKind::ProcessCpu, peakOf); // the other processes' alerts

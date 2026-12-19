@@ -47,6 +47,7 @@ enum class AlertChange : std::uint8_t
     None,
     Started,
     Ended,
+    EndedUnread, ///< Ended because nothing was read for Sampling::ALERT_MISSED_READINGS_TO_END samples (#5301)
 };
 
 /// One rule watching one value.
@@ -61,8 +62,15 @@ class AlertWatch
         {
             m_CrossedAt.reset();
             m_LastReadingAt.reset();
+            if (m_Active && ++m_MissedReadings >= Sampling::ALERT_MISSED_READINGS_TO_END)
+            {
+                m_Active = false; // nothing read says it's still over: it stays on no longer (#5301)
+                m_MissedReadings = 0;
+                return AlertChange::EndedUnread;
+            }
             return AlertChange::None;
         }
+        m_MissedReadings = 0;
         constexpr std::chrono::milliseconds MAX_GAP{Sampling::ALERT_MAX_READING_GAP_MS};
         if (m_LastReadingAt.has_value() && now - *m_LastReadingAt > MAX_GAP)
         {
@@ -122,6 +130,7 @@ class AlertWatch
     std::optional<std::chrono::steady_clock::time_point> m_LastReadingAt;
     std::optional<double> m_Threshold; ///< The rule's at the last reading
     double m_Peak = 0.0;
+    int m_MissedReadings = 0; ///< Samples in a row with no reading while the alert is on
     bool m_Active = false;
 };
 
@@ -161,10 +170,24 @@ class ProcessAlertWatch
         std::vector<Event> events;
         if (processes.empty())
         {
-            for (auto& [identity, entry] : m_Entries)
+            // Judged on a copy, swapped in once every event is built: a throw (no memory) loses no end (#5301 review).
+            std::map<Identity, Entry> next = m_Entries;
+            for (auto& [identity, entry] : next)
             {
-                static_cast<void>(entry.watch.observe(rule, now, std::nullopt));
+                if (entry.watch.observe(rule, now, std::nullopt) == AlertChange::EndedUnread)
+                {
+                    events.push_back({
+                        .change = AlertChange::EndedUnread,
+                        .pid = identity.first,
+                        .startTimeTicks = identity.second,
+                        .name = entry.name,
+                        .peak = entry.watch.peak(),
+                        .exited = false,
+                    });
+                }
             }
+            std::erase_if(next, [](const auto& item) { return item.second.watch.idle(); });
+            m_Entries.swap(next);
             return events;
         }
         // Built beside the current entries and swapped in at the end, so a throw loses no alert.

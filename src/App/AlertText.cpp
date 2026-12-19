@@ -31,7 +31,11 @@ namespace
     {
         return "Now";
     }
-    return record.processExited ? std::format("{} (process exited)", timeText(*record.endedAt)) : timeText(*record.endedAt);
+    if (record.processExited)
+    {
+        return std::format("{} (process exited)", timeText(*record.endedAt));
+    }
+    return record.unread ? std::format("{} (no longer read)", timeText(*record.endedAt)) : timeText(*record.endedAt);
 }
 
 } // namespace
