@@ -52,8 +52,17 @@ All notable changes to this project will be documented in this file.
 - A tool change
 """
 
-PER_FILE_ASSETS = ["TaskSmack-0.10.0-win64.zip", "TaskSmack-0.10.0-win64.zip.bundle"]
-SUMS_ASSETS = ["TaskSmack-0.10.0-win64.zip", "SHA256SUMS", "SHA256SUMS.bundle"]
+def packages(version: str, rpms: tuple[str, ...] = ("Linux", "linux-aarch64")) -> list[str]:
+    """A release's installable downloads, as the guide's rows name them; `rpms` picks the .rpm ones (from 0.12.0)."""
+    names = [f"TaskSmack-{version}-{suffix}" for suffix in (
+        "win64.exe", "windows-arm64.exe", "win64.zip", "windows-arm64.zip", "Linux.deb", "linux-aarch64.deb",
+        "Linux.tar.gz", "linux-aarch64.tar.gz",
+    )]
+    return names + [f"TaskSmack-{version}-{arch}.rpm" for arch in rpms]
+
+
+PER_FILE_ASSETS = [name for package in packages("0.9.2", ()) for name in (package, f"{package}.bundle")]
+SUMS_ASSETS = packages("0.10.0") + ["SHA256SUMS", "SHA256SUMS.bundle"]
 
 
 def guide_template() -> str:
@@ -92,6 +101,41 @@ class TemplateTests(unittest.TestCase):
             guide,
         )
         self.assertNotIn("SHA256SUMS", guide)
+
+    def rpm_rows(self, rpms: tuple[str, ...]) -> str:
+        """#5307: main's real template, for a 0.11.x patch's assets carrying `rpms`."""
+        return composer.render_guide(guide_template(), "0.11.2", packages("0.11.2", rpms) + ["SHA256SUMS", "SHA256SUMS.bundle"])
+
+    def test_a_release_without_rpms_lists_none(self):
+        guide = self.rpm_rows(())
+        self.assertNotIn(".rpm", guide)
+        self.assertNotIn("dnf install", guide)
+        self.assertIn("**`TaskSmack-0.11.2-Linux.deb`**", guide)
+        self.assertIn("`TaskSmack-0.11.2-linux-aarch64.tar.gz` (ARM64)", guide)
+
+    def test_a_release_with_one_rpm_lists_only_that_one(self):
+        guide = self.rpm_rows(("Linux",))
+        self.assertIn("**`TaskSmack-0.11.2-Linux.rpm`**", guide)
+        self.assertNotIn("TaskSmack-0.11.2-linux-aarch64.rpm", guide)
+
+    def test_a_release_with_both_rpms_lists_both(self):
+        guide = self.rpm_rows(("Linux", "linux-aarch64"))
+        self.assertIn("**`TaskSmack-0.11.2-Linux.rpm`**", guide)
+        self.assertIn("**`TaskSmack-0.11.2-linux-aarch64.rpm`**", guide)
+
+    def test_every_row_of_a_full_release_is_kept_and_the_table_stays_whole(self):
+        guide = composer.render_guide(guide_template(), "0.10.0", SUMS_ASSETS)
+        template_rows = [line for line in _lines_of(guide_template()) if line.startswith("|")]
+        guide_rows = [line for line in _lines_of(guide) if line.startswith("|")]
+        self.assertEqual(len(guide_rows), len(template_rows))
+
+    def test_a_release_carrying_no_listed_download_is_an_error(self):
+        with self.assertRaises(composer.CompositionError):
+            composer.render_guide(guide_template(), "0.10.0", ["SHA256SUMS", "SHA256SUMS.bundle"])
+
+
+def _lines_of(text: str) -> list[str]:
+    return text.replace("\r\n", "\n").split("\n")
 
 
 class ChangelogTests(unittest.TestCase):

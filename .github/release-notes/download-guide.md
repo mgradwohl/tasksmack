@@ -5,6 +5,9 @@ replaces:
   {{VERSION}}       the release's version, without the "v" (0.10.0);
   {{VERIFY_FILES}}  the files only needed to check a download: "`SHA256SUMS`, `SHA256SUMS.bundle`" when
                     the release has them, "The `.bundle` files" when it has a bundle per file (v0.9.x).
+It also drops each table row whose "Download this" cell names files none of which the release carries (#5307),
+so the .rpm rows (from 0.12.0) stay out of a 0.11.x patch's notes: name every download in that cell in
+backticks, exactly as its asset is named.
 Keep it in step with the asset names in CONTRIBUTING.md's "Release Artifacts".
 -->
 ## Which file should I download?
