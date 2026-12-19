@@ -154,6 +154,7 @@ PowerCounters WindowsPowerProbe::read()
                                           });
         counters.timeToFullSec = toFull.value_or(0);
         counters.timeToFullComputed = true;
+        counters.timeToFullCapacityWh = info.everyFullChargeKnown ? info.allFullChargeWh : 0.0; // what Domain re-checks with
     }
     return counters;
 }

@@ -1109,13 +1109,14 @@ PowerStatus SystemModel::computePowerStatus(const Platform::PowerCounters& count
 
     // Time estimates
     // A time the probe worked out from the charge and the rate holds only while that reading was whole (#5315); one the
-    // OS gave is kept as it is
+    // OS gave is kept as it is. Time to full is re-checked against the capacity the probe worked it out with, every
+    // battery's, not chargeFullWh's display sum, which can leave a pack out and be less than the charge.
     const BatteryTimeInputs timeInputs{
         .gaveCharge = counters.gaveCharge,
         .gaveRate = counters.gaveRate,
         .rateDirectionKnown = counters.rateDirectionKnown,
         .chargeNowWh = counters.chargeNowWh,
-        .chargeFullWh = counters.chargeFullWh,
+        .chargeFullWh = counters.timeToFullCapacityWh,
         .powerNowW = counters.powerNowW,
     };
     status.timeToEmptySec = counters.timeToEmptyComputed ? computeValidTime(counters.timeToEmptySec, BatteryTimeKind::ToEmpty, timeInputs)

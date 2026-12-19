@@ -3290,6 +3290,39 @@ TEST(SystemModelTest, PowerStatus_BatteryDetailsFollowTheProbesCapabilities)
     EXPECT_EQ(unreported.cycleCount, 0U);
 }
 
+TEST(SystemModelTest, AComputedTimeToFullIsCheckedAgainstTheCapacityItWasWorkedOutWith)
+{
+    // #5315: packs of 40 and 30 Wh full, the second with no design capacity, so the display sum (chargeFullWh) is 40 Wh
+    // while the charge, 30 + 25 = 55 Wh, covers both. The probe's 5,400 s, against every pack's 70 Wh, is kept.
+    auto sysProbe = std::make_unique<MockSystemProbe>();
+    sysProbe->setCounters(makeSystemCounters(makeCpuCounters(0, 0, 0, 1000), makeMemoryCounters(1024, 512)));
+    auto powerProbe = std::make_unique<MockPowerProbe>();
+    auto* rawPowerProbe = powerProbe.get();
+    powerProbe->setCapabilities({.hasBattery = true, .hasChargeCapacity = true, .hasPowerRate = true, .hasTimeEstimates = true});
+    Platform::PowerCounters counters;
+    counters.state = Platform::BatteryState::Charging;
+    counters.powerNowW = -10.0;
+    counters.chargeNowWh = 55.0;
+    counters.chargeFullWh = 40.0;
+    counters.gaveRate = true;
+    counters.gaveCharge = true;
+    counters.rateDirectionKnown = true;
+    counters.timeToFullSec = 5'400;
+    counters.timeToFullComputed = true;
+    counters.timeToFullCapacityWh = 70.0;
+    powerProbe->setCounters(counters);
+
+    const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));
+    Domain::SystemModel& model = *modelOnHeap;
+    model.refresh();
+    EXPECT_EQ(model.snapshot().power.timeToFullSec, 5'400ULL) << "the charge is above the display capacity, not every pack's";
+
+    counters.timeToFullCapacityWh = 0.0;
+    rawPowerProbe->setCounters(counters);
+    model.refresh();
+    EXPECT_EQ(model.snapshot().power.timeToFullSec, std::nullopt) << "a computed time with no capacity given is dropped";
+}
+
 TEST(SystemModelTest, AComputedBatteryTimeNeedsAWholeReadingAndAnOsTimeIsKept)
 {
     // #5315
@@ -3308,6 +3341,7 @@ TEST(SystemModelTest, AComputedBatteryTimeNeedsAWholeReadingAndAnOsTimeIsKept)
     counters.rateDirectionKnown = true;
     counters.timeToFullSec = 27'000;
     counters.timeToFullComputed = true;
+    counters.timeToFullCapacityWh = 100.0;
     powerProbe->setCounters(counters);
 
     const auto modelOnHeap = std::make_unique<Domain::SystemModel>(std::move(sysProbe), std::move(powerProbe));

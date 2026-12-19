@@ -652,6 +652,7 @@ TEST_F(WindowsBatteryInfoTest, ProbeChargingTimeToFullUsesEveryBatterysFullCapac
     EXPECT_DOUBLE_EQ(counters.chargeNowWh, 20.0);
     // (40 + 30 - 20) Wh at 10 W: 5 h, not (40 - 20) Wh: 2 h
     EXPECT_EQ(counters.timeToFullSec, 18'000U);
+    EXPECT_DOUBLE_EQ(counters.timeToFullCapacityWh, 70.0) << "Domain re-checks the time against every battery's capacity";
 }
 
 TEST_F(WindowsBatteryInfoTest, ProbeChargingWithABatteryOfUnknownFullCapacityGivesNoTimeToFullUntilItIsReadable)
