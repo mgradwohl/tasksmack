@@ -6,11 +6,11 @@
 
 #include "Platform/BatteryCapacity.h"
 #include "Platform/PowerTypes.h"
+#include "SysfsValue.h"
 
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -512,24 +512,13 @@ std::uint64_t LinuxPowerProbe::readSysfsUInt64(const std::string& path, std::uin
 
 std::optional<std::uint64_t> LinuxPowerProbe::findSysfsUInt64(const std::string& path)
 {
-    const auto str = readSysfsFile(path);
-    std::uint64_t value = 0;
-    if (std::from_chars(str.data(), str.data() + str.size(), value).ec != std::errc{})
-    {
-        return std::nullopt; // An empty file too: from_chars fails without a digit
-    }
-    return value;
+    // The whole field, digits only (#5318): "3000000junk" is no reading, not 3 W (SysfsValue, #4390)
+    return SysfsValue::parse<std::uint64_t>(readSysfsFile(path));
 }
 
 std::optional<std::int64_t> LinuxPowerProbe::findSysfsInt64(const std::string& path)
 {
-    const auto str = readSysfsFile(path);
-    std::int64_t value = 0;
-    if (std::from_chars(str.data(), str.data() + str.size(), value).ec != std::errc{})
-    {
-        return std::nullopt; // An empty file too: from_chars fails without a digit
-    }
-    return value;
+    return SysfsValue::parse<std::int64_t>(readSysfsFile(path)); // the whole field, as above (#5318)
 }
 
 std::optional<bool> LinuxPowerProbe::readMainsOnline() const
@@ -562,20 +551,7 @@ std::optional<bool> LinuxPowerProbe::readMainsOnline() const
 
 int LinuxPowerProbe::readSysfsInt(const std::string& path, int fallback)
 {
-    const auto str = readSysfsFile(path);
-    if (str.empty())
-    {
-        return fallback;
-    }
-
-    int value = 0;
-    const auto result = std::from_chars(str.data(), str.data() + str.size(), value);
-    if (result.ec != std::errc{})
-    {
-        return fallback;
-    }
-
-    return value;
+    return SysfsValue::parse<int>(readSysfsFile(path)).value_or(fallback); // the whole field, as above (#5318)
 }
 
 } // namespace Platform

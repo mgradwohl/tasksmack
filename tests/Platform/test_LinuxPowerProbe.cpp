@@ -1264,6 +1264,31 @@ TEST_F(LinuxPowerProbeUnitTest, Battery_WhitespaceStrippedFromSysfsFiles)
     EXPECT_EQ(counters.chargePercent, 77);
 }
 
+// #5318: a field is read whole, as SysfsValue::parse does: digits after a number make it no reading, not a prefix's.
+TEST_F(LinuxPowerProbeUnitTest, Battery_TrailingJunkOrOverflowIsNoReading)
+{
+    const auto batPath = makeBatteryDevice("BAT0");
+    writeFile(batPath / "status", "Discharging");
+    writeFile(batPath / "capacity", "77x");
+    writeFile(batPath / "energy_now", "20000000junk");
+    writeFile(batPath / "energy_full", "50000000");
+    writeFile(batPath / "power_now", "99999999999999999999999");
+    writeFile(batPath / "voltage_now", "12000000");
+    LinuxPowerProbe probe(m_SysRoot.string());
+    const PowerCounters junk = probe.read();
+    EXPECT_EQ(junk.chargePercent, -1) << "77x is no percentage";
+    EXPECT_FALSE(junk.gaveCharge) << "20000000junk is no charge";
+    EXPECT_FALSE(junk.gaveRate) << "a rate past 64 bits is no rate";
+
+    writeFile(batPath / "capacity", "0");
+    writeFile(batPath / "energy_now", "0");
+    writeFile(batPath / "power_now", "0");
+    const PowerCounters zeros = probe.read();
+    EXPECT_EQ(zeros.chargePercent, 0) << "a measured 0 is a reading";
+    EXPECT_TRUE(zeros.gaveCharge);
+    EXPECT_TRUE(zeros.gaveRate);
+}
+
 // #1891: a plain file among the power supplies (sysfs keeps none, a test root might) is skipped.
 TEST_F(LinuxPowerProbeUnitTest, PlainFileInTheRootIsSkipped)
 {
@@ -1437,6 +1462,9 @@ TEST_F(LinuxPowerProbeMultiPackTest, TwoBatteriesSumsNeedEveryBattery)
     EXPECT_NEAR(both.powerNowW, -5.0, 1e-6);
     EXPECT_EQ(both.voltageBattery, "BAT0");
 
+    // #5318: the issue's case, a rate with junk after it, is no rate, not the -5 W net of a 3 W prefix.
+    EXPECT_FALSE(readWith("Discharging", "20000000", "3000000junk").gaveRate);
+    EXPECT_FALSE(readWith("Discharging", "20000000junk", "3000000").gaveCharge);
     const PowerCounters noRate = readWith("Discharging", "20000000", "");
     EXPECT_FALSE(noRate.gaveRate || noRate.rateDirectionKnown);
     EXPECT_TRUE(noRate.gaveCharge);
