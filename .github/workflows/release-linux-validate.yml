@@ -127,6 +127,7 @@ jobs:
         # other architecture fails here rather than on a user's machine.
         env:
           EXPECTED_DEB_ARCH: ${{ matrix.deb-arch }}
+          EXPECTED_VERSION: ${{ inputs.version }}
         run: |
           shopt -s nullglob
           debs=(dist/*.deb)
@@ -140,6 +141,14 @@ jobs:
             exit 1
           fi
           echo "${debs[0]}: Architecture $arch"
+          # The header's version is what apt compares on an upgrade (#5313): CPackDeb writes PROJECT_VERSION, with no
+          # Debian revision. A header that names another version would make apt treat that release as installed.
+          version=$(dpkg-deb -f "${debs[0]}" Version)
+          if [[ "$version" != "$EXPECTED_VERSION" ]]; then
+            echo "${debs[0]}: Version is '$version', expected '$EXPECTED_VERSION' (CMakeLists.txt's PROJECT_VERSION)." >&2
+            exit 1
+          fi
+          echo "${debs[0]}: Version $version"
           # The synopsis apt and the software centres show beside the name (#4442): never the name again.
           package=$(dpkg-deb -f "${debs[0]}" Package)
           synopsis=$(dpkg-deb -f "${debs[0]}" Description | head -n 1)
@@ -413,6 +422,30 @@ jobs:
           for tool in strace gdb; do
             grep -qxF "$tool" <<<"$suggests" || { echo "::error::the .rpm doesn't suggest $tool"; fail=1; }
           done
+          exit "$fail"
+
+      - name: Check the .rpm's version
+        # What dnf compares on an upgrade (#5313): VERSION is CMakeLists.txt's PROJECT_VERSION, and RELEASE
+        # Packaging.cmake's CPACK_RPM_PACKAGE_RELEASE. A header that names another version would make dnf treat
+        # that release as installed.
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+          # cmake/Packaging.cmake's CPACK_RPM_PACKAGE_RELEASE (tests/tools/test_workflow_run_steps.py checks they match)
+          EXPECTED_RPM_RELEASE: "1"
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rpms=(dist/*.rpm)
+          if [[ ${#rpms[@]} -ne 1 ]]; then
+            echo "Expected exactly one .rpm in dist/, found ${#rpms[@]}." >&2
+            exit 1
+          fi
+          version=$(rpm -qp --qf '%{VERSION}' "${rpms[0]}")
+          release=$(rpm -qp --qf '%{RELEASE}' "${rpms[0]}")
+          fail=0
+          [[ "$version" == "$EXPECTED_VERSION" ]] || { echo "::error::${rpms[0]}: Version is '$version', expected '$EXPECTED_VERSION'"; fail=1; }
+          [[ "$release" == "$EXPECTED_RPM_RELEASE" ]] || { echo "::error::${rpms[0]}: Release is '$release', expected '$EXPECTED_RPM_RELEASE'"; fail=1; }
+          [[ "$fail" -eq 0 ]] && echo "${rpms[0]}: Version $version, Release $release"
           exit "$fail"
 
       - name: Verify the .rpm contains only the app's files

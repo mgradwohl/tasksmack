@@ -134,6 +134,7 @@ elseif(UNIX)
     # "This is an installer created using CPack" placeholder.
     set(CPACK_RPM_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
     set(CPACK_RPM_PACKAGE_URL "${CPACK_PACKAGE_HOMEPAGE_URL}")
+    # release-linux-validate's "Check the .rpm's version" expects this release (#5313).
     set(CPACK_RPM_PACKAGE_RELEASE "1")
     # Group is deprecated on Fedora, and CPack would write "unknown" without one.
     set(CPACK_RPM_PACKAGE_GROUP "Applications/System")
