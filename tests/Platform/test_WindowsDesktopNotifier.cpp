@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // NOLINTBEGIN(misc-include-cleaner) - Win32 types and constants come from windows.h sub-headers
@@ -37,6 +38,7 @@ struct Fake
     std::vector<Call> calls;
     DWORD refusedMessage = 0xFFFF'FFFF;
     std::atomic<int> shown = 0;
+    std::vector<std::pair<DWORD, UINT>> posts; ///< What the notifier posted to a thread: its id and the message
 };
 
 Fake& fake()
@@ -56,6 +58,16 @@ void fakeShowApp() noexcept
     ++fake().shown;
 }
 
+/// Records the post, then makes it, so the icon's thread still ends as it does for real.
+BOOL WINAPI fakePostThreadMessage(DWORD threadId, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    {
+        const std::scoped_lock lock(fake().mutex);
+        fake().posts.emplace_back(threadId, message);
+    }
+    return PostThreadMessageW(threadId, message, wParam, lParam);
+}
+
 class WindowsDesktopNotifierTest : public ::testing::Test
 {
   protected:
@@ -63,6 +75,7 @@ class WindowsDesktopNotifierTest : public ::testing::Test
     {
         const std::scoped_lock lock(fake().mutex);
         fake().calls.clear();
+        fake().posts.clear();
         fake().refusedMessage = 0xFFFF'FFFF;
         fake().shown = 0;
     }
@@ -104,7 +117,17 @@ class WindowsDesktopNotifierTest : public ::testing::Test
         return fake().calls.empty() ? nullptr : fake().calls.front().data.hWnd;
     }
 
-    static constexpr WindowsDesktopNotifier::Calls FAKES{.notifyIcon = &fakeNotifyIcon, .showApp = &fakeShowApp};
+    static std::vector<std::pair<DWORD, UINT>> posts()
+    {
+        const std::scoped_lock lock(fake().mutex);
+        return fake().posts;
+    }
+
+    static constexpr WindowsDesktopNotifier::Calls FAKES{
+        .notifyIcon = &fakeNotifyIcon,
+        .showApp = &fakeShowApp,
+        .postThreadMessage = &fakePostThreadMessage,
+    };
 };
 
 using Messages = std::vector<DWORD>;
@@ -304,6 +327,54 @@ TEST_F(WindowsDesktopNotifierTest, TheIconGoesWithTheNotifier)
     ASSERT_TRUE(notifier->notify({.title = "CPU alert", .text = "x"}).has_value());
     notifier.reset();
     EXPECT_EQ(messages().back(), NIM_DELETE);
+}
+
+// #5317: the destructor signals the icon's own thread, and only while it runs. A handle left by a window closed from
+// outside may be another window's by now, so none is posted to.
+TEST_F(WindowsDesktopNotifierTest, TheNotifierEndsItsLiveThreadWithQuitAndPostsToNoWindow)
+{
+    HWND window = nullptr;
+    DWORD threadId = 0;
+    HANDLE thread = nullptr;
+    {
+        WindowsDesktopNotifier notifier(FAKES);
+        ASSERT_TRUE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value());
+        window = iconWindow();
+        threadId = GetWindowThreadProcessId(window, nullptr);
+        thread = OpenThread(SYNCHRONIZE, FALSE, threadId);
+        ASSERT_NE(thread, nullptr);
+    }
+    EXPECT_EQ(WaitForSingleObject(thread, 0), WAIT_OBJECT_0) << "the destructor joined it";
+    CloseHandle(thread);
+    EXPECT_EQ(posts(), (std::vector<std::pair<DWORD, UINT>>{{threadId, WM_QUIT}}));
+    EXPECT_EQ(messages().back(), NIM_DELETE);
+    EXPECT_FALSE(IsWindow(window));
+}
+
+TEST_F(WindowsDesktopNotifierTest, AThreadThatHasEndedIsNotSignalledAndNoWindowGetsAClose)
+{
+    HANDLE thread = nullptr;
+    {
+        WindowsDesktopNotifier notifier(FAKES);
+        ASSERT_TRUE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value());
+        HWND window = iconWindow(); // NOLINT(misc-const-correctness) - const HWND is the misplaced-const pattern
+        thread = OpenThread(SYNCHRONIZE, FALSE, GetWindowThreadProcessId(window, nullptr));
+        ASSERT_NE(thread, nullptr);
+        SendMessageW(window, WM_CLOSE, 0, 0); // from another program; its thread then ends
+        ASSERT_EQ(WaitForSingleObject(thread, 10'000), WAIT_OBJECT_0);
+        EXPECT_FALSE(IsWindow(window));
+    }
+    CloseHandle(thread);
+    EXPECT_TRUE(posts().empty()) << "nothing to the ended thread, and no post to the old window handle";
+}
+
+TEST_F(WindowsDesktopNotifierTest, ANotifierThatNeverStartedPostsNothing)
+{
+    {
+        const WindowsDesktopNotifier notifier(FAKES);
+    }
+    EXPECT_TRUE(posts().empty());
+    EXPECT_TRUE(messages().empty());
 }
 
 TEST_F(WindowsDesktopNotifierTest, ARefusalIsAnErrorAndLeavesNoIcon)
