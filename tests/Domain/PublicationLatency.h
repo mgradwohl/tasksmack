@@ -20,7 +20,8 @@
 /// around each write, the reader notes whether each read started while it was up (an overlapping
 /// read), and a trial only counts once it has MIN_OVERLAPPING_READS of them. A trial short of that is
 /// rerun, up to MAX_TRIALS; overlapAchieved says whether one succeeded, and only then is slowReads
-/// meaningful.
+/// meaningful. A test whose trials never overlapped skips (#5327): nothing was measured, and a reader blocked by the
+/// writer's lock still starts inside the write, so a regression can't produce that result.
 ///
 /// A trial with overlap but more than slowReadBudget(writes) slow reads is rerun too (#4245): on a loaded hosted
 /// runner, a preempted reader can be slow for reasons that have nothing to do with the lock, and one such trial
