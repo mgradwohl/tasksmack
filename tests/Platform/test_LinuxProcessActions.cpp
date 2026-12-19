@@ -21,6 +21,7 @@
 #include "Platform/Linux/PosixSpawn.h"
 #include "Platform/Linux/ProcParsing.h"
 #include "Platform/Linux/ProcPrivileges.h"
+#include "Platform/Linux/SessionUser.h"
 #include "Platform/Linux/SyscallTrace.h"
 #include "Platform/Sha256.h"
 #include "ScopedTempDir.h"
@@ -45,6 +46,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -5195,6 +5197,119 @@ TEST(LinuxProcessActionsRootTest, AsRootACancelledRealGcoreEndsOnSigtermAndLeave
 // #3620, #3374: as root, a tool TaskSmack runs as root comes only from the system's own directories. A fake strace,
 // gcore, pkexec and terminal first on PATH, and an absolute $TERMINAL, all in a temp directory, are each passed
 // over. Only as root: CI's PR root step and the coverage job's root pass run this suite.
+// #4176: as root, gcore writes by path as root, so a dump goes only into a folder only root may change. One under /tmp,
+// which any user may add to, is refused before gcore starts, and nothing is left in it.
+TEST(LinuxProcessActionsRootTest, AsRootADumpIntoAFolderOthersMayChangeIsRefusedBeforeGcore)
+{
+    if (::geteuid() != 0)
+    {
+        GTEST_SKIP() << "needs root: CI runs this suite under sudo";
+    }
+    const SyscallTrace::Tools found = LinuxProcessActions::discoverSyscallTraceTools();
+    if (found.coreDumperPath.empty())
+    {
+        GTEST_SKIP() << "gcore isn't installed: CI installs gdb for this suite";
+    }
+    // A child to dump, gone when the test ends, a failed assertion included.
+    struct Child
+    {
+        pid_t pid = -1;
+        Child() = default;
+        Child(const Child&) = delete;
+        Child& operator=(const Child&) = delete;
+        Child(Child&&) = delete;
+        Child& operator=(Child&&) = delete;
+        ~Child()
+        {
+            if (pid > 0)
+            {
+                ::kill(pid, SIGKILL);
+                int status = 0;
+                ::waitpid(pid, &status, 0);
+            }
+        }
+    } child;
+    child.pid = ::fork();
+    ASSERT_GE(child.pid, 0);
+    if (child.pid == 0)
+    {
+        for (;;)
+        {
+            ::pause();
+        }
+    }
+    std::string stat;
+    for (int attempt = 0; attempt < 100 && stat.empty(); ++attempt) // until the child's /proc entry reads
+    {
+        std::ifstream in(std::format("/proc/{}/stat", child.pid));
+        stat.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const ProcessTarget target{.pid = static_cast<std::int32_t>(child.pid),
+                               .startTimeTicks = ProcParsing::parseStatStartTime(stat).value_or(0)};
+
+    // Under /tmp itself, not TMPDIR (which could be a root-only folder): others may add to /tmp, so root refuses it.
+    const std::filesystem::path dumps = std::filesystem::path("/tmp") / std::format("tasksmack-root-dump-refused-{}", ::getpid());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directory(dumps, ec)) << ec.message();
+    const auto removeDumps = std::unique_ptr<const std::filesystem::path, void (*)(const std::filesystem::path*)>(
+        &dumps,
+        [](const std::filesystem::path* path)
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(*path, ignored);
+        });
+    std::filesystem::permissions(dumps, std::filesystem::perms::owner_all, ec);
+    LinuxProcessActions actions(found);
+    const std::stop_source stop;
+    const auto result = actions.createDump(target, dumps, stop.get_token());
+    ASSERT_FALSE(result.has_value()) << "dumped into a folder others may change";
+    EXPECT_TRUE(result.error().contains("a folder only root may change")) << result.error();
+    EXPECT_TRUE(std::filesystem::is_empty(dumps, ec)) << "nothing is made before the refusal";
+}
+
+// #4765: root run for a user names a dump folder that user can't open (root's own) as administrators-only, so the result
+// offers Copy rather than the user's file manager. A folder anyone may open gets no hint, nor does any folder when no
+// user started this root session.
+TEST(LinuxProcessActionsRootTest, AsRootTheFolderHintNamesOnlyAFolderTheInvokingUserCantOpen)
+{
+    if (::geteuid() != 0)
+    {
+        GTEST_SKIP() << "needs root: CI runs this suite under sudo";
+    }
+    const std::filesystem::path rootOnly = std::filesystem::path("/root") / std::format("tasksmack-folder-hint-{}", ::getpid());
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directory(rootOnly, ec)) << ec.message();
+    const auto removeRootOnly = std::unique_ptr<const std::filesystem::path, void (*)(const std::filesystem::path*)>(
+        &rootOnly,
+        [](const std::filesystem::path* path)
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(*path, ignored);
+        });
+    std::filesystem::permissions(rootOnly, std::filesystem::perms::owner_all, ec);
+    // Under /tmp itself, not TMPDIR, which could be a folder the user can't reach: then no leaf mode would let them in.
+    const std::filesystem::path anyoneMayOpen = std::filesystem::path("/tmp") / std::format("tasksmack-folder-hint-open-{}", ::getpid());
+    ASSERT_TRUE(std::filesystem::create_directory(anyoneMayOpen, ec)) << ec.message();
+    const auto removeAnyoneMayOpen = std::unique_ptr<const std::filesystem::path, void (*)(const std::filesystem::path*)>(
+        &anyoneMayOpen,
+        [](const std::filesystem::path* path)
+        {
+            std::error_code ignored;
+            std::filesystem::remove_all(*path, ignored);
+        });
+    std::filesystem::permissions(anyoneMayOpen,
+                                 std::filesystem::perms::owner_all | std::filesystem::perms::group_read |
+                                     std::filesystem::perms::group_exec | std::filesystem::perms::others_read |
+                                     std::filesystem::perms::others_exec,
+                                 ec);
+
+    LinuxProcessActions actions(SyscallTrace::Tools{});
+    const bool forAUser = SessionUser::invokingUserSession().has_value();
+    EXPECT_EQ(actions.dumpFolderAccess(rootOnly).access, forAUser ? DumpFolderAccess::AdministratorsOnly : DumpFolderAccess::NotChecked)
+        << (forAUser ? "run for a user, who can't open root's folder" : "no invoking user: nothing to hint");
+    EXPECT_EQ(actions.dumpFolderAccess(anyoneMayOpen).access, DumpFolderAccess::NotChecked) << "a folder the user can open";
+}
+
 TEST(LinuxProcessActionsRootTest, AsRootToolsComeOnlyFromTheSystemsOwnDirectories)
 {
     if (::geteuid() != 0)
