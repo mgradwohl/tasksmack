@@ -319,7 +319,10 @@ std::expected<void, std::string> LinuxStartAtLogin::write(std::string_view comma
         return std::unexpected(std::string(NO_HOME));
     }
     const std::optional<std::string> exec = StartAtLoginEntry::execValue(command);
-    if (!exec.has_value())
+    // A '"' anywhere in this copy's own path (#5310 review): the command line reads its program up to the first quote,
+    // so whatever follows it (a" "/TaskSmack as well as a"b) would start another file. Refused before the entry is
+    // touched, so an existing one stays as it was.
+    if (!exec.has_value() || m_Executable.contains('"'))
     {
         return std::unexpected(std::string("This copy's path can't be written to an autostart entry"));
     }

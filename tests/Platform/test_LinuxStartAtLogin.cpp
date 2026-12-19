@@ -170,6 +170,25 @@ TEST(LinuxStartAtLoginTest, TheEntryFileIsValidUtf8ForEveryFixture)
     }
 }
 
+// #5310 review: a quote in this copy's path is refused whatever follows it (a space or tab too, which the command's
+// own check can't tell from an argument), and an existing entry is left as it was.
+TEST(LinuxStartAtLoginTest, ACopyWhosePathHasAQuoteLeavesTheEntryAsItWas)
+{
+    const TestSupport::ScopedTempDir home("tasksmack_start_at_login_quote");
+    const std::filesystem::path autostart = home.path / "autostart";
+    LinuxStartAtLogin installed(autostart, "/usr/bin/TaskSmack");
+    const std::string existing = Domain::StartAtLogin::runCommand("/usr/bin/TaskSmack");
+    ASSERT_TRUE(installed.write(existing).has_value());
+    for (const char* path : {R"(/home/u/a" "/TaskSmack)", "/home/u/a\"\t\"/TaskSmack", R"(/home/u/a"b/TaskSmack)"})
+    {
+        LinuxStartAtLogin portable(autostart, path);
+        const auto written = portable.write(Domain::StartAtLogin::runCommand(path));
+        ASSERT_FALSE(written.has_value()) << path;
+        EXPECT_EQ(written.error(), "This copy's path can't be written to an autostart entry");
+        EXPECT_EQ(installed.read()->command, std::optional<std::string>(existing)) << path << ": the entry is unchanged";
+    }
+}
+
 TEST(LinuxStartAtLoginTest, NoHomeOrAnUnwritableFolderSaysWhy)
 {
     LinuxStartAtLogin nowhere({}, "/usr/bin/TaskSmack");
