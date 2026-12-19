@@ -31,6 +31,7 @@
 #include "Platform/IDesktopNotifier.h"
 #include "Platform/IHttpsClient.h"
 
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_video.h>
 #include <gtest/gtest.h>
 #include <imgui.h>
@@ -1017,6 +1018,49 @@ TEST_F(ShellLayerDetachTest, AMinimizedWindowDoesNotLeaveTheNotifierFocused)
     EXPECT_FALSE(notifier->focused());
     m_Log.inputFocus = true; // restored
     m_Shell->onUpdate(1.0F / 60.0F);
+    EXPECT_TRUE(notifier->focused());
+}
+
+// #5289: turning the display off hides the window but can leave SDL's focus set; hidden, its alerts still aren't seen, and
+// showing it again counts as coming to it.
+TEST_F(ShellLayerDetachTest, AHiddenWindowThatStillReportsTheFocusDoesNotLeaveTheNotifierFocused)
+{
+    const auto notifier = std::make_shared<CountingNotifier>();
+    makeShell(false);
+    m_Shell->setDesktopNotifierForTesting(notifier);
+    m_Log.inputFocus = true;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    ASSERT_TRUE(notifier->focused());
+    ASSERT_EQ(notifier->seenCount(), 1);
+    m_Shell->onHiddenUpdate(); // the display off: hidden, the focus still reported
+    EXPECT_FALSE(notifier->focused());
+    m_Shell->onHiddenUpdate();
+    EXPECT_FALSE(notifier->focused());
+    m_Shell->onUpdate(1.0F / 60.0F); // shown again
+    EXPECT_TRUE(notifier->focused());
+    EXPECT_EQ(notifier->seenCount(), 2) << "showing it again counts as coming to it";
+}
+
+// #5289: losing the focus reaches the notifier with the event, before any frame, so a banner ending before the next frame
+// isn't counted as seen.
+TEST_F(ShellLayerDetachTest, LosingTheFocusReachesTheNotifierWithoutAFrame)
+{
+    const auto notifier = std::make_shared<CountingNotifier>();
+    makeShell(false);
+    m_Shell->setDesktopNotifierForTesting(notifier);
+    m_Log.inputFocus = true;
+    m_Shell->onUpdate(1.0F / 60.0F);
+    ASSERT_TRUE(notifier->focused());
+    m_Log.inputFocus = false;
+    SDL_Event lost{};
+    lost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    m_Shell->onSDLEvent(&lost);
+    EXPECT_FALSE(notifier->focused()) << "no onUpdate() since";
+
+    m_Log.inputFocus = true; // a loss event while the window still has the focus (another window's): nothing changes
+    m_Shell->onUpdate(1.0F / 60.0F);
+    ASSERT_TRUE(notifier->focused());
+    m_Shell->onSDLEvent(&lost);
     EXPECT_TRUE(notifier->focused());
 }
 
