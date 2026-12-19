@@ -1440,7 +1440,18 @@ TEST_F(LinuxPowerProbeMultiPackTest, TwoBatteriesSumsNeedEveryBattery)
     const PowerCounters noRate = readWith("Discharging", "20000000", "");
     EXPECT_FALSE(noRate.gaveRate || noRate.rateDirectionKnown);
     EXPECT_TRUE(noRate.gaveCharge);
-    EXPECT_FALSE(readWith("Discharging", "", "3000000").gaveCharge);
+    const PowerCounters unread = readWith("Discharging", "", "3000000");
+    EXPECT_FALSE(unread.gaveCharge);
+    // #5316: a charge that couldn't be read isn't an empty battery: no combined percentage (it read 20%, not 40%) and no
+    // time estimate from it, while full and health stay.
+    EXPECT_EQ(both.chargePercent, 40);
+    EXPECT_EQ(unread.chargePercent, -1) << "unknown, not 20%";
+    EXPECT_GT(both.timeToFullSec, 0U);
+    EXPECT_EQ(unread.timeToFullSec, 0U) << "no estimate from a charge that wasn't read";
+    EXPECT_EQ(unread.timeToEmptySec, 0U);
+    EXPECT_NEAR(unread.chargeFullWh, 100.0, 1e-6);
+    // A measured 0 is a reading: an empty BAT1 beside a 40% BAT0 is 20%.
+    EXPECT_EQ(readWith("Discharging", "0", "3000000").chargePercent, 20);
 
     // 8 W in, and 8 W that may go either way: neither 0 W nor 16 W is known
     EXPECT_FALSE(readWith("Not charging", "20000000", "8000000").gaveRate);
