@@ -395,7 +395,12 @@ std::wstring notificationText(std::string_view text, std::size_t capacity)
 }
 
 WindowsDesktopNotifier::WindowsDesktopNotifier()
-    : WindowsDesktopNotifier(Calls{.notifyIcon = &Shell_NotifyIconW, .showApp = &showAppWindow, .postThreadMessage = &PostThreadMessageW})
+    : WindowsDesktopNotifier(Calls{
+          .notifyIcon = &Shell_NotifyIconW,
+          .showApp = &showAppWindow,
+          .postThreadMessage = &PostThreadMessageW,
+          .postMessage = &PostMessageW,
+      })
 {}
 
 WindowsDesktopNotifier::WindowsDesktopNotifier(const Calls& calls) : m_Calls(calls)
@@ -422,7 +427,7 @@ void WindowsDesktopNotifier::seen() noexcept
     DWORD pid = 0;
     if (window != nullptr && GetWindowThreadProcessId(window, &pid) != 0 && pid == GetCurrentProcessId())
     {
-        PostMessageW(window, WM_NOTIFICATIONS_SEEN, 0, 0);
+        m_Calls.postMessage(window, WM_NOTIFICATIONS_SEEN, 0, 0);
     }
 }
 

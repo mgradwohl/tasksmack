@@ -49,13 +49,16 @@ inline constexpr std::chrono::milliseconds ICON_LIFETIME{60'000};
 class WindowsDesktopNotifier final : public IDesktopNotifier
 {
   public:
-    /// What it calls; tests give their own.
+    /// What it calls; tests give their own. Every message the notifier posts goes through one of the two post calls,
+    /// so a test sees each one, and can tell that none reaches a window handle Windows may have reused (#5317).
     struct Calls
     {
         BOOL(WINAPI* notifyIcon)(DWORD message, NOTIFYICONDATAW* data);
         void (*showApp)() noexcept; ///< The notification was clicked
         /// Only ever posts WM_QUIT, and only to the icon's own thread, never to a window handle (#5317).
         BOOL(WINAPI* postThreadMessage)(DWORD threadId, UINT message, WPARAM wParam, LPARAM lParam);
+        /// Only seen()'s WM_NOTIFICATIONS_SEEN, to a window this process still owns; never at shutdown (#5317).
+        BOOL(WINAPI* postMessage)(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     };
 
     WindowsDesktopNotifier();

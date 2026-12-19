@@ -38,7 +38,8 @@ struct Fake
     std::vector<Call> calls;
     DWORD refusedMessage = 0xFFFF'FFFF;
     std::atomic<int> shown = 0;
-    std::vector<std::pair<DWORD, UINT>> posts; ///< What the notifier posted to a thread: its id and the message
+    std::vector<std::pair<DWORD, UINT>> posts;      ///< What the notifier posted to a thread: its id and the message
+    std::vector<std::pair<HWND, UINT>> windowPosts; ///< What it posted to a window handle: the handle and the message
 };
 
 Fake& fake()
@@ -68,6 +69,16 @@ BOOL WINAPI fakePostThreadMessage(DWORD threadId, UINT message, WPARAM wParam, L
     return PostThreadMessageW(threadId, message, wParam, lParam);
 }
 
+/// Records a post to a window handle, then makes it, so seen() still reaches the icon's window.
+BOOL WINAPI fakePostMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    {
+        const std::scoped_lock lock(fake().mutex);
+        fake().windowPosts.emplace_back(window, message);
+    }
+    return PostMessageW(window, message, wParam, lParam);
+}
+
 class WindowsDesktopNotifierTest : public ::testing::Test
 {
   protected:
@@ -76,6 +87,7 @@ class WindowsDesktopNotifierTest : public ::testing::Test
         const std::scoped_lock lock(fake().mutex);
         fake().calls.clear();
         fake().posts.clear();
+        fake().windowPosts.clear();
         fake().refusedMessage = 0xFFFF'FFFF;
         fake().shown = 0;
     }
@@ -123,10 +135,17 @@ class WindowsDesktopNotifierTest : public ::testing::Test
         return fake().posts;
     }
 
+    static std::vector<std::pair<HWND, UINT>> windowPosts()
+    {
+        const std::scoped_lock lock(fake().mutex);
+        return fake().windowPosts;
+    }
+
     static constexpr WindowsDesktopNotifier::Calls FAKES{
         .notifyIcon = &fakeNotifyIcon,
         .showApp = &fakeShowApp,
         .postThreadMessage = &fakePostThreadMessage,
+        .postMessage = &fakePostMessage,
     };
 };
 
@@ -347,6 +366,7 @@ TEST_F(WindowsDesktopNotifierTest, TheNotifierEndsItsLiveThreadWithQuitAndPostsT
     EXPECT_EQ(WaitForSingleObject(thread, 0), WAIT_OBJECT_0) << "the destructor joined it";
     CloseHandle(thread);
     EXPECT_EQ(posts(), (std::vector<std::pair<DWORD, UINT>>{{threadId, WM_QUIT}}));
+    EXPECT_TRUE(windowPosts().empty()) << "the thread is signalled, never its window";
     EXPECT_EQ(messages().back(), NIM_DELETE);
     EXPECT_FALSE(IsWindow(window));
 }
@@ -365,7 +385,21 @@ TEST_F(WindowsDesktopNotifierTest, AThreadThatHasEndedIsNotSignalledAndNoWindowG
         EXPECT_FALSE(IsWindow(window));
     }
     CloseHandle(thread);
-    EXPECT_TRUE(posts().empty()) << "nothing to the ended thread, and no post to the old window handle";
+    EXPECT_TRUE(posts().empty()) << "nothing to the ended thread";
+    // #5317's defect was a WM_CLOSE posted to this old handle, which Windows can give to another window by now: every
+    // window post goes through Calls::postMessage, so one at shutdown would be seen here.
+    EXPECT_TRUE(windowPosts().empty()) << "no post to the old window handle";
+}
+
+TEST_F(WindowsDesktopNotifierTest, SeenPostsToTheIconsWindowThroughItsCall)
+{
+    // The seam the shutdown tests watch is the one the notifier really posts through.
+    WindowsDesktopNotifier notifier(FAKES);
+    ASSERT_TRUE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value());
+    notifier.seen();
+    const auto posted = windowPosts();
+    ASSERT_EQ(posted.size(), 1U);
+    EXPECT_EQ(posted.front().first, iconWindow());
 }
 
 TEST_F(WindowsDesktopNotifierTest, ANotifierThatNeverStartedPostsNothing)
