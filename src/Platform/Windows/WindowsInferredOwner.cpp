@@ -5,6 +5,7 @@
 #include "Domain/SamplingConfig.h"
 #include "OrdinalCase.h"
 #include "WindowsHandles.h"
+#include "WindowsImageFile.h"
 #include "WindowsNtQuery.h"
 #include "WindowsProcessProbeMath.h"
 
@@ -150,21 +151,9 @@ std::wstring kernelImagePath(NtQuerySystemInformationFn query, std::uint32_t pid
 
 std::wstring kernelSystemDirectory()
 {
-    std::array<wchar_t, MAX_PATH> directory{};
-    const UINT length = GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size()));
-    if (length < 3 || length >= directory.size() || directory[1] != L':')
-    {
-        return {};
-    }
-    const std::array<wchar_t, 3> drive{directory[0], L':', L'\0'};
-    std::array<wchar_t, MAX_PATH> device{}; // several strings, each with its NUL: the first is the mapping in force
-    if (QueryDosDeviceW(drive.data(), device.data(), static_cast<DWORD>(device.size())) == 0)
-    {
-        return {};
-    }
-    std::wstring path(device.data());
-    path.append(std::wstring_view(directory.data(), length).substr(2)); // after the drive
-    return path;
+    // From ntdll's mapped name, as the image-file check's volume is (#5290), never a drive letter: QueryDosDeviceW reads
+    // this logon session's own DosDevices first, which a program of the user's can redefine (#5346).
+    return systemDirectoryNtName().value_or(std::wstring{});
 }
 
 std::vector<std::byte>

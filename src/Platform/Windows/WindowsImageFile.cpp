@@ -1248,27 +1248,61 @@ std::optional<std::wstring> systemVolumeNtName(std::wstring_view path, std::wstr
     return name;
 }
 
+std::optional<std::wstring> systemDirectoryNtName(std::wstring_view systemDirectory, std::wstring_view ntdllName)
+{
+    return systemVolumeNtName(systemDirectory, systemDirectory, ntdllName);
+}
+
 namespace
 {
-/// systemVolumeNtName() with this system's folder and this process's ntdll.dll.
-[[nodiscard]] std::optional<std::wstring> onSystemVolume(std::wstring_view path)
+/// This process's ntdll.dll's NT name as the kernel mapped it, or empty when it can't be read.
+[[nodiscard]] std::wstring ntdllMappedName()
+{
+    std::wstring ntdll(IMAGE_NAME_CHARS, L'\0');
+    const DWORD named = GetMappedFileNameW(GetCurrentProcess(), GetModuleHandleW(L"ntdll.dll"), ntdll.data(), IMAGE_NAME_CHARS);
+    if (named == 0 || named >= IMAGE_NAME_CHARS - 1)
+    {
+        return {};
+    }
+    ntdll.resize(named);
+    return ntdll;
+}
+
+/// GetSystemDirectoryW's path ("C:\WINDOWS\system32"), or empty when it can't be read.
+[[nodiscard]] std::wstring systemDirectoryPath()
 {
     std::array<wchar_t, MAX_PATH> systemDirectory{};
     const UINT length = GetSystemDirectoryW(systemDirectory.data(), static_cast<UINT>(systemDirectory.size()));
     if (length == 0 || length >= systemDirectory.size())
     {
-        return std::nullopt;
+        return {};
     }
-    std::wstring ntdll(IMAGE_NAME_CHARS, L'\0');
-    const DWORD named = GetMappedFileNameW(GetCurrentProcess(), GetModuleHandleW(L"ntdll.dll"), ntdll.data(), IMAGE_NAME_CHARS);
-    if (named == 0 || named >= IMAGE_NAME_CHARS - 1)
+    return {systemDirectory.data(), length};
+}
+
+/// systemVolumeNtName() with this system's folder and this process's ntdll.dll.
+[[nodiscard]] std::optional<std::wstring> onSystemVolume(std::wstring_view path)
+{
+    const std::wstring systemDirectory = systemDirectoryPath();
+    const std::wstring ntdll = ntdllMappedName();
+    if (systemDirectory.empty() || ntdll.empty())
     {
         return std::nullopt;
     }
-    ntdll.resize(named);
-    return systemVolumeNtName(path, std::wstring_view(systemDirectory.data(), length), ntdll);
+    return systemVolumeNtName(path, systemDirectory, ntdll);
 }
 } // namespace
+
+std::optional<std::wstring> systemDirectoryNtName()
+{
+    const std::wstring systemDirectory = systemDirectoryPath();
+    const std::wstring ntdll = ntdllMappedName();
+    if (systemDirectory.empty() || ntdll.empty())
+    {
+        return std::nullopt;
+    }
+    return systemDirectoryNtName(systemDirectory, ntdll);
+}
 
 std::optional<std::wstring> packageInstallFolder(HANDLE process)
 {

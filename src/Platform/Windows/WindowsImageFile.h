@@ -175,6 +175,15 @@ struct ImageFileFunctions
 [[nodiscard]] std::optional<std::wstring>
 systemVolumeNtName(std::wstring_view path, std::wstring_view systemDirectory, std::wstring_view ntdllName);
 
+/// The system folder (@p systemDirectory, GetSystemDirectoryW's "C:\WINDOWS\system32") as an NT name on the system
+/// volume ("\Device\HarddiskVolume3\WINDOWS\system32", #5346): systemVolumeNtName() of it, so the owner inference
+/// and the image-file check share one rule and no drive letter is looked up. nullopt when @p ntdllName isn't the
+/// system folder's ntdll.dll or the folder isn't a plain path on a drive.
+[[nodiscard]] std::optional<std::wstring> systemDirectoryNtName(std::wstring_view systemDirectory, std::wstring_view ntdllName);
+
+/// systemDirectoryNtName() with this system's folder and this process's ntdll.dll; nullopt when either can't be read.
+[[nodiscard]] std::optional<std::wstring> systemDirectoryNtName();
+
 /// The system's answer for ImageFileFunctions::packageInstallFolder (#5290): GetPackageFullName() on @p process
 /// (PROCESS_QUERY_LIMITED_INFORMATION is enough; APPMODEL_ERROR_NO_PACKAGE for an unpackaged one), then
 /// GetPackagePathByFullName(), the package's install folder, as an NT name by systemVolumeNtName(). nullopt for a
