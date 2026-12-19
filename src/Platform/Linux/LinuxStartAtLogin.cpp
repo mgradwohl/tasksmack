@@ -121,6 +121,23 @@ std::optional<std::string> execValue(std::string_view command)
     {
         return std::nullopt;
     }
+    // A quoted program must end at its closing quote (#5310): runCommand() of a path with a '"' in it reads back as a
+    // program cut at that quote and the rest as arguments, which would start another file. Such a path is refused, so
+    // write() says this copy's path can't be written, before it replaces an existing entry.
+    const std::string_view trimmed = command.substr(command.find_first_not_of(" \t"));
+    if (trimmed.front() == '"')
+    {
+        const std::size_t after = program->size() + 2; // the quotes
+        if (after < trimmed.size() && trimmed[after] != ' ' && trimmed[after] != '\t')
+        {
+            return std::nullopt;
+        }
+    }
+    // The Desktop Entry spec allows no '=' in the executable's name or path (#5312); in an argument it's fine.
+    if (program->contains('='))
+    {
+        return std::nullopt;
+    }
     // The quoting rule: the program in double quotes, \ " ` $ inside it escaped with a backslash.
     std::string quoted = "\"";
     for (const char c : *program)

@@ -33,8 +33,8 @@ TEST(LinuxStartAtLoginEntryTest, TheExecValueQuotesAndEscapesTheProgramAndReadsB
 {
     EXPECT_EQ(execValue(R"("/usr/bin/TaskSmack" --minimized)"), std::optional<std::string>(R"("/usr/bin/TaskSmack" --minimized)"));
     // Spaces, a backtick, a dollar, a backslash and a percent: the quoting rule's escapes, % doubled, then
-    // every backslash doubled again by the string type. (A double quote in the path can't be: the command line
-    // Domain::StartAtLogin reads, as Windows does, ends the program at its first quote.)
+    // every backslash doubled again by the string type. (A double quote in the path is refused: see
+    // APathTheEntryCantHoldIsRefused.)
     const std::string program = R"(/home/a b/`y`/$z/w\v/100%/TaskSmack)";
     const std::string command = Domain::StartAtLogin::runCommand(program);
     const std::optional<std::string> exec = execValue(command);
@@ -56,6 +56,18 @@ TEST(LinuxStartAtLoginEntryTest, TheExecValueQuotesAndEscapesTheProgramAndReadsB
               std::optional<std::string>("\"/home/u/T\xC3\xA9l\xC3\xA9"
                                          "chargements/TaskSmack\""))
         << "the same folder in UTF-8 is written";
+}
+
+// Paths an autostart entry can't hold as one program are refused, so write() reports this copy's path as unsupported
+// before it replaces an existing entry.
+TEST(LinuxStartAtLoginEntryTest, APathTheEntryCantHoldIsRefused)
+{
+    // #5310: the command line reads the program up to its first quote, so a '"' in the path would start another file.
+    EXPECT_EQ(execValue(Domain::StartAtLogin::runCommand(R"(/home/u/a"b/TaskSmack)")), std::nullopt);
+    EXPECT_EQ(execValue(Domain::StartAtLogin::runCommand(R"(/home/u/TaskSmack")")), std::nullopt) << "a quote at the end too";
+    // #5312: the Desktop Entry spec allows no '=' in the executable's path; in an argument it's fine.
+    EXPECT_EQ(execValue(Domain::StartAtLogin::runCommand("/home/u/a=b/TaskSmack")), std::nullopt);
+    EXPECT_EQ(execValue(R"("/usr/bin/TaskSmack" --size=1)"), std::optional<std::string>(R"("/usr/bin/TaskSmack" --size=1)"));
 }
 
 TEST(LinuxStartAtLoginEntryTest, AnExecWrittenElsewhereReadsAsACommand)
