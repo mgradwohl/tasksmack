@@ -110,6 +110,10 @@ template<typename TY, typename Emit>
 inline void
 forEachStrideReducedPoint(const TY* yData, int count, int outCount, Emit&& emit) // NOLINT(cppcoreguidelines-missing-std-forward)
 {
+    if (outCount < 2)
+    {
+        return; // the precondition (outCount > 1) is what keeps the division below from being by zero (#5322)
+    }
     int previousSource = -1;
     for (int resultIdx = 0; resultIdx < outCount; ++resultIdx)
     {
@@ -185,6 +189,9 @@ forEachStrideReducedPoint(const TY* yData, int count, int outCount, Emit&& emit)
 /// The points are emitted as `emit(sourceIndex, isGap)`, in order: reduceSeriesMinMaxPoints() keeps
 /// them for a ReducedPointsCache.
 ///
+/// A budget of one point (#5322) has no room for a line: it keeps the newest sample that has a
+/// reading (the last finite one), drawn as a point, not a gap. A series with no reading emits none.
+///
 /// @return Points emitted, at most `maxOut`. With an unusable span (fewer than two samples, or x not
 ///         increasing) the series is stride-reduced to `maxOut` points instead.
 // emit is called once per point, so it is used as an lvalue rather than forwarded.
@@ -196,6 +203,18 @@ inline int forEachMinMaxReducedPoint(const TX* xData,
                                      double xOffset,
                                      Emit&& emit) // NOLINT(cppcoreguidelines-missing-std-forward)
 {
+    if (maxOut == 1 && count > 0)
+    {
+        for (int i = count - 1; i >= 0; --i)
+        {
+            if (std::isfinite(static_cast<double>(yData[i])))
+            {
+                emit(i, false);
+                return 1;
+            }
+        }
+        return 0;
+    }
     // At most three points per bucket (min, max, gap marker) plus the two end samples, and a span
     // of n widths can touch n + 1 buckets once both ends fall mid-bucket: so (maxOut - 2) / 3 - 1
     // buckets always fit.

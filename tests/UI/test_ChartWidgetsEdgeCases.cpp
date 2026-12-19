@@ -90,6 +90,55 @@ TEST(ChartReductionEdgeTest, NothingToReduceIsNoPoints)
     EXPECT_TRUE(points.empty());
 }
 
+TEST(ChartReductionEdgeTest, OnePointBudgetKeepsTheNewestSample)
+{
+    std::vector<ReducedPoint> points;
+
+    const std::array<double, 1> oneX{0.0};
+    const std::array<double, 1> oneY{4.0};
+    reduceSeriesMinMaxPoints(oneX.data(), oneY.data(), 1, 1, 0.0, points);
+    ASSERT_EQ(points.size(), 1U);
+    EXPECT_EQ(points[0], (ReducedPoint{.index = 0, .gap = false}));
+
+    const std::array<double, 3> x{0.0, 1.0, 2.0};
+    const std::array<double, 3> y{1.0, 2.0, 3.0};
+    reduceSeriesMinMaxPoints(x.data(), y.data(), 3, 1, 0.0, points);
+    ASSERT_EQ(points.size(), 1U);
+    EXPECT_EQ(points[0], (ReducedPoint{.index = 2, .gap = false}));
+
+    // Samples at one timestamp have no width to bucket: the same single point.
+    const std::array<double, 3> sameX{5.0, 5.0, 5.0};
+    reduceSeriesMinMaxPoints(sameX.data(), y.data(), 3, 1, 0.0, points);
+    ASSERT_EQ(points.size(), 1U);
+    EXPECT_EQ(points[0].index, 2);
+}
+
+TEST(ChartReductionEdgeTest, OnePointBudgetSkipsMissingReadings)
+{
+    const std::array<double, 3> x{0.0, 1.0, 2.0};
+    std::vector<ReducedPoint> points;
+
+    const std::array<double, 3> lastMissing{1.0, 2.0, NAN_SAMPLE};
+    reduceSeriesMinMaxPoints(x.data(), lastMissing.data(), 3, 1, 0.0, points);
+    ASSERT_EQ(points.size(), 1U);
+    EXPECT_EQ(points[0], (ReducedPoint{.index = 1, .gap = false}));
+
+    const std::array<double, 3> allMissing{NAN_SAMPLE, NAN_SAMPLE, NAN_SAMPLE};
+    reduceSeriesMinMaxPoints(x.data(), allMissing.data(), 3, 1, 0.0, points);
+    EXPECT_TRUE(points.empty());
+}
+
+TEST(ChartReductionEdgeTest, TwoPointBudgetStillKeepsBothEnds)
+{
+    const std::array<double, 3> x{0.0, 1.0, 2.0};
+    const std::array<double, 3> y{1.0, 2.0, 3.0};
+    std::vector<ReducedPoint> points;
+    reduceSeriesMinMaxPoints(x.data(), y.data(), 3, 2, 0.0, points);
+    ASSERT_LE(points.size(), 2U);
+    reduceSeriesMinMaxPoints(x.data(), y.data(), 3, 0, 0.0, points);
+    EXPECT_TRUE(points.empty());
+}
+
 TEST(ChartReductionEdgeTest, SamplesAllAtOneTimeAreStridedNotBucketed)
 {
     // A history whose samples all carry one timestamp (a clock that stood still) has no width to
