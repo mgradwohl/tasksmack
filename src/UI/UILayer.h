@@ -51,6 +51,7 @@ class UILayer : public Core::Layer
     // restored; taken at the next frame boundary the window isn't minimized at, where the fonts and
     // style can be rebuilt between frames (#943, #3150).
     DisplayScaleCheck m_DisplayScaleCheck;
+    float m_PixelDensity = 1.0F;   // The window pixel density the fonts were last built for, which picks the embedded font
     int m_AppliedScalePercent = 0; // The Interface scale setting the fonts were last built for (#3376)
 
     // Per-frame render state shared between beginFrame() and endFrame()

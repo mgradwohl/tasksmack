@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string_view>
 
@@ -283,6 +284,16 @@ TEST(EmbeddedFontTest, IsTheVectorFontFrom15PixelsAndThePixelFontBelow)
     EXPECT_TRUE(embeddedFontIsVector(24.0F));
 }
 
+// Native Wayland at 200%: a font asked for at 10.67 window units renders at 21.33 pixels (#1096), so it's the vector
+// one; a density no real window has counts as 1.
+TEST(EmbeddedFontTest, GoesByTheRenderedSizeAtTheWindowsPixelDensity)
+{
+    EXPECT_FALSE(embeddedFontIsVector(10.67F));
+    EXPECT_TRUE(embeddedFontIsVector(10.67F, 2.0F));
+    EXPECT_FALSE(embeddedFontIsVector(10.67F, 0.0F));
+    EXPECT_FALSE(embeddedFontIsVector(10.67F, std::numeric_limits<float>::quiet_NaN()));
+}
+
 TEST_F(FontLoadingTest, TheFallbackFontIsChosenByItsOwnSizeNotTheStyle)
 {
     Theme& theme = Theme::get();
@@ -298,6 +309,17 @@ TEST_F(FontLoadingTest, TheFallbackFontIsChosenByItsOwnSizeNotTheStyle)
         EXPECT_EQ(namedLike(theme.regularFont(), "ProggyForever"), embeddedFontIsVector(sizePx)) << sizePx << " px";
         EXPECT_EQ(namedLike(theme.regularFont(), "ProggyClean"), !embeddedFontIsVector(sizePx)) << sizePx << " px";
     }
+}
+
+TEST_F(FontLoadingTest, TheFallbackFontAtDensityTwoIsChosenByItsRenderedSize)
+{
+    Theme& theme = Theme::get();
+    theme.setFontPointSize(FONT_POINT_SIZE_DEFAULT);
+    loadFallbackFonts(files(), {}, 1.0F, 2.0F);
+    ASSERT_NE(theme.regularFont(), nullptr);
+    const float sizeUnits = computePointsToPixels(theme.fontConfig().regularPt, 1.0F);
+    ASSERT_LT(sizeUnits, EMBEDDED_VECTOR_FONT_MIN_PX) << "the case only means something below the threshold in units";
+    EXPECT_TRUE(namedLike(theme.regularFont(), "ProggyForever")) << sizeUnits << " units at density 2";
 }
 
 } // namespace
