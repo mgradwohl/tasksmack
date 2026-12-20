@@ -55,6 +55,28 @@ TEST(DpiScaleTest, MovingToADifferentlyScaledMonitorIsAChange)
     EXPECT_TRUE(displayScaleChanged(1.0F, 1.25F));
 }
 
+TEST(DpiScaleTest, ADensityOnlyChangeRebuildsTheFonts)
+{
+    // Auto scale on native Wayland, from a 100% to a 200% display: the UI scale stays 1 and the density doubles, which
+    // doubles the size ImGui renders the fonts at.
+    EXPECT_FALSE(displayScaleChanged(1.0F, 1.0F));
+    EXPECT_TRUE(fontsNeedRebuild(1.0F, 1.0F, 1.0F, 2.0F));
+    EXPECT_TRUE(fontsNeedRebuild(1.0F, 1.0F, 2.0F, 1.0F));
+    EXPECT_FALSE(fontsNeedRebuild(1.0F, 1.0F, 2.0F, 2.0F));
+    EXPECT_TRUE(fontsNeedRebuild(1.0F, 1.75F, 1.0F, 1.0F)) << "a scale change alone still rebuilds";
+}
+
+TEST(DpiScaleTest, AnUnusableMeasurementNeverRebuildsTheFonts)
+{
+    // SDL's 0.0 on failure, or NaN, keeps the fonts as they are even when the density moved (#943).
+    EXPECT_FALSE(fontsNeedRebuild(1.0F, 0.0F, 1.0F, 2.0F));
+    EXPECT_FALSE(fontsNeedRebuild(1.0F, std::numeric_limits<float>::quiet_NaN(), 1.0F, 2.0F));
+    // A density no real window has counts as 1, as windowUnitScale() reads it (#3150).
+    EXPECT_FALSE(fontsNeedRebuild(1.0F, 1.0F, 1.0F, 0.197F));
+    EXPECT_FLOAT_EQ(usablePixelDensity(0.197F), 1.0F);
+    EXPECT_FLOAT_EQ(usablePixelDensity(2.0F), 2.0F);
+}
+
 TEST(DpiScaleTest, TheSameScaleIsNotAChange)
 {
     // SDL reports the display-changed event for a move between monitors of the same scale too;

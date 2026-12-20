@@ -122,6 +122,7 @@ void UILayer::onAttach()
         m_AppliedScalePercent = Theme::get().interfaceScalePercent();
         Theme::get().setDisplayScale(uiScaleFor(report, m_AppliedScalePercent));
         const float displayScale = Theme::get().displayScale();
+        m_PixelDensity = report.pixelDensity;
         // A window already minimized has no real size, so its pixel density may be wrong in a way
         // windowUnitScale() can't tell (#3150): the scale is measured again at the first frame after
         // the restore, and the fonts rebuilt if it differs.
@@ -134,7 +135,7 @@ void UILayer::onAttach()
         // Locate assets directory once (searches build dir and FHS install paths)
         m_AssetsDir = findAssetsDir();
         const auto& assetsDir = m_AssetsDir;
-        loadAllFonts(m_FontFiles, assetsDir, displayScale);
+        loadAllFonts(m_FontFiles, assetsDir, displayScale, m_PixelDensity);
 
         // Load themes from TOML files (built-ins)
         const auto themesDir = assetsDir / "themes";
@@ -336,11 +337,16 @@ void UILayer::rebuildForDisplayScaleChange()
     Theme::get().setMeasuredDisplayScale(report.displayScale);
     m_AppliedScalePercent = Theme::get().interfaceScalePercent();
     const float measured = uiScaleFor(report, m_AppliedScalePercent);
-    if (!displayScaleChanged(Theme::get().displayScale(), measured))
+    if (!fontsNeedRebuild(Theme::get().displayScale(), measured, m_PixelDensity, report.pixelDensity))
     {
         return;
     }
-    spdlog::info("UI scale changed from {:.2f} to {:.2f}; rebuilding fonts and style", Theme::get().displayScale(), measured);
+    spdlog::info("UI scale changed from {:.2f} to {:.2f} (pixel density {:.2f} to {:.2f}); rebuilding fonts and style",
+                 Theme::get().displayScale(),
+                 measured,
+                 m_PixelDensity,
+                 report.pixelDensity);
+    m_PixelDensity = report.pixelDensity;
     rebuildFonts(measured);
     // Queues the style rebuild; applyPendingStyleChanges() flushes it straight after this.
     Theme::get().setDisplayScale(measured);
@@ -359,7 +365,7 @@ void UILayer::rebuildFonts(float scale)
     ImGui::GetIO().Fonts->ClearFonts();
     try
     {
-        loadAllFonts(m_FontFiles, m_AssetsDir, scale);
+        loadAllFonts(m_FontFiles, m_AssetsDir, scale, m_PixelDensity);
     }
     catch (const std::exception& e)
     {
@@ -368,7 +374,7 @@ void UILayer::rebuildFonts(float scale)
         spdlog::error("Rebuilding fonts at display scale {:.2f} failed ({}); using the built-in font", scale, e.what());
         Theme::get().clearFontRegistrations();
         ImGui::GetIO().Fonts->ClearFonts();
-        loadFallbackFonts(m_FontFiles, m_AssetsDir, scale);
+        loadFallbackFonts(m_FontFiles, m_AssetsDir, scale, m_PixelDensity);
     }
     // Timed so the cost of a scale or size change can be measured (#1170). Glyphs are rasterized
     // lazily, so this covers loading the faces, not baking them.

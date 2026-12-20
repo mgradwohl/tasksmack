@@ -110,12 +110,20 @@ void mergeReplacementGlyph(UI::FontFileCache& fontFiles, const std::filesystem::
     (void) addFontFromFile(fontFiles, path, sizePixels, &config, REPLACEMENT_CHARACTER_RANGES);
 }
 
+/// ImGui's embedded font at @p config's size, the vector or the pixel one by the size it renders at in a window of
+/// @p pixelDensity (UI::embeddedFontIsVector()).
+ImFont* addEmbeddedFont(ImFontAtlas& atlas, const ImFontConfig& config, float pixelDensity)
+{
+    return UI::embeddedFontIsVector(config.SizePixels, pixelDensity) ? atlas.AddFontDefaultVector(&config)
+                                                                     : atlas.AddFontDefaultBitmap(&config);
+}
+
 } // namespace
 
 namespace UI
 {
 
-void loadAllFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsDir, float displayScale)
+void loadAllFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsDir, float displayScale, float pixelDensity)
 {
     // Every size below is converted at this one measured scale -- the same value Theme scales the
     // style by -- so the fonts and the chrome around them always agree (#943).
@@ -197,7 +205,7 @@ void loadAllFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsD
             spdlog::warn("Could not load Inter font from {}, using default", Core::pathToUtf8(fontPath));
             ImFontConfig defaultFontConfig;
             defaultFontConfig.SizePixels = sizePx;
-            font = imguiIO.Fonts->AddFontDefault(&defaultFontConfig);
+            font = addEmbeddedFont(*imguiIO.Fonts, defaultFontConfig, pixelDensity);
         }
         mergeIcons(sizePx);
         mergeReplacementGlyph(fontFiles, replacementGlyphPath, sizePx);
@@ -315,7 +323,7 @@ void loadAllFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsD
     spdlog::info("Built {} fonts into atlas using FreeType, from {} font files", imguiIO.Fonts->Fonts.Size, fontFiles.fileCount());
 }
 
-void loadFallbackFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsDir, float displayScale)
+void loadFallbackFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsDir, float displayScale, float pixelDensity)
 {
     // ImGui's embedded font at the Font size setting's sizes: no font files needed, so it cannot fail the way
     // loadAllFonts() can. The Sixtyfour wordmark stays unregistered, which the title bar already
@@ -355,7 +363,7 @@ void loadFallbackFonts(FontFileCache& fontFiles, const std::filesystem::path& as
     {
         ImFontConfig config;
         config.SizePixels = computePointsToPixels(points, displayScale);
-        ImFont* font = imguiIO.Fonts->AddFontDefault(&config);
+        ImFont* font = addEmbeddedFont(*imguiIO.Fonts, config, pixelDensity);
         mergeIcons(config.SizePixels);
         if (!assetsDir.empty())
         {

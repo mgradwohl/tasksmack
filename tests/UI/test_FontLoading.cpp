@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string_view>
 
@@ -271,6 +272,54 @@ TEST_F(FontLoadingTest, TheFallbackFontsDrawWithoutTheIconsWhenThereAreNone)
     EXPECT_FLOAT_EQ(theme.regularFont()->LegacySize, computePointsToPixels(theme.fontConfig().regularPt, 1.5F));
     EXPECT_FLOAT_EQ(theme.titleBarHeightPx(), computeTitleBarHeightPx(1.5F));
     EXPECT_EQ(files().fileCount(), 0U);
+}
+
+// ImGui 1.93.1: the embedded font is named by the size asked for, vector from 15 px and pixel below, not picked by the
+// style at load time (which then asserts in a debug build once a scale change moves it).
+TEST(EmbeddedFontTest, IsTheVectorFontFrom15PixelsAndThePixelFontBelow)
+{
+    EXPECT_FALSE(embeddedFontIsVector(13.0F));
+    EXPECT_FALSE(embeddedFontIsVector(14.99F));
+    EXPECT_TRUE(embeddedFontIsVector(EMBEDDED_VECTOR_FONT_MIN_PX));
+    EXPECT_TRUE(embeddedFontIsVector(24.0F));
+}
+
+// Native Wayland at 200%: a font asked for at 10.67 window units renders at 21.33 pixels (#1096), so it's the vector
+// one; a density no real window has counts as 1.
+TEST(EmbeddedFontTest, GoesByTheRenderedSizeAtTheWindowsPixelDensity)
+{
+    EXPECT_FALSE(embeddedFontIsVector(10.67F));
+    EXPECT_TRUE(embeddedFontIsVector(10.67F, 2.0F));
+    EXPECT_FALSE(embeddedFontIsVector(10.67F, 0.0F));
+    EXPECT_FALSE(embeddedFontIsVector(10.67F, std::numeric_limits<float>::quiet_NaN()));
+}
+
+TEST_F(FontLoadingTest, TheFallbackFontIsChosenByItsOwnSizeNotTheStyle)
+{
+    Theme& theme = Theme::get();
+    theme.setFontPointSize(FONT_POINT_SIZE_DEFAULT);
+    ImGui::GetStyle().FontSizeBase = 13.0F; // the style AddFontDefault() would have read: the pixel font, at any size
+    for (const float scale : {1.0F, 2.0F})
+    {
+        ImGui::GetIO().Fonts->ClearFonts();
+        theme.clearFontRegistrations();
+        loadFallbackFonts(files(), {}, scale);
+        ASSERT_NE(theme.regularFont(), nullptr) << scale;
+        const float sizePx = computePointsToPixels(theme.fontConfig().regularPt, scale);
+        EXPECT_EQ(namedLike(theme.regularFont(), "ProggyForever"), embeddedFontIsVector(sizePx)) << sizePx << " px";
+        EXPECT_EQ(namedLike(theme.regularFont(), "ProggyClean"), !embeddedFontIsVector(sizePx)) << sizePx << " px";
+    }
+}
+
+TEST_F(FontLoadingTest, TheFallbackFontAtDensityTwoIsChosenByItsRenderedSize)
+{
+    Theme& theme = Theme::get();
+    theme.setFontPointSize(FONT_POINT_SIZE_DEFAULT);
+    loadFallbackFonts(files(), {}, 1.0F, 2.0F);
+    ASSERT_NE(theme.regularFont(), nullptr);
+    const float sizeUnits = computePointsToPixels(theme.fontConfig().regularPt, 1.0F);
+    ASSERT_LT(sizeUnits, EMBEDDED_VECTOR_FONT_MIN_PX) << "the case only means something below the threshold in units";
+    EXPECT_TRUE(namedLike(theme.regularFont(), "ProggyForever")) << sizeUnits << " units at density 2";
 }
 
 } // namespace
