@@ -67,7 +67,7 @@ Every signed `TaskSmack.exe`, `TaskSmackHelper.exe` and installer carries the pr
 (`project(TaskSmack VERSION ...)` in `CMakeLists.txt`, which the release workflow requires to match the tag).
 
 On top of Authenticode, every release from v0.10.0 lists each of its files (the `.zip`, installer, `.deb`,
-`.tar.gz`, build-inputs manifests and source SBOM) with its SHA-256 in `SHA256SUMS`, signed with Sigstore as
+`.rpm` from v0.12.0, `.tar.gz`, build-inputs manifests and source SBOM) with its SHA-256 in `SHA256SUMS`, signed with Sigstore as
 `SHA256SUMS.bundle`, and every file has a GitHub build-provenance attestation. v0.9.0 and v0.9.1 carry a Sigstore
 bundle per file instead (with attestations from v0.9.1), and earlier releases have neither; see
 [Verifying a Release](guide/user-guide.md#verifying-a-release).

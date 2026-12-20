@@ -232,4 +232,5 @@ These are bash only:
 | `aur-package.sh` | Updates the Arch Linux package for a release, agent:WSL's step ([release-process.md](release-process.md#publishing-to-the-aur)). Windows' package is WinGet's, which `release.yml` submits. |
 | `wayland-matrix.sh` | Wayland compositors (sway, labwc), Linux only. |
 | `install-local.sh` | Installs the optimized build and registers its desktop entry and icon under `~/.local/share`, the Linux desktop's layout. Windows has the installer. |
+| `check-glibc-floor.sh`, `check-linux-guide-deps.sh`, `fetch-previous-linux-release.sh` | Linux packaging checks: the glibc floor the binaries need, the guide's Linux dependency lists, and the previous Linux release for the upgrade check. Windows' release checks are `windows-upgrade-check.ps1` and `release-smoke-check.ps1`. |
 | `merge-profraw.sh` | `coverage.sh`'s merge step. `coverage.ps1` does the same merge inline: it skips an unreadable profile and names it (#4080). |

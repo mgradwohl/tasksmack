@@ -630,8 +630,8 @@ Invoke-Step 'Quick Start on Windows' {
     $quickStart = [regex]::Match((Get-DocText 'CONTRIBUTING.md'), '(?s)## Quick Start(.*?)### Automated Setup').Groups[1].Value
     if (-not $quickStart) { throw "CONTRIBUTING.md has no '## Quick Start' section before '### Automated Setup'." }
     # Bash-only venv lines in Quick Start, with nothing there for Windows, strand a Windows newcomer.
-    $bashOnly = $quickStart -match 'python3\.14 -m venv|source \.venv/bin/activate'
-    $windowsLines = $quickStart -match 'Scripts\\Activate|py -3\.14|setup-dev\.ps1|automated-setup-windows'
+    $bashOnly = $quickStart -match 'python3\.15 -m venv|source \.venv/bin/activate'
+    $windowsLines = $quickStart -match 'Scripts\\Activate|py -3\.15|setup-dev\.ps1|automated-setup-windows'
     if ($bashOnly -and -not $windowsLines) {
         # Run it as written in the default Windows terminal, to show what a newcomer sees.
         $code = Invoke-Shell -Shell powershell -LogName '04-quickstart-venv' -TimeoutMinutes 5 -Command 'python3.15 -m venv .venv'
