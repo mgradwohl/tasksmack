@@ -58,14 +58,16 @@ struct UseIndexAsId
 /// occupies that index -- see #823 review.
 ///
 /// A template (not std::function) so passing a capturing lambda doesn't force a type-erased
-/// wrapper allocation on this resize-time-hot path.
+/// wrapper allocation on this resize-time-hot path, and both callables are taken by const
+/// reference so a capturing lambda isn't copied either (#5354, CodeQL cpp/large-parameter).
 ///
 /// itemCount is the single source of truth for the grid's item count: config.itemCount is
 /// overwritten from it before computing the layout, so a caller can't accidentally desync the
 /// two (e.g. by updating one but not the other on a later edit).
 template<typename RenderCellFn, typename CellIdFn = Detail::UseIndexAsId>
-    requires std::invocable<RenderCellFn, size_t, float, float>
-inline void renderChartGrid(const char* tableId, size_t itemCount, ChartGridConfig config, RenderCellFn renderCell, CellIdFn cellId = {})
+    requires std::invocable<const RenderCellFn&, size_t, float, float>
+inline void
+renderChartGrid(const char* tableId, size_t itemCount, ChartGridConfig config, const RenderCellFn& renderCell, const CellIdFn& cellId = {})
 {
     if (itemCount == 0)
     {
