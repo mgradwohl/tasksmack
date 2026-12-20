@@ -56,7 +56,7 @@ param(
     # installs its newest version instead, with a warning (Install-WinGetPackage below).
     [string]$CMakeVersion = "4.4.5",
     [string]$NinjaVersion = "1.13.2",
-    [string]$CcacheVersion = "4.14.2",
+    [string]$CcacheVersion = "4.14.4",
     # Renovate (.github/renovate.json5) bumps this literal directly; every consumer below
     # (the winget --id, Resolve-Python's install-path probing, and Initialize-Venv's log text)
     # derives from it instead of hardcoding "3.14"/"314" a second time, so a version bump can't
