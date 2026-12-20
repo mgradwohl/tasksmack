@@ -73,7 +73,7 @@ concurrency:
 
 env:
   LLVM_VERSION: '23'
-  LLVM_SEMVER_VERSION: '23.1.5'
+  LLVM_SEMVER_VERSION: '23.1.8'
   # Floors for LINE coverage (see the "Check coverage threshold" steps, #1543). Linux: 95%, and a
   # drop below it FAILS the coverage job (maintainer, 2026-10-15, closing #1891), set when the nightly
   # run read 95.51% of lines. Windows: 93%, and a drop below it FAILS the win-coverage job too
