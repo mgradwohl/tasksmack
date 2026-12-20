@@ -414,7 +414,6 @@ TEST(LocaleSetupOverrideTest, TriesTheUtf8VariantFirst)
     EXPECT_TRUE(localeOverrideCandidates("").empty());
 }
 
-#ifndef _WIN32
 // initialize() sets the process's C and C++ locales once, for good, so each of these runs it in a
 // death test's child process (forked, or re-executed under the threadsafe style) and reports through
 // the exit code: nothing here changes the locale every other test in this process runs under.
@@ -423,7 +422,9 @@ TEST(LocaleSetupOverrideTest, TriesTheUtf8VariantFirst)
 /// LC_ALL=C.UTF-8, and exits 0 when @p check accepts what it did.
 template<typename Check> [[noreturn]] void initializeInChild(const char* localeOverride, Check check)
 {
+#ifndef _WIN32
     static_cast<void>(SDL_setenv_unsafe("LC_ALL", "C.UTF-8", 1));
+#endif
     if (*localeOverride != '\0')
     {
         static_cast<void>(SDL_setenv_unsafe("TASKSMACK_LOCALE", localeOverride, 1));
@@ -449,6 +450,7 @@ template<typename Check> [[noreturn]] void initializeInChild(const char* localeO
     }
 }
 
+#ifndef _WIN32
 TEST(LocaleSetupInitializeTest, SetsAUtf8UserLocaleAndKeepsClassicNumbers)
 {
     EXPECT_EXIT(initializeInChild("",
@@ -462,14 +464,23 @@ TEST(LocaleSetupInitializeTest, SetsAUtf8UserLocaleAndKeepsClassicNumbers)
                 "");
 }
 
+#endif
+
 TEST(LocaleSetupInitializeTest, TheLocaleOverrideDecidesTheDisplayPunctuation)
 {
-    if (!localeAvailable("fr_FR.UTF-8"))
+#ifdef _WIN32
+    constexpr const char* AVAILABLE = "fr-FR.UTF-8";
+    constexpr const char* OVERRIDE_NAME = "fr-FR";
+#else
+    constexpr const char* AVAILABLE = "fr_FR.UTF-8";
+    constexpr const char* OVERRIDE_NAME = "fr_FR";
+#endif
+    if (!localeAvailable(AVAILABLE))
     {
-        GTEST_SKIP() << "fr_FR.UTF-8 isn't installed here";
+        GTEST_SKIP() << AVAILABLE << " isn't installed here";
     }
-    // fr_FR: a decimal comma for display, while the program's own numbers stay classic.
-    EXPECT_EXIT(initializeInChild("fr_FR",
+    // fr-FR: a decimal comma for display, while the program's own numbers stay classic.
+    EXPECT_EXIT(initializeInChild(OVERRIDE_NAME,
                                   [](const Summary& summary)
                                   {
                                       const auto& numbers = std::use_facet<std::numpunct<char>>(std::locale());
@@ -499,7 +510,7 @@ TEST(LocaleSetupInitializeTest, AnOverrideNamingCIsTakenNotMistakenForAFallback)
 
 TEST(LocaleSetupInitializeTest, AnOverrideNamingNoLocaleIsIgnoredWithAWarning)
 {
-    EXPECT_EXIT(initializeInChild("xx_NOWHERE",
+    EXPECT_EXIT(initializeInChild("xx-NOWHERE",
                                   [](const Summary& summary)
                                   {
                                       return !summary.userLocaleOverridden &&
@@ -509,6 +520,17 @@ TEST(LocaleSetupInitializeTest, AnOverrideNamingNoLocaleIsIgnoredWithAWarning)
                                   }),
                 ::testing::ExitedWithCode(0),
                 "");
+}
+
+#ifdef _WIN32
+TEST(LocaleSetupPunctuationTest, AnOsLocaleNameWindowsDoesNotKnowKeepsTheFacetsPunctuation)
+{
+    // GetLocaleInfoEx refuses the name, so the OS has no say and the facet's separators stand.
+    const std::locale german = withNumpunct(',', '.', "\3");
+    const NumberPunctuation punctuation = numberPunctuation(german, "xx-NOWHERE-INVALID.UTF-8");
+    EXPECT_EQ(punctuation.decimalPoint, ',');
+    EXPECT_EQ(punctuation.thousandsSep, ".");
+    EXPECT_EQ(punctuation.grouping, "\3");
 }
 #endif
 
