@@ -10,8 +10,10 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -37,6 +39,7 @@ struct Fake
     std::mutex mutex;
     std::vector<Call> calls;
     DWORD refusedMessage = 0xFFFF'FFFF;
+    int refusals = 0; ///< How many more times refusedMessage is refused; 0 means every time
     std::atomic<int> shown = 0;
     std::vector<std::pair<DWORD, UINT>> posts;      ///< What the notifier posted to a thread: its id and the message
     std::vector<std::pair<HWND, UINT>> windowPosts; ///< What it posted to a window handle: the handle and the message
@@ -51,7 +54,19 @@ BOOL WINAPI fakeNotifyIcon(DWORD message, NOTIFYICONDATAW* data)
 {
     const std::scoped_lock lock(fake().mutex);
     fake().calls.push_back({.message = message, .data = *data});
-    return message == fake().refusedMessage ? FALSE : TRUE;
+    if (message != fake().refusedMessage)
+    {
+        return TRUE;
+    }
+    if (fake().refusals > 0)
+    {
+        --fake().refusals;
+        if (fake().refusals == 0)
+        {
+            fake().refusedMessage = 0xFFFF'FFFF; // that was the last one it refuses
+        }
+    }
+    return FALSE;
 }
 
 void fakeShowApp() noexcept
@@ -89,6 +104,7 @@ class WindowsDesktopNotifierTest : public ::testing::Test
         fake().posts.clear();
         fake().windowPosts.clear();
         fake().refusedMessage = 0xFFFF'FFFF;
+        fake().refusals = 0;
         fake().shown = 0;
     }
 
@@ -423,6 +439,134 @@ TEST_F(WindowsDesktopNotifierTest, ARefusalIsAnErrorAndLeavesNoIcon)
     EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_DELETE}));
     SetUp();
     EXPECT_TRUE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value()) << "the next one is tried afresh";
+}
+
+TEST_F(WindowsDesktopNotifierTest, AVersionTheTaskbarRefusesIsNamedAndTakesTheIconAway)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    fake().refusedMessage = NIM_SETVERSION;
+    const auto shown = notifier.notify({.title = "CPU alert", .text = "x"});
+    ASSERT_FALSE(shown.has_value());
+    EXPECT_EQ(shown.error(), "the taskbar didn't take the icon's version");
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_DELETE})) << "the icon is not left half made";
+    SetUp();
+    EXPECT_TRUE(notifier.notify({.title = "CPU alert", .text = "x"}).has_value()) << "the next one is tried afresh";
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY}));
+}
+
+TEST_F(WindowsDesktopNotifierTest, EachRefusalNamesWhatTheTaskbarDidNotTake)
+{
+    const std::array<std::pair<DWORD, const char*>, 2> refusals{
+        {
+            {NIM_ADD, "the taskbar didn't take TaskSmack's icon"},
+            {NIM_MODIFY, "the taskbar didn't take the notification's text"},
+        },
+    };
+    for (const auto& [message, text] : refusals)
+    {
+        SetUp();
+        WindowsDesktopNotifier notifier(FAKES);
+        fake().refusedMessage = message;
+        const auto shown = notifier.notify({.title = "CPU alert", .text = "x"});
+        ASSERT_FALSE(shown.has_value());
+        EXPECT_EQ(shown.error(), text);
+    }
+}
+
+// Explorer restarted, so the taskbar has forgotten the icon the notifier kept for the notification center: the text
+// is refused on it, and the notifier puts a new icon up rather than failing.
+TEST_F(WindowsDesktopNotifierTest, AnIconTheTaskbarForgotIsAddedAgain)
+{
+    WindowsDesktopNotifier notifier(FAKES);
+    ASSERT_TRUE(notifier.notify({.title = "One", .text = "1"}).has_value());
+    sendIconEvent(NIN_BALLOONTIMEOUT); // the icon stays, with nothing on screen
+    fake().refusedMessage = NIM_MODIFY;
+    fake().refusals = 1;
+    const auto again = notifier.notify({.title = "Two", .text = "2"});
+    ASSERT_TRUE(again.has_value()) << again.error();
+    EXPECT_EQ(messages(), (Messages{NIM_ADD, NIM_SETVERSION, NIM_MODIFY, NIM_MODIFY, NIM_DELETE, NIM_ADD, NIM_SETVERSION, NIM_MODIFY}));
+    EXPECT_STREQ(lastData().szInfo, L"2");
+}
+
+/// Takes the notifier's window class name for the test, with a window procedure of the test's own, so that the notifier's
+/// window is made by it (RegisterClassExW then finds the class there already) and answers as the test says.
+class ForeignWindowClass
+{
+  public:
+    enum class Mode : std::uint8_t
+    {
+        RefuseCreation,   ///< WM_CREATE answers -1: CreateWindowExW fails
+        IgnoreEverything, ///< DefWindowProcW's answers: the notification's message gets 0
+    };
+
+    explicit ForeignWindowClass(Mode mode)
+    {
+        s_Mode = mode;
+        // An earlier test's notifier registered the class and has gone, so no window holds it.
+        UnregisterClassW(NAME, GetModuleHandleW(nullptr));
+        WNDCLASSEXW windowClass{};
+        windowClass.cbSize = sizeof(windowClass);
+        windowClass.lpfnWndProc = &procedure;
+        windowClass.hInstance = GetModuleHandleW(nullptr);
+        windowClass.lpszClassName = NAME;
+        m_Registered = RegisterClassExW(&windowClass) != 0;
+    }
+    ~ForeignWindowClass()
+    {
+        if (m_Registered)
+        {
+            UnregisterClassW(NAME, GetModuleHandleW(nullptr)); // the next notifier registers its own
+        }
+    }
+    ForeignWindowClass(const ForeignWindowClass&) = delete;
+    ForeignWindowClass& operator=(const ForeignWindowClass&) = delete;
+    ForeignWindowClass(ForeignWindowClass&&) = delete;
+    ForeignWindowClass& operator=(ForeignWindowClass&&) = delete;
+
+    [[nodiscard]] bool registered() const noexcept
+    {
+        return m_Registered;
+    }
+
+  private:
+    static constexpr const wchar_t* NAME = L"TaskSmackNotification"; ///< The notifier's WINDOW_CLASS
+    static inline Mode s_Mode = Mode::IgnoreEverything;
+
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (message == WM_CREATE && s_Mode == Mode::RefuseCreation)
+        {
+            return -1;
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    bool m_Registered = false;
+};
+
+TEST_F(WindowsDesktopNotifierTest, AWindowThatCannotBeMadeIsAnErrorEachTime)
+{
+    const ForeignWindowClass foreign(ForeignWindowClass::Mode::RefuseCreation);
+    ASSERT_TRUE(foreign.registered());
+    WindowsDesktopNotifier notifier(FAKES);
+    for (int attempt = 0; attempt < 2; ++attempt) // the second starts the thread again
+    {
+        const auto shown = notifier.notify({.title = "CPU alert", .text = "x"});
+        ASSERT_FALSE(shown.has_value());
+        EXPECT_TRUE(shown.error().starts_with("couldn't make the notification's window: ")) << shown.error();
+    }
+    EXPECT_TRUE(messages().empty()) << "no icon without a window";
+}
+
+TEST_F(WindowsDesktopNotifierTest, AWindowThatAnswersNothingIsGone)
+{
+    const ForeignWindowClass foreign(ForeignWindowClass::Mode::IgnoreEverything);
+    ASSERT_TRUE(foreign.registered());
+    WindowsDesktopNotifier notifier(FAKES);
+    const auto shown = notifier.notify({.title = "CPU alert", .text = "x"});
+    ASSERT_FALSE(shown.has_value());
+    EXPECT_EQ(shown.error(), "the notification's window is gone");
+    EXPECT_TRUE(messages().empty());
 }
 
 TEST_F(WindowsDesktopNotifierTest, ATitleAloneIsTheText)
