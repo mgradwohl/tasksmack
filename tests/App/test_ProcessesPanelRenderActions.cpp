@@ -1162,6 +1162,37 @@ TEST_F(ProcessesPanelRenderTest, ABatchIoPriorityChangeSkipsAProcessWithAnIoChan
     panel->onDetach();
 }
 
+// #3884: with Process Details changing the I/O priority of every process the dialog listed, Apply sets none: the result
+// line says so and why, and the platform is never asked.
+TEST_F(ProcessesPanelRenderTest, ABatchIoPriorityChangeWithEveryProcessHeldElsewhereSetsNone)
+{
+    PriorityChangesInFlight changes;
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto panel = ioPriorityPanel(actions);
+    panel->setPriorityChanges(&changes);
+    ASSERT_NE(actions, nullptr);
+    renderUntilLoaded(*panel);
+    selectAll(*panel);
+    ASSERT_EQ(panel->selectionCount(), 3U);
+    const std::array details{
+        Platform::ProcessTarget{.pid = 1, .startTimeTicks = mockStartTicks(1)},
+        Platform::ProcessTarget{.pid = 100, .startTimeTicks = mockStartTicks(100)},
+        Platform::ProcessTarget{.pid = 101, .startTimeTicks = mockStartTicks(101)},
+    };
+    changes.publish(PriorityChangesInFlight::Panel::ProcessDetails, details, PriorityChangesInFlight::Change::IoPriority);
+
+    ASSERT_TRUE(openARowMenu(*panel).has_value());
+    pressPopupItem(*panel, "###SetIoPriority");
+    static_cast<void>(renderAndCapture(*panel));
+    static_cast<void>(renderAndCapture(*panel));
+    ASSERT_TRUE(panel->batchIoPriorityDialogForTesting().isPending());
+    pressModalFilledButton(*panel, "Apply to 3 processes");
+    ASSERT_TRUE(updateUntilBatchResult(*panel, "I/O priority not set; 3 processes skipped"));
+    EXPECT_TRUE(renderAndCapture(*panel).contains("I/O priority changes are still running in Process Details"));
+    EXPECT_EQ(actions->setIoPriorityCount(), 0);
+    panel->onDetach();
+}
+
 // #3884: a CPU priority change running in Process Details doesn't hold the batch I/O priority change, which sets a
 // different thing: every listed process is set.
 TEST_F(ProcessesPanelRenderTest, ACpuPriorityChangeInProcessDetailsDoesNotHoldTheBatchIoPriorityChange)
