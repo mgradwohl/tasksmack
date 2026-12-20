@@ -723,6 +723,7 @@ TEST_F(ProcessesPanelRenderTest, ADumpInAnAdministratorsOnlyFolderNamesItInTheRe
     }
     EXPECT_EQ(actions->createDumpCount(), 1);
     EXPECT_TRUE(text.contains(DumpDetail::ADMIN_ONLY_FOLDER_TEXT)) << text;
+    EXPECT_TRUE(text.contains(folder.string())) << text; // the folder itself is named, not only the notice
     EXPECT_FALSE(text.contains("Open folder")) << text;
 
     pressModalButton(*panel, "Close");
