@@ -14,6 +14,7 @@
 #include <cfloat>
 #include <concepts>
 #include <cstddef>
+#include <type_traits>
 
 namespace UI::Widgets
 {
@@ -58,16 +59,20 @@ struct UseIndexAsId
 /// occupies that index -- see #823 review.
 ///
 /// A template (not std::function) so passing a capturing lambda doesn't force a type-erased
-/// wrapper allocation on this resize-time-hot path, and both callables are taken by const
-/// reference so a capturing lambda isn't copied either (#5354, CodeQL cpp/large-parameter).
+/// wrapper allocation on this resize-time-hot path, and both callables are taken by forwarding
+/// reference so a capturing lambda isn't copied either (#5354, CodeQL cpp/large-parameter). They're
+/// called as lvalues, once per cell, so mutable lambdas work as they did by value; never forwarded,
+/// since a callable moved from on the first cell would be gone for the rest.
 ///
 /// itemCount is the single source of truth for the grid's item count: config.itemCount is
 /// overwritten from it before computing the layout, so a caller can't accidentally desync the
 /// two (e.g. by updating one but not the other on a later edit).
 template<typename RenderCellFn, typename CellIdFn = Detail::UseIndexAsId>
-    requires std::invocable<const RenderCellFn&, size_t, float, float>
+    requires std::invocable<RenderCellFn&, size_t, float, float>
+// NOLINTBEGIN(cppcoreguidelines-missing-std-forward): called once per cell, so never forwarded (see above)
 inline void
-renderChartGrid(const char* tableId, size_t itemCount, ChartGridConfig config, const RenderCellFn& renderCell, const CellIdFn& cellId = {})
+renderChartGrid(const char* tableId, size_t itemCount, ChartGridConfig config, RenderCellFn&& renderCell, CellIdFn&& cellId = {})
+// NOLINTEND(cppcoreguidelines-missing-std-forward)
 {
     if (itemCount == 0)
     {
@@ -118,7 +123,7 @@ renderChartGrid(const char* tableId, size_t itemCount, ChartGridConfig config, c
                 continue;
             }
 
-            if constexpr (std::same_as<CellIdFn, Detail::UseIndexAsId>)
+            if constexpr (std::same_as<std::remove_cvref_t<CellIdFn>, Detail::UseIndexAsId>)
             {
                 ImGui::PushID(UI::Format::checkedCount(index));
             }
