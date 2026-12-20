@@ -37,7 +37,7 @@ param(
     # installs on Windows 10 and Windows 11 before 24H2; 10.0.26100.7705's requires 24H2. The
     # headers and libraries install to Windows Kits\10\{Include,Lib}\10.0.26100.0 either way.
     [string]$WindowsSdkVersion = "10.0.26100.7463",
-    [string]$LlvmVersion = "23.1.5",
+    [string]$LlvmVersion = "23.1.8",
     # Visual Studio Build Tools 2026 (winget's unversioned Microsoft.VisualStudio.BuildTools, 18.x), the Visual Studio
     # the windows-2025-vs2026 CI image and the release build compile against (#4354). clang uses the MSVC standard
     # library it finds, so the same major gives a contributor CI's STL: <flat_map> and <flat_set> first shipped in
