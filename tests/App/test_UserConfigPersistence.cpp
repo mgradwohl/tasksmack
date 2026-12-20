@@ -2791,9 +2791,11 @@ TEST_F(UserConfigSaveLoadFixture, TheVirusTotalKeyIsWrittenOnlyWhileSetAndReadBa
     config.load();
     EXPECT_EQ(config.settings().virusTotalApiKey, key);
 
-    writeFile(m_ConfigPath, "[virustotal]\napi_key = \"not-a-key\"\n");
-    config.settings().virusTotalApiKey.clear();
+    // load() reads only once; reset that, so this load reads the file written here. Its theme shows it did.
+    config.resetConfigPathForTesting(m_ConfigPath);
+    writeFile(m_ConfigPath, "[theme]\nid = \"mocha\"\n\n[virustotal]\napi_key = \"not-a-key\"\n");
     config.load();
+    EXPECT_EQ(config.settings().themeId, "mocha") << "the rewritten file was read";
     EXPECT_TRUE(config.settings().virusTotalApiKey.empty()) << "only a key is kept";
 }
 
