@@ -12,6 +12,17 @@
 
 namespace UI
 {
+/// From this size in pixels, ImGui's embedded font is its vector one (ProggyForever), below it the pixel one
+/// (ProggyClean): the threshold ImGui's own AddFontDefault() uses. Decided here by the size asked for, not by the
+/// style at load time as AddFontDefault() does, so a later Interface scale change can't trip ImGui 1.93.1's check that
+/// those parameters haven't changed since the font was loaded.
+inline constexpr float EMBEDDED_VECTOR_FONT_MIN_PX = 15.0F;
+
+/// Whether ImGui's embedded font at @p sizePx is the vector one.
+[[nodiscard]] constexpr bool embeddedFontIsVector(float sizePx) noexcept
+{
+    return sizePx >= EMBEDDED_VECTOR_FONT_MIN_PX;
+}
 
 /// Adds the fonts for Theme's Font size setting at @p displayScale to the atlas and registers them with Theme. A
 /// font file that cannot be read falls back to ImGui's embedded font (or, for the bold face, the

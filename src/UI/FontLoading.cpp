@@ -110,6 +110,12 @@ void mergeReplacementGlyph(UI::FontFileCache& fontFiles, const std::filesystem::
     (void) addFontFromFile(fontFiles, path, sizePixels, &config, REPLACEMENT_CHARACTER_RANGES);
 }
 
+/// ImGui's embedded font at @p config's size, the vector or the pixel one by that size (UI::embeddedFontIsVector()).
+ImFont* addEmbeddedFont(ImFontAtlas& atlas, const ImFontConfig& config)
+{
+    return UI::embeddedFontIsVector(config.SizePixels) ? atlas.AddFontDefaultVector(&config) : atlas.AddFontDefaultBitmap(&config);
+}
+
 } // namespace
 
 namespace UI
@@ -197,7 +203,7 @@ void loadAllFonts(FontFileCache& fontFiles, const std::filesystem::path& assetsD
             spdlog::warn("Could not load Inter font from {}, using default", Core::pathToUtf8(fontPath));
             ImFontConfig defaultFontConfig;
             defaultFontConfig.SizePixels = sizePx;
-            font = imguiIO.Fonts->AddFontDefault(&defaultFontConfig);
+            font = addEmbeddedFont(*imguiIO.Fonts, defaultFontConfig);
         }
         mergeIcons(sizePx);
         mergeReplacementGlyph(fontFiles, replacementGlyphPath, sizePx);
@@ -355,7 +361,7 @@ void loadFallbackFonts(FontFileCache& fontFiles, const std::filesystem::path& as
     {
         ImFontConfig config;
         config.SizePixels = computePointsToPixels(points, displayScale);
-        ImFont* font = imguiIO.Fonts->AddFontDefault(&config);
+        ImFont* font = addEmbeddedFont(*imguiIO.Fonts, config);
         mergeIcons(config.SizePixels);
         if (!assetsDir.empty())
         {

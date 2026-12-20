@@ -273,5 +273,32 @@ TEST_F(FontLoadingTest, TheFallbackFontsDrawWithoutTheIconsWhenThereAreNone)
     EXPECT_EQ(files().fileCount(), 0U);
 }
 
+// ImGui 1.93.1: the embedded font is named by the size asked for, vector from 15 px and pixel below, not picked by the
+// style at load time (which then asserts in a debug build once a scale change moves it).
+TEST(EmbeddedFontTest, IsTheVectorFontFrom15PixelsAndThePixelFontBelow)
+{
+    EXPECT_FALSE(embeddedFontIsVector(13.0F));
+    EXPECT_FALSE(embeddedFontIsVector(14.99F));
+    EXPECT_TRUE(embeddedFontIsVector(EMBEDDED_VECTOR_FONT_MIN_PX));
+    EXPECT_TRUE(embeddedFontIsVector(24.0F));
+}
+
+TEST_F(FontLoadingTest, TheFallbackFontIsChosenByItsOwnSizeNotTheStyle)
+{
+    Theme& theme = Theme::get();
+    theme.setFontPointSize(FONT_POINT_SIZE_DEFAULT);
+    ImGui::GetStyle().FontSizeBase = 13.0F; // the style AddFontDefault() would have read: the pixel font, at any size
+    for (const float scale : {1.0F, 2.0F})
+    {
+        ImGui::GetIO().Fonts->ClearFonts();
+        theme.clearFontRegistrations();
+        loadFallbackFonts(files(), {}, scale);
+        ASSERT_NE(theme.regularFont(), nullptr) << scale;
+        const float sizePx = computePointsToPixels(theme.fontConfig().regularPt, scale);
+        EXPECT_EQ(namedLike(theme.regularFont(), "ProggyForever"), embeddedFontIsVector(sizePx)) << sizePx << " px";
+        EXPECT_EQ(namedLike(theme.regularFont(), "ProggyClean"), !embeddedFontIsVector(sizePx)) << sizePx << " px";
+    }
+}
+
 } // namespace
 } // namespace UI
