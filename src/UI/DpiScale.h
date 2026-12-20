@@ -78,6 +78,27 @@ inline constexpr float DISPLAY_SCALE_EPSILON = 1e-4F;
     return std::abs(measured - current) >= DISPLAY_SCALE_EPSILON;
 }
 
+/// The pixel density @p pixelDensity SDL reported, or 1 for one no real window has: the rule UI::windowUnitScale()
+/// applies, so the fonts and the UI scale read a density the same way.
+[[nodiscard]] constexpr float usablePixelDensity(float pixelDensity) noexcept
+{
+    return Core::WindowGeometry::isPlausiblePixelDensity(pixelDensity) ? pixelDensity : 1.0F;
+}
+
+/// Whether the fonts must be rebuilt after a fresh measurement: the UI scale changed (displayScaleChanged()), or the
+/// window's pixel density did, which changes the size ImGui renders them at and so the embedded font's face
+/// (UI::embeddedFontIsVector()). With Auto scale on native Wayland a move from a 100% to a 200% display doubles the
+/// density and leaves the UI scale at 1. False for a measured scale that isn't usable, whatever the density.
+[[nodiscard]] inline bool fontsNeedRebuild(float currentScale, float measuredScale, float builtDensity, float measuredDensity) noexcept
+{
+    if (!std::isfinite(measuredScale) || measuredScale <= 0.0F)
+    {
+        return false;
+    }
+    return displayScaleChanged(currentScale, measuredScale) ||
+           std::abs(usablePixelDensity(measuredDensity) - usablePixelDensity(builtDensity)) >= DISPLAY_SCALE_EPSILON;
+}
+
 /// Whether the SDL event of type @p eventType can change the window's UI scale, so UILayer measures
 /// it again at the next frame boundary: a move to a display with another scale or a change of the
 /// display's scale setting (#943), and a restore from minimized (#3150), since a measurement asked

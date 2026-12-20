@@ -337,11 +337,15 @@ void UILayer::rebuildForDisplayScaleChange()
     Theme::get().setMeasuredDisplayScale(report.displayScale);
     m_AppliedScalePercent = Theme::get().interfaceScalePercent();
     const float measured = uiScaleFor(report, m_AppliedScalePercent);
-    if (!displayScaleChanged(Theme::get().displayScale(), measured))
+    if (!fontsNeedRebuild(Theme::get().displayScale(), measured, m_PixelDensity, report.pixelDensity))
     {
         return;
     }
-    spdlog::info("UI scale changed from {:.2f} to {:.2f}; rebuilding fonts and style", Theme::get().displayScale(), measured);
+    spdlog::info("UI scale changed from {:.2f} to {:.2f} (pixel density {:.2f} to {:.2f}); rebuilding fonts and style",
+                 Theme::get().displayScale(),
+                 measured,
+                 m_PixelDensity,
+                 report.pixelDensity);
     m_PixelDensity = report.pixelDensity;
     rebuildFonts(measured);
     // Queues the style rebuild; applyPendingStyleChanges() flushes it straight after this.

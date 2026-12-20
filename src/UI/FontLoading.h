@@ -6,7 +6,7 @@
 // change (#943, #3375), the headless PGO UI training driver (#880) loads the app's own fonts through it, and the real-Theme tests check it
 // without a GL context.
 
-#include "Core/WindowGeometry.h"
+#include "UI/DpiScale.h"
 #include "UI/FontFileCache.h"
 
 #include <filesystem>
@@ -21,11 +21,10 @@ inline constexpr float EMBEDDED_VECTOR_FONT_MIN_PX = 15.0F;
 
 /// Whether ImGui's embedded font asked for at @p sizeUnits window units is the vector one. A font's size is in window
 /// units and ImGui rasterizes it at the window's @p pixelDensity (2 on native Wayland at 200%, #1096), so the choice
-/// goes by their product. A density no real window has counts as 1, as in UI::windowUnitScale().
+/// goes by their product. A density no real window has counts as 1 (usablePixelDensity()).
 [[nodiscard]] constexpr bool embeddedFontIsVector(float sizeUnits, float pixelDensity = 1.0F) noexcept
 {
-    const float density = Core::WindowGeometry::isPlausiblePixelDensity(pixelDensity) ? pixelDensity : 1.0F;
-    return sizeUnits * density >= EMBEDDED_VECTOR_FONT_MIN_PX;
+    return sizeUnits * usablePixelDensity(pixelDensity) >= EMBEDDED_VECTOR_FONT_MIN_PX;
 }
 
 /// Adds the fonts for Theme's Font size setting at @p displayScale to the atlas and registers them with Theme, for a
