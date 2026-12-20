@@ -46,6 +46,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <map>
@@ -669,6 +670,64 @@ TEST_F(ProcessesPanelRenderTest, CreateDumpFromTheRowMenuAsksFirst)
 
     pressModalButton(*panel, "Cancel");
     EXPECT_EQ(actions->createDumpCount(), 0);
+    panel->onDetach();
+}
+
+// #4188: a dump written to a folder for administrators only ends with a result that names the folder, with Copy, in
+// place of "Open folder": an unelevated Explorer can't open it. Close dismisses the result.
+TEST_F(ProcessesPanelRenderTest, ADumpInAnAdministratorsOnlyFolderNamesItInTheResultInsteadOfOfferingOpenFolder)
+{
+    const std::filesystem::path folder = std::filesystem::path("ProgramData") / "TaskSmack" / "Dumps";
+    TestMocks::MockProcessActions* actions = nullptr;
+    const auto panel = std::make_unique<ProcessesPanel>(
+        [&actions, &folder]
+        {
+            auto probe = std::make_unique<TestMocks::MockProcessProbe>();
+            probe->withProcess(TestMocks::makeProcessCounters(1, "init", 'S', 10, 5, 100, std::uint64_t{1} << 20U, 0))
+                .withProcess(TestMocks::makeProcessCounters(100, "server", 'R', 200, 50, 1000, std::uint64_t{8} << 20U, 1));
+            auto mock = std::make_unique<TestMocks::MockProcessActions>();
+            mock->setCapabilities({.canTerminate = true, .canKill = true, .canCreateDump = true});
+            mock->setDumpFolderCheck({.access = Platform::DumpFolderAccess::AdministratorsOnly, .problem = {}});
+            mock->setDumpResult(
+                Platform::ProcessDump{.file = folder / "server.dmp", .sizeBytes = 1, .note = {}, .fromSnapshot = true, .liveReason = {}});
+            actions = mock.get();
+            return ProcessesPanelPlatform{.probe = std::move(probe), .actions = std::move(mock), .icons = nullptr};
+        },
+        [](Core::Event&) {});
+    ProcessDumpView& dump = panel->dumpViewForTesting();
+    dump.setNoDefaultFolder(true); // an elevated session: no %TEMP% default
+    dump.setDefaultFolder([&folder](bool /*noDefault*/) { return std::filesystem::path(folder); });
+    attachAndSeed(*panel);
+    App::ActiveTabChangedEvent shown(App::MainTab::Processes);
+    panel->onEvent(shown);
+    ASSERT_NE(actions, nullptr);
+    renderUntilLoaded(*panel);
+
+    ASSERT_TRUE(openARowMenu(*panel).has_value());
+    pressPopupItem(*panel, DumpDetail::CREATE_DUMP_LABEL);
+    for (int frame = 0; frame < LOAD_FRAMES && (!dump.confirmPending() || dump.checkingFolder()); ++frame)
+    {
+        static_cast<void>(renderAndCapture(*panel)); // the folder check runs on a worker and is taken in here
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_TRUE(dump.confirmPending());
+    ASSERT_FALSE(dump.checkingFolder());
+    ASSERT_TRUE(dump.resultFolderOpensOnlyElevated());
+    pressModalButton(*panel, DumpDetail::CONFIRM_LABEL);
+
+    std::string text;
+    for (int frame = 0; frame < LOAD_FRAMES && !text.contains(DumpDetail::ADMIN_ONLY_FOLDER_TEXT); ++frame)
+    {
+        text = renderAndCapture(*panel);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(actions->createDumpCount(), 1);
+    EXPECT_TRUE(text.contains(DumpDetail::ADMIN_ONLY_FOLDER_TEXT)) << text;
+    EXPECT_TRUE(text.contains(folder.string())) << text; // the folder itself is named, not only the notice
+    EXPECT_FALSE(text.contains("Open folder")) << text;
+
+    pressModalButton(*panel, "Close");
+    EXPECT_FALSE(dump.active());
     panel->onDetach();
 }
 

@@ -2684,6 +2684,121 @@ TEST_F(UserConfigSaveLoadFixture, ALinkIntoAFolderThatCantBeSearchedIsNotSaved)
 }
 #endif
 
+// The link and key tests below run where the POSIX block above doesn't (Windows), so the save's link-following and
+// the [virustotal] key are covered there too. A link needs Developer Mode or the privilege: without it, they skip.
+namespace
+{
+[[nodiscard]] bool makeFileLink(const std::filesystem::path& target, const std::filesystem::path& link)
+{
+    std::error_code error;
+    std::filesystem::create_symlink(target, link, error);
+    return !error;
+}
+} // namespace
+
+TEST_F(UserConfigSaveLoadFixture, ASavedConfigThatIsALinkIsWrittenThroughItAndTheLinkSurvives)
+{
+    const auto target = m_TempDir / "linked-target.toml";
+    writeFile(target, "[theme]\nid = \"arctic-fire\"\n");
+    if (!makeFileLink(target, m_ConfigPath))
+    {
+        GTEST_SKIP() << "can't make a symlink here";
+    }
+    auto& config = UserConfig::get();
+    config.load();
+    config.settings().themeId = "mocha";
+    config.save();
+
+    EXPECT_TRUE(std::filesystem::is_symlink(m_ConfigPath));
+    EXPECT_EQ(parsed(target)["theme"]["id"].value<std::string>(), "mocha");
+}
+
+TEST_F(UserConfigSaveLoadFixture, ALinkToAFileNotCreatedYetIsWrittenThroughAndCreatesIt)
+{
+    const auto target = m_TempDir / "not-yet.toml";
+    if (!makeFileLink(target, m_ConfigPath))
+    {
+        GTEST_SKIP() << "can't make a symlink here";
+    }
+    auto& config = UserConfig::get();
+    config.settings().themeId = "mocha";
+    config.save();
+
+    EXPECT_TRUE(std::filesystem::is_symlink(m_ConfigPath));
+    ASSERT_TRUE(std::filesystem::exists(target));
+    EXPECT_EQ(parsed(target)["theme"]["id"].value<std::string>(), "mocha");
+}
+
+TEST_F(UserConfigSaveLoadFixture, ALoopOfLinksIsNotSavedAndLeavesBothLinks)
+{
+    const auto other = m_TempDir / "other.toml";
+    if (!makeFileLink(other, m_ConfigPath) || !makeFileLink(m_ConfigPath, other))
+    {
+        GTEST_SKIP() << "can't make a symlink here";
+    }
+    auto& config = UserConfig::get();
+    config.settings().themeId = "mocha";
+    EXPECT_NO_THROW(config.save());
+
+    EXPECT_TRUE(std::filesystem::is_symlink(m_ConfigPath));
+    EXPECT_TRUE(std::filesystem::is_symlink(other));
+}
+
+TEST_F(UserConfigSaveLoadFixture, AStagingNameThatIsTakenIsLeftAloneAndTheNextOneIsUsed)
+{
+    // The first candidate name is someone else's file: it is skipped, not replaced or deleted, and the save goes on to
+    // the next name (#1222 review).
+    auto& config = UserConfig::get();
+    std::uint32_t next = 0xDEADBEEF;
+    config.setTempNameSourceForTesting([&next] { return next++; });
+    const auto theirs = m_TempDir / ".tasksmack-config.deadbeef.tmp";
+    writeFile(theirs, "not TaskSmack's");
+
+    config.settings().themeId = "mocha";
+    config.save();
+
+    EXPECT_EQ(readFile(theirs), "not TaskSmack's");
+    EXPECT_EQ(parsed(m_ConfigPath)["theme"]["id"].value<std::string>(), "mocha");
+    EXPECT_FALSE(std::filesystem::exists(m_TempDir / ".tasksmack-config.deadbef0.tmp")) << "its own staging file is gone";
+}
+
+TEST_F(UserConfigSaveLoadFixture, WhenEveryStagingNameIsTakenNothingIsSavedAndTheirFileIsKept)
+{
+    auto& config = UserConfig::get();
+    config.setTempNameSourceForTesting([] { return std::uint32_t{0xDEADBEEF}; });
+    const auto theirs = m_TempDir / ".tasksmack-config.deadbeef.tmp";
+    writeFile(theirs, "not TaskSmack's");
+
+    config.settings().themeId = "mocha";
+    config.save();
+
+    EXPECT_EQ(readFile(theirs), "not TaskSmack's");
+    EXPECT_FALSE(std::filesystem::exists(m_ConfigPath)) << "nothing was saved";
+}
+
+TEST_F(UserConfigSaveLoadFixture, TheVirusTotalKeyIsWrittenOnlyWhileSetAndReadBackOnlyWhenItIsAKey)
+{
+    auto& config = UserConfig::get();
+    config.save();
+    EXPECT_FALSE(readFile(m_ConfigPath).contains("\n[virustotal]\n")) << "no key, no table";
+
+    const std::string key = "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef";
+    config.settings().virusTotalApiKey = key;
+    config.save();
+    EXPECT_EQ(parsed(m_ConfigPath)["virustotal"]["api_key"].value<std::string>(), key);
+
+    config.settings().virusTotalApiKey.clear();
+    config.load();
+    EXPECT_EQ(config.settings().virusTotalApiKey, key);
+
+    // load() reads only once; reset that, so this load reads the file written here. Its theme shows it did.
+    config.resetConfigPathForTesting(m_ConfigPath);
+    writeFile(m_ConfigPath, "[theme]\nid = \"mocha\"\n\n[virustotal]\napi_key = \"not-a-key\"\n");
+    config.load();
+    EXPECT_EQ(config.settings().themeId, "mocha") << "the rewritten file was read";
+    EXPECT_TRUE(config.settings().virusTotalApiKey.empty()) << "only a key is kept";
+}
+
 // #2728: a config folder an elevated restart was handed is the less-privileged side's, so a link planted in it after
 // the startup check sends no elevated write elsewhere: the save is refused and the target left alone.
 TEST_F(UserConfigSaveLoadFixture, AHandedOverFolderIsNeverWrittenThroughALink)
