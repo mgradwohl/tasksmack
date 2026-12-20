@@ -62,7 +62,9 @@ struct UseIndexAsId
 /// wrapper allocation on this resize-time-hot path, and both callables are taken by forwarding
 /// reference so a capturing lambda isn't copied either (#5354, CodeQL cpp/large-parameter). They're
 /// called as lvalues, once per cell, so mutable lambdas work as they did by value; never forwarded,
-/// since a callable moved from on the first cell would be gone for the rest.
+/// since a callable moved from on the first cell would be gone for the rest. The one callable the
+/// by-value version took that this doesn't: a const object with a non-const call operator (a const
+/// mutable lambda), which by value was silently copied. Pass a copy of such an object instead.
 ///
 /// itemCount is the single source of truth for the grid's item count: config.itemCount is
 /// overwritten from it before computing the layout, so a caller can't accidentally desync the
