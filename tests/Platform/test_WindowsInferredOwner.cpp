@@ -205,13 +205,13 @@ std::optional<AccountName> nameOf(const std::vector<std::byte>& sid)
 }
 
 /// CORP's account, however it is written, and this computer's.
-std::vector<std::byte> sidOf(const std::wstring& name)
+std::optional<std::vector<std::byte>> sidOf(const std::wstring& name)
 {
     if (name == L"CORP\\backup" || name == L"corp.example\\Backup" || name == L"backup@corp.example")
     {
         return ntAuthoritySid({21, 7});
     }
-    return name == L"PC\\backup" ? ntAuthoritySid({21, 8}) : std::vector<std::byte>{};
+    return name == L"PC\\backup" ? std::optional(ntAuthoritySid({21, 8})) : std::nullopt;
 }
 
 AccountName systemAccount()
@@ -291,7 +291,7 @@ TEST(WindowsInferredOwnerTest, AnAccountNamesSidIsTheOneWindowsHas)
     SID_NAME_USE use = SidTypeUnknown;
     ASSERT_NE(LookupAccountSidW(nullptr, system.data(), name.data(), &nameLength, domain.data(), &domainLength, &use), FALSE);
     EXPECT_EQ(sidOfAccountName(&LookupAccountNameW, std::wstring(domain.data()) + L"\\" + name.data()), system);
-    EXPECT_TRUE(sidOfAccountName(&refusedLookup, L"CORP\\gone").empty());
+    EXPECT_EQ(sidOfAccountName(&refusedLookup, L"CORP\\gone"), std::nullopt);
 }
 
 constexpr std::wstring_view SYSTEM32 = L"\\Device\\HarddiskVolume3\\Windows\\System32";
@@ -313,30 +313,30 @@ TEST(WindowsInferredOwnerTest, AProgramThatOnlyHasTheNameGetsNoSessionAccount)
 {
     const std::wstring dwm = inSystem32(L"dwm.exe");
     const std::wstring winlogon = inSystem32(L"winlogon.exe");
-    EXPECT_TRUE(sessionAccountSid(dwm, inSystem32(L"explorer.exe"), SYSTEM32, 1).empty());
-    EXPECT_TRUE(sessionAccountSid(dwm, L"", SYSTEM32, 1).empty());
-    EXPECT_TRUE(sessionAccountSid(inSystem32(L"csrss.exe"), inSystem32(L"wininit.exe"), SYSTEM32, 0).empty());
+    EXPECT_EQ(sessionAccountSid(dwm, inSystem32(L"explorer.exe"), SYSTEM32, 1), std::nullopt);
+    EXPECT_EQ(sessionAccountSid(dwm, L"", SYSTEM32, 1), std::nullopt);
+    EXPECT_EQ(sessionAccountSid(inSystem32(L"csrss.exe"), inSystem32(L"wininit.exe"), SYSTEM32, 0), std::nullopt);
 
     // Another user's own programs, named as Windows' are.
-    EXPECT_TRUE(sessionAccountSid(L"\\Device\\HarddiskVolume3\\Users\\eve\\dwm.exe", winlogon, SYSTEM32, 1).empty());
-    EXPECT_TRUE(sessionAccountSid(dwm, L"\\Device\\HarddiskVolume3\\Users\\eve\\winlogon.exe", SYSTEM32, 1).empty());
-    EXPECT_TRUE(sessionAccountSid(inSystem32(L"spool\\dwm.exe"), winlogon, SYSTEM32, 1).empty()) << "a folder in System32";
-    EXPECT_TRUE(sessionAccountSid(std::wstring(SYSTEM32) + L"-eve\\dwm.exe", winlogon, SYSTEM32, 1).empty());
+    EXPECT_EQ(sessionAccountSid(L"\\Device\\HarddiskVolume3\\Users\\eve\\dwm.exe", winlogon, SYSTEM32, 1), std::nullopt);
+    EXPECT_EQ(sessionAccountSid(dwm, L"\\Device\\HarddiskVolume3\\Users\\eve\\winlogon.exe", SYSTEM32, 1), std::nullopt);
+    EXPECT_EQ(sessionAccountSid(inSystem32(L"spool\\dwm.exe"), winlogon, SYSTEM32, 1), std::nullopt) << "a folder in System32";
+    EXPECT_EQ(sessionAccountSid(std::wstring(SYSTEM32) + L"-eve\\dwm.exe", winlogon, SYSTEM32, 1), std::nullopt);
     // Not checked, so not named.
-    EXPECT_TRUE(sessionAccountSid(dwm, winlogon, L"", 1).empty());
-    EXPECT_TRUE(sessionAccountSid(L"", winlogon, SYSTEM32, 1).empty());
+    EXPECT_EQ(sessionAccountSid(dwm, winlogon, L"", 1), std::nullopt);
+    EXPECT_EQ(sessionAccountSid(L"", winlogon, SYSTEM32, 1), std::nullopt);
 }
 
 TEST(WindowsInferredOwnerTest, AProcesssPathIsWrittenAsSystem32sIs)
 {
-    const std::wstring own = kernelImagePath(ntQuerySystemInformation(), GetCurrentProcessId());
+    const std::wstring own = kernelImagePath(ntQuerySystemInformation(), GetCurrentProcessId()).value_or(L"");
     EXPECT_TRUE(own.starts_with(L"\\Device\\")) << "a path of " << own.size() << " characters";
     EXPECT_TRUE(own.ends_with(L".exe"));
-    const std::wstring system = kernelSystemDirectory();
+    const std::wstring system = kernelSystemDirectory().value_or(L"");
     EXPECT_TRUE(system.starts_with(L"\\Device\\")) << "a path of " << system.size() << " characters";
 
-    EXPECT_TRUE(kernelImagePath(ntQuerySystemInformation(), 0xFFFF'FFF1U).empty()) << "no such process";
-    EXPECT_TRUE(kernelImagePath(nullptr, GetCurrentProcessId()).empty());
+    EXPECT_EQ(kernelImagePath(ntQuerySystemInformation(), 0xFFFF'FFF1U), std::nullopt) << "no such process";
+    EXPECT_EQ(kernelImagePath(nullptr, GetCurrentProcessId()), std::nullopt);
 }
 
 // System32's NT name comes from the device ntdll.dll was mapped from, never from a drive letter (#5346).
@@ -352,9 +352,9 @@ TEST(WindowsInferredOwnerTest, System32sNtNameIsTheDeviceNtdllWasMappedFrom)
     const std::optional<std::wstring> named = systemDirectoryNtName(SYSTEM, L"\\Device\\HarddiskVolume3\\Windows\\System32\\ntdll.dll");
     EXPECT_TRUE(named.has_value());
     const std::wstring system32 = named.value_or(std::wstring{});
-    EXPECT_FALSE(sessionAccountSid(system32 + L"\\dwm.exe", system32 + L"\\winlogon.exe", system32, 1).empty());
-    EXPECT_TRUE(
-        sessionAccountSid(L"\\Device\\HarddiskVolume9\\Windows\\System32\\dwm.exe", system32 + L"\\winlogon.exe", system32, 1).empty())
+    EXPECT_TRUE(sessionAccountSid(system32 + L"\\dwm.exe", system32 + L"\\winlogon.exe", system32, 1).has_value());
+    EXPECT_EQ(sessionAccountSid(L"\\Device\\HarddiskVolume9\\Windows\\System32\\dwm.exe", system32 + L"\\winlogon.exe", system32, 1),
+              std::nullopt)
         << "a fake System32 on another volume";
 }
 
@@ -523,6 +523,9 @@ TEST_F(ServiceHostAccountsTest, AServiceThatCantBeReadLeavesItToTheNextInTheSame
     EXPECT_EQ(accounts.accountOf(10, OLD_PROCESS, nameOf, sidOf), systemAccount());
     EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), std::nullopt);
     EXPECT_EQ(fake().lists, 3) << "one for each page";
+    const int opens = fake().serviceOpens;
+    EXPECT_EQ(accounts.accountOf(20, OLD_PROCESS, nameOf, sidOf), std::nullopt);
+    EXPECT_EQ(fake().serviceOpens, opens) << "that it can't be read is kept too, until the list is read again";
 }
 
 TEST_F(ServiceHostAccountsTest, AServiceThatIsStartingOrStoppingNamesNoProcess)
