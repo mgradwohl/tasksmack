@@ -128,6 +128,42 @@ register_alternative() {
     run_cmd sudo update-alternatives --auto "$name"
 }
 
+APT_DIR=/etc/apt
+
+# Print the first source file, other than this script's own $3, that gives this machine packages from suite $2 of
+# host $1. apt reads each file itself, alone in a scratch folder, so every format and option it knows counts as it
+# does for apt (disabled, deb-src only, other architectures), and files that conflict can't stop the lookup.
+# --no-release-info lists what hasn't been downloaded yet too: this runs before the first apt-get update.
+other_apt_source() {
+    local host="$1" suite="$2" own="$3" file parts targets
+    parts="$(mktemp -d)"
+    for file in "$APT_DIR"/sources.list "$APT_DIR"/sources.list.d/*.list "$APT_DIR"/sources.list.d/*.sources; do
+        [[ -f "$file" && "${file##*/}" != "$own" ]] || continue
+        ln -s "$file" "$parts/source.${file##*.}"
+        # shellcheck disable=SC2016 # apt's own $(...) fields, not the shell's
+        targets="$(apt-get indextargets --no-release-info -o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$parts" \
+            --format '$(SITE)/ $(RELEASE) $(ARCHITECTURE) ' 'Created-By: Packages' 2>/dev/null || true)"
+        rm -f "$parts/source.${file##*.}"
+        if grep -qE "^[a-z+]+://${host//./\\.}/[^ ]* $suite $(dpkg --print-architecture) " <<<"$targets"; then
+            echo "$file"
+            break
+        fi
+    done
+    rmdir "$parts"
+}
+
+# apt reads nothing at all when two files list one repository with different Signed-By keys. So where another file
+# already has suite $2 of host $1, keep that one and drop this script's own $3. Returns 1 when there is no other.
+reuse_apt_source() {
+    local other
+    other="$(other_apt_source "$@")"
+    [[ -n "$other" ]] || return 1
+    echo "  $1 is already set up in $other; using that"
+    if [[ -e "$APT_DIR/sources.list.d/$3" ]]; then
+        run_cmd sudo rm -f "$APT_DIR/sources.list.d/$3"
+    fi
+}
+
 # Sourced (tests/tools/test_setup_dev_sh.py): define the functions only
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return 0
@@ -146,13 +182,6 @@ echo "==> Configuring signed package repositories..."
 if $DRY_RUN; then
     echo "[dry-run] sudo apt-get update"
 else
-    sudo apt-get update
-fi
-run_apt ca-certificates gnupg software-properties-common wget
-
-if $DRY_RUN; then
-    echo "[dry-run] add signed Kitware, deadsnakes, and apt.llvm.org repositories"
-else
     # shellcheck disable=SC1091
     source /etc/os-release
     if [[ "${ID:-}" != "ubuntu" || -z "${UBUNTU_CODENAME:-}" ]]; then
@@ -160,6 +189,19 @@ else
         exit 1
     fi
 
+    # Before the first update, which a duplicate left by an earlier run would fail
+    ADD_KITWARE=true
+    ADD_LLVM=true
+    if reuse_apt_source apt.kitware.com "$UBUNTU_CODENAME" kitware.list; then ADD_KITWARE=false; fi
+    if reuse_apt_source apt.llvm.org "llvm-toolchain-${UBUNTU_CODENAME}-${LLVM_VERSION}" llvm.list; then ADD_LLVM=false; fi
+
+    sudo apt-get update
+fi
+run_apt ca-certificates gnupg software-properties-common wget
+
+if $DRY_RUN; then
+    echo "[dry-run] add signed Kitware, deadsnakes, and apt.llvm.org repositories"
+else
     # Expected fingerprints, cross-checked against each vendor's own published
     # setup instructions (https://apt.kitware.com/, https://apt.llvm.org/) at
     # the time this check was added. If a vendor rotates their signing key,
@@ -218,21 +260,25 @@ else
     LLVM_KEY_FILE=$(mktemp)
     trap 'rm -f "$KITWARE_KEY_FILE" "$LLVM_KEY_FILE"' EXIT
 
-    wget -qO "$KITWARE_KEY_FILE" https://apt.kitware.com/keys/kitware-archive-latest.asc
-    verify_key_fingerprint "Kitware" "$KITWARE_KEY_FILE" "$KITWARE_KEY_FINGERPRINT"
-    gpg --dearmor < "$KITWARE_KEY_FILE" |
-        sudo tee /usr/share/keyrings/kitware-archive-keyring.gpg >/dev/null
-    echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ ${UBUNTU_CODENAME} main" |
-        sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
+    if $ADD_KITWARE; then
+        wget -qO "$KITWARE_KEY_FILE" https://apt.kitware.com/keys/kitware-archive-latest.asc
+        verify_key_fingerprint "Kitware" "$KITWARE_KEY_FILE" "$KITWARE_KEY_FINGERPRINT"
+        gpg --dearmor < "$KITWARE_KEY_FILE" |
+            sudo tee /usr/share/keyrings/kitware-archive-keyring.gpg >/dev/null
+        echo "deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ ${UBUNTU_CODENAME} main" |
+            sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
+    fi
 
     sudo add-apt-repository -y ppa:deadsnakes/ppa
 
-    wget -qO "$LLVM_KEY_FILE" https://apt.llvm.org/llvm-snapshot.gpg.key
-    verify_key_fingerprint "LLVM" "$LLVM_KEY_FILE" "$LLVM_KEY_FINGERPRINT"
-    gpg --dearmor < "$LLVM_KEY_FILE" |
-        sudo tee /usr/share/keyrings/llvm-archive-keyring.gpg >/dev/null
-    echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${UBUNTU_CODENAME}/ llvm-toolchain-${UBUNTU_CODENAME}-${LLVM_VERSION} main" |
-        sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+    if $ADD_LLVM; then
+        wget -qO "$LLVM_KEY_FILE" https://apt.llvm.org/llvm-snapshot.gpg.key
+        verify_key_fingerprint "LLVM" "$LLVM_KEY_FILE" "$LLVM_KEY_FINGERPRINT"
+        gpg --dearmor < "$LLVM_KEY_FILE" |
+            sudo tee /usr/share/keyrings/llvm-archive-keyring.gpg >/dev/null
+        echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/${UBUNTU_CODENAME}/ llvm-toolchain-${UBUNTU_CODENAME}-${LLVM_VERSION} main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+    fi
 
     rm -f "$KITWARE_KEY_FILE" "$LLVM_KEY_FILE"
     trap - EXIT
@@ -283,7 +329,8 @@ run_apt \
     libxext-dev \
     libwayland-dev \
     libxkbcommon-dev \
-    libdecor-0-dev
+    libdecor-0-dev \
+    libdbus-1-dev
 
 if ! $MINIMAL; then
     # ── Step 5: Coverage and profiling tools ─────────────────────────────────

@@ -205,9 +205,10 @@ sudo apt install clang-23 clang-tidy-23 clang-format-23 lld-23 llvm-23 libc++-23
 # The compiler runtimes the coverage, PGO and sanitizer presets link (only a Recommends of clang-23)
 sudo apt install libclang-rt-23-dev
 # OpenGL, X11 and Wayland headers for SDL and the window (configure fails without OpenGL); libdecor's for
-# native Wayland decorations, which a Release build requires (#4440: -DTASKSMACK_REQUIRE_LIBDECOR=OFF opts out)
+# native Wayland decorations, which a Release build requires (#4440: -DTASKSMACK_REQUIRE_LIBDECOR=OFF opts out);
+# D-Bus's for the desktop's own file dialogs (without them SDL can only use zenity)
 sudo apt install libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
-    libwayland-dev libxkbcommon-dev libdecor-0-dev
+    libwayland-dev libxkbcommon-dev libdecor-0-dev libdbus-1-dev
 
 # Python 3.15, from the deadsnakes PPA (Ubuntu 24.04's python3 is 3.12 and 26.04's is 3.14, which still works;
 # tools/setup-dev.sh adds the PPA), with GLAD's hash-locked dependencies in the project venv

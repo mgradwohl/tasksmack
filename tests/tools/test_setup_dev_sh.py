@@ -134,5 +134,100 @@ class SetupDevAlternativesTests(unittest.TestCase):
         self.assertIn("/usr/bin/clang-24 240", out)
 
 
+@unittest.skipUnless(shutil.which("apt-get") and shutil.which("dpkg"), "needs apt, which reads the source files")
+class SetupDevAptSourceTests(unittest.TestCase):
+    """#5370: apt refuses two files for one repository with different keys, so another file's entry is reused."""
+
+    SUITE = "llvm-toolchain-resolute-23"
+    LINE = f"deb [signed-by=/etc/apt/keyrings/x.gpg] https://apt.llvm.org/resolute/ {SUITE} main\n"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.apt = Path(self._tmp.name)
+        self.dir = self.apt / "sources.list.d"
+        self.dir.mkdir()
+        # No downloaded indexes, as on a new machine: what this one has must not decide the result
+        (self.apt / "lists" / "partial").mkdir(parents=True)
+        self.config = self.apt / "test.conf"
+        self.config.write_text(f'Dir::State::lists "{(self.apt / "lists").as_posix()}";\n', encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def reuse(self, **files):
+        for name, text in files.items():
+            (self.dir / name.replace("__", ".")).write_text(text, encoding="utf-8", newline="")
+        script = (
+            'source "$1"; sudo() { "$@"; }; APT_DIR="$2"; '
+            f"if reuse_apt_source apt.llvm.org {self.SUITE} llvm.list; then echo REUSED; else echo ADD; fi"
+        )
+        # No arguments of its own for the sourced script: they would be read as options
+        script = 'f=$1; d=$2; set --; ' + script.replace('"$1"', '"$f"').replace('"$2"', '"$d"')
+        result = subprocess.run(
+            [BASH, "-c", script, "test", SETUP_SH.as_posix(), self.apt.as_posix()],
+            capture_output=True, text=True, check=False, timeout=60,
+            env=dict(os.environ, APT_CONFIG=self.config.as_posix()),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout.splitlines()[-1]
+
+    def test_a_duplicate_from_an_earlier_run_is_dropped_and_the_other_kept(self):
+        self.assertEqual(self.reuse(**{"llvm-23__list": self.LINE, "llvm__list": self.LINE}), "REUSED")
+        self.assertTrue((self.dir / "llvm-23.list").exists())
+        self.assertFalse((self.dir / "llvm.list").exists())
+
+    def test_only_its_own_file_is_refreshed(self):
+        self.assertEqual(self.reuse(llvm__list=self.LINE), "ADD")
+        self.assertTrue((self.dir / "llvm.list").exists())
+
+    def test_no_sources(self):
+        self.assertEqual(self.reuse(), "ADD")
+
+    def test_another_suite_or_a_commented_line_does_not_count(self):
+        other = self.LINE.replace("-23 ", "-22 ")
+        self.assertEqual(self.reuse(a__list=other, b__list="# " + self.LINE), "ADD")
+
+    def test_a_deb822_file_counts_unless_disabled(self):
+        text = f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nComponents: main\n"
+        self.assertEqual(self.reuse(x__sources="Enabled: no\n" + text), "ADD")
+        self.assertEqual(self.reuse(x__sources=text), "REUSED")
+
+    def test_the_main_sources_list_counts(self):
+        (self.apt / "sources.list").write_text(self.LINE, encoding="utf-8", newline="")
+        self.assertEqual(self.reuse(llvm__list=self.LINE), "REUSED")
+        self.assertFalse((self.dir / "llvm.list").exists())
+
+    def test_an_entry_without_this_architecture_does_not_count(self):
+        native = subprocess.run(["dpkg", "--print-architecture"], capture_output=True, text=True, check=True).stdout.strip()
+        other = "arm64" if native != "arm64" else "amd64"
+        text = f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nComponents: main\n"
+
+        def line(option):
+            return self.LINE.replace("deb [", f"deb [{option} ", 1)
+
+        for name, entry, expected in (
+            ("a__list", line(f"arch={other}"), "ADD"),
+            ("a__list", line(f"arch-={native}"), "ADD"),
+            ("a__list", line(f"arch={other},{native}"), "REUSED"),
+            ("b__sources", text + f"Architectures: {other}\n", "ADD"),
+            ("b__sources", text + f"Architectures-Remove: {native}\n", "ADD"),
+            ("b__sources", text + f"Architectures: {other}\n {native}\n", "REUSED"),
+        ):
+            with self.subTest(entry=entry):
+                self.assertEqual(self.reuse(**{"a__list": "", "b__sources": "", "llvm__list": self.LINE, name: entry}), expected)
+                self.assertEqual((self.dir / "llvm.list").exists(), expected == "ADD")
+
+    def test_other_files_that_conflict_do_not_stop_the_lookup(self):
+        other_key = self.LINE.replace("x.gpg", "y.gpg")
+        self.assertEqual(self.reuse(a__list=self.LINE, b__list=other_key), "REUSED")
+
+    def test_a_source_packages_only_entry_does_not_count(self):
+        text = f"Types: deb-src\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nComponents: main\n"
+        only_source = {"a__list": self.LINE.replace("deb ", "deb-src ", 1), "b__sources": text}
+        self.assertEqual(self.reuse(llvm__list=self.LINE, **only_source), "ADD")
+        self.assertTrue((self.dir / "llvm.list").exists())
+        self.assertEqual(self.reuse(b__sources=text.replace("deb-src", "deb-src deb")), "REUSED")
+
+
 if __name__ == "__main__":
     unittest.main()

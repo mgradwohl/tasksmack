@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -142,12 +143,129 @@ class CheckPrereqsLibraryTests(CheckerTestBase):
         self.assertTrue(self.row(out, "libsystemd").endswith("- optional; the features it serves are turned off"), out)
         self.assertTrue(self.row(out, "libcurl").startswith("libcurl: not found (sudo apt install libcurl4-openssl-dev)"), out)
 
+    def test_missing_opengl_and_x11_fail_the_check(self):
+        self.stub_pkg_config(["libbpf"])
+        out = self.run_checker()
+        for lib, pkg in {
+            "opengl": "libgl1-mesa-dev",
+            "glx": "libgl1-mesa-dev",
+            "x11": "libx11-dev",
+            "xext": "libxext-dev",
+            "xrandr": "libxrandr-dev",
+            "xcursor": "libxcursor-dev",
+            "xi": "libxi-dev",
+        }.items():
+            self.assertEqual(
+                self.row(out, lib), f"{lib}: not found (sudo apt install {pkg}) - configure fails without it"
+            )
+        self.assertIn("Some mandatory prerequisites are missing or out of date.", out)
+
+    def test_missing_wayland_and_dbus_libraries_only_warn(self):
+        self.stub_pkg_config(["libbpf"])
+        out = self.run_checker()
+        for lib in ("wayland-client", "xkbcommon"):
+            self.assertTrue(self.row(out, lib).endswith("- optional; SDL is built without native Wayland"), out)
+        self.assertTrue(self.row(out, "dbus-1").endswith("and can only use zenity"), out)
+        self.assertTrue(self.row(out, "libdecor-0").endswith("a Release configure fails without it"), out)
+
+    def test_setup_dev_installs_every_library_checked(self):
+        entries = re.findall(
+            r'(?m)^\s+"[\w-]+:([\w-]+):(?:required|optional)[:"]', CHECK_PREREQS_SH.read_text(encoding="utf-8")
+        )
+        self.assertIn("libgl1-mesa-dev", entries)
+        setup = (REPO_ROOT / "tools" / "setup-dev.sh").read_text(encoding="utf-8")
+        for pkg in entries:
+            self.assertRegex(setup, rf"(?<![\w-]){re.escape(pkg)}(?![\w-])")
+
     def test_no_pkg_config(self):
         out = self.run_checker()
         self.assertEqual(
             self.row(out, "pkg-config"),
-            "pkg-config: not found (sudo apt install pkg-config) - configure needs it to find libbpf",
+            "pkg-config: not found (sudo apt install pkg-config) - configure needs it to find libbpf, and SDL to find Wayland",
         )
+
+
+class CheckPrereqsVenvTests(CheckerTestBase):
+    """The project venv and pre-commit only warn. Runs a copy of the checker, so the checkout's own .venv doesn't matter."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = Path(self._tmp.name) / "repo"
+        (self.repo / "tools").mkdir(parents=True)
+        for name in ("tools/check-prereqs.sh", "tools/common.sh", ".pre-commit-config.yaml"):
+            shutil.copy(REPO_ROOT / name, self.repo / name)
+
+    def run_copy(self):
+        env = {"PATH": str(self.bin), "HOME": self._tmp.name}
+        result = subprocess.run(
+            [BASH, str(self.repo / "tools" / "check-prereqs.sh")],
+            capture_output=True, text=True, env=env, check=False, timeout=60,
+        )
+        out = ANSI.sub("", result.stdout + result.stderr)
+        self.assertRegex(out, SUMMARY, out)
+        return out
+
+    def stub(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\necho '{text}'\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def test_the_packages_both_requirements_files_pin_are_checked(self):
+        pins = {}
+        shutil.copy(REPO_ROOT / "tools" / "setup-dev.sh", self.repo / "tools")
+        for name in ("requirements-glad.txt", "requirements.txt"):
+            shutil.copy(REPO_ROOT / name, self.repo / name)
+            pins.update(re.findall(r"(?m)^([\w.-]+)==([\w.]+)", (REPO_ROOT / name).read_text(encoding="utf-8")))
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(self.repo / ".venv")], check=True)
+        row = re.search(r"(?m)^Python packages: (\d+) of (\d+) missing: (.*) \(run", self.run_copy())
+        self.assertIsNotNone(row)
+        self.assertEqual((int(row[1]), int(row[2])), (len(pins), len(pins)))
+        self.assertIn(f"pre-commit=={pins['pre-commit']}", row[3])
+
+    def test_missing_ones_warn(self):
+        out = self.run_copy()
+        self.assertRegex(out, r"(?m)^\.venv: not found \(run tools/setup-dev\.sh.* - optional")
+        self.assertRegex(out, r"(?m)^pre-commit: not found \(run tools/setup-dev\.sh.* - optional")
+
+    def test_found_in_the_venv(self):
+        self.stub(self.repo / ".venv" / "bin" / "python", "3.15.1")
+        self.stub(self.repo / ".venv" / "bin" / "pre-commit", "pre-commit 4.7.0")
+        out = self.run_copy()
+        self.assertRegex(out, r"(?m)^\.venv: Python 3\.15\.1$")
+        self.assertRegex(out, r"(?m)^pre-commit: 4\.7\.0 ")
+
+    def test_pre_commit_on_path_counts(self):
+        self.stub(self.bin / "pre-commit", "pre-commit 4.6.0")
+        self.assertRegex(self.run_copy(), r"(?m)^pre-commit: 4\.6\.0 ")
+
+
+class CheckPrereqsSetupDevTests(CheckerTestBase):
+    """Everything tools/setup-dev.sh installs is checked, from the list its --dry-run prints."""
+
+    def stub_dpkg(self, missing):
+        stub = self.bin / "dpkg-query"
+        stub.write_text(
+            f'#!/bin/sh\ncase "$3" in {"|".join(missing) or "__none__"}) exit 1 ;; esac\necho installed\n', encoding="utf-8"
+        )
+        stub.chmod(0o755)
+
+    def test_every_apt_package_is_asked_about(self):
+        self.stub_dpkg([])
+        dry_run = subprocess.run(
+            [BASH, str(REPO_ROOT / "tools" / "setup-dev.sh"), "--dry-run"], capture_output=True, text=True, check=True
+        ).stdout
+        total = sum(len(names.split()) for names in re.findall(r"(?m)^\[dry-run\] sudo apt-get install -y (.+)$", dry_run))
+        self.assertGreater(total, 30)
+        self.assertRegex(self.run_checker(), rf"(?m)^apt packages: all {total} found$")
+
+    def test_missing_packages_are_named(self):
+        self.stub_dpkg(["libxinerama-dev", "wget"])
+        self.assertRegex(
+            self.run_checker(), r"(?m)^apt packages: 2 of \d+ missing: wget libxinerama-dev \(run tools/setup-dev\.sh\)$"
+        )
+
+    def test_missing_commands_are_named(self):
+        self.assertRegex(self.run_checker(), r"(?m)^LLVM commands: \d+ of \d+ missing: .*ld\.lld")
 
 
 class CheckPrereqsHotspotTests(CheckerTestBase):
