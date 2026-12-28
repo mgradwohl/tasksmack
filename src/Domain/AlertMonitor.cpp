@@ -56,6 +56,15 @@ using PeakOf = std::function<std::optional<double>(const AlertRecord&)>;
     return record.kind == kind && !record.endedAt.has_value() && peakOf(record).value_or(record.peak) > record.peak;
 }
 
+/// The highest readings @p watch has proposed; @p watch must outlive it.
+[[nodiscard]] PeakOf proposedPeaksOf(const ProcessAlertWatch& watch)
+{
+    return [&watch](const AlertRecord& record)
+    {
+        return watch.proposedPeak(record.pid, record.startTimeTicks);
+    };
+}
+
 void raisePeaks(std::vector<AlertRecord>& records, AlertKind kind, const PeakOf& peakOf)
 {
     for (AlertRecord& record : records)
@@ -234,10 +243,7 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
     // As in observe(): kept once the list is published. If that throws (no memory), the next reading judges it again.
     ProcessAlertWatch& watch = m_ProcessWatch;
     std::vector<ProcessAlertWatch::Event> events = watch.propose(ruleOf(setting), now, processes, toReading);
-    const auto peakOf = [&watch](const AlertRecord& record)
-    {
-        return watch.proposedPeak(record.pid, record.startTimeTicks);
-    };
+    const PeakOf peakOf = proposedPeaksOf(watch);
     if (events.empty())
     {
         const bool raised = publishRaisedPeaksLocked(AlertKind::ProcessCpu, peakOf);

@@ -179,6 +179,8 @@ class ProcessAlertWatch
     propose(const AlertRule& rule, std::chrono::steady_clock::time_point now, const Processes& processes, const ToReading& toReading)
     {
         std::vector<Event> events;
+        // Entries a proposal added that was never committed: without this they would pile up while no publication succeeds.
+        std::erase_if(m_Entries, [](const auto& item) { return item.second.watch.idle(); });
         for (auto& [identity, entry] : m_Entries)
         {
             entry.proposed = AlertWatch{};

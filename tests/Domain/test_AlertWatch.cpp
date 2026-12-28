@@ -303,14 +303,14 @@ TEST(ProcessAlertWatchTest, AProposalNotCommittedIsFoundAgain)
     ASSERT_EQ(watch.propose(rule, atSecond(0), busy, asIs).size(), 1U);
     EXPECT_EQ(watch.activeCount(), 0U);
     EXPECT_EQ(watch.peak(10, 1), std::nullopt);
-    EXPECT_EQ(watch.proposedPeak(10, 1), 80.0);
+    EXPECT_DOUBLE_EQ(watch.proposedPeak(10, 1).value_or(0.0), 80.0);
 
     const std::vector<ProcessAlertWatch::Event> again = watch.propose(rule, atSecond(1), busy, asIs);
     ASSERT_EQ(again.size(), 1U);
     EXPECT_EQ(again.front().change, AlertChange::Started);
     watch.commit();
     EXPECT_EQ(watch.activeCount(), 1U);
-    EXPECT_EQ(watch.peak(10, 1), 80.0);
+    EXPECT_DOUBLE_EQ(watch.peak(10, 1).value_or(0.0), 80.0);
 
     const std::vector other{processReading(2, 20, "other", 1.0)};
     ASSERT_EQ(watch.propose(rule, atSecond(2), other, asIs).size(), 1U);
