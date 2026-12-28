@@ -47,13 +47,13 @@ namespace Platform::Windows
 /// The account a SID names; nullopt when it names none.
 using NameOfSid = std::function<std::optional<AccountName>(const std::vector<std::byte>& sid)>;
 
-/// The SID of the account a name ("CORP\backup", "backup@corp.example") is for; empty when it is for none.
-using SidOfName = std::function<std::vector<std::byte>(const std::wstring& name)>;
+/// The SID of the account a name ("CORP\backup", "backup@corp.example") is for; nullopt when it is for none.
+using SidOfName = std::function<std::optional<std::vector<std::byte>>(const std::wstring& name)>;
 
 /// LookupAccountNameW's signature, so tests can fake it.
 using AccountNameLookupFn = BOOL(WINAPI*)(LPCWSTR, LPCWSTR, PSID, LPDWORD, LPWSTR, LPDWORD, PSID_NAME_USE);
 /// A SidOfName through @p lookUp. Any kind of account: a service's own ("NT SERVICE\MSSQLSERVER") isn't a user's.
-[[nodiscard]] std::vector<std::byte> sidOfAccountName(AccountNameLookupFn lookUp, const std::wstring& name);
+[[nodiscard]] std::optional<std::vector<std::byte>> sidOfAccountName(AccountNameLookupFn lookUp, const std::wstring& name);
 
 /// The account QUERY_SERVICE_CONFIGW's lpServiceStartName, @p startName, names, as LookupAccountSidW would: the three
 /// well-known ones by their SIDs; "." as @p computer; any other through @p sidOf, as one account can be written in
@@ -62,15 +62,15 @@ using AccountNameLookupFn = BOOL(WINAPI*)(LPCWSTR, LPCWSTR, PSID, LPDWORD, LPWST
 serviceAccount(const NameOfSid& nameOf, const SidOfName& sidOf, std::wstring_view startName, std::wstring_view computer);
 
 /// The path of @p pid's program, as the kernel writes it ("\Device\HarddiskVolume3\Windows\System32\dwm.exe"), read
-/// without opening the process, so for one this user can't open too. Empty when it can't be read.
-[[nodiscard]] std::wstring kernelImagePath(NtQuerySystemInformationFn query, std::uint32_t pid);
-/// System32's path, written the same way; empty when it can't be read.
-[[nodiscard]] std::wstring kernelSystemDirectory();
+/// without opening the process, so for one this user can't open too. nullopt when it can't be read.
+[[nodiscard]] std::optional<std::wstring> kernelImagePath(NtQuerySystemInformationFn query, std::uint32_t pid);
+/// System32's path, written the same way; nullopt when it can't be read.
+[[nodiscard]] std::optional<std::wstring> kernelSystemDirectory();
 
 /// The SID of the account the program at @p imagePath runs as in @p session, given its parent's path: DWM's or the font
-/// driver host's, which winlogon.exe (or wininit.exe, in session 0) starts. Empty for any other program, and unless
+/// driver host's, which winlogon.exe (or wininit.exe, in session 0) starts. nullopt for any other program, and unless
 /// both are the files in @p systemDirectory. The paths are kernelImagePath()'s and kernelSystemDirectory()'s.
-[[nodiscard]] std::vector<std::byte>
+[[nodiscard]] std::optional<std::vector<std::byte>>
 sessionAccountSid(std::wstring_view imagePath, std::wstring_view parentImagePath, std::wstring_view systemDirectory, DWORD session);
 
 /// Whether a program of this name could have a session account, so is worth finding the paths for.
@@ -125,9 +125,9 @@ class ServiceHostAccounts
     }
     /// Reads the list; false if it couldn't be read whole.
     [[nodiscard]] bool list();
-    /// Its lpServiceStartName, from the cache or read; empty when it can't be read.
-    [[nodiscard]] const std::wstring& startName(const std::wstring& service);
-    [[nodiscard]] std::wstring readStartName(const std::wstring& service) const;
+    /// Its lpServiceStartName, from the cache or read; nullopt when it can't be read.
+    [[nodiscard]] const std::optional<std::wstring>& startName(const std::wstring& service);
+    [[nodiscard]] std::optional<std::wstring> readStartName(const std::wstring& service) const;
 
     ServiceConfigFunctions m_Api;
     SystemTimeFn m_SystemTime;
@@ -140,7 +140,7 @@ class ServiceHostAccounts
     std::optional<std::chrono::steady_clock::time_point> m_RefreshedAt;
     std::int64_t m_ListedAtTicks = 0; ///< The system time the list was last read from, as FILETIME's ticks
     std::unordered_map<std::uint32_t, std::vector<std::wstring>> m_ServicesByPid;
-    std::unordered_map<std::wstring, std::wstring> m_StartNames; ///< By service name; empty for one that can't be read
+    std::unordered_map<std::wstring, std::optional<std::wstring>> m_StartNames; ///< By service name; nullopt: can't be read
 };
 
 } // namespace Platform::Windows

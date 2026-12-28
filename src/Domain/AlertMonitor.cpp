@@ -56,6 +56,15 @@ using PeakOf = std::function<std::optional<double>(const AlertRecord&)>;
     return record.kind == kind && !record.endedAt.has_value() && peakOf(record).value_or(record.peak) > record.peak;
 }
 
+/// The highest readings @p watch has proposed; @p watch must outlive it.
+[[nodiscard]] PeakOf proposedPeaksOf(const ProcessAlertWatch& watch)
+{
+    return [&watch](const AlertRecord& record)
+    {
+        return watch.proposedPeak(record.pid, record.startTimeTicks);
+    };
+}
+
 void raisePeaks(std::vector<AlertRecord>& records, AlertKind kind, const PeakOf& peakOf)
 {
     for (AlertRecord& record : records)
@@ -218,32 +227,27 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
     {
         return false;
     }
-    std::vector<ProcessAlertWatch::Reading> readings;
-    readings.reserve(processes.size());
-    for (const ProcessSnapshot& process : processes)
+    const auto toReading = [](const ProcessSnapshot& process) -> std::optional<ProcessAlertWatch::Reading>
     {
         if (process.cpuTimeIsIdle)
         {
-            continue; // Windows' System Idle Process: busy whenever the machine isn't
+            return std::nullopt; // Windows' System Idle Process: busy whenever the machine isn't
         }
-        readings.push_back({
+        return ProcessAlertWatch::Reading{
             .pid = process.pid,
             .startTimeTicks = process.startTimeTicks,
             .name = process.name,
             .value = process.cpuPercentMeasured ? std::optional(process.cpuPercent) : std::nullopt,
-        });
-    }
-    // As in observe(): judged on a copy. It holds only the processes over the threshold or with an alert.
-    ProcessAlertWatch watch = m_ProcessWatch;
-    std::vector<ProcessAlertWatch::Event> events = watch.observe(ruleOf(setting), now, readings);
-    const auto peakOf = [&watch](const AlertRecord& record)
-    {
-        return watch.peak(record.pid, record.startTimeTicks);
+        };
     };
+    // As in observe(): kept once the list is published. If that throws (no memory), the next reading judges it again.
+    ProcessAlertWatch& watch = m_ProcessWatch;
+    std::vector<ProcessAlertWatch::Event> events = watch.propose(ruleOf(setting), now, processes, toReading);
+    const PeakOf peakOf = proposedPeaksOf(watch);
     if (events.empty())
     {
         const bool raised = publishRaisedPeaksLocked(AlertKind::ProcessCpu, peakOf);
-        m_ProcessWatch = std::move(watch);
+        watch.commit();
         return raised;
     }
     // The ends first, so that in a full list makeRoom() lets an alert that ends now go, not one still on.
@@ -282,7 +286,7 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
     raisePeaks(next->records, AlertKind::ProcessCpu, peakOf); // the other processes' alerts
     commitLocked(std::move(next));
     m_LastId = lastId;
-    m_ProcessWatch = std::move(watch);
+    watch.commit();
     return true;
 }
 

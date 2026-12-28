@@ -344,6 +344,39 @@ TEST_F(AlertMonitorTest, AnAlertThatEndsMakesRoomForOneThatStartsWithIt)
     EXPECT_EQ(list->records.back().pid, newcomer.pid);
 }
 
+// #5320: the watch keeps a reading's changes only once the list is published, so a failure loses neither a start nor an end.
+TEST(AlertMonitorFailureTest, AProcessAlertThatCouldNotBePublishedIsFoundByTheNextReading)
+{
+    bool fail = true;
+    AlertMonitor monitor{[&fail] -> std::int64_t
+                         {
+                             if (fail)
+                             {
+                                 throw std::runtime_error("no time");
+                             }
+                             return 5000;
+                         }};
+    AlertSettings settings;
+    settings[AlertKind::ProcessCpu] = {.enabled = true, .threshold = 50, .holdSeconds = 0};
+    monitor.setSettings(settings);
+
+    const std::vector<ProcessSnapshot> busy{process(42, 20, "busy", 75.0)};
+    EXPECT_THROW(static_cast<void>(monitor.observeProcesses(at(0), busy)), std::runtime_error);
+    EXPECT_TRUE(monitor.publication()->records.empty());
+    fail = false;
+    EXPECT_TRUE(monitor.observeProcesses(at(1), busy));
+    ASSERT_EQ(monitor.publication()->records.size(), 1U);
+    EXPECT_EQ(monitor.publication()->records.front().id, 1U);
+
+    const std::vector<ProcessSnapshot> other{process(43, 30, "other", 1.0)};
+    fail = true;
+    EXPECT_THROW(static_cast<void>(monitor.observeProcesses(at(2), other)), std::runtime_error);
+    EXPECT_EQ(monitor.publication()->activeCount, 1U);
+    fail = false;
+    EXPECT_TRUE(monitor.observeProcesses(at(3), other));
+    EXPECT_EQ(monitor.publication()->activeCount, 0U);
+    EXPECT_TRUE(monitor.publication()->records.front().processExited);
+}
 TEST(AlertTapTest, WakesTheUiOnlyWhenTheAlertsChanged)
 {
     bool changed = true;
