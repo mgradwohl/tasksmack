@@ -9,3 +9,11 @@ ignoreUntil = 2027-02-18
 reason = """stb's stb_hexwave.h (hexwave_init integer overflow, nothings/stb#1961). TaskSmack compiles only \
 stb_image.h and stb_image_write.h from the pinned stb commit, never stb_hexwave.h, so the flaw isn't in any \
 binary. Upstream has no fixed commit yet; bump the stb pin once it does."""
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-27
+reason = """Pillow's ImageMath (CVE-2026-137940: integer divide or modulo of INT32_MIN by -1 crashes the \
+process, #5374). Pillow is only used by the developer tools tools/generate-icons.* and tools/social-preview.py, \
+which never use ImageMath, and it isn't shipped in the app. 13.0.0 is the newest release and has no fix yet; \
+bump the pin in requirements-icons.txt and remove this entry once one is out."""
