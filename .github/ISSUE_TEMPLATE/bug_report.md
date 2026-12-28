@@ -27,7 +27,7 @@ assignees: ''
 ## Environment
 
 - **TaskSmack version:** <!-- shown in the About dialog, e.g., 0.9.0 -->
-- **Package:** <!-- .deb, .tar.gz, .zip, or built from source -->
+- **Package:** <!-- .deb, .rpm, .tar.gz, .zip, .exe installer, or built from source -->
 - **Architecture:** <!-- x64 or ARM64 -->
 - **OS:** <!-- e.g., Ubuntu 24.04, Windows 11 24H2 -->
 - **Linux desktop session:** <!-- e.g., GNOME on Wayland, KDE on X11 -->

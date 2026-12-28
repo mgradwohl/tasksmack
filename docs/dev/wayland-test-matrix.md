@@ -129,7 +129,7 @@ Test that title-bar dragging is smooth and accurate:
   - Expected: Compositor's own maximize/restore-on-drag behavior applies (varies by compositor -- note what actually happens)
 - [ ] Drag onto a different monitor (multi-monitor)
   - Expected: Window moves smoothly between monitors
-- [ ] **Regression check: every title-bar button still works** (icon/system-menu, about, help, settings, minimize, maximize, close) -- these must stay clickable and must NOT start a window drag. This is the highest-risk regression surface for #744's fix (`computeWindowHitTestAt()` in `App/TitleBarGeometry.h` must answer `SDL_HITTEST_NORMAL` for every button, except the window's top-right resize corner, which sits inside the Close button's slot, #2882).
+- [ ] **Regression check: every title-bar button still works** (icon/system-menu, update where shown, about, help, alerts, settings, minimize, maximize, close) -- these must stay clickable and must NOT start a window drag. This is the highest-risk regression surface for #744's fix (`computeWindowHitTestAt()` in `App/TitleBarGeometry.h` must answer `SDL_HITTEST_NORMAL` for every button, except the window's top-right resize corner, which sits inside the Close button's slot, #2882).
 - [ ] Double-click the empty title-bar area
   - Expected (accepted trade-off, not a bug): does NOT toggle maximize/restore on native Wayland, since the compositor consumes the button-down entirely. Use the maximize button instead.
 
@@ -165,7 +165,7 @@ X11/XWayland to the window manager (`SDL_HITTEST_RESIZE_*`), so there the cursor
 
 **All Platforms:**
 - [ ] Resize from top-left corner
-  - Expected: Cursor changes to NESW resize; dragging resizes from top-left
+  - Expected: Cursor changes to NWSE resize; dragging resizes from top-left
 - [ ] Resize from top-right corner, inside the Close button's slot (#2882)
   - Expected: Cursor changes to NESW resize over the corner square (the resize border's thickness on a side) and the X does not highlight; dragging resizes from top-right. One pixel left of or below the square the arrow cursor is back and a click closes the window
 - [ ] Resize from top edge
@@ -215,12 +215,13 @@ Test toggle maximize/restore:
   in Settings and restart TaskSmack.
   - Expected: the window has libdecor's title bar and borders, and its buttons, drag and edge resize work. GNOME draws no
     server-side decorations, so without libdecor the window was frameless: a Release configure now fails unless SDL loads
-    libdecor (`TASKSMACK_REQUIRE_LIBDECOR`, `cmake/SdlLibdecorCheck.cmake`), and the `.deb` recommends `libdecor-0-0`.
+    libdecor (`TASKSMACK_REQUIRE_LIBDECOR`, `cmake/SdlLibdecorCheck.cmake`), and the `.deb` and the
+    `.rpm` recommend it.
   - A session run as root for a user, or with file capabilities (`setcap`), keeps the custom title bar whatever the
     setting says: it never loads libdecor (#4254).
 
 **Any desktop with a dock or taskbar (GNOME, KDE):**
-- [ ] The dock shows TaskSmack's icon and groups the window with its launcher (#4451), from the `.deb`'s desktop file.
+- [ ] The dock shows TaskSmack's icon and groups the window with its launcher (#4451), from the `.deb`'s or `.rpm`'s desktop file.
   - Expected: the window's Wayland `app_id` (and X11 `WM_CLASS`) is `app.tasksmack.TaskSmack`, the desktop file's id
     (`Core::DESKTOP_APP_ID`), not the executable's name. `tools/wayland-matrix.sh` finds its window on headless sway by
     this id, so a wrong one fails every sway step; the icon and the grouping themselves need a desktop.
