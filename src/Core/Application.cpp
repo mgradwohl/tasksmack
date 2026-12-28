@@ -406,6 +406,14 @@ Application::Application(ApplicationSpecification spec) : m_Spec(std::move(spec)
             spdlog::warn("Could not set the app id {}: {}", Core::DESKTOP_APP_ID, SDL_GetError());
         }
 #endif
+        // SDL_Init() otherwise keeps the display on and the screensaver off for as long as TaskSmack runs, as a game
+        // wants (#5376). Set before SDL_Init, which reads it. At normal priority, so an SDL_VIDEO_ALLOW_SCREENSAVER
+        // environment variable still wins.
+        if (!SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"))
+        {
+            const char* const kept = SDL_GetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER);
+            spdlog::info("SDL kept its {} hint at {}", SDL_HINT_VIDEO_ALLOW_SCREENSAVER, kept != nullptr ? kept : "its default");
+        }
         if (!SDL_Init(SDL_INIT_VIDEO))
         {
             spdlog::critical("Failed to initialize SDL: {}", SDL_GetError());

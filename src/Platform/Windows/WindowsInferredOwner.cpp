@@ -46,7 +46,7 @@ std::vector<std::byte> ntAuthoritySid(std::initializer_list<DWORD> subAuthoritie
     return sid;
 }
 
-std::vector<std::byte> sidOfAccountName(AccountNameLookupFn lookUp, const std::wstring& name)
+std::optional<std::vector<std::byte>> sidOfAccountName(AccountNameLookupFn lookUp, const std::wstring& name)
 {
     std::vector<std::byte> sid(SECURITY_MAX_SID_SIZE);
     auto sidSize = static_cast<DWORD>(sid.size());
@@ -55,7 +55,7 @@ std::vector<std::byte> sidOfAccountName(AccountNameLookupFn lookUp, const std::w
     SID_NAME_USE use = SidTypeUnknown;
     if (lookUp(nullptr, name.c_str(), sid.data(), &sidSize, domain.data(), &domainLength, &use) == FALSE || IsValidSid(sid.data()) == FALSE)
     {
-        return {};
+        return std::nullopt;
     }
     sid.resize(GetLengthSid(sid.data()));
     return sid;
@@ -94,8 +94,8 @@ serviceAccount(const NameOfSid& nameOf, const SidOfName& sidOf, std::wstring_vie
     {
         name.replace(0, 1, computer);
     }
-    const std::vector<std::byte> sid = sidOf(name);
-    return sid.empty() ? std::nullopt : nameOf(sid);
+    const std::optional<std::vector<std::byte>> sid = sidOf(name);
+    return sid.has_value() ? nameOf(*sid) : std::nullopt;
 }
 
 namespace
@@ -130,11 +130,11 @@ bool hasSessionAccount(std::wstring_view imageName) noexcept
     return equalsOrdinalIgnoreCase(imageName, DESKTOP_WINDOW_MANAGER) || equalsOrdinalIgnoreCase(imageName, FONT_DRIVER_HOST);
 }
 
-std::wstring kernelImagePath(NtQuerySystemInformationFn query, std::uint32_t pid)
+std::optional<std::wstring> kernelImagePath(NtQuerySystemInformationFn query, std::uint32_t pid)
 {
     if (query == nullptr)
     {
-        return {};
+        return std::nullopt;
     }
     std::array<wchar_t, 1024> path{}; // a longer one isn't in System32, so isn't of interest
     SystemProcessIdInformation information{
@@ -142,21 +142,21 @@ std::wstring kernelImagePath(NtQuerySystemInformationFn query, std::uint32_t pid
         .imageName = {.Length = 0, .MaximumLength = static_cast<USHORT>(sizeof(path)), .Buffer = path.data()},
     };
     ULONG returned = 0;
-    if (query(SYSTEM_PROCESS_ID_INFORMATION_CLASS, &information, sizeof(information), &returned) < 0)
+    if (query(SYSTEM_PROCESS_ID_INFORMATION_CLASS, &information, sizeof(information), &returned) < 0 || information.imageName.Length == 0)
     {
-        return {};
+        return std::nullopt;
     }
-    return {path.data(), std::min<std::size_t>(information.imageName.Length / sizeof(wchar_t), path.size())};
+    return std::wstring(path.data(), std::min<std::size_t>(information.imageName.Length / sizeof(wchar_t), path.size()));
 }
 
-std::wstring kernelSystemDirectory()
+std::optional<std::wstring> kernelSystemDirectory()
 {
     // From ntdll's mapped name, as the image-file check's volume is (#5290), never a drive letter: QueryDosDeviceW reads
     // this logon session's own DosDevices first, which a program of the user's can redefine (#5346).
-    return systemDirectoryNtName().value_or(std::wstring{});
+    return systemDirectoryNtName();
 }
 
-std::vector<std::byte>
+std::optional<std::vector<std::byte>>
 sessionAccountSid(std::wstring_view imagePath, std::wstring_view parentImagePath, std::wstring_view systemDirectory, DWORD session)
 {
     const std::wstring_view imageName = nameIn(systemDirectory, imagePath);
@@ -164,7 +164,7 @@ sessionAccountSid(std::wstring_view imagePath, std::wstring_view parentImagePath
     if (!hasSessionAccount(imageName) ||
         (!equalsOrdinalIgnoreCase(parentImageName, L"winlogon.exe") && !equalsOrdinalIgnoreCase(parentImageName, L"wininit.exe")))
     {
-        return {};
+        return std::nullopt;
     }
     constexpr DWORD WINDOW_MANAGER_RID = 90;   // S-1-5-90-0-<session>: "Window Manager\DWM-1"
     constexpr DWORD FONT_DRIVER_HOST_RID = 96; // S-1-5-96-0-<session>: "Font Driver Host\UMFD-1"
@@ -204,7 +204,12 @@ ServiceHostAccounts::accountOf(std::uint32_t pid, std::int64_t createTime, const
     // Services share a process only when they share an account, so the first one that can be read answers.
     for (const std::wstring& service : services->second)
     {
-        if (std::optional<AccountName> account = serviceAccount(nameOf, sidOf, startName(service), m_Computer); account.has_value())
+        const std::optional<std::wstring>& name = startName(service);
+        if (!name.has_value())
+        {
+            continue;
+        }
+        if (std::optional<AccountName> account = serviceAccount(nameOf, sidOf, *name, m_Computer); account.has_value())
         {
             return account;
         }
@@ -281,9 +286,9 @@ bool ServiceHostAccounts::list()
     }
 }
 
-const std::wstring& ServiceHostAccounts::startName(const std::wstring& service)
+const std::optional<std::wstring>& ServiceHostAccounts::startName(const std::wstring& service)
 {
-    // One that can't be read is kept too, as empty: asked again with the next refresh, not each time.
+    // One that can't be read is kept too, as nullopt: asked again with the next refresh, not each time.
     const auto known = m_StartNames.find(service);
     if (known != m_StartNames.end())
     {
@@ -292,13 +297,13 @@ const std::wstring& ServiceHostAccounts::startName(const std::wstring& service)
     return m_StartNames.emplace(service, readStartName(service)).first->second;
 }
 
-std::wstring ServiceHostAccounts::readStartName(const std::wstring& service) const
+std::optional<std::wstring> ServiceHostAccounts::readStartName(const std::wstring& service) const
 {
     const InjectableServiceHandle opened(m_Api.openService(m_Scm.get(), service.c_str(), SERVICE_QUERY_CONFIG),
                                          InjectedServiceHandleCloser{.close = m_Api.closeServiceHandle});
     if (!opened)
     {
-        return {};
+        return std::nullopt;
     }
     constexpr std::size_t MAX_CONFIG_BYTES = std::size_t{8} * 1024; // QueryServiceConfigW's documented maximum
     alignas(QUERY_SERVICE_CONFIGW) std::array<std::byte, MAX_CONFIG_BYTES> bytes{};
@@ -307,7 +312,7 @@ std::wstring ServiceHostAccounts::readStartName(const std::wstring& service) con
     if (m_Api.queryServiceConfig(opened.get(), config, static_cast<DWORD>(bytes.size()), &needed) == FALSE ||
         config->lpServiceStartName == nullptr)
     {
-        return {};
+        return std::nullopt;
     }
     return config->lpServiceStartName;
 }

@@ -7,6 +7,7 @@
 #include "App/Panels/CpuDetailsText.h"
 #include "App/Panels/SectionCopyButton.h"
 #include "Domain/SystemSnapshot.h"
+#include "Mocks/FakeClipboard.h"
 #include "UI/Card.h"
 #include "UI/FillPlotLayout.h"
 
@@ -44,6 +45,7 @@ class CpuDetailsBlockRenderTest : public ::testing::Test
     void SetUp() override
     {
         m_Context = ImGui::CreateContext();
+        m_Clipboard.install(); // not the shared system clipboard (#5380)
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
@@ -137,6 +139,7 @@ class CpuDetailsBlockRenderTest : public ::testing::Test
         return {.cpuModel = m_Snapshot.cpuModel, .collapsedSummary = m_Summary, .rows = m_Rows, .rowsGeneration = 1, .expanded = expanded};
     }
 
+    TestMocks::FakeClipboard m_Clipboard;
     ImGuiContext* m_Context = nullptr;
     Domain::SystemSnapshot m_Snapshot;
     std::vector<CpuDetailsText::Row> m_Rows;

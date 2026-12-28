@@ -289,7 +289,7 @@ LONG fakeProcessPath(PVOID buffer)
     return 0;
 }
 
-std::wstring fakeSystemDirectory() // NOLINT(modernize-use-string-view) - the table's signature
+std::optional<std::wstring> fakeSystemDirectory()
 {
     return L"\\Device\\HarddiskVolume3\\Windows\\System32";
 }
