@@ -165,7 +165,7 @@ class CheckPrereqsLibraryTests(CheckerTestBase):
         out = self.run_checker()
         for lib in ("wayland-client", "xkbcommon"):
             self.assertTrue(self.row(out, lib).endswith("- optional; SDL is built without native Wayland"), out)
-        self.assertTrue(self.row(out, "dbus-1").endswith("and can only use zenity"), out)
+        self.assertTrue(self.row(out, "dbus-1").endswith("a Release configure fails without it"), out)
         self.assertTrue(self.row(out, "libdecor-0").endswith("a Release configure fails without it"), out)
 
     def test_setup_dev_installs_every_library_checked(self):

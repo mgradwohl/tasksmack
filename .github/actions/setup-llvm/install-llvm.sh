@@ -108,10 +108,11 @@ fi
 
 # Always include GUI dependencies; libcurl for the update check's HTTPS client (#3238); libbpf for
 # the UDP byte counter TaskSmack loads as root (#3366, #3580; libbpf required on Linux); libdecor's
-# headers so SDL builds its dlopen()ed libdecor support, which a Release build requires (#4440).
+# headers so SDL builds its dlopen()ed libdecor support, which a Release build requires (#4440); libdbus's
+# for SDL's D-Bus support, the desktop's file dialogs, which a Release build requires too (#5369).
 SYSTEM_PACKAGES=(libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev
   libwayland-dev libxkbcommon-dev libdecor-0-dev libfreetype-dev libsystemd-dev libcurl4-openssl-dev
-  libbpf-dev dbus-daemon pkg-config)
+  libbpf-dev libdbus-1-dev dbus-daemon pkg-config)
 # The apt.llvm.org packages this job uses by name: llvm.sh's own four, then the extras. Their
 # dependencies (libllvm, libclang-cpp, ...) come along.
 LLVM_PACKAGES=("clang-${LLVM_VER}" "lldb-${LLVM_VER}" "lld-${LLVM_VER}" "clangd-${LLVM_VER}"

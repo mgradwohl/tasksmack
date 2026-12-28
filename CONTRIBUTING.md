@@ -206,7 +206,8 @@ sudo apt install clang-23 clang-tidy-23 clang-format-23 lld-23 llvm-23 libc++-23
 sudo apt install libclang-rt-23-dev
 # OpenGL, X11 and Wayland headers for SDL and the window (configure fails without OpenGL); libdecor's for
 # native Wayland decorations, which a Release build requires (#4440: -DTASKSMACK_REQUIRE_LIBDECOR=OFF opts out);
-# D-Bus's for the desktop's own file dialogs (without them SDL can only use zenity)
+# D-Bus's for the desktop's own file dialogs, which a Release build requires too (#5369:
+# -DTASKSMACK_REQUIRE_SDL_DBUS=OFF opts out; without them SDL can only use zenity)
 sudo apt install libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
     libwayland-dev libxkbcommon-dev libdecor-0-dev libdbus-1-dev
 
@@ -3174,7 +3175,7 @@ What a package contains, and what it depends on (#1398):
   apt.llvm.org clang the release is built with. `readelf -d build/release/bin/TaskSmack` should
   list no `libc++*.so`. Debug and the sanitizer presets keep the shared libc++.
 - The `.deb`'s `Depends` come from `dpkg-shlibdeps`, plus the libraries SDL3 `dlopen()`s that it
-  can't see (X11, GL/EGL), listed in `cmake/Packaging.cmake`; Wayland, libdecor, the other X11
+  can't see (X11, GL/EGL), listed in `cmake/Packaging.cmake`; Wayland, libdecor, libdbus, the other X11
   extensions, Mesa's drivers, `xdg-utils` and `pkexec | policykit-1` (for the Administrator launcher below) are
   `Recommends`, and `strace` and `gdb` are `Suggests` (#4463). The `.rpm` has the same set, by soname where there is
   one: rpmbuild finds the linked libraries, and `cmake/Packaging.cmake` names the rest (#4449).
