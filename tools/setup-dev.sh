@@ -131,17 +131,24 @@ register_alternative() {
 APT_DIR=/etc/apt
 
 # Print the first enabled source file, other than this script's own $3, that already lists suite $2 from host $1.
-# One with source packages only (deb-src) doesn't count: nothing could be installed from it.
+# One with source packages only (deb-src), or limited to other architectures, doesn't count: nothing could be
+# installed from it here.
 other_apt_source() {
-    local host="$1" suite="$2" own="$3" file separator
+    local host="$1" suite="$2" own="$3" file separator arch
+    arch="$(dpkg --print-architecture)"
     for file in "$APT_DIR"/sources.list "$APT_DIR"/sources.list.d/*.list "$APT_DIR"/sources.list.d/*.sources; do
         [[ -f "$file" && "${file##*/}" != "$own" ]] || continue
         # A .list entry is one line; a .sources entry is a paragraph.
         separator=$'\n'
         [[ "$file" == *.sources ]] && separator=""
-        if grep -v '^[[:space:]]*#' "$file" | awk -v RS="$separator" -v host="$host" -v suite="$suite" '
+        if grep -v '^[[:space:]]*#' "$file" | awk -v RS="$separator" -v host="$host" -v suite="$suite" -v arch="$arch" '
             tolower($0) ~ /(^|\n)enabled:[ \t]*(no|false|0)/ { next }
             $1 != "deb" && tolower($0) !~ /(^|\n)types:([^\n]*[ \t])?deb([ \t\n]|$)/ { next }
+            match(tolower($0), /[[ \t]arch=[^] \t]*|(^|\n)architectures:[^\n]*/) {
+                only = substr(tolower($0), RSTART, RLENGTH)
+                gsub(/[=:,\t]/, " ", only)
+                if (index(only " ", " " arch " ") == 0) next
+            }
             index($0, "://" host "/") { for (i = 1; i <= NF; i++) if ($i == suite) found = 1 }
             END { exit !found }'; then
             echo "$file"
