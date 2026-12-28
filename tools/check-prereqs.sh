@@ -705,7 +705,7 @@ main() {
             "wayland-client:libwayland-dev:optional:SDL is built without native Wayland"
             "xkbcommon:libxkbcommon-dev:optional:SDL is built without native Wayland"
             "libdecor-0:libdecor-0-dev:optional:no native Wayland decorations, and a Release configure fails without it"
-            "dbus-1:libdbus-1-dev:optional:SDL is built without the desktop's file dialogs and can only use zenity"
+            "dbus-1:libdbus-1-dev:optional:SDL can only use zenity for file dialogs, and a Release configure fails without it"
             "libsystemd:libsystemd-dev:optional"
             "libcurl:libcurl4-openssl-dev:optional"
         )

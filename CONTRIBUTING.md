@@ -206,7 +206,8 @@ sudo apt install clang-23 clang-tidy-23 clang-format-23 lld-23 llvm-23 libc++-23
 sudo apt install libclang-rt-23-dev
 # OpenGL, X11 and Wayland headers for SDL and the window (configure fails without OpenGL); libdecor's for
 # native Wayland decorations, which a Release build requires (#4440: -DTASKSMACK_REQUIRE_LIBDECOR=OFF opts out);
-# D-Bus's for the desktop's own file dialogs (without them SDL can only use zenity)
+# D-Bus's for the desktop's own file dialogs, which a Release build requires too (#5369:
+# -DTASKSMACK_REQUIRE_SDL_DBUS=OFF opts out; without them SDL can only use zenity)
 sudo apt install libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev \
     libwayland-dev libxkbcommon-dev libdecor-0-dev libdbus-1-dev
 

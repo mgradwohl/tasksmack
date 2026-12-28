@@ -259,6 +259,21 @@ set_tests_properties(SdlLibdecorCheckScript_linked PROPERTIES
 set_tests_properties(SdlLibdecorCheckScript_required PROPERTIES
     PASS_REGULAR_EXPRESSION "built[ \r\n]+without[ \r\n]+libdecor")
 
+# SDL's D-Bus configure check (#5369), the same way.
+foreach(_ts_case IN ITEMS present absent missing)
+    add_test(NAME SdlDbusCheckScript_${_ts_case}
+        COMMAND ${CMAKE_COMMAND} -DTS_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+                -DTS_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/sdl-dbus-check-${_ts_case} -DTS_CASE=${_ts_case}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/SdlDbusCheck.cmake)
+endforeach()
+unset(_ts_case)
+set_tests_properties(SdlDbusCheckScript_present PROPERTIES
+    PASS_REGULAR_EXPRESSION "passed the check")
+set_tests_properties(SdlDbusCheckScript_absent PROPERTIES
+    PASS_REGULAR_EXPRESSION "built[ \r\n]+without[ \r\n]+D-Bus")
+set_tests_properties(SdlDbusCheckScript_missing PROPERTIES
+    PASS_REGULAR_EXPRESSION "can.t[ \r\n]+be[ \r\n]+checked")
+
 # tools/bench.sh against a stub benchmark binary (#1423, #1424), wherever bash exists. On Windows
 # only Git for Windows' bash: a bare `bash` there can be WSL's, which cannot run this checkout.
 if(WIN32)

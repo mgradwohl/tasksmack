@@ -266,6 +266,20 @@ if(UNIX AND NOT APPLE)
     include("${CMAKE_CURRENT_LIST_DIR}/SdlLibdecorCheck.cmake")
     ts_check_sdl_libdecor("${sdl3_BINARY_DIR}" "${TASKSMACK_REQUIRE_LIBDECOR}")
 endif()
+# #5369: and a Release build must have SDL's D-Bus support, or the desktop's own file dialogs never open. SDL loads
+# libdbus-1 at run time, so a system without it still starts. A local Release build without libdbus-1-dev can opt out.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(_tasksmack_require_sdl_dbus_default ON)
+else()
+    set(_tasksmack_require_sdl_dbus_default OFF)
+endif()
+option(TASKSMACK_REQUIRE_SDL_DBUS "Linux: fail the configure unless SDL has D-Bus, for the desktop's file dialogs (#5369)"
+       ${_tasksmack_require_sdl_dbus_default})
+unset(_tasksmack_require_sdl_dbus_default)
+if(UNIX AND NOT APPLE AND TASKSMACK_REQUIRE_SDL_DBUS)
+    include("${CMAKE_CURRENT_LIST_DIR}/SdlDbusCheck.cmake")
+    ts_check_sdl_dbus("${sdl3_BINARY_DIR}")
+endif()
 
 # Prefer the project-local environment created by tools/setup-dev.sh / tools/setup-dev.ps1
 # without overriding the machine's system Python. Windows venvs keep the interpreter in

@@ -114,11 +114,12 @@ elseif(UNIX)
         set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
         # dpkg-shlibdeps can't see what SDL3 dlopen()s at run time. X11 needs libX11 and libXext,
         # and the GL context is created through GLX or EGL, so those are hard dependencies. The
-        # rest SDL3 uses when present: the other X11 extensions, Wayland, and Mesa's drivers.
+        # rest SDL3 uses when present: the other X11 extensions, Wayland, libdbus (the desktop's file dialogs, #5369)
+        # and Mesa's drivers.
         set(CPACK_DEBIAN_PACKAGE_DEPENDS "libx11-6, libxext6, libgl1, libegl1")
         # xdg-utils: xdg-open, which Open folder, Edit Config File and Open Themes Folder run (#4463).
         set(CPACK_DEBIAN_PACKAGE_RECOMMENDS
-            "libxcursor1, libxi6, libxrandr2, libxfixes3, libxkbcommon0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libdecor-0-0, libgl1-mesa-dri, libegl-mesa0, pkexec | policykit-1, xdg-utils")
+            "libxcursor1, libxi6, libxrandr2, libxfixes3, libxkbcommon0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libdecor-0-0, libdbus-1-3, libgl1-mesa-dri, libegl-mesa0, pkexec | policykit-1, xdg-utils")
         # What Process Details' Trace (strace) and Dump (gcore, from gdb) run: offered by apt, never installed with
         # TaskSmack, since few people use them and both are unavailable, saying why, without (#4463).
         set(CPACK_DEBIAN_PACKAGE_SUGGESTS "strace, gdb")
@@ -154,8 +155,8 @@ elseif(UNIX)
     set(_ts_rpm_recommends
         "libXcursor.so.1()(64bit)" "libXi.so.6()(64bit)" "libXrandr.so.2()(64bit)" "libXfixes.so.3()(64bit)"
         "libxkbcommon.so.0()(64bit)" "libwayland-client.so.0()(64bit)" "libwayland-cursor.so.0()(64bit)"
-        "libwayland-egl.so.1()(64bit)" "libdecor-0.so.0()(64bit)" "(mesa-dri-drivers or Mesa-dri)"
-        "(mesa-libEGL or Mesa-libEGL1)" "/usr/bin/pkexec" "/usr/bin/xdg-open")
+        "libwayland-egl.so.1()(64bit)" "libdecor-0.so.0()(64bit)" "libdbus-1.so.3()(64bit)"
+        "(mesa-dri-drivers or Mesa-dri)" "(mesa-libEGL or Mesa-libEGL1)" "/usr/bin/pkexec" "/usr/bin/xdg-open")
     set(_ts_rpm_suggests strace gdb)
     # Directories the system's filesystem and hicolor-icon-theme packages own: listing them too would make the
     # install conflict with those packages.
