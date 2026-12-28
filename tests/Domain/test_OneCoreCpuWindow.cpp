@@ -51,19 +51,32 @@ TEST(OneCoreCpuWindowTest, ABusyThreadStaysOverTheDefaultLimitAtTheFastestRefres
     }
 }
 
-// The time is taken after the scan, the CPU time at its start: a slow scan now and then must not start the wait again.
-TEST(OneCoreCpuWindowTest, ASlowScanDoesNotTakeABusyThreadUnderTheDefaultLimit)
+// A process is reached a little later in some scans than in others: that must not start the alert's wait again.
+TEST(OneCoreCpuWindowTest, AnUnevenScanDoesNotTakeABusyThreadUnderTheDefaultLimit)
 {
     OneCoreCpuWindow window;
     for (int read = 0; read <= 60; ++read)
     {
         const int start = read * Sampling::REFRESH_INTERVAL_DEFAULT_MS;
-        const std::optional<double> percent = window.add(at(start + (read % 7 == 5 ? 220 : 20)), start / 1000.0);
+        const int reachedAfter = read % 7 == 3 ? 160 : 10;
+        const std::optional<double> percent = window.add(at(start), (start + reachedAfter) / 1000.0);
         if (percent.has_value())
         {
             ASSERT_GE(*percent, 90.0) << read;
         }
     }
+}
+
+// On Windows the clock runs on while the machine sleeps.
+TEST(OneCoreCpuWindowTest, ALongGapStartsAgainRatherThanReadingAsIdle)
+{
+    OneCoreCpuWindow window;
+    static_cast<void>(window.add(at(0), 0.0));
+    ASSERT_DOUBLE_EQ(window.add(at(2000), 2.0).value_or(-1.0), 100.0);
+    constexpr int WOKE = 3'600'000;
+    EXPECT_DOUBLE_EQ(window.add(at(WOKE), 2.0).value_or(-1.0), 100.0) << "the last share, until there's a new one";
+    EXPECT_DOUBLE_EQ(window.add(at(WOKE + 1000), 2.5).value_or(-1.0), 100.0);
+    EXPECT_DOUBLE_EQ(window.add(at(WOKE + 2000), 3.0).value_or(-1.0), 50.0) << "measured since it woke";
 }
 
 TEST(OneCoreCpuWindowTest, ALowerCpuTimeStartsAgain)

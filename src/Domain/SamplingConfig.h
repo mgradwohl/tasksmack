@@ -517,7 +517,8 @@ inline constexpr int ALERT_MAX_READING_GAP_MS = 3 * REFRESH_INTERVAL_MAX_MS;
 inline constexpr int ALERT_MISSED_READINGS_TO_END = 3;
 
 /// The least time a process's share of one core is measured over, for its alert (#5302). Long enough that neither a clock
-/// tick (10 to 16 ms) nor a process scan 200 ms slower than the last takes a busy thread under the default 90%.
-inline constexpr int ONE_CORE_CPU_WINDOW_MS = 2900;
+/// tick (10 to 16 ms) nor reaching the process 150 ms later in one scan than in the last takes a busy thread under the
+/// default 90%, and short enough that a burst isn't spread over many seconds.
+inline constexpr int ONE_CORE_CPU_WINDOW_MS = 1900;
 
 } // namespace Domain::Sampling

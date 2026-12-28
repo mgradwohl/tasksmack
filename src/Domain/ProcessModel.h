@@ -389,6 +389,7 @@ class ProcessModel : public ISamplable
     /// @p energyAcquiredAt, when the package energy counter was read this sample, times package-derived power.
     void computeSnapshotsLocked(const std::vector<Platform::ProcessCounters>& counters,
                                 std::uint64_t totalCpuTime,
+                                Clock::time_point cpuReadAt, ///< Just before the read, for OneCoreCpuWindow
                                 Clock::time_point acquiredAt,
                                 std::optional<Clock::time_point> energyAcquiredAt) TS_REQUIRES(m_SamplingMutex) TS_EXCLUDES(m_Mutex);
 
