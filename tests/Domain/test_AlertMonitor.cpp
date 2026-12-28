@@ -214,6 +214,23 @@ TEST_F(AlertMonitorTest, AProcessStillBeingMeasuredKeepsItsAlertAndStartsNone)
     EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
 }
 
+// Only reads missed in a row end an alert (#5301), and one still being measured was read.
+TEST_F(AlertMonitorTest, AProcessStillBeingMeasuredBreaksARunOfMissedReads)
+{
+    turnOn(AlertKind::ProcessCpu, 90, 2);
+    const ProcessSnapshot busy = process(42, 20, "busy", 100.0);
+    EXPECT_EQ(feedProcesses(0, 2, {busy}), 1);
+    ProcessSnapshot pending = busy;
+    pending.oneCoreCpuPercent.reset();
+    pending.oneCoreCpuPending = true;
+    EXPECT_EQ(feedProcesses(3, 4, {}), 0);
+    EXPECT_EQ(feedProcesses(5, 5, {pending}), 0);
+    EXPECT_EQ(feedProcesses(6, 7, {}), 0) << "counts again from 0";
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
+    EXPECT_EQ(feedProcesses(8, 8, {}), 1) << "three in a row";
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 0U);
+}
+
 // The list shows an alert's highest reading so far while it lasts, and is published again only when that rises.
 TEST_F(AlertMonitorTest, AnAlertsHighestReadingIsKeptUpWhileItLasts)
 {

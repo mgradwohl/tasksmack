@@ -28,9 +28,8 @@ class OneCoreCpuWindow
         // A gap this long is a stall, or on Windows (whose steady_clock counts it) the machine asleep: as AlertWatch does,
         // begin again rather than divide by it.
         constexpr std::chrono::milliseconds MAX_GAP{Sampling::ALERT_MAX_READING_GAP_MS};
-        const bool afterGap = m_LastAt.has_value() && now - *m_LastAt > MAX_GAP;
-        const bool restart = !m_LastAt.has_value() || afterGap || now < *m_LastAt || cpuSeconds < m_Newer.cpuSeconds;
-        m_LastAt = now;
+        const bool restart = !m_Last.has_value() || now - m_Last->at > MAX_GAP || now < m_Last->at || cpuSeconds < m_Last->cpuSeconds;
+        m_Last = reading;
         if (restart)
         {
             m_Older = reading;
@@ -56,9 +55,9 @@ class OneCoreCpuWindow
         TimePoint at;
         double cpuSeconds = 0.0;
     };
-    Reading m_Older; ///< Where the value is measured from
-    Reading m_Newer; ///< Where it will be, once this is a window old
-    std::optional<TimePoint> m_LastAt;
+    Reading m_Older;               ///< Where the value is measured from
+    Reading m_Newer;               ///< Where it will be, once this is a window old
+    std::optional<Reading> m_Last; ///< The reading before, whether or not the window starts at it
 };
 
 } // namespace Domain

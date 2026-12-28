@@ -109,6 +109,13 @@ class AlertWatch
         return over ? AlertChange::Started : AlertChange::Ended;
     }
 
+    /// The value was read but can't be told yet (#5302): the alert or the wait for one stays as it is, and the missed
+    /// readings before it no longer count.
+    void observePending() noexcept
+    {
+        m_MissedReadings = 0;
+    }
+
     /// Whether the alert has started and not ended.
     [[nodiscard]] bool active() const noexcept
     {
@@ -213,7 +220,8 @@ class ProcessAlertWatch
             entry.proposed = entry.watch;
             if (reading->pending)
             {
-                continue; // its alert or wait stays as it is
+                entry.proposed.observePending();
+                continue;
             }
             const AlertChange change = entry.proposed.observe(rule, now, reading->value);
             if (change != AlertChange::None)
