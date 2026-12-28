@@ -8,6 +8,7 @@
 #include "App/Panels/ProcessModulesView.h"
 #include "App/Panels/SectionCopyButton.h"
 #include "Domain/ProcessModules.h"
+#include "Mocks/FakeClipboard.h"
 #include "Mocks/MockProbes.h"
 #include "Platform/IProcessActions.h"
 #include "Platform/IProcessModules.h"
@@ -42,19 +43,32 @@ constexpr Platform::ProcessTarget MODULES_RENDER_TARGET{.pid = 4242, .startTimeT
     };
     return {
         .status = ModulesReadStatus::Ok,
-        .modules = {ProcessModule{.path = R"(C:\Apps\App.exe)",
-                                  .baseAddress = 0x7FF6A0000000,
-                                  .sizeBytes = 0x52000,
-                                  .version = std::nullopt,
-                                  .deleted = false},
-                    ProcessModule{.path = R"(C:\Windows\System32\ntdll.dll)",
-                                  .baseAddress = 0x7FF8A1B20000,
-                                  .sizeBytes = 0x1F8000,
-                                  .version = version(26100),
-                                  .deleted = false},
-                    ProcessModule{
-                        .path = "/usr/lib/libgone.so", .baseAddress = 0x1000, .sizeBytes = 0x4000, .version = version(9), .deleted = true}},
-        .detail = {}};
+        .modules =
+            {
+                ProcessModule{
+                    .path = R"(C:\Apps\App.exe)",
+                    .baseAddress = 0x7FF6A0000000,
+                    .sizeBytes = 0x52000,
+                    .version = std::nullopt,
+                    .deleted = false,
+                },
+                ProcessModule{
+                    .path = R"(C:\Windows\System32\ntdll.dll)",
+                    .baseAddress = 0x7FF8A1B20000,
+                    .sizeBytes = 0x1F8000,
+                    .version = version(26100),
+                    .deleted = false,
+                },
+                ProcessModule{
+                    .path = "/usr/lib/libgone.so",
+                    .baseAddress = 0x1000,
+                    .sizeBytes = 0x4000,
+                    .version = version(9),
+                    .deleted = true,
+                },
+            },
+        .detail = {},
+    };
 }
 
 TEST(ProcessModulesDomainTest, FormatsNameAddressAndVersion)
@@ -175,6 +189,7 @@ class ProcessModulesViewRenderTest : public ::testing::Test
     void SetUp() override
     {
         m_Context = ImGui::CreateContext();
+        m_Clipboard.install(); // not the shared system clipboard (#5380)
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.LogFilename = nullptr;
@@ -212,6 +227,7 @@ class ProcessModulesViewRenderTest : public ::testing::Test
     }
 
   private:
+    TestMocks::FakeClipboard m_Clipboard;
     ImGuiContext* m_Context = nullptr;
 };
 
@@ -388,10 +404,11 @@ TEST(ProcessModulesViewTest, ARefusedReadOffersAuthenticateToRead)
     static_cast<void>(view.update(&reader, MODULES_RENDER_TARGET, 0.0F)); // takes in what the reader can do
     EXPECT_FALSE(view.offersAuthenticateToRead());                        // the mock can't read as an administrator yet
 
-    reader.setAuthorizedResult(
-        {.status = Platform::ModulesReadStatus::Ok,
-         .modules = {{.path = "/usr/lib/libc.so.6", .baseAddress = 0x7f00, .sizeBytes = 4096, .version = std::nullopt, .deleted = false}},
-         .detail = {}});
+    reader.setAuthorizedResult({
+        .status = Platform::ModulesReadStatus::Ok,
+        .modules = {{.path = "/usr/lib/libc.so.6", .baseAddress = 0x7f00, .sizeBytes = 4096, .version = std::nullopt, .deleted = false}},
+        .detail = {},
+    });
     static_cast<void>(view.update(&reader, MODULES_RENDER_TARGET, 0.0F));
     ASSERT_TRUE(view.offersAuthenticateToRead());
     view.requestAuthorizedRead();
