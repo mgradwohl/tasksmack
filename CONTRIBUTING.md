@@ -226,8 +226,9 @@ python -m pip install --require-hashes -r requirements-glad.txt
 # Optional, but needed for everything TaskSmack reads or controls over D-Bus or the journal: the
 # Services tab (systemd), and on the System Information page Boot performance (#1525), disk SMART
 # health (udisks2), crash details (systemd-coredump's journal entries), and each network adapter's
-# DNS, Wi-Fi and DHCP details (systemd-resolved, NetworkManager, systemd-networkd). Found with
-# pkg-config at configure time; without it those say they are unavailable.
+# DNS, Wi-Fi and DHCP details (systemd-resolved, NetworkManager, systemd-networkd); also alerts' desktop
+# notifications, the signed-in sessions, and the Startup tab's systemd units. Found with pkg-config at
+# configure time; without it those are unavailable.
 # -DTASKSMACK_WITH_SDBUS=OFF builds without it even when it is installed.
 sudo apt install libsystemd-dev pkg-config
 # Optional: libcurl, for the update check (Settings' Check for updates daily). Without it, or with
@@ -3174,8 +3175,10 @@ What a package contains, and what it depends on (#1398):
   apt.llvm.org clang the release is built with. `readelf -d build/release/bin/TaskSmack` should
   list no `libc++*.so`. Debug and the sanitizer presets keep the shared libc++.
 - The `.deb`'s `Depends` come from `dpkg-shlibdeps`, plus the libraries SDL3 `dlopen()`s that it
-  can't see (X11, GL/EGL), listed in `cmake/Packaging.cmake`; Wayland, the other X11 extensions,
-  Mesa's drivers and `pkexec | policykit-1` (for the Administrator launcher below) are `Recommends`.
+  can't see (X11, GL/EGL), listed in `cmake/Packaging.cmake`; Wayland, libdecor, the other X11
+  extensions, Mesa's drivers, `xdg-utils` and `pkexec | policykit-1` (for the Administrator launcher below) are
+  `Recommends`, and `strace` and `gdb` are `Suggests` (#4463). The `.rpm` has the same set, by soname where there is
+  one: rpmbuild finds the linked libraries, and `cmake/Packaging.cmake` names the rest (#4449).
 - Linux has no privileged helper (#3580): a session is Administrator for its whole life, started as root,
   or Standard. The "TaskSmack (Administrator)" launcher
   (`assets/linux/app.tasksmack.TaskSmack.Administrator.desktop`) and its polkit action
@@ -3385,7 +3388,7 @@ CI caches (#1406): ccache and the FetchContent source cache (`.github/actions/fe
 - **`renovate-docs-sri.yml`**: On Renovate's docs-site PRs, regenerates `docs/index.html`'s `integrity=` hashes and `docs/cdn-integrity.json` (`tools/docs-sri.py --update`) and pushes them back with `RENOVATE_TOKEN`, so CI runs on the fixed commit (#3661).
 
 ### Release & Operations
-- **`release.yml`**: Handles compiling production binaries, packaging them (Windows `.zip` and NSIS installer; Linux `.tar.gz` and `.deb`; x64 and ARM64), and publishing GitHub Releases (draft first, published last) on `v*.*.*` tags on `main` or on the `release/X.Y` branch the tag names; a `workflow_dispatch` run is a dry run by default (see [Cutting a Release](#cutting-a-release)).
+- **`release.yml`**: Handles compiling production binaries, packaging them (Windows `.zip` and NSIS installer; Linux `.tar.gz`, `.deb` and `.rpm`; x64 and ARM64), and publishing GitHub Releases (draft first, published last) on `v*.*.*` tags on `main` or on the `release/X.Y` branch the tag names; a `workflow_dispatch` run is a dry run by default (see [Cutting a Release](#cutting-a-release)).
 - **`release-linux-build.yml`, `release-linux-reproduce.yml`, `release-linux-validate.yml`, `release-windows-build.yml`, `release-windows-reproduce.yml`, `release-windows-validate.yml`**: Each platform's release build, its byte-for-byte rebuild, and its package validation, split out of `release.yml` (#3832). Called by `release.yml` only (`workflow_call`), which gates each call and passes its pins and its earlier jobs' outputs as inputs; the jobs, their names and their artifact names are unchanged. A release dry run (`gh workflow run release.yml --ref <branch> -f dry_run=true`) rehearses them all.
 - **`changelog.yml`**: For a strict `vMAJOR.MINOR.PATCH` tag, generates its `CHANGELOG.md` section with `git-cliff` from the tag's own branch history and opens one pull request against the tag's release branch and one against `main`, the canonical file (see [Changelog](#changelog)).
 - **`backport.yml`**: On a merged PR carrying a `backport:X.Y` label (or a `/backport` comment on it), cherry-picks it with korthout/backport-action into a `<title> [backport X.Y]` PR against `release/X.Y`, copying the labels and setting the open `vX.Y.*` milestone (#2741; see [Branching Strategy](#branching-strategy)).
@@ -3635,7 +3638,7 @@ natively per architecture, as a matrix over `ubuntu-24.04`/`ubuntu-24.04-arm` an
 `windows-2025`/`windows-11-arm`, and each build uploads `<os>-packages-<arch>` (for example
 `windows-packages-arm64`), and each Windows build also uploads `windows-build-inputs-<arch>`; the
 installers come from `windows-installer-<arch>` (see [Windows code signing](#windows-code-signing)).
-`create-release` checks that `dist/` holds exactly these eight packages and the two manifests before
+`create-release` checks that `dist/` holds exactly these ten packages and the two manifests before
 signing anything, so a missing or renamed file fails the release.
 
 ### Release Artifact Validation
@@ -3654,7 +3657,9 @@ no X server needed) (#4450). It also checks that the binary links `libsystemd.so
 that the user guide's apt line for the `.tar.gz` lists exactly the `.deb`'s `Depends`, less `libc6` and
 `libgcc-s1` (`tools/check-linux-guide-deps.sh`, #4450). `validate-linux-tarball` then gives a second clean
 `ubuntu:24.04` container exactly that apt line, read from the guide, plus Mesa, and launches the extracted
-`.tar.gz` there. `build-linux` runs the release build's tests with `TASKSMACK_REQUIRE_SDBUS=1`, so the sd-bus
+`.tar.gz` there. `validate-linux-rpm` checks the `.rpm` in a clean `fedora:43` container, once per architecture
+(#4449): its metadata, version and dependencies, its file list, an install with weak dependencies off, the same
+smoke launches, and an uninstall that leaves nothing behind. `build-linux` runs the release build's tests with `TASKSMACK_REQUIRE_SDBUS=1`, so the sd-bus
 suites can't skip (#4458), and its BPF root suites as root ("BPF root tests": `UdpByteCounterRootTest` and
 `UdpTrafficCollectorRootTest`, with `TASKSMACK_CI_REAL_SYSTEM=1`), which load and attach the BPF object the release
 ships (#4462). The rest of `root_test_filter` runs in CI's "Root tests (Linux)". Windows extracts the `.zip` (requiring
@@ -3754,7 +3759,7 @@ the user's own in `%APPDATA%\TaskSmack` must stay.
 `SHA256SUMS` check, the installed-folder comparison and the permission check without installing anything.
 
 Both jobs also check what the packages contain, since a bundled dependency's own `install()` rules
-can ship development files to users: the `.deb`'s listing (`dpkg -c`) may hold nothing outside
+can ship development files to users: the `.deb`'s listing (`dpkg -c`) and the `.rpm`'s (`rpm -qpl`) may hold nothing outside
 `usr/bin` and `usr/share/{tasksmack,applications,icons,doc,metainfo,pixmaps,man,polkit-1}`, and the `.zip`
 may hold no `*.lib`/`*.a` files and no `include/` or `lib/cmake/` directories.
 
@@ -3974,7 +3979,8 @@ that a deliberate follow-up rather than a guess.
 
 To verify a published Linux release yourself: clone the tag, export
 `SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)`, build with the `release` preset, package with
-`cpack -G "TGZ;DEB"`, and compare `sha256sum` of the result against the published asset.
+`cpack -G "TGZ;DEB;RPM"` (the `.rpm` needs `rpmbuild`, from Ubuntu's `rpm` package, installed before
+configuring), and compare `sha256sum` of the result against the published asset.
 
 `create-release` writes `SHA256SUMS`, one `sha256sum`-format line per asset, and signs only that file with Sigstore (keyless OIDC via `cosign sign-blob`) into `SHA256SUMS.bundle` (#3145; up to v0.9.x every asset had its own `<file>.bundle`). It checks the set before anything is signed ("Verify the package set") and again after ("Verify the release's file set": the packages, manifests and SBOM, `SHA256SUMS` listing each of them and matching, `SHA256SUMS.bundle`, and no per-file bundle). A tag run also records a GitHub artifact attestation (SLSA build provenance, `actions/attest-build-provenance`) for every asset and for `SHA256SUMS`; a dry run skips it, since attestations are public and permanent, and lists the files a tag run would attest instead (#2673). See the User Guide's [Verifying a Release](docs/guide/user-guide.md#verifying-a-release) for the user-facing `gh attestation verify` and `cosign verify-blob` procedures.
 
