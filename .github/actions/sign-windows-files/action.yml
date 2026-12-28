@@ -45,7 +45,7 @@ runs:
       # A tenant-level sign-in: the app's only role is Artifact Signing Certificate Profile Signer on the
       # signing account, which doesn't make the subscription visible to it, so a subscription sign-in
       # fails with "No subscriptions found". Signing needs only the Code Signing data-plane token (#2302).
-      uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
       with:
         client-id: ${{ inputs.client-id }}
         tenant-id: ${{ inputs.tenant-id }}
