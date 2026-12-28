@@ -134,6 +134,7 @@ class SetupDevAlternativesTests(unittest.TestCase):
         self.assertIn("/usr/bin/clang-24 240", out)
 
 
+@unittest.skipUnless(shutil.which("apt-get") and shutil.which("dpkg"), "needs apt, which reads the source files")
 class SetupDevAptSourceTests(unittest.TestCase):
     """#5370: apt refuses two files for one repository with different keys, so another file's entry is reused."""
 
@@ -153,7 +154,7 @@ class SetupDevAptSourceTests(unittest.TestCase):
         for name, text in files.items():
             (self.dir / name.replace("__", ".")).write_text(text, encoding="utf-8", newline="")
         script = (
-            'source "$1"; sudo() { "$@"; }; dpkg() { echo amd64; }; APT_DIR="$2"; '
+            'source "$1"; sudo() { "$@"; }; APT_DIR="$2"; '
             f"if reuse_apt_source apt.llvm.org {self.SUITE} llvm.list; then echo REUSED; else echo ADD; fi"
         )
         # No arguments of its own for the sourced script: they would be read as options
@@ -191,15 +192,29 @@ class SetupDevAptSourceTests(unittest.TestCase):
         self.assertEqual(self.reuse(llvm__list=self.LINE), "REUSED")
         self.assertFalse((self.dir / "llvm.list").exists())
 
-    def test_an_entry_for_another_architecture_only_does_not_count(self):
+    def test_an_entry_without_this_architecture_does_not_count(self):
+        native = subprocess.run(["dpkg", "--print-architecture"], capture_output=True, text=True, check=True).stdout.strip()
+        other = "arm64" if native != "arm64" else "amd64"
+        text = f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nComponents: main\n"
+
         def line(option):
             return self.LINE.replace("deb [", f"deb [{option} ", 1)
 
-        text = f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nArchitectures: "
-        self.assertEqual(self.reuse(llvm__list=self.LINE, a__list=line("arch=arm64"), b__sources=text + "arm64 i386\n"), "ADD")
-        self.assertTrue((self.dir / "llvm.list").exists())
-        self.assertEqual(self.reuse(a__list=line("arch=arm64,amd64")), "REUSED")
-        self.assertEqual(self.reuse(a__list="", b__sources=text + "arm64 amd64\n"), "REUSED")
+        for name, entry, expected in (
+            ("a__list", line(f"arch={other}"), "ADD"),
+            ("a__list", line(f"arch-={native}"), "ADD"),
+            ("a__list", line(f"arch={other},{native}"), "REUSED"),
+            ("b__sources", text + f"Architectures: {other}\n", "ADD"),
+            ("b__sources", text + f"Architectures-Remove: {native}\n", "ADD"),
+            ("b__sources", text + f"Architectures: {other}\n {native}\n", "REUSED"),
+        ):
+            with self.subTest(entry=entry):
+                self.assertEqual(self.reuse(**{"a__list": "", "b__sources": "", "llvm__list": self.LINE, name: entry}), expected)
+                self.assertEqual((self.dir / "llvm.list").exists(), expected == "ADD")
+
+    def test_other_files_that_conflict_do_not_stop_the_lookup(self):
+        other_key = self.LINE.replace("x.gpg", "y.gpg")
+        self.assertEqual(self.reuse(a__list=self.LINE, b__list=other_key), "REUSED")
 
     def test_a_source_packages_only_entry_does_not_count(self):
         text = f"Types: deb-src\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nComponents: main\n"

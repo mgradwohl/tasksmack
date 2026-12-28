@@ -130,31 +130,25 @@ register_alternative() {
 
 APT_DIR=/etc/apt
 
-# Print the first enabled source file, other than this script's own $3, that already lists suite $2 from host $1.
-# One with source packages only (deb-src), or limited to other architectures, doesn't count: nothing could be
-# installed from it here.
+# Print the first source file, other than this script's own $3, that gives this machine packages from suite $2 of
+# host $1. apt reads each file itself, alone in a scratch folder, so every format and option it knows counts as it
+# does for apt (disabled, deb-src only, other architectures), and files that conflict can't stop the lookup.
 other_apt_source() {
-    local host="$1" suite="$2" own="$3" file separator arch
-    arch="$(dpkg --print-architecture)"
+    local host="$1" suite="$2" own="$3" file parts targets
+    parts="$(mktemp -d)"
     for file in "$APT_DIR"/sources.list "$APT_DIR"/sources.list.d/*.list "$APT_DIR"/sources.list.d/*.sources; do
         [[ -f "$file" && "${file##*/}" != "$own" ]] || continue
-        # A .list entry is one line; a .sources entry is a paragraph.
-        separator=$'\n'
-        [[ "$file" == *.sources ]] && separator=""
-        if grep -v '^[[:space:]]*#' "$file" | awk -v RS="$separator" -v host="$host" -v suite="$suite" -v arch="$arch" '
-            tolower($0) ~ /(^|\n)enabled:[ \t]*(no|false|0)/ { next }
-            $1 != "deb" && tolower($0) !~ /(^|\n)types:([^\n]*[ \t])?deb([ \t\n]|$)/ { next }
-            match(tolower($0), /[[ \t]arch=[^] \t]*|(^|\n)architectures:[^\n]*/) {
-                only = substr(tolower($0), RSTART, RLENGTH)
-                gsub(/[=:,\t]/, " ", only)
-                if (index(only " ", " " arch " ") == 0) next
-            }
-            index($0, "://" host "/") { for (i = 1; i <= NF; i++) if ($i == suite) found = 1 }
-            END { exit !found }'; then
+        ln -s "$file" "$parts/source.${file##*.}"
+        # shellcheck disable=SC2016 # apt's own $(...) fields, not the shell's
+        targets="$(apt-get indextargets -o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$parts" \
+            --format '$(SITE)/ $(RELEASE) $(ARCHITECTURE) ' 'Created-By: Packages' 2>/dev/null || true)"
+        rm -f "$parts/source.${file##*.}"
+        if grep -qE "^[a-z+]+://${host//./\\.}/[^ ]* $suite $(dpkg --print-architecture) " <<<"$targets"; then
             echo "$file"
-            return 0
+            break
         fi
     done
+    rmdir "$parts"
 }
 
 # apt reads nothing at all when two files list one repository with different Signed-By keys. So where another file
