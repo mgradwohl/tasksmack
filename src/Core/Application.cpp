@@ -411,7 +411,8 @@ Application::Application(ApplicationSpecification spec) : m_Spec(std::move(spec)
         // environment variable still wins.
         if (!SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"))
         {
-            spdlog::info("SDL_HINT_VIDEO_ALLOW_SCREENSAVER is set by the environment; SDL keeps that setting");
+            const char* const kept = SDL_GetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER);
+            spdlog::info("SDL kept its {} hint at {}", SDL_HINT_VIDEO_ALLOW_SCREENSAVER, kept != nullptr ? kept : "its default");
         }
         if (!SDL_Init(SDL_INIT_VIDEO))
         {

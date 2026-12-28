@@ -1216,7 +1216,8 @@ TEST(ApplicationTest, TheScreenSaverStaysAllowed)
     try
     {
         const Core::Application app(spec);
-        EXPECT_TRUE(SDL_ScreenSaverEnabled());
+        // Allowed, unless an SDL_VIDEO_ALLOW_SCREENSAVER in the environment says otherwise: it wins.
+        EXPECT_EQ(SDL_ScreenSaverEnabled(), SDL_GetHintBoolean(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, true));
     }
     catch (const std::exception& e)
     {
