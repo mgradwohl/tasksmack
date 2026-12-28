@@ -27,7 +27,7 @@ namespace
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-[[nodiscard]] std::size_t filesIn(const std::filesystem::path& dir)
+[[nodiscard]] std::size_t fileCountIn(const std::filesystem::path& dir)
 {
     std::size_t count = 0;
     for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(dir))
@@ -48,7 +48,7 @@ TEST(ReplaceFileTest, MakesOrReplacesTheFileAndKeepsItsPermissions)
     EXPECT_TRUE(ReplaceFile::replace(path, "second\n").has_value());
     EXPECT_EQ(contents(path), "second\n");
     EXPECT_EQ(std::filesystem::status(path).permissions(), std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
-    EXPECT_EQ(filesIn(dir.path), 1U) << "no staging file left behind";
+    EXPECT_EQ(fileCountIn(dir.path), 1U) << "no staging file left behind";
 }
 
 // The old staging names were predictable (".tasksmack-<pid>.tmp", ".partial"): a link planted there would have been
@@ -67,7 +67,7 @@ TEST(ReplaceFileTest, NothingPlantedBesideTheFileIsFollowedOrWritten)
     EXPECT_TRUE(ReplaceFile::replace(path, "entry\n").has_value());
     EXPECT_EQ(contents(path), "entry\n");
     EXPECT_EQ(contents(victim), "keep me");
-    EXPECT_EQ(filesIn(dir.path), 4U) << "the entry, the victim and the two planted links, nothing else";
+    EXPECT_EQ(fileCountIn(dir.path), 4U) << "the entry, the victim and the two planted links, nothing else";
 }
 
 // #4434: a link at the path itself is replaced by the file, as rename(2) does: the file it named is left as it was.
@@ -101,7 +101,7 @@ TEST(ReplaceFileTest, AFailureLeavesTheOldFileAndNoStagingFile)
     ASSERT_FALSE(replaced.has_value());
     EXPECT_NE(replaced.error().find("couldn't create"), std::string::npos) << replaced.error();
     EXPECT_EQ(contents(path), "old\n");
-    EXPECT_EQ(filesIn(dir.path), 1U);
+    EXPECT_EQ(fileCountIn(dir.path), 1U);
 }
 
 TEST(ReplaceFileTest, ARenameThatFailsRemovesTheStagingFileAndSaysWhy)
@@ -118,7 +118,7 @@ TEST(ReplaceFileTest, ARenameThatFailsRemovesTheStagingFileAndSaysWhy)
     EXPECT_NE(replaced.error().find(path.string()), std::string::npos) << replaced.error();
     EXPECT_TRUE(std::filesystem::is_directory(path));
     EXPECT_EQ(contents(path / "kept"), "kept\n");
-    EXPECT_EQ(filesIn(dir.path), 1U) << "no staging file left beside it";
+    EXPECT_EQ(fileCountIn(dir.path), 1U) << "no staging file left beside it";
 }
 
 } // namespace
