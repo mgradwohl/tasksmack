@@ -70,7 +70,7 @@ class AlertMonitorTest : public ::testing::Test
         for (int second = from; second <= to; ++second)
         {
             m_Wall = 5000 + second;
-            changes += m_Monitor.observeProcesses(at(second), rows) ? 1 : 0;
+            changes += m_Monitor.observeProcesses(at(second), rows, 1) ? 1 : 0;
         }
         return changes;
     }
@@ -194,6 +194,21 @@ TEST_F(AlertMonitorTest, AProcessAlertNamesTheProcessAndSaysItExited)
     EXPECT_DOUBLE_EQ(gone->peak, 75.0);
     EXPECT_EQ(gone->endedAt, 5006);
     EXPECT_TRUE(gone->processExited);
+}
+
+// #5302: a snapshot's CPU is a share of the whole machine; the alert's is one of a single core.
+TEST_F(AlertMonitorTest, AProcessIsJudgedByItsShareOfOneCore)
+{
+    turnOn(AlertKind::ProcessCpu, 90, 0);
+    const std::vector<ProcessSnapshot> rows{process(42, 20, "one thread", 12.0), process(43, 30, "calm", 11.0)};
+    EXPECT_FALSE(m_Monitor.observeProcesses(at(0), rows, 0)) << "not known counts as one: 12%";
+    EXPECT_TRUE(m_Monitor.observeProcesses(at(1), rows, 8));
+    const std::shared_ptr<const AlertPublication> list = m_Monitor.publication();
+    ASSERT_EQ(list->records.size(), 1U) << "96% of one core is over, 88% is not";
+    EXPECT_EQ(list->records.front().pid, 42);
+    EXPECT_DOUBLE_EQ(list->records.front().peak, 96.0);
+    EXPECT_TRUE(m_Monitor.observeProcesses(at(2), std::vector{process(42, 20, "one thread", 50.0)}, 8));
+    EXPECT_DOUBLE_EQ(m_Monitor.publication()->records.front().peak, 400.0) << "four cores busy";
 }
 
 // The list shows an alert's highest reading so far while it lasts, and is published again only when that rises.
@@ -361,19 +376,19 @@ TEST(AlertMonitorFailureTest, AProcessAlertThatCouldNotBePublishedIsFoundByTheNe
     monitor.setSettings(settings);
 
     const std::vector<ProcessSnapshot> busy{process(42, 20, "busy", 75.0)};
-    EXPECT_THROW(static_cast<void>(monitor.observeProcesses(at(0), busy)), std::runtime_error);
+    EXPECT_THROW(static_cast<void>(monitor.observeProcesses(at(0), busy, 1)), std::runtime_error);
     EXPECT_TRUE(monitor.publication()->records.empty());
     fail = false;
-    EXPECT_TRUE(monitor.observeProcesses(at(1), busy));
+    EXPECT_TRUE(monitor.observeProcesses(at(1), busy, 1));
     ASSERT_EQ(monitor.publication()->records.size(), 1U);
     EXPECT_EQ(monitor.publication()->records.front().id, 1U);
 
     const std::vector<ProcessSnapshot> other{process(43, 30, "other", 1.0)};
     fail = true;
-    EXPECT_THROW(static_cast<void>(monitor.observeProcesses(at(2), other)), std::runtime_error);
+    EXPECT_THROW(static_cast<void>(monitor.observeProcesses(at(2), other, 1)), std::runtime_error);
     EXPECT_EQ(monitor.publication()->activeCount, 1U);
     fail = false;
-    EXPECT_TRUE(monitor.observeProcesses(at(3), other));
+    EXPECT_TRUE(monitor.observeProcesses(at(3), other, 1));
     EXPECT_EQ(monitor.publication()->activeCount, 0U);
     EXPECT_TRUE(monitor.publication()->records.front().processExited);
 }

@@ -219,7 +219,9 @@ bool AlertMonitor::noteSource(AlertKind kind, bool found)
     return true;
 }
 
-bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, std::span<const ProcessSnapshot> processes)
+bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now,
+                                    std::span<const ProcessSnapshot> processes,
+                                    unsigned logicalProcessors)
 {
     const std::scoped_lock lock(m_Mutex);
     const AlertSetting setting = m_Settings[AlertKind::ProcessCpu];
@@ -227,7 +229,8 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
     {
         return false;
     }
-    const auto toReading = [](const ProcessSnapshot& process) -> std::optional<ProcessAlertWatch::Reading>
+    const auto cores = static_cast<double>(std::max(logicalProcessors, 1U));
+    const auto toReading = [cores](const ProcessSnapshot& process) -> std::optional<ProcessAlertWatch::Reading>
     {
         if (process.cpuTimeIsIdle)
         {
@@ -237,7 +240,7 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
             .pid = process.pid,
             .startTimeTicks = process.startTimeTicks,
             .name = process.name,
-            .value = process.cpuPercentMeasured ? std::optional(process.cpuPercent) : std::nullopt,
+            .value = process.cpuPercentMeasured ? std::optional(process.cpuPercent * cores) : std::nullopt,
         };
     };
     // As in observe(): kept once the list is published. If that throws (no memory), the next reading judges it again.

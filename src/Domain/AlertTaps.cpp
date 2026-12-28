@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -57,16 +58,22 @@ std::shared_ptr<AlertTap> makeSensorAlertTap(std::shared_ptr<const SensorModel> 
         });
 }
 
-std::shared_ptr<AlertTap> makeProcessAlertTap(std::shared_ptr<const ProcessModel> model, std::shared_ptr<AlertMonitor> monitor)
+std::shared_ptr<AlertTap> makeProcessAlertTap(std::shared_ptr<const ProcessModel> model,
+                                              std::shared_ptr<AlertMonitor> monitor,
+                                              std::function<unsigned()> logicalProcessors)
 {
     return std::make_shared<AlertTap>(
-        [model = std::move(model), monitor = std::move(monitor), seen = std::uint64_t{0}] mutable
+        [model = std::move(model),
+         monitor = std::move(monitor),
+         logicalProcessors = std::move(logicalProcessors),
+         seen = std::uint64_t{0}] mutable
         {
             std::shared_ptr<const std::vector<ProcessSnapshot>> rows;
             const bool fresh = model->tryCopySnapshotsIfNewer(seen, rows, seen);
             return monitor->observeProcesses(std::chrono::steady_clock::now(),
                                              fresh && rows != nullptr ? std::span<const ProcessSnapshot>(*rows)
-                                                                      : std::span<const ProcessSnapshot>{});
+                                                                      : std::span<const ProcessSnapshot>{},
+                                             logicalProcessors());
         });
 }
 
