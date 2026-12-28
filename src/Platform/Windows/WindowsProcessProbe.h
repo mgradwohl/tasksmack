@@ -114,7 +114,7 @@ struct WindowsProcessProbeFunctions
         void (*topLevelWindows)(std::vector<Windows::TopLevelWindow>& windows) = nullptr;
         /// Windows::kernelSystemDirectory(), against which dwm.exe's and fontdrvhost.exe's paths are checked (#4786).
         /// Nullable: neither's account is then worked out.
-        std::wstring (*kernelSystemDirectory)() = nullptr;
+        std::optional<std::wstring> (*kernelSystemDirectory)() = nullptr;
         /// The machine's total physical memory in bytes, which picks the detail caches' TTLs
         /// (calculateDetailTTLsFromTotalRAMBytes()), read once at construction. Nullable: GlobalMemoryStatusEx is
         /// read. A test pins it, so its TTLs (and the heavy refreshes' stagger, #5180) are the same on every machine.
@@ -474,8 +474,8 @@ class WindowsProcessProbe : public IProcessProbe
     [[nodiscard]] std::optional<AccountName> accountOfSidKey(const std::string& sidKey, std::chrono::steady_clock::time_point now);
     /// The account @p sid names, through m_AccountNames; nullopt without one.
     [[nodiscard]] std::optional<AccountName> accountOfSid(const std::vector<std::byte>& sid, std::chrono::steady_clock::time_point now);
-    /// The SID of the account called @p name, through m_AccountSids; empty when it can't be found.
-    [[nodiscard]] std::vector<std::byte> sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now);
+    /// The SID of the account called @p name, through m_AccountSids; nullopt when it can't be found.
+    [[nodiscard]] std::optional<std::vector<std::byte>> sidOfAccount(const std::wstring& name, std::chrono::steady_clock::time_point now);
 
     /// The process's CPU affinity, numbered as the per-core CPU figures are (#1247). One processor
     /// group: GetProcessAffinityMask, as ever. Several: GetProcessGroupAffinity's groups with
@@ -536,12 +536,13 @@ class WindowsProcessProbe : public IProcessProbe
     AccountNameCache m_AccountNames;                // Owners' account names by SID, for the heavy reads (#2982)
     // The accounts of the processes that host services (#4786); empty without the calls.
     std::optional<Windows::ServiceHostAccounts> m_ServiceAccounts;
-    std::optional<std::wstring> m_KernelSystemDirectory; // Read once, when inferOwner() first needs it
+    std::optional<std::wstring> m_KernelSystemDirectory; // nullopt when it can't be read
+    bool m_KernelSystemDirectoryRead = false;            // Read once, when inferOwner() first needs it, whether or not it could be
     /// The services' configured accounts already looked up. One that wasn't found isn't looked up again for
     /// OPEN_REFUSED_RETRY_SECONDS, however many processes have it: an unreachable domain controller takes seconds.
     struct AccountSid
     {
-        std::vector<std::byte> sid;
+        std::optional<std::vector<std::byte>> sid; ///< nullopt: not found
         std::chrono::steady_clock::time_point retry;
     };
     std::unordered_map<std::wstring, AccountSid> m_AccountSids;
