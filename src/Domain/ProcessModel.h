@@ -3,6 +3,7 @@
 #include "DeferredProbe.h"
 #include "History.h"
 #include "ISamplable.h"
+#include "OneCoreCpuWindow.h"
 #include "Platform/IProcessProbe.h"
 #include "Platform/ProcessTypes.h"
 #include "ProcessEnergyAttribution.h"
@@ -265,6 +266,7 @@ class ProcessModel : public ISamplable
         double netSentBytesPerSec = 0.0;      // last network rates, held while the probe's read is cached
         double netReceivedBytesPerSec = 0.0;
         std::uint64_t generation = 0; // refresh generation when last seen
+        OneCoreCpuWindow oneCoreCpu;  // its share of one core, for its alert (#5302)
         Clock::time_point firstSeen;  // sample time of the generation that first listed it (#1417)
         // Single-line forms of counters.name / counters.command, re-derived only when those change (#1624).
         SingleLineMemo name;

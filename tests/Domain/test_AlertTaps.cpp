@@ -187,25 +187,25 @@ TEST(AlertTapsTest, ASourceFoundLaterClearsTheUnreadableNote)
 
 TEST(AlertTapsTest, EveryProcessesCpuIsHandedOn)
 {
-    const auto model = std::make_shared<ProcessModel>(std::make_unique<TestMocks::MockProcessProbe>());
-    const auto monitor = monitorFor(AlertKind::ProcessCpu, 150);
-    unsigned processors = 1;
-    const auto tap = makeProcessAlertTap(model, monitor, [&processors] { return processors; });
+    ProcessModel::Clock::time_point now{};
+    const auto model = std::make_shared<ProcessModel>(std::make_unique<TestMocks::MockProcessProbe>(), [&now] { return now; });
+    const auto monitor = monitorFor(AlertKind::ProcessCpu, 50);
+    const auto tap = makeProcessAlertTap(model, monitor);
     tap->sample();
     model->updateFromCounters(
         {TestMocks::makeProcessCounters(7, "busy", 'R', 100, 0), TestMocks::makeProcessCounters(8, "calm", 'R', 100, 0)}, 1000);
     tap->sample();
     EXPECT_EQ(monitor->publication()->activeCount, 0U) << "no CPU percent before a second sample";
 
+    now += std::chrono::seconds(4);
     model->updateFromCounters(
         {TestMocks::makeProcessCounters(7, "busy", 'R', 900, 0), TestMocks::makeProcessCounters(8, "calm", 'R', 110, 0)}, 2000);
-    processors = 4; // asked at each sample (#5302)
     tap->sample();
     const auto list = monitor->publication();
     ASSERT_EQ(list->records.size(), 1U);
     EXPECT_EQ(list->records.front().processName, "busy");
     EXPECT_EQ(list->records.front().pid, 7);
-    EXPECT_DOUBLE_EQ(list->records.front().peak, 320.0);
+    EXPECT_DOUBLE_EQ(list->records.front().peak, 200.0) << "8 s of CPU time in 4 s: two cores (#5302)";
 
     tap->sample();
     EXPECT_EQ(monitor->publication()->activeCount, 1U) << "nothing new published: the process didn't exit";

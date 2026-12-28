@@ -848,6 +848,7 @@ set(COMMON_TEST_SOURCES
     Domain/test_StorageModel.cpp
     Domain/test_AlertMonitor.cpp  # the alerts the user set, and the session's list (#3078)
     Domain/test_AlertTaps.cpp  # what each sampler hands the alerts (#3078)
+    Domain/test_OneCoreCpuWindow.cpp  # a process's CPU as a share of one core (#5302)
     Domain/test_AlertWatch.cpp  # when an alert starts and ends (#3078)
     Domain/test_StartupModel.cpp
     Domain/test_StartupImpact.cpp  # the Startup impact rating and its thresholds (#3073)

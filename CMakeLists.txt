@@ -634,6 +634,7 @@ set(TASKSMACK_HEADERS
     src/Domain/AlertMonitor.h
     src/Domain/AlertTaps.h
     src/Domain/AlertWatch.h
+    src/Domain/OneCoreCpuWindow.h
     src/Domain/StartupImpact.h
     src/Domain/ServiceModel.h
     src/Domain/SensorModel.h

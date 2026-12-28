@@ -168,10 +168,8 @@ class AlertMonitor
     /// AlertPublication::unreadable. @return Whether that changed.
     bool noteSource(AlertKind kind, bool found) TS_EXCLUDES(m_Mutex);
 
-    /// Every process's newest snapshot. Its CPU percent is a share of the whole machine, judged here as one of a single
-    /// core: times @p logicalProcessors (#5302; 0, not known, counts as 1). @return Whether the list changed.
-    bool observeProcesses(std::chrono::steady_clock::time_point now, std::span<const ProcessSnapshot> processes, unsigned logicalProcessors)
-        TS_EXCLUDES(m_Mutex);
+    /// Every process's newest snapshot, judged by its oneCoreCpuPercent (#5302). @return Whether the list changed.
+    bool observeProcesses(std::chrono::steady_clock::time_point now, std::span<const ProcessSnapshot> processes) TS_EXCLUDES(m_Mutex);
 
     /// The session's alerts: a shared_ptr copy, never waiting for an observe().
     [[nodiscard]] std::shared_ptr<const AlertPublication> publication() const noexcept

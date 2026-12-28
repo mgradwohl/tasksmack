@@ -566,6 +566,7 @@ void ProcessModel::computeSnapshotsLocked(const std::vector<Platform::ProcessCou
                                         interval.timeDeltaUs,
                                         m_Capabilities.pageFaultCountBits);
         snapshot.peakMemoryBytes = state.peakRss;
+        snapshot.oneCoreCpuPercent = state.oneCoreCpu.add(currentSampleTime, snapshot.cpuTimeSeconds);
 
         // Sanitized here rather than in each platform probe: both /proc/[pid]/cmdline (which uses NUL
         // only as the argument *separator*) and the Windows PEB command line can carry a newline inside
@@ -1301,8 +1302,8 @@ bool ProcessModel::appendHeldOverLocked(const Platform::ProcessCounters& current
     // Copied in place: emplace_back(const ProcessSnapshot&), not the loop's push_back(ProcessSnapshot&&), so
     // that one stays inlined there.
     ProcessSnapshot& row = newSnapshots.emplace_back(*last);
-    row.childrenIndices.clear();    // the next generation links its own tree
-    row.cpuPercentMeasured = false; // shown again, not read again
+    row.childrenIndices.clear();   // the next generation links its own tree
+    row.oneCoreCpuPercent.reset(); // shown again, not read again
     return true;
 }
 
@@ -1433,7 +1434,6 @@ ProcessSnapshot ProcessModel::computeSnapshot(const Platform::ProcessCounters& c
 
             const double totalCpuDeltaD = Numeric::toDouble(totalCpuDelta);
             snapshot.cpuPercent = (Numeric::toDouble(processDelta) / totalCpuDeltaD) * 100.0;
-            snapshot.cpuPercentMeasured = true;
             snapshot.cpuUserPercent = (Numeric::toDouble(userDelta) / totalCpuDeltaD) * 100.0;
             snapshot.cpuSystemPercent = (Numeric::toDouble(systemDelta) / totalCpuDeltaD) * 100.0;
         }
