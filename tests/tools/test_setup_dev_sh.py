@@ -142,7 +142,9 @@ class SetupDevAptSourceTests(unittest.TestCase):
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self._tmp.name)
+        self.apt = Path(self._tmp.name)
+        self.dir = self.apt / "sources.list.d"
+        self.dir.mkdir()
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -151,13 +153,13 @@ class SetupDevAptSourceTests(unittest.TestCase):
         for name, text in files.items():
             (self.dir / name.replace("__", ".")).write_text(text, encoding="utf-8", newline="")
         script = (
-            'source "$1"; sudo() { "$@"; }; APT_SOURCES_DIR="$2"; '
+            'source "$1"; sudo() { "$@"; }; APT_DIR="$2"; '
             f"if reuse_apt_source apt.llvm.org {self.SUITE} llvm.list; then echo REUSED; else echo ADD; fi"
         )
         # No arguments of its own for the sourced script: they would be read as options
         script = 'f=$1; d=$2; set --; ' + script.replace('"$1"', '"$f"').replace('"$2"', '"$d"')
         result = subprocess.run(
-            [BASH, "-c", script, "test", SETUP_SH.as_posix(), self.dir.as_posix()],
+            [BASH, "-c", script, "test", SETUP_SH.as_posix(), self.apt.as_posix()],
             capture_output=True, text=True, check=False, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -183,6 +185,18 @@ class SetupDevAptSourceTests(unittest.TestCase):
         text = f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nComponents: main\n"
         self.assertEqual(self.reuse(x__sources="Enabled: no\n" + text), "ADD")
         self.assertEqual(self.reuse(x__sources=text), "REUSED")
+
+    def test_the_main_sources_list_counts(self):
+        (self.apt / "sources.list").write_text(self.LINE, encoding="utf-8", newline="")
+        self.assertEqual(self.reuse(llvm__list=self.LINE), "REUSED")
+        self.assertFalse((self.dir / "llvm.list").exists())
+
+    def test_a_source_packages_only_entry_does_not_count(self):
+        text = f"Types: deb-src\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nComponents: main\n"
+        only_source = {"a__list": self.LINE.replace("deb ", "deb-src ", 1), "b__sources": text}
+        self.assertEqual(self.reuse(llvm__list=self.LINE, **only_source), "ADD")
+        self.assertTrue((self.dir / "llvm.list").exists())
+        self.assertEqual(self.reuse(b__sources=text.replace("deb-src", "deb-src deb")), "REUSED")
 
 
 if __name__ == "__main__":

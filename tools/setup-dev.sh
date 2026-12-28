@@ -128,18 +128,20 @@ register_alternative() {
     run_cmd sudo update-alternatives --auto "$name"
 }
 
-APT_SOURCES_DIR=/etc/apt/sources.list.d
+APT_DIR=/etc/apt
 
 # Print the first enabled source file, other than this script's own $3, that already lists suite $2 from host $1.
+# One with source packages only (deb-src) doesn't count: nothing could be installed from it.
 other_apt_source() {
     local host="$1" suite="$2" own="$3" file separator
-    for file in "$APT_SOURCES_DIR"/*.list "$APT_SOURCES_DIR"/*.sources; do
+    for file in "$APT_DIR"/sources.list "$APT_DIR"/sources.list.d/*.list "$APT_DIR"/sources.list.d/*.sources; do
         [[ -f "$file" && "${file##*/}" != "$own" ]] || continue
         # A .list entry is one line; a .sources entry is a paragraph.
         separator=$'\n'
         [[ "$file" == *.sources ]] && separator=""
         if grep -v '^[[:space:]]*#' "$file" | awk -v RS="$separator" -v host="$host" -v suite="$suite" '
             tolower($0) ~ /(^|\n)enabled:[ \t]*(no|false|0)/ { next }
+            $1 != "deb" && tolower($0) !~ /(^|\n)types:([^\n]*[ \t])?deb([ \t\n]|$)/ { next }
             index($0, "://" host "/") { for (i = 1; i <= NF; i++) if ($i == suite) found = 1 }
             END { exit !found }'; then
             echo "$file"
@@ -155,8 +157,8 @@ reuse_apt_source() {
     other="$(other_apt_source "$@")"
     [[ -n "$other" ]] || return 1
     echo "  $1 is already set up in $other; using that"
-    if [[ -e "$APT_SOURCES_DIR/$3" ]]; then
-        run_cmd sudo rm -f "$APT_SOURCES_DIR/$3"
+    if [[ -e "$APT_DIR/sources.list.d/$3" ]]; then
+        run_cmd sudo rm -f "$APT_DIR/sources.list.d/$3"
     fi
 }
 
