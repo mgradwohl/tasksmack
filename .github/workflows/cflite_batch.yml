@@ -92,3 +92,9 @@ jobs:
           mode: batch
           sanitizer: address
           output-sarif: false
+          # The corpus lives in a git repository (#5220): a clone and a push in place of an artifact listing that can
+          # never end and use up the hour's API calls, and an upload that retries on the latest branch, not one that
+          # races another run. Empty, and so the artifact store as before, until CFLITE_STORAGE_TOKEN is set up: a
+          # fine-grained token with Contents read and write on that repository only.
+          storage-repo: ${{ secrets.CFLITE_STORAGE_TOKEN != '' && format('https://x-access-token:{0}@github.com/mgradwohl/tasksmack-fuzz-corpus.git', secrets.CFLITE_STORAGE_TOKEN) || '' }}
+          storage-repo-branch: main

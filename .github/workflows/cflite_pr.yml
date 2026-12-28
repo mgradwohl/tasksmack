@@ -105,9 +105,10 @@ jobs:
       # adding targets would need room for misses. But a listing that never ends (#5077: one that
       # shrinks while it's read) makes about 3 calls a second per leg (about 2,950 in 6-8 min across
       # the two), and the legs share the hour's API calls with every workflow here, so each step stops
-      # it in 6 min (job 15): building takes 135-260 s and fuzzing about 210. A PR adding a target, or
-      # one whose baseline build is missing, can time out until cflite_build.yml and the weekly batch
-      # run have saved them; rerun it then.
+      # it in 6 min (job 15): building takes 135-260 s and fuzzing about 210. A PR whose baseline build
+      # is missing can time out until cflite_build.yml has saved it; rerun it then. Once the corpus
+      # repository is set up (#5217, see Run fuzzers), a new target's corpus is no longer looked for
+      # among the artifacts, so a PR adding one fuzzes from its seeds.
       - name: Build fuzzers
         timeout-minutes: 6
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
@@ -129,3 +130,9 @@ jobs:
           mode: code-change
           sanitizer: ${{ matrix.sanitizer }}
           output-sarif: false
+          # The corpus lives in a git repository (#5217, #5220), read here without a token: code-change mode never
+          # uploads one, and the repository is public, so the PR's code never sees CFLITE_STORAGE_TOKEN. Empty, and so
+          # the artifact store as before, until the maintainer has set that secret up (the batch and prune runs push
+          # with it). Builds and crash reports stay artifacts either way.
+          storage-repo: ${{ secrets.CFLITE_STORAGE_TOKEN != '' && 'https://github.com/mgradwohl/tasksmack-fuzz-corpus.git' || '' }}
+          storage-repo-branch: main
