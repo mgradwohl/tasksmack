@@ -14,13 +14,13 @@ namespace App::AlertText
 /// What an alert watches: "CPU", "Memory", "CPU temperature", "One process's CPU".
 [[nodiscard]] const char* kindName(Domain::AlertKind kind) noexcept;
 
-/// The unit after a threshold: "%" or "°C".
+/// The unit after a threshold: "%", "°C" or, for one process, "% of one core" (#5302).
 [[nodiscard]] const char* kindUnit(Domain::AlertKind kind) noexcept;
 
 /// Why an alert of @p kind can't start on this machine, under its row in the Alerts dialog (#5296).
 [[nodiscard]] const char* unreadableNote(Domain::AlertKind kind) noexcept;
 
-/// "CPU at or over 90% for 1m"; a process's: "make (4242): CPU at or over 50% for 1m". Always valid UTF-8.
+/// "CPU at or over 90% for 1m"; a process's: "make (4242): CPU at or over 90% of one core for 1m". Always valid UTF-8.
 [[nodiscard]] std::string whatText(const Domain::AlertRecord& record);
 
 /// An alert's highest reading with its unit: "97%", "91°C".
@@ -29,7 +29,7 @@ namespace App::AlertText
 /// One line of the list.
 struct Row
 {
-    std::string what;    ///< "CPU at or over 90% for 1m"; a process's: "make (4242): CPU at or over 50% for 1m"
+    std::string what;    ///< "CPU at or over 90% for 1m"; a process's: "make (4242): CPU at or over 90% of one core for 1m"
     std::string highest; ///< "97.2%"
     std::string started;
     std::string ended; ///< When it ended, "Process exited" with it for one that did, or "Now" while it lasts

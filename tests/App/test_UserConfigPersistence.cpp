@@ -739,7 +739,7 @@ TEST_F(UserConfigSaveLoadFixture, TheAlertsAreSavedAndLoadedAndOffUntilTurnedOn)
     Domain::AlertSettings chosen;
     chosen[AlertKind::Cpu] = {.enabled = true, .threshold = 75, .holdSeconds = 20};
     chosen[AlertKind::CpuTemperature] = {.enabled = true, .threshold = 105, .holdSeconds = 5};
-    chosen[AlertKind::ProcessCpu] = {.enabled = false, .threshold = 33, .holdSeconds = 600};
+    chosen[AlertKind::ProcessCpu] = {.enabled = false, .threshold = 250, .holdSeconds = 600};
     config.settings().alerts = chosen;
     config.settings().alertNotifications = false;
     config.save();
@@ -761,6 +761,18 @@ TEST_F(UserConfigSaveLoadFixture, TheAlertsAreSavedAndLoadedAndOffUntilTurnedOn)
                                           settings));
     EXPECT_EQ(settings.alerts[AlertKind::Memory], (Domain::AlertSetting{.enabled = true, .threshold = 100, .holdSeconds = 1}));
     EXPECT_EQ(settings.alerts[AlertKind::CpuTemperature], (Domain::AlertSetting{.enabled = false, .threshold = 30, .holdSeconds = 3600}));
+}
+
+// #5302: process_cpu_threshold was a share of the whole machine; a share of one core has a key of its own.
+TEST_F(UserConfigSaveLoadFixture, TheProcessAlertsOldThresholdIsNotTakenForAShareOfOneCore)
+{
+    using Domain::AlertKind;
+    UserSettings settings;
+    ASSERT_TRUE(
+        UserConfig::parseSettings("[alerts]\nprocess_cpu = true\nprocess_cpu_threshold = 50\nprocess_cpu_seconds = 30\n", settings));
+    EXPECT_EQ(settings.alerts[AlertKind::ProcessCpu], (Domain::AlertSetting{.enabled = true, .threshold = 90, .holdSeconds = 30}));
+    ASSERT_TRUE(UserConfig::parseSettings("[alerts]\nprocess_cpu_core_threshold = 350\n", settings));
+    EXPECT_EQ(settings.alerts[AlertKind::ProcessCpu].threshold, 350);
 }
 
 TEST_F(UserConfigSaveLoadFixture, CpuDetailsCollapsedIsSavedAndLoaded)
@@ -1362,7 +1374,7 @@ TEST_F(UserConfigSaveLoadFixture, LoadMissingFileLeavesEverySettingAtItsDocument
     EXPECT_EQ(alerts[AlertKind::Cpu], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 60}));
     EXPECT_EQ(alerts[AlertKind::Memory], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 60}));
     EXPECT_EQ(alerts[AlertKind::CpuTemperature], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 30}));
-    EXPECT_EQ(alerts[AlertKind::ProcessCpu], (AlertSetting{.enabled = false, .threshold = 50, .holdSeconds = 60}));
+    EXPECT_EQ(alerts[AlertKind::ProcessCpu], (AlertSetting{.enabled = false, .threshold = 90, .holdSeconds = 60}));
     EXPECT_TRUE(alertNotifications);
     EXPECT_EQ(maxHistorySeconds, Domain::Sampling::HISTORY_SECONDS_DEFAULT);
     EXPECT_EQ(maxHistorySeconds, 300);

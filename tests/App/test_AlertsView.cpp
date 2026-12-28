@@ -69,7 +69,7 @@ TEST(AlertTextTest, ARowSaysWhatTheAlertWasSetToAndHowItWent)
     EXPECT_EQ(rows[0].highest, UI::Format::formatCelsius(97.25));
     EXPECT_EQ(rows[0].ended, "Now");
     EXPECT_TRUE(rows[0].active);
-    EXPECT_EQ(rows[1].what, "make (4242): CPU at or over 90% for 1m");
+    EXPECT_EQ(rows[1].what, "make (4242): CPU at or over 90% of one core for 1m");
     EXPECT_EQ(rows[1].ended, UI::Format::formatEpochDateTime(STARTED + 30) + " (process exited)");
     EXPECT_FALSE(rows[1].active);
     EXPECT_EQ(rows[2].what, "Memory at or over 90% for 1m");

@@ -36,7 +36,7 @@ enum class AlertKind : std::uint8_t
     Cpu,            ///< The whole machine's CPU, percent
     Memory,         ///< Memory used, percent
     CpuTemperature, ///< Degrees Celsius: the sensor the Overview's CPU chart draws (cpuTemperature())
-    ProcessCpu,     ///< Any one process's CPU, percent of the whole machine
+    ProcessCpu,     ///< Any one process's CPU, percent of one core: 100 is one core busy, N cores reach N x 100 (#5302)
     Count,          ///< Not a kind: how many there are
 };
 
@@ -51,7 +51,18 @@ struct AlertThresholdRange
 
 [[nodiscard]] constexpr AlertThresholdRange alertThresholdRange(AlertKind kind) noexcept
 {
-    return kind == AlertKind::CpuTemperature ? AlertThresholdRange{.min = 30, .max = 120} : AlertThresholdRange{};
+    switch (kind)
+    {
+    case AlertKind::CpuTemperature:
+        return {.min = 30, .max = 120};
+    case AlertKind::ProcessCpu:
+        return {.min = 1, .max = 9999}; // a process on several cores is over 100% of one (#5302)
+    case AlertKind::Cpu:
+    case AlertKind::Memory:
+    case AlertKind::Count:
+        break;
+    }
+    return {};
 }
 
 /// How long a reading must stay over the threshold, at the least and the most.
@@ -76,7 +87,7 @@ struct AlertSettings
             {.enabled = false, .threshold = 90, .holdSeconds = 60},
             {.enabled = false, .threshold = 90, .holdSeconds = 60},
             {.enabled = false, .threshold = 90, .holdSeconds = 30},
-            {.enabled = false, .threshold = 50, .holdSeconds = 60},
+            {.enabled = false, .threshold = 90, .holdSeconds = 60},
         },
     };
 
