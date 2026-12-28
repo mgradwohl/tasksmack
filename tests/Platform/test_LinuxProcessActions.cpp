@@ -1467,8 +1467,11 @@ TEST(LinuxProcessActionsDumpTest, GcoreInheritsNoneOfTaskSmacksDescriptors)
     const TestSupport::ScopedTempDir dumps("tasksmack_dump_fds_out");
     // Lists its own descriptors into the core it "writes".
     LinuxProcessActions actions(fakeDumpTools(work.path, "ls /proc/$$/fd > \"$2.$3\"\n"), syscallsWithPtrace(&ptraceAllowed));
-    const int leaky = ::open("/proc/self/stat", O_RDONLY); // no O_CLOEXEC, on purpose
-    ASSERT_GE(leaky, 3);
+    const int opened = ::open("/dev/null", O_RDONLY); // no O_CLOEXEC, on purpose
+    ASSERT_GE(opened, 0);
+    const int leaky = ::fcntl(opened, F_DUPFD, 200); // a number the shell's own won't reach: dash holds its script open as 10
+    ::close(opened);
+    ASSERT_GE(leaky, 200);
     const std::stop_source stop;
     const ProcessDumpResult dump = actions.createDump(ownTarget(), dumps.path, stop.get_token());
     ::close(leaky);

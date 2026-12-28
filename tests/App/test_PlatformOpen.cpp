@@ -138,8 +138,11 @@ TEST_F(PlatformOpenTest, XdgOpenInheritsNoneOfTaskSmacksDescriptors)
             << (m_Dir / "opened.txt").string() << "'\n";
     }
     std::filesystem::permissions(script, std::filesystem::perms::owner_all);
-    const int leaky = ::open("/proc/self/stat", O_RDONLY); // no O_CLOEXEC, on purpose
-    ASSERT_GE(leaky, 3);
+    const int openedFd = ::open("/dev/null", O_RDONLY); // no O_CLOEXEC, on purpose
+    ASSERT_GE(openedFd, 0);
+    const int leaky = ::fcntl(openedFd, F_DUPFD, 200); // a number the shell's own won't reach: dash holds its script open as 10
+    ::close(openedFd);
+    ASSERT_GE(leaky, 200);
     EXPECT_EQ(open(std::string_view{"https://example.invalid/"}), OpenResult::Opened);
     const std::string fds = opened().value_or(std::string{});
     ::close(leaky);
