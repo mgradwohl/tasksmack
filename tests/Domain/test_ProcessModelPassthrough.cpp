@@ -1368,7 +1368,7 @@ TEST(ProcessModelTest, AHeldOverProcessKeepsItsRowAndItsNextReadSpansTheWholeInt
     hidden.readBytes = 1000;
     sample(hidden);
     ASSERT_TRUE(find(200).has_value());
-    EXPECT_TRUE(find(200)->cpuPercentMeasured);
+    EXPECT_EQ(find(200)->oneCoreCpuPercent, std::nullopt) << "one second is too short to measure (#5302)";
     EXPECT_DOUBLE_EQ(find(200)->cpuPercent, 10.0);
     EXPECT_DOUBLE_EQ(find(200)->ioReadBytesPerSec, 1000.0);
 
@@ -1379,7 +1379,7 @@ TEST(ProcessModelTest, AHeldOverProcessKeepsItsRowAndItsNextReadSpansTheWholeInt
     const auto held = find(200);
     ASSERT_TRUE(held.has_value()) << "a carried-over process stays";
     EXPECT_DOUBLE_EQ(held->cpuPercent, 10.0) << "its last row again";
-    EXPECT_FALSE(held->cpuPercentMeasured) << "shown again, not measured again (#3078)";
+    EXPECT_EQ(held->oneCoreCpuPercent, std::nullopt) << "shown again, not measured again (#3078)";
     EXPECT_DOUBLE_EQ(held->ioReadBytesPerSec, 1000.0);
     EXPECT_EQ(held->name, "hidden");
     EXPECT_DOUBLE_EQ(find(100)->cpuPercent, 10.0) << "the others are measured as ever";
@@ -1389,10 +1389,14 @@ TEST(ProcessModelTest, AHeldOverProcessKeepsItsRowAndItsNextReadSpansTheWholeInt
     sample(hidden);
     const auto read = find(200);
     ASSERT_TRUE(read.has_value());
-    EXPECT_TRUE(read->cpuPercentMeasured);
+    EXPECT_DOUBLE_EQ(read->oneCoreCpuPercent.value_or(-1.0), 100.0) << "3 s of CPU time in the 3 s since its first read";
     EXPECT_DOUBLE_EQ(read->cpuPercent, 10.0) << "over the 2000 ticks since its last read, not the last 1000";
     EXPECT_DOUBLE_EQ(read->ioReadBytesPerSec, 1000.0) << "over the two seconds since";
     EXPECT_DOUBLE_EQ(find(100)->cpuPercent, 10.0);
+
+    sample(carried);
+    ASSERT_TRUE(find(200).has_value());
+    EXPECT_EQ(find(200)->oneCoreCpuPercent, std::nullopt) << "a measured share isn't shown again as a new one";
 }
 
 // #3031: a carried-over record for a process with no row yet is taken as an ordinary first read.
@@ -1408,5 +1412,5 @@ TEST(ProcessModelTest, AHeldOverProcessWithNoRowYetIsListedAsNew)
     ASSERT_EQ(snapshots.size(), 1U);
     EXPECT_EQ(snapshots[0].pid, 200);
     EXPECT_DOUBLE_EQ(snapshots[0].cpuPercent, 0.0);
-    EXPECT_FALSE(snapshots[0].cpuPercentMeasured) << "a first read has nothing to measure from";
+    EXPECT_EQ(snapshots[0].oneCoreCpuPercent, std::nullopt) << "a first read has nothing to measure from";
 }

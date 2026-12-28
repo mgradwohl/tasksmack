@@ -31,14 +31,14 @@ using Clock = std::chrono::steady_clock;
     return Clock::time_point{} + std::chrono::seconds(1000 + second);
 }
 
-[[nodiscard]] ProcessSnapshot process(std::int32_t pid, std::uint64_t startTimeTicks, std::string name, double cpuPercent)
+[[nodiscard]] ProcessSnapshot process(std::int32_t pid, std::uint64_t startTimeTicks, std::string name, double oneCorePercent)
 {
     ProcessSnapshot row;
     row.pid = pid;
     row.startTimeTicks = startTimeTicks;
     row.name = std::move(name);
-    row.cpuPercent = cpuPercent;
-    row.cpuPercentMeasured = true;
+    row.cpuPercent = oneCorePercent / 16.0; // of the whole machine: not what the alert judges (#5302)
+    row.oneCoreCpuPercent = oneCorePercent;
     return row;
 }
 
@@ -196,6 +196,41 @@ TEST_F(AlertMonitorTest, AProcessAlertNamesTheProcessAndSaysItExited)
     EXPECT_TRUE(gone->processExited);
 }
 
+// #5302: after a failed read or a sleep a process's share takes a few reads to measure again. Those are not missed reads.
+TEST_F(AlertMonitorTest, AProcessStillBeingMeasuredKeepsItsAlertAndStartsNone)
+{
+    turnOn(AlertKind::ProcessCpu, 90, 2);
+    const ProcessSnapshot busy = process(42, 20, "busy", 100.0);
+    EXPECT_EQ(feedProcesses(0, 2, {busy}), 1);
+    ProcessSnapshot pending = busy;
+    pending.oneCoreCpuPercent.reset();
+    pending.oneCoreCpuPending = true;
+    ProcessSnapshot other = pending;
+    other.pid = 43;
+    EXPECT_EQ(feedProcesses(3, 3, {}), 0) << "one failed read";
+    EXPECT_EQ(feedProcesses(4, 12, {pending, other}), 0) << "however many reads it takes";
+    EXPECT_EQ(feedProcesses(13, 14, {busy, other}), 0);
+    ASSERT_EQ(m_Monitor.publication()->records.size(), 1U);
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
+}
+
+// Only reads missed in a row end an alert (#5301), and one still being measured was read.
+TEST_F(AlertMonitorTest, AProcessStillBeingMeasuredBreaksARunOfMissedReads)
+{
+    turnOn(AlertKind::ProcessCpu, 90, 2);
+    const ProcessSnapshot busy = process(42, 20, "busy", 100.0);
+    EXPECT_EQ(feedProcesses(0, 2, {busy}), 1);
+    ProcessSnapshot pending = busy;
+    pending.oneCoreCpuPercent.reset();
+    pending.oneCoreCpuPending = true;
+    EXPECT_EQ(feedProcesses(3, 4, {}), 0);
+    EXPECT_EQ(feedProcesses(5, 5, {pending}), 0);
+    EXPECT_EQ(feedProcesses(6, 7, {}), 0) << "counts again from 0";
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
+    EXPECT_EQ(feedProcesses(8, 8, {}), 1) << "three in a row";
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 0U);
+}
+
 // The list shows an alert's highest reading so far while it lasts, and is published again only when that rises.
 TEST_F(AlertMonitorTest, AnAlertsHighestReadingIsKeptUpWhileItLasts)
 {
@@ -243,13 +278,13 @@ TEST_F(AlertMonitorTest, AProcessRowThatWasNotMeasuredIsNotAReading)
 {
     turnOn(AlertKind::ProcessCpu, 50, 5);
     ProcessSnapshot heldOver = process(42, 20, "busy", 75.0);
-    heldOver.cpuPercentMeasured = false;
+    heldOver.oneCoreCpuPercent.reset();
     EXPECT_EQ(feedProcesses(0, 2, {process(42, 20, "busy", 75.0)}), 0);
     EXPECT_EQ(feedProcesses(3, 60, {heldOver}), 0) << "carried over: its old value is not time over the threshold";
     ASSERT_EQ(feedProcesses(61, 70, {process(42, 20, "busy", 75.0)}), 1);
 
     ProcessSnapshot unmeasured = process(42, 20, "busy", 0.0);
-    unmeasured.cpuPercentMeasured = false;
+    unmeasured.oneCoreCpuPercent.reset();
     EXPECT_EQ(feedProcesses(71, 72, {unmeasured}), 0) << "no measurement isn't 0%";
     EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
     EXPECT_EQ(feedProcesses(73, 100, {unmeasured}), 1) << "but three in a row end it, no longer read (#5301)";

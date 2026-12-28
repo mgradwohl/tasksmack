@@ -60,7 +60,18 @@ const char* kindName(Domain::AlertKind kind) noexcept
 
 const char* kindUnit(Domain::AlertKind kind) noexcept
 {
-    return kind == Domain::AlertKind::CpuTemperature ? "°C" : "%";
+    switch (kind)
+    {
+    case Domain::AlertKind::CpuTemperature:
+        return "°C";
+    case Domain::AlertKind::ProcessCpu:
+        return "% of one core";
+    case Domain::AlertKind::Cpu:
+    case Domain::AlertKind::Memory:
+    case Domain::AlertKind::Count:
+        break;
+    }
+    return "%";
 }
 
 const char* unreadableNote(Domain::AlertKind kind) noexcept

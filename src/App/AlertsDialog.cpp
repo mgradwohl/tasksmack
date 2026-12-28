@@ -121,8 +121,12 @@ void renderSettings(State& state, const std::array<bool, Domain::ALERT_KIND_COUN
         ImGui::SetNextItemWidth(numberWidth);
         ImGui::InputInt(THRESHOLD_ID, &alert.threshold, 0, 0);
         bool left = ImGui::IsItemDeactivatedAfterEdit();
-        ImGui::SameLine();
-        ImGui::TextUnformatted(AlertText::kindUnit(kind));
+        const char* const unit = AlertText::kindUnit(kind);
+        const float toUnit = ImGui::CalcTextSize(LIMIT_TEXT).x + spacing + numberWidth + spacing;
+        // "% of one core" can be too long to follow its number (#5302): it goes on a line of its own then.
+        const bool unitFits = besideName || indent + toUnit + ImGui::CalcTextSize(unit).x <= maxRowWidth;
+        placeAt(unitFits ? limitX + toUnit : limitX, unitFits);
+        ImGui::TextUnformatted(unit);
         placeAt(holdX, holdBesideLimit);
         ImGui::TextUnformatted(HOLD_TEXT);
         ImGui::SameLine();

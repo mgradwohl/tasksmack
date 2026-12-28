@@ -449,6 +449,54 @@ TEST(ProcessModelTest, PackageEnergyIsSharedByIntervalCpuTime)
     EXPECT_DOUBLE_EQ(idle->powerWatts, 0.0);
 }
 
+// #5302: a process's share of one core is timed from just before the read, so a slow pass isn't taken for idle time.
+TEST(ProcessModelTest, TheShareOfOneCoreDoesNotCountHowLongThePassTook)
+{
+    auto probe = std::make_unique<MockProcessProbe>();
+    auto* rawProbe = probe.get();
+    rawProbe->withProcess(1, "busy").withCpuTime(1, 100, 0);
+    rawProbe->setTotalCpuTime(10'000);
+
+    const Domain::ProcessModel::Clock::time_point zero{};
+    Domain::ProcessModel::Clock::time_point start = zero;
+    std::chrono::milliseconds passTakes{20};
+    bool firstCall = true;
+    Domain::ProcessModel model(std::move(probe), [&] { return std::exchange(firstCall, false) ? start : start + passTakes; });
+    firstCall = true;
+    model.refresh();
+
+    start = zero + std::chrono::seconds(2);
+    passTakes = std::chrono::milliseconds(800);
+    firstCall = true;
+    rawProbe->withCpuTime(1, 300, 0); // 2 s more at 100 ticks a second
+    rawProbe->setTotalCpuTime(11'000);
+    model.refresh();
+
+    const auto snaps = model.snapshots();
+    ASSERT_EQ(snaps.size(), 1U);
+    EXPECT_DOUBLE_EQ(snaps.front().oneCoreCpuPercent.value_or(-1.0), 100.0);
+}
+
+// #5302: where the probe notes when it reached each process, that is the time that counts.
+TEST(ProcessModelTest, TheShareOfOneCoreIsTimedByEachProcesssOwnRead)
+{
+    using TimePoint = Domain::ProcessModel::Clock::time_point;
+    TimePoint now{};
+    Domain::ProcessModel model(nullptr, [&now] { return now; });
+    Platform::ProcessCounters busy = TestMocks::makeProcessCounters(1, "busy", 'R', 100, 0);
+    busy.cpuReadAt = TimePoint{} + std::chrono::milliseconds(500); // late in a slow walk
+    model.updateFromCounters({busy}, 1000);
+    ASSERT_EQ(model.snapshots().size(), 1U);
+    EXPECT_TRUE(model.snapshots().front().oneCoreCpuPending);
+
+    now += std::chrono::milliseconds(2500);
+    busy.userTime += 200; // 2 s at 100 ticks a second
+    busy.cpuReadAt = TimePoint{} + std::chrono::milliseconds(2500);
+    model.updateFromCounters({busy}, 2000);
+    EXPECT_DOUBLE_EQ(model.snapshots().front().oneCoreCpuPercent.value_or(-1.0), 100.0);
+    EXPECT_FALSE(model.snapshots().front().oneCoreCpuPending);
+}
+
 // #3344: package-derived power divides by the time between the package counter's own reads, which come after the
 // socket read: with enumerations at 0 s and 1 s and socket reads taking 400 ms, then 50 ms, a constant 10 W package
 // is read at 0.4 s (4 J) and 1.05 s (10.5 J), so 6.5 J over 0.65 s is 10 W, not 6.5 W over the enumerations' 1 s.

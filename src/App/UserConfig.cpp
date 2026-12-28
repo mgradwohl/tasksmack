@@ -236,6 +236,13 @@ constexpr std::size_t MAX_BUILD_TEXT_BYTES = 256;
     return {};
 }
 
+/// The key of an alert's threshold. One process's has its own name: process_cpu_threshold was a share of the whole
+/// machine in development builds before v0.12.0, so it is not read, and the alert takes the new default (#5302).
+[[nodiscard]] std::string alertThresholdKey(Domain::AlertKind kind)
+{
+    return kind == Domain::AlertKind::ProcessCpu ? "process_cpu_core_threshold" : std::string(alertConfigName(kind)) + "_threshold";
+}
+
 void readAlerts(const toml::table& config, Domain::AlertSettings& alerts)
 {
     for (std::size_t index = 0; index < Domain::ALERT_KIND_COUNT; ++index)
@@ -249,7 +256,7 @@ void readAlerts(const toml::table& config, Domain::AlertSettings& alerts)
         }
         const Domain::AlertThresholdRange range = Domain::alertThresholdRange(kind);
         UserConfigHelpers::loadAndNarrowIntWithClamp(
-            config, "alerts", name + "_threshold", alert.threshold, alert.threshold, range.min, range.max);
+            config, "alerts", alertThresholdKey(kind), alert.threshold, alert.threshold, range.min, range.max);
         UserConfigHelpers::loadAndNarrowIntWithClamp(config,
                                                      "alerts",
                                                      name + "_seconds",
@@ -270,7 +277,7 @@ void readAlerts(const toml::table& config, Domain::AlertSettings& alerts)
         const Domain::AlertSetting& alert = alerts[kind];
         const Domain::AlertThresholdRange range = Domain::alertThresholdRange(kind);
         table.insert(name, alert.enabled);
-        table.insert(name + "_threshold", std::clamp(alert.threshold, range.min, range.max));
+        table.insert(alertThresholdKey(kind), std::clamp(alert.threshold, range.min, range.max));
         table.insert(name + "_seconds", std::clamp(alert.holdSeconds, Domain::ALERT_HOLD_SECONDS_MIN, Domain::ALERT_HOLD_SECONDS_MAX));
     }
     return table;
@@ -783,7 +790,8 @@ renderConfig(toml::table& document, bool fileExists, const UserSettings& setting
             "through a kernel network event trace when TaskSmack runs as administrator, on Linux through an "
             "eBPF counter in an Administrator session\n";
     text << "#   [alerts] cpu, memory, cpu_temperature, process_cpu: each alert on or off (true/false, default false), with "
-            "<name>_threshold (percent; degrees Celsius for the temperature) and <name>_seconds, how long it must last; notify: a desktop "
+            "<name>_threshold (percent; degrees Celsius for the temperature; process_cpu_core_threshold: percent of one core, over 100 for "
+            "several) and <name>_seconds, how long it must last; notify: a desktop "
             "notification when one starts (true/false, default true)\n";
     text << "#   [metrics] max_sane_rate_bps: network rate ceiling for process and interface rates "
             "(1e9-1e11 bytes/sec); a higher rate is taken for a bad reading and shown as 0 (an interface's is also "

@@ -339,6 +339,9 @@ void ProcessModel::refresh()
     std::scoped_lock const samplingLock(m_SamplingMutex);
 
     const bool hadNetworkCounters = m_Probe->capabilities().hasNetworkCounters;
+    // For the CPU times of a process whose probe didn't note when it read them (#5302). acquiredAt, after the whole pass,
+    // moves with how long the pass took.
+    const Clock::time_point cpuReadAt = m_Now();
     auto currentCounters = m_Probe->enumerate();
     const std::uint64_t currentTotalCpuTime = m_Probe->totalCpuTime();
     // When these counters were read (#3344): stamped here, not when the snapshots are computed, so the reads
@@ -385,17 +388,19 @@ void ProcessModel::refresh()
             currentCounters, packageEnergy->energyUj, packageEnergy->maxRangeUj, packageEnergy->busyCpuTicks, packageEnergy->otherPackages);
     }
 
-    computeSnapshotsLocked(currentCounters, currentTotalCpuTime, acquiredAt, energyAcquiredAt);
+    computeSnapshotsLocked(currentCounters, currentTotalCpuTime, cpuReadAt, acquiredAt, energyAcquiredAt);
 }
 
 void ProcessModel::updateFromCounters(const std::vector<Platform::ProcessCounters>& counters, std::uint64_t totalCpuTime)
 {
     std::scoped_lock const samplingLock(m_SamplingMutex);
-    computeSnapshotsLocked(counters, totalCpuTime, m_Now(), std::nullopt); // counters handed in are taken as read now
+    const Clock::time_point now = m_Now(); // counters handed in are taken as read now
+    computeSnapshotsLocked(counters, totalCpuTime, now, now, std::nullopt);
 }
 
 void ProcessModel::computeSnapshotsLocked(const std::vector<Platform::ProcessCounters>& counters,
                                           std::uint64_t totalCpuTime,
+                                          Clock::time_point cpuReadAt,
                                           Clock::time_point acquiredAt,
                                           std::optional<Clock::time_point> energyAcquiredAt)
 {
@@ -566,6 +571,8 @@ void ProcessModel::computeSnapshotsLocked(const std::vector<Platform::ProcessCou
                                         interval.timeDeltaUs,
                                         m_Capabilities.pageFaultCountBits);
         snapshot.peakMemoryBytes = state.peakRss;
+        snapshot.oneCoreCpuPercent = state.oneCoreCpu.add(current.cpuReadAt.value_or(cpuReadAt), snapshot.cpuTimeSeconds);
+        snapshot.oneCoreCpuPending = !snapshot.oneCoreCpuPercent.has_value();
 
         // Sanitized here rather than in each platform probe: both /proc/[pid]/cmdline (which uses NUL
         // only as the argument *separator*) and the Windows PEB command line can carry a newline inside
@@ -1301,8 +1308,9 @@ bool ProcessModel::appendHeldOverLocked(const Platform::ProcessCounters& current
     // Copied in place: emplace_back(const ProcessSnapshot&), not the loop's push_back(ProcessSnapshot&&), so
     // that one stays inlined there.
     ProcessSnapshot& row = newSnapshots.emplace_back(*last);
-    row.childrenIndices.clear();    // the next generation links its own tree
-    row.cpuPercentMeasured = false; // shown again, not read again
+    row.childrenIndices.clear();   // the next generation links its own tree
+    row.oneCoreCpuPercent.reset(); // shown again, not read again
+    row.oneCoreCpuPending = false;
     return true;
 }
 
@@ -1433,7 +1441,6 @@ ProcessSnapshot ProcessModel::computeSnapshot(const Platform::ProcessCounters& c
 
             const double totalCpuDeltaD = Numeric::toDouble(totalCpuDelta);
             snapshot.cpuPercent = (Numeric::toDouble(processDelta) / totalCpuDeltaD) * 100.0;
-            snapshot.cpuPercentMeasured = true;
             snapshot.cpuUserPercent = (Numeric::toDouble(userDelta) / totalCpuDeltaD) * 100.0;
             snapshot.cpuSystemPercent = (Numeric::toDouble(systemDelta) / totalCpuDeltaD) * 100.0;
         }

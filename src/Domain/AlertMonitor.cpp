@@ -237,7 +237,8 @@ bool AlertMonitor::observeProcesses(std::chrono::steady_clock::time_point now, s
             .pid = process.pid,
             .startTimeTicks = process.startTimeTicks,
             .name = process.name,
-            .value = process.cpuPercentMeasured ? std::optional(process.cpuPercent) : std::nullopt,
+            .value = process.oneCoreCpuPercent,
+            .pending = process.oneCoreCpuPending,
         };
     };
     // As in observe(): kept once the list is published. If that throws (no memory), the next reading judges it again.

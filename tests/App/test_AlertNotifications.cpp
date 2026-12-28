@@ -157,7 +157,7 @@ TEST_F(AlertNotificationsTest, EachAlertIsToldOfOnceAsItStarts)
     start(AlertKind::ProcessCpu);
     const std::vector<DesktopNotification> sent = updateUntilSent(2);
     ASSERT_EQ(sent.size(), 2U);
-    EXPECT_EQ(sent[1].title, "make (42): CPU at or over 90% for 1m");
+    EXPECT_EQ(sent[1].title, "make (42): CPU at or over 90% of one core for 1m");
 }
 
 // #5240: the user coming to TaskSmack reaches the notifier, which takes away what it kept for them; with no notifier
@@ -215,7 +215,7 @@ TEST_F(AlertNotificationsTest, OnesThatStartDuringASendWaitAndAreToldOfTogether)
     const std::vector<DesktopNotification> sent = updateUntilSent(2);
     ASSERT_EQ(sent.size(), 2U);
     EXPECT_EQ(sent[1].title, "2 alerts started");
-    EXPECT_EQ(sent[1].text, "CPU temperature at or over 90°C for 1m\nmake (42): CPU at or over 90% for 1m");
+    EXPECT_EQ(sent[1].text, "CPU temperature at or over 90°C for 1m\nmake (42): CPU at or over 90% of one core for 1m");
 }
 
 TEST_F(AlertNotificationsTest, OneThatIsOverBeforeItIsFirstSeenIsStillToldOf)
