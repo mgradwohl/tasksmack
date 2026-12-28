@@ -164,8 +164,8 @@ struct ProcessSnapshot
     // Platform::ProcessCounters::cpuTimeIsIdle). Its CPU % is shown muted and with no meter, so a mostly idle
     // machine doesn't read as one at 90% load (#4753). Always false on Linux.
     bool cpuTimeIsIdle = false;
-    /// Its CPU as a share of one core (100: one core busy), for its alert (#5302): OneCoreCpuWindow. None until about a
-    /// second after the first read, and in a row carried over.
+    /// Its CPU as a share of one core (100: one core busy), for its alert (#5302): OneCoreCpuWindow. None in the first
+    /// seconds after the first read, and in a row carried over.
     std::optional<double> oneCoreCpuPercent;
     // Its CPU scheduling policy and real-time priority under FIFO or RR (#3086). The Policy column's text,
     // Platform::schedPolicyText(), is worded from them where it is drawn, not kept here: a string in every

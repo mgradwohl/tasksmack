@@ -2,8 +2,8 @@
 
 // A process's CPU as a share of one core, for its alert (#5302): 100 is one core busy, four busy are 400. It is the CPU
 // time used over the time that passed, so no processor count comes into it. Measured over at least
-// Sampling::ONE_CORE_CPU_WINDOW_MS: CPU time is counted in ticks of 10 to 16 ms, so over a 100 ms refresh a thread that
-// never stops reads anywhere from about 85 to 110.
+// Sampling::ONE_CORE_CPU_WINDOW_MS, because one low reading starts an alert's wait again: CPU time is counted in ticks of
+// 10 to 16 ms, and the time is taken after the whole process scan, whose length varies.
 
 #include "Domain/SamplingConfig.h"
 

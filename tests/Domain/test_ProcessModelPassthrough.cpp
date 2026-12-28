@@ -1368,7 +1368,7 @@ TEST(ProcessModelTest, AHeldOverProcessKeepsItsRowAndItsNextReadSpansTheWholeInt
     hidden.readBytes = 1000;
     sample(hidden);
     ASSERT_TRUE(find(200).has_value());
-    EXPECT_DOUBLE_EQ(find(200)->oneCoreCpuPercent.value_or(-1.0), 100.0) << "1 s of CPU time in 1 s (#5302)";
+    EXPECT_EQ(find(200)->oneCoreCpuPercent, std::nullopt) << "one second is too short to measure (#5302)";
     EXPECT_DOUBLE_EQ(find(200)->cpuPercent, 10.0);
     EXPECT_DOUBLE_EQ(find(200)->ioReadBytesPerSec, 1000.0);
 
@@ -1389,10 +1389,14 @@ TEST(ProcessModelTest, AHeldOverProcessKeepsItsRowAndItsNextReadSpansTheWholeInt
     sample(hidden);
     const auto read = find(200);
     ASSERT_TRUE(read.has_value());
-    EXPECT_DOUBLE_EQ(read->oneCoreCpuPercent.value_or(-1.0), 100.0) << "2 s of CPU time in the 2 s since";
+    EXPECT_DOUBLE_EQ(read->oneCoreCpuPercent.value_or(-1.0), 100.0) << "3 s of CPU time in the 3 s since its first read";
     EXPECT_DOUBLE_EQ(read->cpuPercent, 10.0) << "over the 2000 ticks since its last read, not the last 1000";
     EXPECT_DOUBLE_EQ(read->ioReadBytesPerSec, 1000.0) << "over the two seconds since";
     EXPECT_DOUBLE_EQ(find(100)->cpuPercent, 10.0);
+
+    sample(carried);
+    ASSERT_TRUE(find(200).has_value());
+    EXPECT_EQ(find(200)->oneCoreCpuPercent, std::nullopt) << "a measured share isn't shown again as a new one";
 }
 
 // #3031: a carried-over record for a process with no row yet is taken as an ordinary first read.

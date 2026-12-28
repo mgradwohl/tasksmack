@@ -516,8 +516,8 @@ inline constexpr int ALERT_MAX_READING_GAP_MS = 3 * REFRESH_INTERVAL_MAX_MS;
 /// keeps failing. Fewer is a blip, which leaves it on.
 inline constexpr int ALERT_MISSED_READINGS_TO_END = 3;
 
-/// The least time a process's share of one core is measured over, for its alert (#5302). A little under a second, so that
-/// at the default refresh interval one that comes early still gives a value.
-inline constexpr int ONE_CORE_CPU_WINDOW_MS = 900;
+/// The least time a process's share of one core is measured over, for its alert (#5302). Long enough that neither a clock
+/// tick (10 to 16 ms) nor a process scan 200 ms slower than the last takes a busy thread under the default 90%.
+inline constexpr int ONE_CORE_CPU_WINDOW_MS = 2900;
 
 } // namespace Domain::Sampling
