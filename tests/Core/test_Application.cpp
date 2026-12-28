@@ -1202,6 +1202,28 @@ TEST(ApplicationTest, ClosingTheLastWindowDoesNotAlsoPostQuit)
     }
 }
 
+// #5376: SDL blocks the screensaver and display sleep by default, for games. Application turns that off.
+TEST(ApplicationTest, TheScreenSaverStaysAllowed)
+{
+    if (!hasDisplay())
+    {
+        GTEST_SKIP() << "No display available (headless environment)";
+    }
+
+    Core::ApplicationSpecification spec;
+    spec.Name = "ScreenSaverAllowedTest";
+
+    try
+    {
+        const Core::Application app(spec);
+        EXPECT_TRUE(SDL_ScreenSaverEnabled());
+    }
+    catch (const std::exception& e)
+    {
+        FAIL() << "Application creation failed after the display probe passed: " << e.what();
+    }
+}
+
 // #1150: a close request (Alt+F4, the OS close button) raises exactly one WindowCloseEvent, and a
 // veto keeps the app running.
 TEST(ApplicationTest, CloseRequestedRaisesOneVetoableWindowCloseEvent)
