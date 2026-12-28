@@ -3175,7 +3175,7 @@ What a package contains, and what it depends on (#1398):
   apt.llvm.org clang the release is built with. `readelf -d build/release/bin/TaskSmack` should
   list no `libc++*.so`. Debug and the sanitizer presets keep the shared libc++.
 - The `.deb`'s `Depends` come from `dpkg-shlibdeps`, plus the libraries SDL3 `dlopen()`s that it
-  can't see (X11, GL/EGL), listed in `cmake/Packaging.cmake`; Wayland, libdecor, the other X11
+  can't see (X11, GL/EGL), listed in `cmake/Packaging.cmake`; Wayland, libdecor, libdbus, the other X11
   extensions, Mesa's drivers, `xdg-utils` and `pkexec | policykit-1` (for the Administrator launcher below) are
   `Recommends`, and `strace` and `gdb` are `Suggests` (#4463). The `.rpm` has the same set, by soname where there is
   one: rpmbuild finds the linked libraries, and `cmake/Packaging.cmake` names the rest (#4449).
