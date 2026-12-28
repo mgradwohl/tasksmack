@@ -20,8 +20,8 @@ class OneCoreCpuWindow
     using TimePoint = std::chrono::steady_clock::time_point;
 
     /// Takes in the CPU time the process had used by @p now, in seconds; @p now is when it was read.
-    /// @return Its share of one core in percent, or none until the readings span the window, and after a CPU time lower
-    /// than the last. After a long gap, the last share until they span it again: a run of nones would end an alert.
+    /// @return Its share of one core in percent, or none until the readings span the window, and again after a CPU time
+    /// lower than the last or a long gap.
     [[nodiscard]] std::optional<double> add(TimePoint now, double cpuSeconds) noexcept
     {
         const Reading reading{.at = now, .cpuSeconds = cpuSeconds};
@@ -31,16 +31,11 @@ class OneCoreCpuWindow
         const bool afterGap = m_LastAt.has_value() && now - *m_LastAt > MAX_GAP;
         const bool restart = !m_LastAt.has_value() || afterGap || now < *m_LastAt || cpuSeconds < m_Newer.cpuSeconds;
         m_LastAt = now;
-        const double before = m_Newer.cpuSeconds;
         if (restart)
         {
             m_Older = reading;
             m_Newer = reading;
-            if (!afterGap || cpuSeconds < before)
-            {
-                m_Percent.reset();
-            }
-            return m_Percent;
+            return std::nullopt;
         }
         constexpr std::chrono::milliseconds WINDOW{Sampling::ONE_CORE_CPU_WINDOW_MS};
         if (now - m_Newer.at >= WINDOW)
@@ -50,10 +45,9 @@ class OneCoreCpuWindow
         }
         if (now - m_Older.at < WINDOW)
         {
-            return m_Percent;
+            return std::nullopt;
         }
-        m_Percent = (cpuSeconds - m_Older.cpuSeconds) / std::chrono::duration<double>(now - m_Older.at).count() * 100.0;
-        return m_Percent;
+        return (cpuSeconds - m_Older.cpuSeconds) / std::chrono::duration<double>(now - m_Older.at).count() * 100.0;
     }
 
   private:
@@ -65,7 +59,6 @@ class OneCoreCpuWindow
     Reading m_Older; ///< Where the value is measured from
     Reading m_Newer; ///< Where it will be, once this is a window old
     std::optional<TimePoint> m_LastAt;
-    std::optional<double> m_Percent; ///< The last share measured
 };
 
 } // namespace Domain

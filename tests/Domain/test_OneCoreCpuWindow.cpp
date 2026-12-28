@@ -74,8 +74,8 @@ TEST(OneCoreCpuWindowTest, ALongGapStartsAgainRatherThanReadingAsIdle)
     static_cast<void>(window.add(at(0), 0.0));
     ASSERT_DOUBLE_EQ(window.add(at(2000), 2.0).value_or(-1.0), 100.0);
     constexpr int WOKE = 3'600'000;
-    EXPECT_DOUBLE_EQ(window.add(at(WOKE), 2.0).value_or(-1.0), 100.0) << "the last share, until there's a new one";
-    EXPECT_DOUBLE_EQ(window.add(at(WOKE + 1000), 2.5).value_or(-1.0), 100.0);
+    EXPECT_EQ(window.add(at(WOKE), 2.0), std::nullopt);
+    EXPECT_EQ(window.add(at(WOKE + 1000), 2.5), std::nullopt);
     EXPECT_DOUBLE_EQ(window.add(at(WOKE + 2000), 3.0).value_or(-1.0), 50.0) << "measured since it woke";
 }
 

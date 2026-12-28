@@ -5,6 +5,7 @@
 #include "Platform/IoPriorityTypes.h"
 #include "Platform/SchedPolicy.h"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -75,6 +76,9 @@ struct ProcessCounters
     // CPU time (cumulative ticks/jiffies)
     std::uint64_t userTime = 0;
     std::uint64_t systemTime = 0;
+    /// When userTime and systemTime were read (#5302), where the probe notes it: Linux reaches each process at its own
+    /// moment of the walk. None: about when the pass began.
+    std::optional<std::chrono::steady_clock::time_point> cpuReadAt;
 
     // Memory (bytes)
     // The Memory column (#1184). Linux: the resident field of /proc/[pid]/statm (pages x page size;

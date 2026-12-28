@@ -393,6 +393,7 @@ std::vector<ProcessCounters> LinuxProcessProbe::enumerate()
         }
 
         ProcessCounters counters{};
+        counters.cpuReadAt = std::chrono::steady_clock::now();
         if (!parseProcessStat(pidDirFd.get(), pid, counters))
         {
             spdlog::debug("Failed to parse {}", (m_ProcRoot / filename / "stat").string());

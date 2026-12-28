@@ -196,6 +196,24 @@ TEST_F(AlertMonitorTest, AProcessAlertNamesTheProcessAndSaysItExited)
     EXPECT_TRUE(gone->processExited);
 }
 
+// #5302: after a failed read or a sleep a process's share takes a few reads to measure again. Those are not missed reads.
+TEST_F(AlertMonitorTest, AProcessStillBeingMeasuredKeepsItsAlertAndStartsNone)
+{
+    turnOn(AlertKind::ProcessCpu, 90, 2);
+    const ProcessSnapshot busy = process(42, 20, "busy", 100.0);
+    EXPECT_EQ(feedProcesses(0, 2, {busy}), 1);
+    ProcessSnapshot pending = busy;
+    pending.oneCoreCpuPercent.reset();
+    pending.oneCoreCpuPending = true;
+    ProcessSnapshot other = pending;
+    other.pid = 43;
+    EXPECT_EQ(feedProcesses(3, 3, {}), 0) << "one failed read";
+    EXPECT_EQ(feedProcesses(4, 12, {pending, other}), 0) << "however many reads it takes";
+    EXPECT_EQ(feedProcesses(13, 14, {busy, other}), 0);
+    ASSERT_EQ(m_Monitor.publication()->records.size(), 1U);
+    EXPECT_EQ(m_Monitor.publication()->activeCount, 1U);
+}
+
 // The list shows an alert's highest reading so far while it lasts, and is published again only when that rises.
 TEST_F(AlertMonitorTest, AnAlertsHighestReadingIsKeptUpWhileItLasts)
 {

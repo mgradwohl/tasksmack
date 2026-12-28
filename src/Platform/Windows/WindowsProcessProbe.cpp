@@ -1195,6 +1195,7 @@ std::vector<ProcessCounters> WindowsProcessProbe::enumerate()
         // LARGE_INTEGER (signed); converting to uint64_t preserves the value.
         counters.userTime = static_cast<std::uint64_t>(info.userTime.QuadPart);
         counters.systemTime = static_cast<std::uint64_t>(info.kernelTime.QuadPart);
+        counters.cpuReadAt = snapshotTakenAt;
         counters.startTimeTicks = static_cast<std::uint64_t>(info.createTime.QuadPart);
         counters.startTimeEpoch = Windows::fileTimeToUnixSeconds(counters.startTimeTicks);
 

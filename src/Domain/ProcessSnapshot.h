@@ -167,6 +167,7 @@ struct ProcessSnapshot
     /// Its CPU as a share of one core (100: one core busy), for its alert (#5302): OneCoreCpuWindow. None in the first
     /// seconds after the first read, and in a row carried over.
     std::optional<double> oneCoreCpuPercent;
+    bool oneCoreCpuPending = false; ///< It was read, but there is no share yet: OneCoreCpuWindow is filling
     // Its CPU scheduling policy and real-time priority under FIFO or RR (#3086). The Policy column's text,
     // Platform::schedPolicyText(), is worded from them where it is drawn, not kept here: a string in every
     // snapshot made every copy of the published snapshots dearer (#3244).

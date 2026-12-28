@@ -339,8 +339,8 @@ void ProcessModel::refresh()
     std::scoped_lock const samplingLock(m_SamplingMutex);
 
     const bool hadNetworkCounters = m_Probe->capabilities().hasNetworkCounters;
-    // For the CPU times alone (#5302): Windows takes them all in one snapshot at the start of enumerate(), and Linux in the
-    // walk it begins with. acquiredAt, after the whole pass, moves with how long the pass took.
+    // For the CPU times of a process whose probe didn't note when it read them (#5302). acquiredAt, after the whole pass,
+    // moves with how long the pass took.
     const Clock::time_point cpuReadAt = m_Now();
     auto currentCounters = m_Probe->enumerate();
     const std::uint64_t currentTotalCpuTime = m_Probe->totalCpuTime();
@@ -571,7 +571,8 @@ void ProcessModel::computeSnapshotsLocked(const std::vector<Platform::ProcessCou
                                         interval.timeDeltaUs,
                                         m_Capabilities.pageFaultCountBits);
         snapshot.peakMemoryBytes = state.peakRss;
-        snapshot.oneCoreCpuPercent = state.oneCoreCpu.add(cpuReadAt, snapshot.cpuTimeSeconds);
+        snapshot.oneCoreCpuPercent = state.oneCoreCpu.add(current.cpuReadAt.value_or(cpuReadAt), snapshot.cpuTimeSeconds);
+        snapshot.oneCoreCpuPending = !snapshot.oneCoreCpuPercent.has_value();
 
         // Sanitized here rather than in each platform probe: both /proc/[pid]/cmdline (which uses NUL
         // only as the argument *separator*) and the Windows PEB command line can carry a newline inside
@@ -1309,6 +1310,7 @@ bool ProcessModel::appendHeldOverLocked(const Platform::ProcessCounters& current
     ProcessSnapshot& row = newSnapshots.emplace_back(*last);
     row.childrenIndices.clear();   // the next generation links its own tree
     row.oneCoreCpuPercent.reset(); // shown again, not read again
+    row.oneCoreCpuPending = false;
     return true;
 }
 

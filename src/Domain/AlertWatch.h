@@ -152,7 +152,8 @@ class ProcessAlertWatch
         std::int32_t pid = 0;
         std::uint64_t startTimeTicks = 0; ///< With the PID, which process it is: a reused PID is another one
         std::string_view name;
-        std::optional<double> value; ///< None: listed, but not measured yet
+        std::optional<double> value; ///< None: listed, but not measured
+        bool pending = false;        ///< Read, but its value needs more reads (#5302): neither a value nor a missed one
     };
 
     /// An alert that started or ended.
@@ -210,6 +211,10 @@ class ProcessAlertWatch
             entry.name = reading->name; // an exec() renames it
             entry.listed = true;
             entry.proposed = entry.watch;
+            if (reading->pending)
+            {
+                continue; // its alert or wait stays as it is
+            }
             const AlertChange change = entry.proposed.observe(rule, now, reading->value);
             if (change != AlertChange::None)
             {
