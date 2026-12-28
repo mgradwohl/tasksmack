@@ -290,5 +290,79 @@ TEST(ProcessAlertWatchTest, AProcessNotMeasuredKeepsItsAlert)
         << "only the exit";
 }
 
+// #5320: propose() leaves the current state alone, so a caller whose publication failed finds the same changes again.
+TEST(ProcessAlertWatchTest, AProposalNotCommittedIsFoundAgain)
+{
+    ProcessAlertWatch watch;
+    const AlertRule rule{.threshold = 50.0, .hold = {}};
+    const auto asIs = [](const ProcessAlertWatch::Reading& reading)
+    {
+        return std::optional(reading);
+    };
+    const std::vector busy{processReading(1, 10, "busy", 80.0)};
+    ASSERT_EQ(watch.propose(rule, atSecond(0), busy, asIs).size(), 1U);
+    EXPECT_EQ(watch.activeCount(), 0U);
+    EXPECT_EQ(watch.peak(10, 1), std::nullopt);
+    EXPECT_EQ(watch.proposedPeak(10, 1), 80.0);
+
+    const std::vector<ProcessAlertWatch::Event> again = watch.propose(rule, atSecond(1), busy, asIs);
+    ASSERT_EQ(again.size(), 1U);
+    EXPECT_EQ(again.front().change, AlertChange::Started);
+    watch.commit();
+    EXPECT_EQ(watch.activeCount(), 1U);
+    EXPECT_EQ(watch.peak(10, 1), 80.0);
+
+    const std::vector other{processReading(2, 20, "other", 1.0)};
+    ASSERT_EQ(watch.propose(rule, atSecond(2), other, asIs).size(), 1U);
+    EXPECT_EQ(watch.activeCount(), 1U) << "the exit isn't kept yet";
+    EXPECT_EQ(watch.proposedPeak(10, 1), std::nullopt);
+    const std::vector<ProcessAlertWatch::Event> exit = watch.propose(rule, atSecond(3), other, asIs);
+    ASSERT_EQ(exit.size(), 1U);
+    EXPECT_TRUE(exit.front().exited);
+    EXPECT_DOUBLE_EQ(exit.front().peak, 80.0);
+    watch.commit();
+    EXPECT_EQ(watch.activeCount(), 0U);
+    EXPECT_EQ(watch.peak(10, 1), std::nullopt);
+}
+
+TEST(ProcessAlertWatchTest, AProcessGoneBeforeItsFirstProposalWasKeptLeavesNothing)
+{
+    ProcessAlertWatch watch;
+    const AlertRule rule{.threshold = 50.0, .hold = {}};
+    const auto asIs = [](const ProcessAlertWatch::Reading& reading)
+    {
+        return std::optional(reading);
+    };
+    ASSERT_EQ(watch.propose(rule, atSecond(0), std::vector{processReading(1, 10, "busy", 80.0)}, asIs).size(), 1U);
+    EXPECT_TRUE(watch.observe(rule, atSecond(1), std::vector{processReading(2, 20, "other", 1.0)}).empty())
+        << "no alert was kept, so none ends";
+    EXPECT_EQ(watch.proposedPeak(10, 1), std::nullopt);
+}
+
+TEST(ProcessAlertWatchTest, AListWithNothingToWatchIsAFailedRead)
+{
+    ProcessAlertWatch watch;
+    const AlertRule rule{.threshold = 50.0, .hold = {}};
+    const std::vector busy{processReading(1, 10, "busy", 80.0)};
+    ASSERT_EQ(watch.observe(rule, atSecond(0), busy).size(), 1U);
+    const auto none = [](const ProcessAlertWatch::Reading&)
+    {
+        return std::optional<ProcessAlertWatch::Reading>{};
+    };
+    EXPECT_TRUE(watch.propose(rule, atSecond(1), busy, none).empty()) << "not an exit";
+    watch.commit();
+    EXPECT_EQ(watch.activeCount(), 1U);
+}
+
+TEST(ProcessAlertWatchTest, AnEventHasTheNameAnExecGaveTheProcess)
+{
+    ProcessAlertWatch watch;
+    const AlertRule rule{.threshold = 50.0, .hold = {}};
+    ASSERT_EQ(watch.observe(rule, atSecond(0), std::vector{processReading(1, 10, "shell", 80.0)}).size(), 1U);
+    EXPECT_TRUE(watch.observe(rule, atSecond(1), std::vector{processReading(1, 10, "program", 80.0)}).empty());
+    const std::vector<ProcessAlertWatch::Event> ended = watch.observe(rule, atSecond(2), std::vector{processReading(2, 20, "other", 1.0)});
+    ASSERT_EQ(ended.size(), 1U);
+    EXPECT_EQ(ended.front().name, "program");
+}
 } // namespace
 } // namespace Domain

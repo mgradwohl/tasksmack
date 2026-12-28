@@ -19,12 +19,14 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <optional>
-#include <set>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -136,6 +138,11 @@ class AlertWatch
 
 /// One rule watching every process's value: an alert per process. Remembers only the processes at or over the
 /// threshold, or with an alert, so a quiet machine's few hundred processes cost a comparison each.
+///
+/// A sample is taken in two steps, so that a caller can publish what it changed in between: propose() works out the
+/// next state beside the current one, and commit() makes it current. A proposal that isn't committed (the publication
+/// threw) is forgotten by the next one, which finds the same changes again. Neither step allocates unless a process
+/// goes over the threshold, or an alert starts or ends (#5320).
 class ProcessAlertWatch
 {
   public:
@@ -160,87 +167,87 @@ class ProcessAlertWatch
         bool exited = false; ///< Ended because the process did
     };
 
-    /// Takes in every process listed at @p now. A process no longer listed has exited, which ends its alert at once. An
-    /// empty list is a read that failed (a probe has at least its own process to list), so it is no reading of any
-    /// process. If it throws (no memory), nothing has changed.
-    /// @return What started and ended, in no particular order.
+    /// Works out what every process listed at @p now changes, for commit() to keep. A process no longer listed has
+    /// exited, which ends its alert at once. An empty list is a read that failed (a probe has at least its own process
+    /// to list), so it is no reading of any process. If it throws (no memory), no alert has changed.
+    /// @param processes Any range; @p toReading gives each element's Reading, or none for one that isn't watched.
+    /// @return What starts and ends, in no particular order.
+    template<typename Processes, typename ToReading>
+        requires std::ranges::input_range<const Processes> &&
+                 std::is_invocable_r_v<std::optional<Reading>, const ToReading&, std::ranges::range_reference_t<const Processes>>
     [[nodiscard]] std::vector<Event>
-    observe(const AlertRule& rule, std::chrono::steady_clock::time_point now, std::span<const Reading> processes)
+    propose(const AlertRule& rule, std::chrono::steady_clock::time_point now, const Processes& processes, const ToReading& toReading)
     {
         std::vector<Event> events;
-        if (processes.empty())
+        for (auto& [identity, entry] : m_Entries)
         {
-            // Judged on a copy, swapped in once every event is built: a throw (no memory) loses no end (#5301 review).
-            std::map<Identity, Entry> next = m_Entries;
-            for (auto& [identity, entry] : next)
-            {
-                if (entry.watch.observe(rule, now, std::nullopt) == AlertChange::EndedUnread)
-                {
-                    events.push_back({
-                        .change = AlertChange::EndedUnread,
-                        .pid = identity.first,
-                        .startTimeTicks = identity.second,
-                        .name = entry.name,
-                        .peak = entry.watch.peak(),
-                        .exited = false,
-                    });
-                }
-            }
-            std::erase_if(next, [](const auto& item) { return item.second.watch.idle(); });
-            m_Entries.swap(next);
-            return events;
+            entry.proposed = AlertWatch{};
+            entry.listed = false;
         }
-        // Built beside the current entries and swapped in at the end, so a throw loses no alert.
-        std::map<Identity, Entry> next;
-        std::set<Identity> listed;
-        for (const Reading& process : processes)
+        bool anyListed = false;
+        for (const auto& process : processes)
         {
-            const Identity identity{process.pid, process.startTimeTicks};
-            const auto known = m_Entries.find(identity);
-            const bool over = process.value.has_value() && *process.value >= rule.threshold; // false for NaN
-            if (known == m_Entries.end() && !over)
+            const std::optional<Reading> reading = toReading(process);
+            if (!reading.has_value())
             {
                 continue;
             }
-            Entry entry;
-            if (known != m_Entries.end())
+            anyListed = true;
+            const Identity identity{reading->pid, reading->startTimeTicks};
+            auto it = m_Entries.find(identity);
+            if (it == m_Entries.end())
             {
-                entry.watch = known->second.watch;
-                listed.insert(identity);
+                const bool over = reading->value.has_value() && *reading->value >= rule.threshold; // false for NaN
+                if (!over)
+                {
+                    continue;
+                }
+                it = m_Entries.try_emplace(identity).first; // idle until commit(), so it counts for nothing yet
             }
-            entry.name = process.name; // an exec() renames it
-            const AlertChange change = entry.watch.observe(rule, now, process.value);
+            Entry& entry = it->second;
+            entry.name = reading->name; // an exec() renames it
+            entry.listed = true;
+            entry.proposed = entry.watch;
+            const AlertChange change = entry.proposed.observe(rule, now, reading->value);
             if (change != AlertChange::None)
             {
-                events.push_back({
-                    .change = change,
-                    .pid = process.pid,
-                    .startTimeTicks = process.startTimeTicks,
-                    .name = entry.name,
-                    .peak = entry.watch.peak(),
-                    .exited = false,
-                });
-            }
-            if (!entry.watch.idle())
-            {
-                next.insert_or_assign(identity, std::move(entry));
+                events.push_back(eventOf(change, identity, entry, entry.proposed, false));
             }
         }
-        for (const auto& [identity, entry] : m_Entries)
+        for (auto& [identity, entry] : m_Entries)
         {
-            if (entry.watch.active() && !listed.contains(identity))
+            if (!anyListed)
             {
-                events.push_back({
-                    .change = AlertChange::Ended,
-                    .pid = identity.first,
-                    .startTimeTicks = identity.second,
-                    .name = entry.name,
-                    .peak = entry.watch.peak(),
-                    .exited = true,
-                });
+                entry.proposed = entry.watch;
+                if (entry.proposed.observe(rule, now, std::nullopt) == AlertChange::EndedUnread)
+                {
+                    events.push_back(eventOf(AlertChange::EndedUnread, identity, entry, entry.proposed, false));
+                }
+            }
+            else if (!entry.listed && entry.watch.active())
+            {
+                events.push_back(eventOf(AlertChange::Ended, identity, entry, entry.watch, true));
             }
         }
-        m_Entries.swap(next);
+        return events;
+    }
+
+    /// Makes the last propose()'s state the current one. Call it once for each propose(), right after it.
+    void commit() noexcept
+    {
+        for (auto it = m_Entries.begin(); it != m_Entries.end();)
+        {
+            it->second.watch = it->second.proposed;
+            it = it->second.watch.idle() ? m_Entries.erase(it) : std::next(it);
+        }
+    }
+
+    /// propose() and commit() in one, for a caller with nothing to do in between. If it throws, no alert has changed.
+    [[nodiscard]] std::vector<Event>
+    observe(const AlertRule& rule, std::chrono::steady_clock::time_point now, std::span<const Reading> processes)
+    {
+        std::vector<Event> events = propose(rule, now, processes, [](const Reading& reading) { return std::optional(reading); });
+        commit();
         return events;
     }
 
@@ -248,7 +255,14 @@ class ProcessAlertWatch
     [[nodiscard]] std::optional<double> peak(std::int32_t pid, std::uint64_t startTimeTicks) const
     {
         const auto it = m_Entries.find(Identity{pid, startTimeTicks});
-        return it == m_Entries.end() ? std::nullopt : std::optional(it->second.watch.peak());
+        return it == m_Entries.end() ? std::nullopt : peakOf(it->second.watch);
+    }
+
+    /// peak() as it will be after commit().
+    [[nodiscard]] std::optional<double> proposedPeak(std::int32_t pid, std::uint64_t startTimeTicks) const
+    {
+        const auto it = m_Entries.find(Identity{pid, startTimeTicks});
+        return it == m_Entries.end() ? std::nullopt : peakOf(it->second.proposed);
     }
 
     /// How many processes have an alert now.
@@ -261,10 +275,30 @@ class ProcessAlertWatch
     using Identity = std::pair<std::int32_t, std::uint64_t>; ///< PID and start time
     struct Entry
     {
-        AlertWatch watch;
-        std::string name;
+        AlertWatch watch;    ///< Idle only between a propose() that added the entry and its commit()
+        AlertWatch proposed; ///< The next watch; idle: the entry goes
+        std::string name;    ///< The newest seen, committed or not
+        bool listed = false; ///< In the list the last propose() took in
     };
+
+    [[nodiscard]] static std::optional<double> peakOf(const AlertWatch& watch) noexcept
+    {
+        return watch.idle() ? std::nullopt : std::optional(watch.peak());
+    }
+
+    [[nodiscard]] static Event
+    eventOf(AlertChange change, const Identity& identity, const Entry& entry, const AlertWatch& watch, bool exited)
+    {
+        return {
+            .change = change,
+            .pid = identity.first,
+            .startTimeTicks = identity.second,
+            .name = entry.name,
+            .peak = watch.peak(),
+            .exited = exited,
+        };
+    }
+
     std::map<Identity, Entry> m_Entries;
 };
-
 } // namespace Domain

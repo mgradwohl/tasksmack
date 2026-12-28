@@ -59,6 +59,7 @@ endif()
 # charts draw in that theme's visible colours and no fonts (#1421).
 add_executable(TaskSmackBenchmarks
     bench_main.cpp
+    bench_AlertMonitor.cpp # the per-process CPU alert's cost each sample (#5320)
     bench_History.cpp
     bench_ProcessModel.cpp
     bench_SystemModel.cpp
