@@ -308,6 +308,91 @@ version_at_least() {
     return 1
 }
 
+# Everything tools/setup-dev.sh installs, read from its --dry-run so the two can't drift: each apt package, each
+# unversioned name it registers, and each Python package its requirements files pin. These rows only warn: a tool can
+# come from elsewhere (CI, a source build), and the rows above fail what the build can't do without.
+report_setup_dev_steps() {
+    local setup="${SCRIPT_DIR}/setup-dev.sh" steps
+    echo
+    echo "Installed by tools/setup-dev.sh:"
+    steps="$("${BASH}" "${setup}" --dry-run 2>/dev/null || true)"
+    if [[ -z "${steps}" ]]; then
+        echo -e "${YELLOW}setup-dev.sh${NC}: its --dry-run gave nothing to check"
+        return 0
+    fi
+
+    local line word status
+    local -a words packages=() names=() requirements=() missing=()
+    while IFS= read -r line; do
+        read -ra words <<<"${line}"
+        case "${line}" in
+            "[dry-run] sudo apt-get install -y "*) packages+=("${words[@]:5}") ;;
+            "[dry-run] sudo update-alternatives --install "*) names+=("${words[5]}") ;;
+            "[dry-run] "*" -m pip install"*" -r "*) requirements+=("${line##* -r }") ;;
+        esac
+    done <<<"${steps}"
+
+    if command -v dpkg-query &>/dev/null; then
+        for word in "${packages[@]}"; do
+            status="$(dpkg-query -W -f='${db:Status-Status}\n' "${word}" 2>/dev/null | head -n1 || true)"
+            [[ "${status}" == installed ]] || missing+=("${word}")
+        done
+        report_setup_dev_group "apt packages" "${#packages[@]}" "${missing[@]}"
+    else
+        echo -e "${YELLOW}apt packages${NC}: skipped (no dpkg-query)"
+    fi
+
+    missing=()
+    for word in "${names[@]}"; do
+        command -v "${word}" &>/dev/null || missing+=("${word}")
+    done
+    report_setup_dev_group "LLVM commands" "${#names[@]}" "${missing[@]}"
+
+    local venv_python="${SCRIPT_DIR}/../.venv/bin/python" result
+    if [[ ! -x "${venv_python}" ]]; then
+        echo -e "${YELLOW}Python packages${NC}: skipped (no .venv)"
+        return 0
+    fi
+    # Prints the number of pinned packages, then each one the venv lacks or has at another version.
+    result="$("${venv_python}" - "${requirements[@]}" 2>/dev/null <<'PY' || true
+import re, sys
+from importlib.metadata import PackageNotFoundError, version
+
+pins = {}
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as file:
+        pins.update(re.findall(r"(?m)^([\w.-]+)==([^\s;\\]+)", file.read()))
+missing = []
+for name, pin in pins.items():
+    try:
+        if version(name) != pin:
+            missing.append(f"{name}=={pin}")
+    except PackageNotFoundError:
+        missing.append(f"{name}=={pin}")
+print(len(pins), *missing)
+PY
+)"
+    read -ra words <<<"${result}"
+    if [[ "${#words[@]}" -eq 0 ]]; then
+        echo -e "${YELLOW}Python packages${NC}: could not be read from .venv"
+        return 0
+    fi
+    report_setup_dev_group "Python packages" "${words[0]}" "${words[@]:1}"
+}
+
+# One row for a group: all found, or the missing ones. The fix is the script, not apt: it adds the repositories
+# some packages come from.
+# Usage: report_setup_dev_group NAME TOTAL [MISSING...]
+report_setup_dev_group() {
+    local name="$1" total="$2"
+    shift 2
+    if [[ $# -eq 0 ]]; then
+        echo -e "${GREEN}${name}${NC}: all ${total} found"
+    else
+        echo -e "${YELLOW}${name}${NC}: $# of ${total} missing: $* (run tools/setup-dev.sh)"
+    fi
+}
+
 main() {
     echo -e "${BOLD}${CYAN}TaskSmack prerequisite check${NC}"
     echo
@@ -582,25 +667,65 @@ main() {
         echo -e "${GREEN}jinja2${NC}: ${jinja_ver}"
     fi
 
+    # The project venv and pre-commit, both from tools/setup-dev.sh. The build runs without them, so they only warn.
+    local venv_python="${SCRIPT_DIR}/../.venv/bin/python" venv_ver
+    venv_ver="$("${venv_python}" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || true)"
+    if [[ -n "${venv_ver}" ]]; then
+        echo -e "${GREEN}.venv${NC}: Python ${venv_ver}"
+    else
+        echo -e "${YELLOW}.venv${NC}: not found (run tools/setup-dev.sh, which installs its Python too) - optional; the project's Python tools live there"
+    fi
+
+    local pre_commit_path pre_commit_ver
+    pre_commit_path="${SCRIPT_DIR}/../.venv/bin/pre-commit"
+    [[ -x "${pre_commit_path}" ]] || pre_commit_path="$(command -v pre-commit 2>/dev/null || true)"
+    pre_commit_ver=""
+    [[ -z "${pre_commit_path}" ]] || pre_commit_ver="$("${pre_commit_path}" --version 2>/dev/null | awk '{print $NF}' || true)"
+    if [[ -n "${pre_commit_ver}" ]]; then
+        echo -e "${GREEN}pre-commit${NC}: ${pre_commit_ver} (${pre_commit_path})"
+    else
+        echo -e "${YELLOW}pre-commit${NC}: not found (run tools/setup-dev.sh without --minimal) - optional for the build; required before opening a PR"
+    fi
+
     # The libraries the Linux build links (#3915), found with pkg-config as CMake finds them: libbpf is required since
     # #3540 (configure fails without it), libsystemd and libcurl are optional and turn features off when missing.
+    # FindOpenGL needs opengl and glx, and SDL's configure fails on a partial X11 set. SDL drops Wayland, libdecor or
+    # D-Bus without an error, so those rows only warn. tools/setup-dev.sh installs every package named here.
     if command -v pkg-config &>/dev/null; then
-        local entry lib pkg kind
-        for entry in "libbpf:libbpf-dev:required" "libsystemd:libsystemd-dev:optional" "libcurl:libcurl4-openssl-dev:optional"; do
-            IFS=: read -r lib pkg kind <<<"${entry}"
+        local entry lib pkg kind effect
+        local -a libraries=(
+            "libbpf:libbpf-dev:required"
+            "opengl:libgl1-mesa-dev:required"
+            "glx:libgl1-mesa-dev:required"
+            "x11:libx11-dev:required"
+            "xext:libxext-dev:required"
+            "xrandr:libxrandr-dev:required"
+            "xcursor:libxcursor-dev:required"
+            "xi:libxi-dev:required"
+            "wayland-client:libwayland-dev:optional:SDL is built without native Wayland"
+            "xkbcommon:libxkbcommon-dev:optional:SDL is built without native Wayland"
+            "libdecor-0:libdecor-0-dev:optional:no native Wayland decorations, and a Release configure fails without it"
+            "dbus-1:libdbus-1-dev:optional:SDL is built without the desktop's file dialogs and can only use zenity"
+            "libsystemd:libsystemd-dev:optional"
+            "libcurl:libcurl4-openssl-dev:optional"
+        )
+        for entry in "${libraries[@]}"; do
+            IFS=: read -r lib pkg kind effect <<<"${entry}"
             if pkg-config --exists "${lib}"; then
                 echo -e "${GREEN}${lib}${NC}: $(pkg-config --modversion "${lib}" 2>/dev/null || echo found)"
             elif [[ "${kind}" == required ]]; then
                 echo -e "${RED}${lib}${NC}: not found (sudo apt install ${pkg}) - configure fails without it"
                 all_ok=1
             else
-                echo -e "${YELLOW}${lib}${NC}: not found (sudo apt install ${pkg}) - optional; the features it serves are turned off"
+                echo -e "${YELLOW}${lib}${NC}: not found (sudo apt install ${pkg}) - optional; ${effect:-the features it serves are turned off}"
             fi
         done
     else
-        echo -e "${RED}pkg-config${NC}: not found (sudo apt install pkg-config) - configure needs it to find libbpf"
+        echo -e "${RED}pkg-config${NC}: not found (sudo apt install pkg-config) - configure needs it to find libbpf, and SDL to find Wayland"
         all_ok=1
     fi
+
+    report_setup_dev_steps
 
     # Skew is a warning, as check-prereqs.ps1 says it: which rows, and why it matters (#4714, #916).
     if [[ "${llvm_skew_seen}" -eq 1 ]]; then

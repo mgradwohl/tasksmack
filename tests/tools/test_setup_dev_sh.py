@@ -134,5 +134,56 @@ class SetupDevAlternativesTests(unittest.TestCase):
         self.assertIn("/usr/bin/clang-24 240", out)
 
 
+class SetupDevAptSourceTests(unittest.TestCase):
+    """#5370: apt refuses two files for one repository with different keys, so another file's entry is reused."""
+
+    SUITE = "llvm-toolchain-resolute-23"
+    LINE = f"deb [signed-by=/etc/apt/keyrings/x.gpg] https://apt.llvm.org/resolute/ {SUITE} main\n"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def reuse(self, **files):
+        for name, text in files.items():
+            (self.dir / name.replace("__", ".")).write_text(text, encoding="utf-8", newline="")
+        script = (
+            'source "$1"; sudo() { "$@"; }; APT_SOURCES_DIR="$2"; '
+            f"if reuse_apt_source apt.llvm.org {self.SUITE} llvm.list; then echo REUSED; else echo ADD; fi"
+        )
+        # No arguments of its own for the sourced script: they would be read as options
+        script = 'f=$1; d=$2; set --; ' + script.replace('"$1"', '"$f"').replace('"$2"', '"$d"')
+        result = subprocess.run(
+            [BASH, "-c", script, "test", SETUP_SH.as_posix(), self.dir.as_posix()],
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout.splitlines()[-1]
+
+    def test_a_duplicate_from_an_earlier_run_is_dropped_and_the_other_kept(self):
+        self.assertEqual(self.reuse(**{"llvm-23__list": self.LINE, "llvm__list": self.LINE}), "REUSED")
+        self.assertTrue((self.dir / "llvm-23.list").exists())
+        self.assertFalse((self.dir / "llvm.list").exists())
+
+    def test_only_its_own_file_is_refreshed(self):
+        self.assertEqual(self.reuse(llvm__list=self.LINE), "ADD")
+        self.assertTrue((self.dir / "llvm.list").exists())
+
+    def test_no_sources(self):
+        self.assertEqual(self.reuse(), "ADD")
+
+    def test_another_suite_or_a_commented_line_does_not_count(self):
+        other = self.LINE.replace("-23 ", "-22 ")
+        self.assertEqual(self.reuse(a__list=other, b__list="# " + self.LINE), "ADD")
+
+    def test_a_deb822_file_counts_unless_disabled(self):
+        text = f"Types: deb\nURIs: https://apt.llvm.org/resolute/\nSuites: {self.SUITE}\nComponents: main\n"
+        self.assertEqual(self.reuse(x__sources="Enabled: no\n" + text), "ADD")
+        self.assertEqual(self.reuse(x__sources=text), "REUSED")
+
+
 if __name__ == "__main__":
     unittest.main()
