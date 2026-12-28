@@ -61,7 +61,7 @@ This is the canonical inventory of user-visible and engineering features current
 |---------|------------------|
 | Tabbed shell | Seven tabs: the machine's metrics, Processes, Process Details, Services, Startup, Connections and System (System Information). The Users tab was folded into Processes › Group: User in v0.11.0 (#3377) |
 | Services | Windows Service Control Manager and Linux systemd services: list, start, stop, restart and set the startup type, with confirmations for critical services |
-| Startup apps | Windows: Run/RunOnce keys, Startup folders and packaged apps' startup tasks, enabled and disabled as Task Manager does. Linux: XDG autostart entries, systemd user and system units, and cron jobs (`LinuxStartup.cpp`) |
+| Startup apps | Windows: Run/RunOnce keys, Startup folders and packaged apps' startup tasks, enabled and disabled as Task Manager does. Linux: XDG autostart entries, systemd user units (your own and those enabled for every user), and cron jobs (`LinuxStartup.cpp`) |
 | Startup impact | The Startup tab's **Startup impact** column (#3073, Windows): High / Medium / Low / None (disabled) / Not measured, with Task Manager's documented thresholds (KB5022092: over 1 s CPU or 3 MB disk is High, under 300 ms and 300 KB is Low; `Domain/StartupImpact.h`), and the CPU time, disk I/O, process count and sign-in time in its tooltip; sortable, highest first. Read non-elevated from the user's WDI files `%SystemRoot%\System32\wdi\LogFiles\StartupInfo\<SID>_StartupInfo1-5.xml`, the newest sign-in (`WindowsStartupImpact.h`); each entry's program matched by path (case-insensitive, `\\?\` and quotes dropped) and its process tree summed (`Platform/StartupImpact.h`). Read on the Startup sampler with the first sample and then every `STARTUP_IMPACT_REFRESH_SECONDS` (600 s); hidden on Linux |
 | System Information | Operating system, firmware and board, memory modules, commit and paging, storage, security, sensors, graphics and displays, network adapters, boot performance, devices, drivers or kernel modules, and recent crashes; identifiers hidden until asked for; Copy and Save report (text or JSON) |
 | Themes | 22 bundled TOML themes plus user themes |
@@ -91,7 +91,7 @@ This is the canonical inventory of user-visible and engineering features current
 | Process security context | `/proc/[pid]/status` IDs, capabilities, `no_new_privs`, seccomp, LSM label and cgroup | The process token: user, integrity level, elevation, privileges and groups |
 | Process dump files | gdb's `gcore` | `MiniDumpWriteDump` from a `PssCaptureSnapshot` clone |
 | Per-process connections (netstat-style) | `/proc/[pid]/fd` socket inodes matched against `INET_DIAG` (fallback `/proc/[pid]/net/{tcp,tcp6,udp,udp6}`), on demand for the selected process | `GetExtendedTcpTable` / `GetExtendedUdpTable` owner-PID rows (IPv4 and IPv6) after a start-time check, on demand for the selected process (#1489) |
-| Minimum supported OS | Supported Linux distributions with required runtime libraries | Windows 10 version 1903 |
+| Minimum supported OS | Kernel 5.10; glibc 2.38 for the released packages | Windows 10 version 1903 |
 
 ## Engineering Infrastructure
 

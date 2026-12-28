@@ -74,6 +74,7 @@ Some metrics require optional drivers, vendor libraries, kernel support, or elev
 | Platform | Package | Install |
 |----------|---------|---------|
 | Debian/Ubuntu | `.deb` | `sudo apt install ./TaskSmack-*.deb`, then run `TaskSmack` (installs to `/usr/bin`) |
+| Fedora/RHEL/openSUSE (from v0.12.0) | `.rpm` | `sudo dnf install ./TaskSmack-*.rpm` (openSUSE: `sudo zypper install --allow-unsigned-rpm ./TaskSmack-*.rpm`), then run `TaskSmack` |
 | Other Linux distributions | `.tar.gz` | Extract and run `bin/TaskSmack` |
 | Windows | `.exe` installer (from v0.9.1) | Run it to install TaskSmack in `C:\Program Files\TaskSmack`, with a Start menu shortcut; remove it from **Settings → Apps** |
 | Windows (WinGet, from v0.11.0) | the same installer | `winget install TaskSmack.TaskSmack`, then `winget upgrade TaskSmack.TaskSmack` for later releases (x64 and ARM64) |
@@ -83,7 +84,7 @@ The Linux packages need glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39,
 
 Each package comes for x64 and ARM64. The x64 files are `TaskSmack-<version>-Linux.deb`, `-Linux.rpm` (from v0.12.0), `-Linux.tar.gz`, `-win64.exe` and `-win64.zip`; the ARM64 ones are `TaskSmack-<version>-linux-aarch64.deb`, `-linux-aarch64.rpm`, `-linux-aarch64.tar.gz`, `-windows-arm64.exe` and `-windows-arm64.zip` (Windows on Arm, such as Snapdragon X PCs).
 
-On Linux, the `.deb` also adds **TaskSmack (Administrator)** to the applications menu: it starts TaskSmack as root through `pkexec`, after one administrator's password, to see and act on every process. From the `.tar.gz`, run `sudo ./bin/TaskSmack`. A session started normally never asks for a password. See the [FAQ](docs/guide/faq.md#process-io-fds-or-network-show-na-on-linux). On Windows, the Authenticode-signed installers and `.zip`s (x64 and ARM64, from v0.9.1) carry `TaskSmackHelper.exe` for the same purpose (**Retry as administrator**). It works only from a folder that only an administrator can change, which is where the installer puts TaskSmack; see [Acting as an administrator on Windows](docs/guide/faq.md#acting-as-an-administrator-on-windows).
+On Linux, the `.deb` and the `.rpm` (from v0.12.0) also add **TaskSmack (Administrator)** to the applications menu: it starts TaskSmack as root through `pkexec`, after one administrator's password, to see and act on every process. From the `.tar.gz`, run `sudo ./bin/TaskSmack`. A session started normally never asks for a password. See the [FAQ](docs/guide/faq.md#process-io-fds-or-network-show-na-on-linux). On Windows, the Authenticode-signed installers and `.zip`s (x64 and ARM64, from v0.9.1) carry `TaskSmackHelper.exe` for the same purpose (**Retry as administrator**). It works only from a folder that only an administrator can change, which is where the installer puts TaskSmack; see [Acting as an administrator on Windows](docs/guide/faq.md#acting-as-an-administrator-on-windows).
 
 Published x64 packages are built with default compiler optimizations and run on any x86-64 CPU (no AVX2 required). Building from source lets you target a different microarchitecture; see the [User Guide](docs/guide/user-guide.md#system-requirements).
 
