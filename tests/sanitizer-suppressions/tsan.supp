@@ -18,3 +18,9 @@ race:libgallium
 # global. sd_journal handles are per-probe; the shared state is libsystemd's own. This hides only
 # reports with a libsystemd frame on the stack; TaskSmack has no code in that module.
 race:libsystemd
+
+# libdbus is not instrumented either. SDL loads it when it opens a window (#5378), and libdbus takes two of its own
+# locks in both orders, which TSan reports as a lock-order inversion (#5392, seen with Ubuntu 26.04's libdbus-1.so.3).
+# In every report one thread, the main one, took both orders, and both lock calls came from libdbus. This hides only
+# lock-order reports with a libdbus frame on the stack, not races; TaskSmack has no code in that module.
+deadlock:libdbus-1
