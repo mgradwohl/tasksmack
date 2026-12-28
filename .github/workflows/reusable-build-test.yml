@@ -20,7 +20,7 @@ on:
         description: Windows LLVM semantic version
         required: false
         type: string
-        default: '23.1.5'
+        default: '23.1.8'
       build_benchmarks:
         description: >-
           After the tests, reconfigure with TASKSMACK_BUILD_BENCHMARKS=ON and build the
