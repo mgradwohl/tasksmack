@@ -146,6 +146,10 @@ class SetupDevAptSourceTests(unittest.TestCase):
         self.apt = Path(self._tmp.name)
         self.dir = self.apt / "sources.list.d"
         self.dir.mkdir()
+        # No downloaded indexes, as on a new machine: what this one has must not decide the result
+        (self.apt / "lists" / "partial").mkdir(parents=True)
+        self.config = self.apt / "test.conf"
+        self.config.write_text(f'Dir::State::lists "{(self.apt / "lists").as_posix()}";\n', encoding="utf-8")
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -162,6 +166,7 @@ class SetupDevAptSourceTests(unittest.TestCase):
         result = subprocess.run(
             [BASH, "-c", script, "test", SETUP_SH.as_posix(), self.apt.as_posix()],
             capture_output=True, text=True, check=False, timeout=60,
+            env=dict(os.environ, APT_CONFIG=self.config.as_posix()),
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.splitlines()[-1]

@@ -133,6 +133,7 @@ APT_DIR=/etc/apt
 # Print the first source file, other than this script's own $3, that gives this machine packages from suite $2 of
 # host $1. apt reads each file itself, alone in a scratch folder, so every format and option it knows counts as it
 # does for apt (disabled, deb-src only, other architectures), and files that conflict can't stop the lookup.
+# --no-release-info lists what hasn't been downloaded yet too: this runs before the first apt-get update.
 other_apt_source() {
     local host="$1" suite="$2" own="$3" file parts targets
     parts="$(mktemp -d)"
@@ -140,7 +141,7 @@ other_apt_source() {
         [[ -f "$file" && "${file##*/}" != "$own" ]] || continue
         ln -s "$file" "$parts/source.${file##*.}"
         # shellcheck disable=SC2016 # apt's own $(...) fields, not the shell's
-        targets="$(apt-get indextargets -o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$parts" \
+        targets="$(apt-get indextargets --no-release-info -o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$parts" \
             --format '$(SITE)/ $(RELEASE) $(ARCHITECTURE) ' 'Created-By: Packages' 2>/dev/null || true)"
         rm -f "$parts/source.${file##*.}"
         if grep -qE "^[a-z+]+://${host//./\\.}/[^ ]* $suite $(dpkg --print-architecture) " <<<"$targets"; then
